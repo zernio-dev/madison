@@ -51,7 +51,7 @@ When Madison runs, tell me its address and what is still open.
 </p>
 
 <p align="center">
-  <img src="docs/images/monitoring.png" alt="The Madison Monitoring page: the figures of the Google Ads and Meta Ads accounts, the open problems and the checks. It never stops watching." width="100%">
+  <img src="docs/images/monitoring.png" alt="The Madison Monitoring page: the open problems by severity, and the recommended actions for Google Ads and Meta Ads. It never stops watching." width="100%">
 </p>
 
 <p align="center">
