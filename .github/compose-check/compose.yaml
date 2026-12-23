@@ -1,0 +1,61 @@
+# On top of compose.yaml in the compose check: the fake Zernio API and the fake model, and Madison pointed at them. The fake
+# takes FAKE_ZERNIO_KEY only, which a check uses to sign in to the web app.
+x-fake: &fake
+  image: mirror.gcr.io/library/node:24-trixie-slim
+  networks: [app]
+  command: ["node", "/fake/server.mjs"]
+
+services:
+  fake-zernio:
+    <<: *fake
+    environment:
+      HOST: 0.0.0.0
+      KEY: ${FAKE_ZERNIO_KEY:?}
+    volumes: ["./.github/fake-zernio:/fake:ro"]
+    healthcheck: &health
+      test:
+        [
+          "CMD",
+          "node",
+          "-e",
+          "fetch('http://127.0.0.1:' + (process.env.PORT || 4010) + '/health').then((r) => process.exit(r.ok ? 0 : 1), () => process.exit(1))",
+        ]
+      interval: 2s
+      timeout: 5s
+      retries: 10
+
+  fake-model:
+    <<: *fake
+    environment:
+      PORT: "4020"
+    volumes: ["./.github/fake-model:/fake:ro"]
+    healthcheck: *health
+
+  scheduler:
+    environment:
+      ZERNIO_URL: http://fake-zernio:4010
+    depends_on:
+      fake-zernio:
+        condition: service_healthy
+
+  web:
+    environment:
+      ZERNIO_URL: http://fake-zernio:4010
+      # The check of an Anthropic API key typed in the page (GET /v1/models).
+      MADISON_ANTHROPIC_URL: http://fake-model:4020
+
+  agent:
+    environment:
+      ANTHROPIC_BASE_URL: http://fake-model:4020
+      MCP_ZERNIO_URL: http://fake-zernio:4010/mcp
+      # The fake of Codex for the device sign-in of the chat check (.github/fake-model/codex, also the browser suite's): it talks to nothing.
+      CODEX_BIN: /opt/fake-model/codex
+    volumes:
+      - ./.github/fake-model:/opt/fake-model:ro
+      # The fake codex says the version that Madison runs.
+      - ./infra/docker/codex.json:/opt/fake-model-pins/codex.json:ro
+    depends_on:
+      fake-model:
+        condition: service_healthy
+      fake-zernio:
+        condition: service_healthy

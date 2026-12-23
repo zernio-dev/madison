@@ -1,0 +1,51 @@
+#!/usr/bin/env bash
+# Pushes the tested images of a release: first each platform by its digest, then one tag for both platforms.
+#   scripts/release/publish-images <registry/owner> <version> <folder>
+# The folder has amd64/web, amd64/agent, arm64/web and arm64/agent: the OCI folders that the release workflow built, scanned
+# and tested. Nothing is built here, so what is pushed is what was tested. A version that is there already is never
+# changed: with the same images the script goes on, with others it stops. INSECURE=1 is for a registry without TLS.
+set -euo pipefail
+
+[ $# -eq 3 ] || { echo "usage: scripts/release/publish-images <registry/owner> <version> <folder>" >&2; exit 2; }
+registry=$1 version=$2 folder=$3
+[[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "publish-images: not a version: $version" >&2; exit 2; }
+tls=(); to_tls=()
+if [ "${INSECURE:-}" = 1 ]; then tls=(--tls-verify=false); to_tls=(--dest-tls-verify=false); fi
+
+digest_of() { jq -er 'if (.manifests | length) == 1 then .manifests[0].digest else error("not one image") end' "$1/index.json"; }
+
+# The digests behind the tag, or nothing when the tag is not there. Any other answer stops the script. ghcr.io can say
+# "denied" for a package that does not exist yet. Where it means no access, the push is denied too.
+published() {
+  local answer
+  if answer=$(skopeo inspect "${tls[@]}" --raw "docker://$1" 2>&1); then
+    jq -er '[.manifests[].digest] | sort | join(" ")' <<< "$answer"
+  elif ! grep -qiE 'manifest unknown|name unknown|not found|denied' <<< "$answer"; then
+    echo "publish-images: cannot tell if $1 is there: $answer" >&2
+    return 1
+  fi
+}
+
+# Everything is checked before the first push.
+for name in web agent; do
+  target=$registry/madison-$name
+  wanted=$(printf '%s\n' "$(digest_of "$folder/amd64/$name")" "$(digest_of "$folder/arm64/$name")" | sort | paste -sd ' ')
+  found=$(published "$target:$version")
+  if [ -n "$found" ] && [ "$found" != "$wanted" ]; then
+    echo "publish-images: $target:$version is there already, with other images. Make a new version." >&2
+    exit 1
+  fi
+done
+
+for name in web agent; do
+  target=$registry/madison-$name
+  sources=()
+  for arch in amd64 arm64; do
+    digest=$(digest_of "$folder/$arch/$name")
+    skopeo copy "${to_tls[@]}" --preserve-digests "oci:$folder/$arch/$name" "docker://$target@$digest"
+    sources+=("$target@$digest")
+  done
+  docker buildx imagetools create --tag "$target:$version" "${sources[@]}"
+  [ "$(published "$target:$version")" = "$(printf '%s\n' "${sources[@]#*@}" | sort | paste -sd ' ')" ] || { echo "publish-images: $target:$version does not have the two images" >&2; exit 1; }
+  echo "$target:$version"
+done

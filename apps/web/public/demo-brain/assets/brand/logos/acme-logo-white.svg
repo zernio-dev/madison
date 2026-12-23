@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 80" width="320" height="80">
+  <g fill="none" stroke="#ffffff" stroke-width="5" stroke-linejoin="round" stroke-linecap="round">
+    <circle cx="24" cy="50" r="17"/>
+    <circle cx="80" cy="50" r="17"/>
+    <path d="M24 50 38 26h28L80 50M38 26l12 24 16-24M24 50h26M34 18h10M66 26l-3-10h10"/>
+  </g>
+  <text x="112" y="52" textLength="196" lengthAdjust="spacingAndGlyphs" font-family="Georgia, serif" font-size="34" font-weight="700" fill="#ffffff">Acme Bikes</text>
+</svg>

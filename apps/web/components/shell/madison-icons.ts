@@ -1,0 +1,33 @@
+import { phosphorIcon } from '@/components/ui/phosphor-icon';
+import { Eraser as PhEraser } from '@phosphor-icons/react/dist/ssr/Eraser';
+import { NotePencil as PhFilePen } from '@phosphor-icons/react/dist/ssr/NotePencil';
+import { ArrowSquareIn as PhFolderInput } from '@phosphor-icons/react/dist/ssr/ArrowSquareIn';
+import { ArrowSquareOut as PhFolderOutput } from '@phosphor-icons/react/dist/ssr/ArrowSquareOut';
+import { FolderSimplePlus as PhFolderPlus } from '@phosphor-icons/react/dist/ssr/FolderSimplePlus';
+import { GitCommit as PhGitCommitHorizontal } from '@phosphor-icons/react/dist/ssr/GitCommit';
+import { Lightbulb as PhLightbulb } from '@phosphor-icons/react/dist/ssr/Lightbulb';
+import { ListChecks as PhListTodo } from '@phosphor-icons/react/dist/ssr/ListChecks';
+import { SpinnerGap as PhLoaderCircle } from '@phosphor-icons/react/dist/ssr/SpinnerGap';
+import { EnvelopeOpen as PhMailOpen } from '@phosphor-icons/react/dist/ssr/EnvelopeOpen';
+import { ChatCircleText as PhMessageCircleQuestion } from '@phosphor-icons/react/dist/ssr/ChatCircleText';
+import { PencilLine as PhPencilLine } from '@phosphor-icons/react/dist/ssr/PencilLine';
+import { ShieldWarning as PhShieldQuestion } from '@phosphor-icons/react/dist/ssr/ShieldWarning';
+import { TerminalWindow as PhSquareTerminal } from '@phosphor-icons/react/dist/ssr/TerminalWindow';
+import { Wrench as PhWrench } from '@phosphor-icons/react/dist/ssr/Wrench';
+
+// Madison's icons that Zernio's set (components/ui/icons.tsx) does not have, drawn the same way under their Lucide names.
+export const Eraser = /* @__PURE__ */ phosphorIcon(PhEraser);
+export const FilePen = /* @__PURE__ */ phosphorIcon(PhFilePen);
+export const FolderInput = /* @__PURE__ */ phosphorIcon(PhFolderInput);
+export const FolderOutput = /* @__PURE__ */ phosphorIcon(PhFolderOutput);
+export const FolderPlus = /* @__PURE__ */ phosphorIcon(PhFolderPlus);
+export const GitCommitHorizontal = /* @__PURE__ */ phosphorIcon(PhGitCommitHorizontal);
+export const Lightbulb = /* @__PURE__ */ phosphorIcon(PhLightbulb);
+export const ListTodo = /* @__PURE__ */ phosphorIcon(PhListTodo);
+export const LoaderCircle = /* @__PURE__ */ phosphorIcon(PhLoaderCircle);
+export const MailOpen = /* @__PURE__ */ phosphorIcon(PhMailOpen);
+export const MessageCircleQuestion = /* @__PURE__ */ phosphorIcon(PhMessageCircleQuestion);
+export const PencilLine = /* @__PURE__ */ phosphorIcon(PhPencilLine);
+export const ShieldQuestion = /* @__PURE__ */ phosphorIcon(PhShieldQuestion);
+export const SquareTerminal = /* @__PURE__ */ phosphorIcon(PhSquareTerminal);
+export const Wrench = /* @__PURE__ */ phosphorIcon(PhWrench);

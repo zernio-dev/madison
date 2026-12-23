@@ -1,0 +1,289 @@
+# Starts a self-hosted Madison the way a new user does, from a clean checkout and the example company, in two ways:
+#   1. Postgres in compose and `pnpm start` on the computer: the scheduler finishes a sweep of each account that the check chose.
+#   2. Everything in compose (docs/user/self-hosting.md), with no Zernio key: it starts, and the set-up page asks for the key.
+#      With the key pasted on the sign-in page, a chat in the web app works (.github/compose-check/chat.mjs), and the scheduler sweeps.
+# The Zernio API and the model are small fakes (.github/fake-zernio, .github/fake-model), so it needs no secret.
+name: compose
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "compose.yaml"
+      - "compose.build.yaml"
+      - ".env.example"
+      - "docs/user/self-hosting.md"
+      - "Dockerfile"
+      - ".dockerignore"
+      - "infra/docker/**"
+      - "apps/server/**"
+      - "apps/web/**"
+      - "apps/scheduler/**"
+      - "packages/core/**"
+      - "packages/errors/**"
+      - "packages/jobs/**"
+      - "packages/chat-tools/**"
+      - "examples/company/**"
+      - "scripts/setup"
+      - "scripts/backup*"
+      - "scripts/release/public-tree"
+      - "scripts/release/private-paths.txt"
+      - ".github/setup-check/**"
+      - "scripts/restore"
+      - "package.json"
+      - "pnpm-lock.yaml"
+      - "pnpm-workspace.yaml"
+      - ".github/fake-zernio/**"
+      - ".github/fake-model/**"
+      - ".github/compose-check/**"
+      - ".github/actions/free-disk/**"
+      - ".github/workflows/compose.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  # Every push to main has its own run, and none is stopped: each commit keeps its result.
+  group: ${{ github.workflow }}-${{ github.run_id }}
+  cancel-in-progress: false
+
+jobs:
+  compose:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      DATABASE_URL: postgres://madison:madison@127.0.0.1:5432/madison
+      ZERNIO_URL: http://127.0.0.1:4010
+      # What the fake takes. Madison itself gets it in the first part only; in the second one a person types it.
+      FAKE_ZERNIO_KEY: fake-zernio-api-key
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      # The whole workspace on the runner and both images built here: more than the runner has free without this.
+      - uses: ./.github/actions/free-disk
+      - uses: ./.github/actions/setup
+
+      - name: Company folder
+        run: .github/compose-check/company.sh
+
+      - name: Start the fake Zernio API
+        run: |
+          node .github/fake-zernio/server.mjs > fake-zernio.log 2>&1 &
+          curl -fsS --retry 20 --retry-delay 1 --retry-connrefused "$ZERNIO_URL/health"
+
+      # compose.yaml stops without a finished setup. This part has no .env, as `pnpm start` on a computer has none, so it says the password.
+      - name: Start Postgres
+        env:
+          MADISON_POSTGRES_PASSWORD: madison
+        run: docker compose up -d --wait --wait-timeout 180 postgres
+
+      - name: Start Madison with pnpm and wait for a sweep of each account
+        env:
+          ZERNIO_API_KEY: ${{ env.FAKE_ZERNIO_KEY }}
+          MADISON_POSTGRES_PASSWORD: madison
+        run: |
+          pnpm start > madison.log 2>&1 &
+          madison=$!
+          .github/compose-check/wait-for-sweeps.sh "$madison"
+          # A read that the fake API does not know, or one without the key, answers 4xx.
+          if grep '^4' fake-zernio.log; then echo "::error::The sweep made a read the fake Zernio API refused"; exit 1; fi
+          grep -q '^200 ' fake-zernio.log
+          kill "$madison"
+          wait "$madison"
+          docker compose down -v
+
+      # As docs/user/self-hosting.md says, with the images built from this checkout.
+      - name: Start all of Madison and have a chat
+        uses: ./.github/compose-check
+
+      # A second clone of Madison on a computer that has the first one's volumes (the project is `madison` for every clone). Before the
+      # clone is set up, and after a setup that stops, `docker compose` must fail with one line and pull nothing. At the end a person
+      # who deletes the old data loses the four volumes of compose.yaml and no other one.
+      - name: A second clone next to the data of the first one
+        shell: bash
+        run: |
+          second="$RUNNER_TEMP/second"
+          git clone -q "file://$PWD" "$second"
+          cd "$second"
+          for volume in postgres data claude-code claude-agent-sdk; do docker volume inspect "madison_$volume" > /dev/null; done
+          # A person has none of the settings that the steps above export.
+          unset COMPOSE_FILE CHECK_WEB_IMAGE CHECK_AGENT_IMAGE
+          stops() {
+            if out=$("$@" 2>&1); then echo "$out"; echo "::error::'$*' did not fail"; exit 1; fi
+            echo "$out"
+            test "$(grep -c 'Run scripts/setup first' <<< "$out")" -ge 1 || { echo "::error::'$*' did not say: Run scripts/setup first"; exit 1; }
+            if grep -qiE 'pull|denied|ghcr' <<< "$out"; then echo "::error::'$*' tried to pull"; exit 1; fi
+          }
+          stops docker compose up -d --wait
+          stops docker compose config
+          if out=$(scripts/setup --yes 2>&1); then echo "$out"; echo "::error::setup did not stop"; exit 1; fi
+          echo "$out"
+          grep -q 'data of an earlier Madison is here' <<< "$out"
+          # The build line is in .env although setup stopped, and no password is.
+          grep -qx 'COMPOSE_FILE=compose.yaml:compose.build.yaml' .env
+          test -z "$(sed -n 's/^MADISON_POSTGRES_PASSWORD=//p' .env)"
+          stops docker compose up -d --wait
+          stops docker compose config
+          # Nothing was deleted or stopped by all this.
+          for volume in postgres data claude-code claude-agent-sdk; do docker volume inspect "madison_$volume" > /dev/null; done
+          test "$(docker ps -q --filter name=madison- | wc -l)" -ge 4
+          # The person chooses to delete: the four volumes go, and a volume with a name like theirs stays.
+          docker volume create my_madison_data > /dev/null
+          docker volume create madison_data_extra > /dev/null
+          token="$(printf '%s-%s' sk-ant oat01-abcdefghijklmnopqrstuvwxyz0123456789)"
+          printf 'd\ndelete\n' | MADISON_SETUP_TEST_ANSWERS=1 CLAUDE_CODE_OAUTH_TOKEN="$token" MADISON_COMPANY_NAME="Second Co" scripts/setup --no-start | tee setup.txt
+          if grep -F "$token" setup.txt; then echo "::error::The token is shown"; exit 1; fi
+          for volume in postgres data claude-code claude-agent-sdk; do
+            if docker volume inspect "madison_$volume" > /dev/null 2>&1; then echo "::error::madison_$volume is still there"; exit 1; fi
+          done
+          docker volume inspect my_madison_data madison_data_extra > /dev/null
+          docker volume rm my_madison_data madison_data_extra > /dev/null
+          test -z "$(docker ps -aq --filter name=madison-)"
+          test -n "$(sed -n 's/^MADISON_POSTGRES_PASSWORD=//p' .env)"
+
+      - name: Logs
+        if: failure() || cancelled()
+        run: |
+          docker compose ps --all || true
+          docker compose logs || true
+          tail -n 200 madison.log fake-zernio.log || true
+
+      - name: Stop the services
+        if: always()
+        env:
+          # compose.yaml needs a value to read the file. `down` does not use it.
+          MADISON_POSTGRES_PASSWORD: unused
+        run: docker compose down -v
+
+  # What a person does in a new clone, with no published image: scripts/setup, the email in .env and no Zernio key, and the
+  # start. As a user of its own, so without any setting of the runner: once as 1000, the user of the published images, and once as another.
+  new-clone:
+    strategy:
+      fail-fast: false
+      matrix:
+        uid: [1000, 1234]
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      # The images of a new clone and their build need more room than some of GitHub's machines have free: Postgres then does not start.
+      - uses: ./.github/actions/free-disk
+      - name: A new clone starts
+        run: |
+          id -nu ${{ matrix.uid }} > /dev/null 2>&1 || sudo useradd -m -u ${{ matrix.uid }} person
+          person=$(id -nu ${{ matrix.uid }})
+          sudo usermod -aG docker "$person"
+          echo "PERSON=$person" >> "$GITHUB_ENV"
+          # No published image can help: GitHub's registry does not answer.
+          echo '127.0.0.1 ghcr.io' | sudo tee -a /etc/hosts > /dev/null
+          # The hard case: the last commit of `main` has the tag of the release, and its images are not published yet.
+          git switch -q -C main
+          git tag -f "$(sed -n -E 's/.*madison-web:\$\{MADISON_VERSION:-([^}]*)\}.*/v\1/p' compose.yaml)"
+          git clone -q "file://$PWD" "$RUNNER_TEMP/madison"
+          git -C "$RUNNER_TEMP/madison" log -1 --decorate --oneline | grep 'tag: v'
+          sudo mkdir /srv/clone && sudo mv "$RUNNER_TEMP/madison" /srv/clone/ && sudo chown -R "$person" /srv/clone
+          cat > "$RUNNER_TEMP/start.sh" <<'EOF'
+          set -euo pipefail
+          cd /srv/clone/madison
+          test "$(id -u)" = "$1"
+          test "$HOME" != /home/runner
+          changes=$(git status --porcelain --ignored)
+          test -z "$changes"
+          # One command, as docs/user/self-hosting.md says: setup makes the files, builds the images and starts Madison. Without a Claude
+          # login and without a Zernio key: Madison starts without them and asks for them in the web app. The address makes sure that
+          # nothing here reaches Zernio. A company name, because setup does not start while it is open.
+          export ZERNIO_URL=http://127.0.0.1:9
+          MADISON_COMPANY_NAME="New Clone" scripts/setup | tee "$HOME/setup.txt"
+          grep -q 'Madison is running -> http://127.0.0.1:3000' "$HOME/setup.txt"
+          grep -qx 'COMPOSE_FILE=compose.yaml:compose.build.yaml' .env
+          curl -fsS -o /dev/null http://127.0.0.1:3000/
+          test "$(docker compose logs --no-log-prefix scheduler | grep -c 'No Zernio key yet')" = 1
+          # The classifier is optional: without its key the scheduler says it is off, and a key in the environment reaches it.
+          test "$(docker compose logs --no-log-prefix scheduler | grep -c 'The classifier is off: no API key')" = 1
+          CLASSIFIER_API_KEY=probe-key docker compose config --format json scheduler | grep -q '"CLASSIFIER_API_KEY": "probe-key"'
+          docker compose ps --all
+          docker compose images
+          # These come from the clone, and not from a registry.
+          docker compose images --format json | grep -q '"madison-web"'
+          if docker compose config --images | grep ghcr.io; then exit 1; fi
+          EOF
+          sudo install -m 0755 "$RUNNER_TEMP/start.sh" /srv/clone/start.sh
+          sudo -u "$person" -i bash /srv/clone/start.sh ${{ matrix.uid }}
+      - name: Logs
+        if: failure() || cancelled()
+        run: |
+          df -h /
+          sudo -u "$PERSON" sh -c 'cd /srv/clone/madison; docker compose ps --all; docker compose logs' || true
+
+  # A clone of the PUBLIC tree (scripts/release/public-tree, as the export makes it), set up and started by scripts/setup alone, as a
+  # person does it with `git clone`, `git checkout` and `scripts/setup`. In the public repository there is no scripts/release/public-tree:
+  # the checkout already is the public tree, so its files are the tree. Nothing else makes ./company or starts compose here, so a
+  # company folder that is missing or closed when `docker compose up` runs fails this job. Docker prints the error itself.
+  setup-start:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: ./.github/actions/free-disk
+      - uses: ./.github/actions/setup
+        with:
+          install: "false"
+      - name: A clone of the public tree
+        run: |
+          if [ -e scripts/release/public-tree ]; then
+            scripts/release/public-tree "$RUNNER_TEMP/tree" > "$RUNNER_TEMP/public-tree.txt" || { cat "$RUNNER_TEMP/public-tree.txt"; exit 1; }
+          else
+            mkdir "$RUNNER_TEMP/tree"
+            git archive HEAD | tar -xf - -C "$RUNNER_TEMP/tree"
+          fi
+          git -C "$RUNNER_TEMP/tree" init -q -b main
+          git -C "$RUNNER_TEMP/tree" add -A
+          git -C "$RUNNER_TEMP/tree" -c user.name=ci -c user.email=ci@example.com commit -q -m "The public tree"
+          git clone -q "file://$RUNNER_TEMP/tree" "$RUNNER_TEMP/madison-test"
+          git -C "$RUNNER_TEMP/madison-test" checkout -q --detach
+          test ! -e "$RUNNER_TEMP/madison-test/company"
+      - name: scripts/setup starts Madison
+        working-directory: ${{ runner.temp }}/madison-test
+        run: |
+          set -o pipefail
+          # A person has none of the settings that other jobs export, and no Zernio key: Madison asks for it in the web app.
+          unset COMPOSE_FILE CHECK_WEB_IMAGE CHECK_AGENT_IMAGE
+          export ZERNIO_URL=http://127.0.0.1:9
+          token="$(printf '%s-%s' sk-ant oat01-abcdefghijklmnopqrstuvwxyz0123456789)"
+          CLAUDE_CODE_OAUTH_TOKEN="$token" MADISON_COMPANY_NAME="Zed Bikes" scripts/setup --yes 2>&1 | tee "$RUNNER_TEMP/setup.txt"
+          grep -q 'Madison is running -> http://127.0.0.1:3000' "$RUNNER_TEMP/setup.txt"
+          if grep -F "$token" "$RUNNER_TEMP/setup.txt"; then echo "::error::The token is shown"; exit 1; fi
+      # Anthropic's own program, as the image and the service claude-code install it, through `docker compose exec` and sudo: it shows
+      # its link and refuses a made-up code. No real login, so nothing after a good one is proven here.
+      - name: The login with a Claude subscription starts in the agent's container
+        working-directory: ${{ runner.temp }}/madison-test
+        run: |
+          unset COMPOSE_FILE CHECK_WEB_IMAGE CHECK_AGENT_IMAGE
+          python3 "$GITHUB_WORKSPACE/.github/setup-check/claude_login.py"
+      - name: The company folder is there, and the containers read it
+        working-directory: ${{ runner.temp }}/madison-test
+        run: |
+          test -f company/madison.yaml
+          grep -q "name: 'Zed Bikes'" company/madison.yaml
+          test "$(git -C company log --format=%s | tr '\n' ',')" = 'Company name,The company folder at the start,'
+          curl -fsS -o /dev/null http://127.0.0.1:3000/
+          for service in agent scheduler web; do
+            docker compose exec -T "$service" test -f /company/madison.yaml
+            docker compose exec -T "$service" test -f /company/.git/HEAD
+          done
+          docker compose ps --all --format '{{.Service}} {{.State}} {{.Health}}' | tee services.txt
+          if grep -vE ' running healthy$|^claude-code ' services.txt; then echo "::error::A service is not healthy"; exit 1; fi
+      - name: Logs
+        if: failure() || cancelled()
+        working-directory: ${{ runner.temp }}/madison-test
+        run: |
+          cat "$RUNNER_TEMP/setup.txt" || true
+          ls -la . company || true
+          docker compose ps --all || true
+          docker compose logs || true
+      - name: Stop the services
+        if: always()
+        working-directory: ${{ runner.temp }}/madison-test
+        env:
+          MADISON_POSTGRES_PASSWORD: unused
+        run: docker compose down -v || true

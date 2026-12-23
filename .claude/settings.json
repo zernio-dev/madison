@@ -1,0 +1,49 @@
+{
+  "permissions": {
+    "allow": [
+      "Read",
+      "Glob",
+      "Grep"
+    ],
+    "deny": [
+      "Edit(/apps/server/**)",
+      "Edit(/package.json)",
+      "Edit(/pnpm-lock.yaml)",
+      "Edit(/pnpm-workspace.yaml)",
+      "Edit(/.claude/settings.json)",
+      "Edit(/.claude/settings.local.json)",
+      "Edit(~/.local/share/madison-repos/**)",
+      "Write(~/.local/share/madison-repos/**)",
+      "Bash(npm:*)",
+      "Bash(npx:*)",
+      "Bash(pnpm:*)",
+      "Bash(yarn:*)",
+      "Bash(bun:*)",
+      "Bash(bunx:*)",
+      "Read(~/.config/madison-agentd/**)",
+      "Read(~/secrets/**)",
+      "Read(//proc/**)",
+      "Read(~/.local/share/madison-agentd/**)",
+      "Read(~/.claude/*.json)",
+      "Read(~/.claude/history.jsonl)",
+      "Read(~/.claude/backups/**)",
+      "Read(~/.claude/file-history/**)",
+      "Read(~/.claude/paste-cache/**)",
+      "Read(~/.claude/session-env/**)",
+      "Read(~/.claude/sessions/**)",
+      "Read(~/.claude/shell-snapshots/**)",
+      "Read(~/.claude/projects/*/*.jsonl)",
+      "Read(~/.claude/projects/*/memory/**)",
+      "Read(~/.claude/projects/*/*/subagents/**)",
+      "Read(~/.claude.json)",
+      "Read(~/.config/**)",
+      "Read(~/.gitconfig)",
+      "Read(~/.local/share/madison-repos/**/.git/config)",
+      "Read(~/.ssh/**)",
+      "Read(~/.aws/**)",
+      "Read(**/.env)",
+      "Read(**/.env.*)"
+    ]
+  },
+  "enableAllProjectMcpServers": false
+}

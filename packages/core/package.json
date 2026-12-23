@@ -1,0 +1,40 @@
+{
+  "name": "@madison/core",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Madison's logic, shared by the web app (apps/web/) and the scheduler (apps/scheduler/) through the @madison/core/* path alias.",
+  "imports": {
+    "#company-settings": {
+      "workerd": "./madison/company-settings.worker.ts",
+      "browser": "./madison/company-settings.browser.ts",
+      "default": "./madison/company-settings.ts"
+    }
+  },
+  "scripts": {
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit",
+    "db:generate": "drizzle-kit generate",
+    "db:check": "drizzle-kit check",
+    "db:migrate": "drizzle-kit migrate"
+  },
+  "dependencies": {
+    "@madison/chat-tools": "workspace:*",
+    "@madison/errors": "workspace:*",
+    "croner": "catalog:",
+    "drizzle-orm": "catalog:",
+    "pg": "catalog:",
+    "yaml": "catalog:",
+    "zod": "catalog:"
+  },
+  "devDependencies": {
+    "@types/node": "catalog:",
+    "@types/pg": "catalog:",
+    "drizzle-kit": "^0.31.10",
+    "next": "catalog:",
+    "typescript": "catalog:",
+    "vitest": "catalog:"
+  },
+  "peerDependencies": {
+    "next": "catalog:"
+  }
+}

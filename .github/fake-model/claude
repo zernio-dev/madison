@@ -1,0 +1,57 @@
+#!/usr/bin/env node
+// A stand-in for `claude auth login` with no network and no account: the same link, the same callback on 127.0.0.1 and the same ends as
+// Claude Code 2.1.346. The code `good-code` logs in; any other code is refused.
+import { spawn } from 'node:child_process';
+import { randomBytes } from 'node:crypto';
+import { mkdirSync, writeFileSync } from 'node:fs';
+import { createServer } from 'node:http';
+import { join } from 'node:path';
+
+if (process.argv.slice(2).join(' ') !== 'auth login --claudeai') {
+  console.error('the stand-in knows only: auth login --claudeai');
+  process.exit(2);
+}
+const state = randomBytes(16).toString('hex');
+const end = (code, line) => {
+  console.log(line);
+  setTimeout(() => process.exit(code), 100);
+};
+const server = createServer((request, response) => {
+  const url = new URL(request.url, 'http://localhost');
+  if (url.pathname !== '/callback') return response.writeHead(404).end();
+  if (!url.searchParams.get('code')) {
+    response.writeHead(400).end('Authorization code not found');
+    return end(1, "Couldn't log in: No authorization code received");
+  }
+  if (url.searchParams.get('state') !== state) {
+    response.writeHead(400).end('Invalid state parameter');
+    return end(1, "Couldn't log in: Invalid state parameter");
+  }
+  if (url.searchParams.get('code') !== 'good-code') {
+    response.end('Sign-in was canceled or failed. You can close this window.');
+    return end(1, "Couldn't log in: Request failed with status code 400");
+  }
+  // Made up, in the shape that Claude Code keeps it: the real `claude auth status` of the agent then says that there is a login. Only
+  // the one scope: with `user:profile` Claude Code asks Anthropic who it is.
+  const login = {
+    accessToken: 'fake-login',
+    refreshToken: 'fake-login',
+    expiresAt: Date.now() + 86_400_000,
+    scopes: ['user:inference'],
+    subscriptionType: 'max',
+  };
+  mkdirSync(join(process.env.HOME, '.claude'), { recursive: true });
+  writeFileSync(join(process.env.HOME, '.claude', '.credentials.json'), JSON.stringify({ claudeAiOauth: login }), { mode: 0o600 });
+  // Claude Code answers with a redirect. The browser suite cannot answer the page behind one itself, so this page goes on by itself.
+  const done = 'https://platform.claude.com/oauth/code/success?app=claude-code';
+  response.writeHead(200, { 'content-type': 'text/html' }).end(`<meta http-equiv="refresh" content="0;url=${done}">`);
+  end(0, 'Login successful.');
+});
+server.listen(0, '127.0.0.1', () => {
+  const link = new URL('https://claude.com/cai/oauth/authorize?code=true&response_type=code');
+  link.searchParams.set('redirect_uri', `http://localhost:${server.address().port}/callback`);
+  link.searchParams.set('state', state);
+  console.log('Opening browser to sign in…');
+  spawn(process.env.BROWSER, [link.href], { stdio: 'ignore' });
+});
+process.stdin.resume();

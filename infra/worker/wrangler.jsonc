@@ -1,0 +1,82 @@
+// The Worker of the Workspace Durable Object (MADISON_MODE=cloud only), part of the hosted service.
+// Deployed by CI only (containers need Docker), in the same job as the app Worker: .github/workflows/cloud-deploy.yml.
+// No secret value and no account id here: the deploy passes the account id and the vars marked "set at deploy", and
+// the Worker secrets from the GitHub environment.
+{
+  "name": "madison-workspace",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-12-21",
+  "compatibility_flags": ["nodejs_compat"],
+  // No public address: the app and the scheduler reach its objects through their bindings.
+  "workers_dev": false,
+  "preview_urls": false,
+  // Every request, as the web Worker: a lower rate drops the ALERT lines and the lines of an error id. The logs hold hosts, paths and
+  // reasons, never keys, tokens or emails (infra/README.md, Logs).
+  "observability": { "enabled": true, "head_sampling_rate": 1 },
+  "durable_objects": {
+    "bindings": [
+      { "name": "WORKSPACE", "class_name": "WorkspaceObject" },
+      // One container per object: a run beside the workspace object's own has its sandbox here (src/sandbox-host.ts).
+      { "name": "SANDBOX", "class_name": "SandboxObject" },
+    ],
+  },
+  "migrations": [
+    { "tag": "v1", "new_sqlite_classes": ["WorkspaceObject"] },
+    { "tag": "v2", "new_sqlite_classes": ["SandboxObject"] },
+  ],
+  "containers": [
+    {
+      "class_name": "WorkspaceObject",
+      // The object starts the container itself (Sandbox SDK 1.x on ctx.container), with no Internet.
+      "scheduling_policy": "durable_object",
+      // The image with the agent CLIs (infra/sandbox/).
+      "images": {
+        "agent": {
+          "dockerfile": "../sandbox/Dockerfile",
+          // The repository root: the image takes the CLI pins from infra/docker/ (the root .dockerignore lets them in).
+          "build_context": "../..",
+        },
+      },
+      // No max_instances: wrangler refuses it when the object manages its container. The limits: infra/README.md.
+    },
+    {
+      // The same image: a namespace of objects has a container application of its own.
+      "class_name": "SandboxObject",
+      "scheduling_policy": "durable_object",
+      "images": { "agent": { "dockerfile": "../sandbox/Dockerfile", "build_context": "../.." } },
+    },
+  ],
+  // The brain bucket, as the app Worker's BRAIN: the brain (mounted read-only) and the saved CLI sessions.
+  "r2_buckets": [{ "binding": "BRAIN", "bucket_name": "madison-brain" }],
+  // Each id is `hyperdrive:<config name>`, set at deploy (scripts/cloud/hyperdrive.mjs fill): the app Worker's configs.
+  // The workspace's status and caps, through the app's login (madison_web). The staff login (madison_staff),
+  // as the app Worker's HYPERDRIVE_STAFF: the kill switch's total spend of all workspaces.
+  "hyperdrive": [
+    { "binding": "HYPERDRIVE", "id": "hyperdrive:madison" },
+    { "binding": "HYPERDRIVE_STAFF", "id": "hyperdrive:madison-staff" },
+  ],
+  "vars": {
+    "MADISON_MODE": "cloud",
+    "R2_BUCKET": "madison-brain",
+    // Set at deploy: the S3 endpoint of the account's R2.
+    "R2_ENDPOINT": "",
+    // Set at deploy: the account id.
+    "AI_GATEWAY_ACCOUNT_ID": "",
+    "AI_GATEWAY_NAME": "madison",
+    "ZERNIO_MCP_URL": "https://mcp.zernio.com/v2/mcp",
+    "SANDBOX_IMAGE": "agent",
+    // Where jobs run: "own", a sandbox beside the chats'; "shared", the workspace object's container, one run at a time, as
+    // before. The way back after a fault is this value and a deploy: a rollback past the migration v2 is refused.
+    "JOB_SANDBOX": "own",
+    // The same for the chats: "own", a sandbox for each chat that runs; "shared", one after the other in the workspace object's container.
+    "CHAT_SANDBOXES": "own",
+    // The saved sessions of older versions (ws/<id>/sessions/ in the brain bucket). Only "on" deletes them, in the
+    // scheduler's daily run, and nothing brings them back. A deploy with "off" stops what is left.
+    "DELETE_OLD_SHARED_HOMES": "off",
+  },
+  // AI_GATEWAY_TOKEN: the hook refuses every model call without it. MADISON_SECRET_KEY opens the workspaces' own model and
+  // Zernio keys (MADISON_SECRET_KEY_V1 is set only during a rotation). The install's caps (MADISON_CAP_*,
+  // packages/core/limits/policy.ts) are optional secrets too: unset, each is its default.
+  // So are ZERNIO_LOGIN_CLIENT_ID and ZERNIO_LOGIN_CLIENT_SECRET, which renew a workspace's Zernio login: unset, none has one.
+  "secrets": { "required": ["R2_ACCESS_KEY_ID", "R2_SECRET_ACCESS_KEY", "AI_GATEWAY_TOKEN", "MADISON_SECRET_KEY"] },
+}

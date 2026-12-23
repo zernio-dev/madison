@@ -1,0 +1,1 @@
+CREATE INDEX "madison_chat_sessions_deleted_idx" ON "madison_chat_sessions" USING btree ("workspace_id","deleted_at") WHERE "madison_chat_sessions"."deleted_at" is not null;

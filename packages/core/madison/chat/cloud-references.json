@@ -1,0 +1,122 @@
+[
+  {
+    "ref": "knowledge/data-sources/INDEX.md",
+    "kind": "knowledge",
+    "title": "Data sources: where to look",
+    "description": "The data routing table: which source and tool answers which question about numbers, changes and findings. Loaded into every session.",
+    "group": "Data sources",
+    "mediaType": null
+  },
+  {
+    "ref": "knowledge/data-sources/google-ads.md",
+    "kind": "knowledge",
+    "title": "The Google Ads account: how Madison reads and watches it",
+    "description": "How to read the Google Ads conversions column, where the change history comes from, the checks with their default thresholds, and what Google changes by itself.",
+    "group": "Data sources",
+    "mediaType": null
+  },
+  {
+    "ref": "knowledge/data-sources/meta-ads.md",
+    "kind": "knowledge",
+    "title": "The Meta Ads account: how Madison reads and watches it",
+    "description": "What a result is on Meta, how far Meta's claimed value can be trusted, the checks with their default thresholds, and what Meta changes by itself.",
+    "group": "Data sources",
+    "mediaType": null
+  },
+  {
+    "ref": "knowledge/data-sources/zernio-mcp.md",
+    "kind": "knowledge",
+    "title": "Zernio MCP",
+    "description": "The Zernio MCP server (API v2): how to call an operation, the ads reads, the GAQL query, ids, conventions, rate limits, and the writes (ads changes are staged for staff).",
+    "group": "Data sources",
+    "mediaType": null
+  },
+  {
+    "ref": "knowledge/capabilities.md",
+    "kind": "knowledge",
+    "title": "Capabilities",
+    "description": "What Madison can do, grouped by kind of work, with the skill that holds the procedure, the tools it uses and what comes out. Also what it cannot do.",
+    "group": "Knowledge",
+    "mediaType": null
+  },
+  {
+    "ref": "knowledge/commands-and-references.md",
+    "kind": "knowledge",
+    "title": "Commands and references",
+    "description": "How to treat a message or a routine prompt that carries a `/` command or an `@` reference: a skill, a tool, a product, a file, an image or a record of the app.",
+    "group": "Knowledge",
+    "mediaType": null
+  },
+  {
+    "ref": "knowledge/guidelines.md",
+    "kind": "knowledge",
+    "title": "Guidelines",
+    "description": "How Madison talks, acts, answers, writes ad material, stays safe and records what it learns. Loaded into every session.",
+    "group": "Knowledge",
+    "mediaType": null
+  },
+  {
+    "ref": "knowledge/INDEX.md",
+    "kind": "knowledge",
+    "title": "Knowledge index",
+    "description": "The router. Which file answers which kind of question, across knowledge, assets and skills. Loaded into every session.",
+    "group": "Knowledge",
+    "mediaType": null
+  },
+  {
+    "ref": "knowledge/learnings.md",
+    "kind": "knowledge",
+    "title": "Learnings log",
+    "description": "What to record as a learning, which file it goes in and how, then the dated log of what staff taught Madison: who said it, the learning, its kind and its file.",
+    "group": "Knowledge",
+    "mediaType": null
+  },
+  {
+    "ref": "knowledge/tools.md",
+    "kind": "knowledge",
+    "title": "Tools",
+    "description": "Every tool Madison has: built-in, its own, and Zernio's, with what needs confirmation and what jobs may call.",
+    "group": "Knowledge",
+    "mediaType": null
+  },
+  {
+    "ref": "knowledge/platforms/ad-copy-block.md",
+    "kind": "knowledge",
+    "title": "Ad copy rules and the ad-copy block",
+    "description": "Read before writing any ad material: the rules for headlines, copy, keyword lists and briefs, and the JSON `ad-copy` block that shows Google and Meta ad copy in a chat answer.",
+    "group": "Platforms",
+    "mediaType": null
+  },
+  {
+    "ref": "knowledge/platforms/google-ads.md",
+    "kind": "knowledge",
+    "title": "Google Ads formats and rules",
+    "description": "Google Ads ad formats, character limits, asset counts and sizes, match types and the editorial rules ad text must pass. Platform reference, not your account.",
+    "group": "Platforms",
+    "mediaType": null
+  },
+  {
+    "ref": "knowledge/platforms/linkedin-ads.md",
+    "kind": "knowledge",
+    "title": "LinkedIn Ads formats and rules",
+    "description": "Thought Leader Ads, ad formats and limits, Insight Tag and Conversions API, targeting, Lead Gen Forms, the demographics report, policy, API versions.",
+    "group": "Platforms",
+    "mediaType": null
+  },
+  {
+    "ref": "knowledge/platforms/meta-ads.md",
+    "kind": "knowledge",
+    "title": "Meta Ads formats and rules",
+    "description": "Meta (Facebook, Instagram) ad structure, text lengths, placements and sizes, measurement (pixel, CAPI, dedup), the learning phase, fatigue and the rules ads must pass. Not your account.",
+    "group": "Platforms",
+    "mediaType": null
+  },
+  {
+    "ref": "knowledge/platforms/x-ads.md",
+    "kind": "knowledge",
+    "title": "X Ads: checks and rules",
+    "description": "X (Twitter) ads: what to check before ads start or restart (dedup, targeting, overlap, attribution, brand safety), and where the specs and policies are.",
+    "group": "Platforms",
+    "mediaType": null
+  }
+]

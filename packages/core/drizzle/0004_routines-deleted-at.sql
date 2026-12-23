@@ -1,0 +1,1 @@
+ALTER TABLE "madison_chat_routines" ADD COLUMN "deleted_at" timestamp;

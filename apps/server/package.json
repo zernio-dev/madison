@@ -1,0 +1,32 @@
+{
+  "name": "@madison/server",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "start": "node src/main.ts",
+    "test": "node --test 'test/*.test.ts'",
+    "typecheck": "tsc --noEmit",
+    "mcp-status": "node scripts/mcp-status.ts"
+  },
+  "dependencies": {
+    "@anthropic-ai/claude-agent-sdk": "^0.3.296",
+    "@hono/node-server": "^2.1.13",
+    "@madison/chat-tools": "workspace:*",
+    "@madison/config": "workspace:*",
+    "@madison/errors": "workspace:*",
+    "@madison/jobs": "workspace:*",
+    "@modelcontextprotocol/sdk": "^1.29.0",
+    "ajv": "^8.20.0",
+    "hono": "^4.13.27",
+    "yaml": "catalog:",
+    "zod": "catalog:"
+  },
+  "devDependencies": {
+    "@types/node": "catalog:",
+    "typescript": "catalog:"
+  },
+  "engines": {
+    "node": ">=24"
+  }
+}

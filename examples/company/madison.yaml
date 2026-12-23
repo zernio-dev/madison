@@ -1,0 +1,78 @@
+# The settings of a made-up company. Copy this folder to `company/` and change the values; the ids here are not real.
+# An unknown key or a wrong value stops the start, and the error names the key. Restart after a change.
+
+workspace:
+  # Every stored row carries this id. Choose it once: a later change hides the rows stored before.
+  id: acme
+  name: Acme Bikes
+
+# The ad accounts Madison watches, at most one per platform. At first there are none: you choose them on the set-up page,
+# and Madison writes them here. Every other setting has a default. The entries in comments below are only the format, with
+# made-up ids, for an account that you write by hand: remove `[]` after `accounts:`, and the `#` at the start of each line of
+# an entry. Do not turn on the entry of a platform that has an account already: there is one per platform.
+accounts: []
+#  - platform: google
+#    customerId: "1234567890" # digits only, no dashes
+#    socialAccountId: "000000000000000000000001" # the ad account's connection in Zernio
+#    profileId: "000000000000000000000002" # the Zernio profile that holds the connection
+#    currency: USD
+#    timeZone: America/New_York
+#    knownCompetitors: [Contoso Cycles, Fabrikam Bikes]
+#    # Thresholds, in the account's currency. Name only the ones to change.
+#    checks:
+#      # Its words are in knowledge/business/icp.md, under "Irrelevant search words".
+#      off-brand:
+#        minClicks: 2
+#      cpc-drift:
+#        minSpend: 20
+#      search-term-waste:
+#        spendFloor: 30
+#    # What the account usually spends a day, in its currency. The money limits of the checks are shares of it (100 if you leave it out).
+#    dailySpend: 100
+#    # A company with one ad group for each competitor: a regular expression, with one group around the brand, read on the ad group names.
+#    # competitorAdGroupPattern: '^rival: (.+)$'
+#
+#  - platform: meta
+#    customerId: act_1234567890
+#    socialAccountId: "000000000000000000000003"
+#    profileId: "000000000000000000000002"
+#    currency: USD
+#    timeZone: America/New_York
+#    # What counts as a conversion, as Meta's action types in tiers: the first tier with a count is the count, and the keys of
+#    # a tier are summed. Without it, Meta's standard leads count. A shop that sells online could count purchases first:
+#    # leadActions: [[purchase], [lead]]
+
+# Who may log in: an address, or @domain for everyone on it. An empty list lets nobody in.
+# Without this list, nobody gets in with "Log in with Zernio".
+# "Log in with Zernio" reads this list. Local login does not: there, only the owner gets in.
+allowedEmails:
+  - owner@example.com
+  - "@example.com"
+
+# Your own page with the spend, clicks and conversions of every campaign. The page of a campaign links to it.
+# adsDashboardUrl: https://ads.example.com/
+
+# What a Google search wants, as the classifier reads it each week for the keyword audit: one of your products, a competitor, or none
+# of these. `instructions` is the question, and each product's `pitch` is what an ad that sells it talks about; a product
+# you do not advertise has no pitch, and the classifier never picks it. The pages show a product's `label`. Without this, the classifier is not
+# asked and the audit judges searches by the irrelevant search words alone.
+# searchIntents:
+#   instructions: We sell bikes and bike repairs in Springfield. This is a Google search that clicked one of our ads, or a keyword we bid on. What does the person searching it want?
+#   products:
+#     - key: bikes
+#       label: Bikes
+#       pitch: Buying a new or used bike, a city bike, an e-bike or a kids' bike.
+#     - key: repairs
+#       label: Repairs
+#       pitch: Repairing or servicing a bike, a flat tire, brakes or gears.
+#   # Optional: what counts as a competitor, and as none of these.
+#   # competitor: Another bike shop or online bike store.
+#   # offIntent: None of these, such as someone looking for a bike race or a job.
+
+# Standard five-field crons (minute, hour, day of month, month, day of week), or `off`.
+schedules:
+  timeZone: UTC
+  hourly: "7 * * * *"
+  daily: "20 6 * * *"
+  weekly: "40 6 * * 1" # Monday
+  routines: "* * * * *" # how often due routines are looked for; staff pick the minute, so every minute

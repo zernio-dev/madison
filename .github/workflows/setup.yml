@@ -1,0 +1,78 @@
+# Tests scripts/setup and scripts/install.sh (`curl | sh`), also on a Mac: its bash, its sh, its tar and its commands are older or different there.
+name: setup
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "scripts/setup*"
+      - "scripts/claude-login.test.mjs"
+      - "scripts/install.sh"
+      - "scripts/checks/banner-art.mjs"
+      - "apps/web/public/brand/madison-wordmark.svg"
+      - "scripts/install.test.mjs"
+      - "scripts/new-owner*"
+      - "scripts/checks/test-temp.mjs"
+      - "scripts/release/release-assets"
+      - ".env.example"
+      - "packages/config/**"
+      - "compose.yaml"
+      - "examples/company/**"
+      - "docs/user/**"
+      - ".github/setup-check/**"
+      - ".github/workflows/setup.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  # Every push to main has its own run, and none is stopped: each commit keeps its result.
+  group: ${{ github.workflow }}-${{ github.run_id }}
+  cancel-in-progress: false
+
+jobs:
+  setup:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: ./.github/actions/setup
+        with:
+          install-args: --frozen-lockfile --filter . --filter @madison/config...
+      - name: The Mac has its own bash
+        if: runner.os == 'macOS'
+        # `env bash` can find a newer one that the runner image adds.
+        run: |
+          /bin/bash --version | head -n 1
+          mkdir "$RUNNER_TEMP/own-bash" && ln -s /bin/bash "$RUNNER_TEMP/own-bash/bash"
+          echo "$RUNNER_TEMP/own-bash" >> "$GITHUB_PATH"
+      # resvg and chafa, in the versions that scripts/checks/banner-art.mjs pins, with their sha256 checked: with them, setup.test.mjs checks
+      # that the banner art in scripts/setup is what the tools make of the wordmark. The Mac has no such builds: the check skips there.
+      - name: The tools of the banner art
+        if: runner.os == 'Linux'
+        run: node scripts/checks/banner-art.mjs --get-tools "$RUNNER_TEMP/banner-tools" >> "$GITHUB_ENV"
+      # The test asks packages/config whether the schema accepts what setup wrote.
+      - run: node --test scripts/setup.test.mjs
+      # The login with a Claude subscription, with a made-up `docker`: what it asks, and what it leaves in .env.
+      - run: node --test scripts/claude-login.test.mjs
+      # The install of `curl | sh`, against a fake release on this computer (no Docker): up to setup, the checksum, the archive checks.
+      - run: node --test scripts/install.test.mjs
+      # Another person takes over: what the script asks, and what it sends to the database.
+      - run: node --test scripts/new-owner.test.mjs
+      # scripts/setup in a terminal, as a person runs it on a Mac or on Linux: a clone, a typed name or --browser, and a `docker` that
+      # fails `compose up` when ./company is missing, has no history or is closed for other users (what Docker does with compose.yaml).
+      - name: setup in a terminal starts Madison with a company folder
+        run: |
+          python3 .github/setup-check/terminal.py . typed
+          python3 .github/setup-check/terminal.py . browser
+      - name: Look for mistakes in the shell scripts
+        if: runner.os == 'Linux'
+        run: |
+          shellcheck -S warning scripts/setup
+          shellcheck -s sh -S warning scripts/install.sh
+          shellcheck -S warning scripts/release/release-assets

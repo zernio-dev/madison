@@ -1,0 +1,28 @@
+name: Set up Node and the workspace
+description: >
+  Node 24, pnpm (the version of "packageManager" in package.json) and the install of the workspace from the lock file. Every job
+  of ci.yml starts with it, so a change of the package manager is a change of this one file.
+inputs:
+  install:
+    description: Run the install ("false" for a job that needs only Node).
+    default: "true"
+  install-args:
+    description: Arguments of `pnpm install`.
+    default: --frozen-lockfile
+
+runs:
+  using: composite
+  steps:
+    - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+    - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+      with:
+        node-version: 24
+        # Only with an install: without one the store folder does not exist, and the cache step would fail.
+        cache: ${{ inputs.install == 'true' && 'pnpm' || '' }}
+    - name: Install
+      if: inputs.install == 'true'
+      shell: bash
+      env:
+        INSTALL_ARGS: ${{ inputs.install-args }}
+      # The arguments come from the workflow file, not from a person; word splitting is what is wanted here.
+      run: pnpm install $INSTALL_ARGS

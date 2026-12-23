@@ -1,0 +1,12 @@
+#!/bin/sh
+# `docker` as `wrangler dev` runs it here (WRANGLER_DOCKER_BIN), with one answer changed. The sandbox mounts the brain with FUSE.
+# wrangler gives a local container the rights for that (/dev/fuse and SYS_ADMIN) only where Docker says that it is rootless or runs in a
+# virtual machine, and Docker on a CI runner is neither. So its one question about that, the security options, is answered "rootless".
+# Only on a CI runner that is thrown away, with fakes: never on a computer with anything on it.
+case "$*" in
+  *"info --format {{json .SecurityOptions}}")
+    echo '["name=rootless"]'
+    exit 0
+    ;;
+esac
+exec "${REAL_DOCKER:?}" "$@"

@@ -1,0 +1,131 @@
+// @vitest-environment jsdom
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { cleanup, render, screen, waitFor } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+
+import { ConfirmProvider } from '@/components/ui/confirm-dialog';
+
+import { MembersPanel } from './MembersPanel';
+
+const PEOPLE = {
+  me: 'u1',
+  members: [
+    { userId: 'u1', name: 'Olga Owner', email: 'olga@a.example', role: 'owner' },
+    { userId: 'u2', name: 'Max Member', email: 'max@a.example', role: 'member' },
+  ],
+  invites: [{ id: 'hash-1', email: 'new@a.example', expiresAt: '2026-12-08T10:00:00Z' }],
+};
+const LINK = `https://madison.example/?invite=${'T'.repeat(43)}`;
+
+const calls: { method: string; url: string; body?: unknown }[] = [];
+function serve(you: 'owner' | 'member', ways?: Record<string, string[]>) {
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(async (url: string, init?: RequestInit) => {
+      const method = init?.method ?? 'GET';
+      calls.push({ method, url, body: init?.body ? JSON.parse(String(init.body)) : undefined });
+      if (method === 'POST') return Response.json({ invite: { id: 'hash-2', email: 'ana@a.example' }, link: LINK }, { status: 201 });
+      if (method === 'DELETE') return Response.json({});
+      const members = PEOPLE.members.map((member) => (ways ? { ...member, signedInWith: ways[member.userId] } : member));
+      return Response.json({ ...PEOPLE, members, you });
+    }),
+  );
+}
+const show = () =>
+  render(
+    <QueryClientProvider client={new QueryClient()}>
+      <MembersPanel />
+    </QueryClientProvider>,
+  );
+
+beforeEach(() => {
+  calls.length = 0;
+  vi.stubGlobal('confirm', () => true);
+});
+afterEach(() => {
+  cleanup();
+  vi.unstubAllGlobals();
+});
+
+describe('the Members panel', () => {
+  it('says how each member has logged in, when the answer has it', async () => {
+    serve('owner', { u1: ['google', 'zernio'], u2: [] });
+    show();
+    expect(await screen.findByText('Has logged in with Google and Zernio')).toBeTruthy();
+    // Not for Max, who has not logged in yet.
+    expect(screen.getAllByText(/^Has logged in with/)).toHaveLength(1);
+    cleanup();
+    serve('owner');
+    show();
+    await screen.findByText('Max Member');
+    expect(screen.queryByText(/^Has logged in with/)).toBeNull();
+  });
+
+  it('lets an owner invite, see the link once, cancel an invite and remove another member, never themselves', async () => {
+    serve('owner');
+    show();
+    expect(await screen.findByText('Max Member')).toBeTruthy();
+    expect(screen.getByText('(you)')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Remove olga@a.example' })).toBeNull();
+
+    await userEvent.type(screen.getByRole('textbox', { name: 'Email address to invite' }), 'ana@a.example');
+    await userEvent.click(screen.getByRole('button', { name: 'Invite' }));
+    expect(((await screen.findByRole('textbox', { name: 'Invite link' })) as HTMLInputElement).value).toBe(LINK);
+    expect(calls).toContainEqual({ method: 'POST', url: '/api/workspace/invites', body: { email: 'ana@a.example' } });
+
+    await userEvent.click(screen.getByRole('button', { name: 'Cancel invite' }));
+    await userEvent.click(screen.getByRole('button', { name: 'Remove max@a.example' }));
+    await waitFor(() =>
+      expect(calls.filter((call) => call.method === 'DELETE').map((call) => call.url)).toEqual([
+        '/api/workspace/invites/hash-1',
+        '/api/workspace/members/u2',
+      ]),
+    );
+  });
+
+  it.each([
+    ['the owner whose Zernio login Madison uses', 'u2', true],
+    ['another person', 'u1', false],
+  ])('says what removing %s does to the checks, with the way to connect first', async (_name, connectedBy, warns) => {
+    serve('owner');
+    const people = vi.mocked(fetch).getMockImplementation()!;
+    const assign = vi.fn();
+    vi.stubGlobal('location', { ...window.location, assign });
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: string, init?: RequestInit) => {
+        if (url === '/api/settings/zernio-login') return Response.json({ url: 'https://zernio.test/oauth/authorize?state=s' });
+        if (url.startsWith('/api/workspace/')) return people(url, init);
+        return Response.json({ zernioLogin: { state: 'connected', workspaceName: 'Acme', mayWrite: true, connectedBy } });
+      }),
+    );
+    render(
+      <QueryClientProvider client={new QueryClient()}>
+        <ConfirmProvider>
+          <MembersPanel />
+        </ConfirmProvider>
+      </QueryClientProvider>,
+    );
+    await screen.findByText('Max Member');
+    // The keys are read beside the people: the warning needs both.
+    await waitFor(() => expect(vi.mocked(fetch).mock.results.length).toBeGreaterThan(1));
+    await new Promise((done) => setTimeout(done, 30));
+    await userEvent.click(screen.getByRole('button', { name: 'Remove max@a.example' }));
+    expect(await screen.findByText(/They lose access to this workspace at once/)).toBeTruthy();
+    const warning = screen.queryByText(/Madison uses Max Member.s Zernio login\. Connect yours, or checks stop/);
+    expect(warning !== null).toBe(warns);
+    if (!warns) return;
+    await userEvent.click(screen.getByRole('button', { name: 'Connect my Zernio' }));
+    await waitFor(() => expect(assign).toHaveBeenCalledWith('https://zernio.test/oauth/authorize?state=s'));
+    expect(calls.filter(({ method }) => method === 'DELETE')).toEqual([]);
+  });
+
+  it('shows a member the people, with no way to change them', async () => {
+    serve('member');
+    show();
+    expect(await screen.findByText('new@a.example')).toBeTruthy();
+    expect(screen.queryByRole('textbox', { name: 'Email address to invite' })).toBeNull();
+    expect(screen.queryByRole('button', { name: /Remove|Cancel invite/ })).toBeNull();
+  });
+});

@@ -1,0 +1,84 @@
+{
+  "$schema": "https://unpkg.com/knip@6/schema.json",
+  // Run: pnpm knip. It exits 1 when it finds unused files, exports or dependencies. Exported types are not checked
+  // (a type costs nothing at run time, and a barrel lists them as the public surface of a folder).
+  "exclude": ["types", "nsTypes"],
+  // e2e/ is a workspace of its own that runs in CI only; it imports nothing from the apps.
+  "ignore": ["e2e/**"],
+  "ignoreIssues": {
+    // Madison's versions of Zernio's API body schemas: kept whole, in step with the API (packages/core/README.md).
+    "packages/core/ad-rules/**": ["exports", "types"],
+    "packages/core/automations/**": ["exports", "types"],
+    // The limits API of a hosted Madison: the workspace's Durable Object, the queue consumer, the sign-up and the admin page
+    // each use a part of it, and it is kept whole.
+    "packages/core/limits/**": ["exports"]
+  },
+  // Programs that scripts and tests run, not packages.
+  "ignoreBinaries": ["sha256sum", "script"],
+  "workspaces": {
+    ".": {
+      // Files that a shell or a workflow runs by path.
+      "entry": [
+        // The sandbox image of the cloud runs it by path (infra/sandbox/Dockerfile).
+        "infra/sandbox/agent-folder.mts",
+        "scripts/**/*.mjs",
+        "infra/docker/*.mjs",
+        ".github/**/*.mjs",
+        "examples/**/*.mjs"
+      ],
+      "project": ["scripts/**", "infra/docker/**", ".github/**/*.mjs", "examples/**"]
+    },
+    "apps/web": {
+      // The UI kit has the paths and the look of Zernio's UI (apps/web/README.md, "UI kit"), and so do the platform
+      // lists next to it: an export that Madison does not use yet stays.
+      "entry": [
+        "components/ui/**/*.{ts,tsx}",
+        "components/ads/changes/**/*.{ts,tsx}",
+        "components/admin-ui/ChartCard.tsx",
+        "components/admin-ui/chart-style.ts",
+        "libs/design-system/**/*.ts",
+        "libs/platform-icons.tsx",
+        "libs/ads/config.ts",
+        "libs/ads/platform/vocabulary.ts",
+        "libs/constants/countries.ts",
+        "libs/dashboards/chart-style.ts",
+        "libs/utils/website-url.ts",
+        // The deploy runs it by path (cloud-deploy.yml, the smoke test's session).
+        "scripts/*.ts"
+      ],
+      // `pnpm start` runs packages/config/src/cli.ts by path before `next start`; it is not an import.
+      "ignoreDependencies": ["@madison/config"]
+    },
+    "apps/server": {
+      // claude-sign-in-main.ts: the container claude-login of compose.yaml runs it by path.
+      "entry": ["src/claude-sign-in-main.ts", "scripts/*.ts", "test/*.test.ts"],
+      "project": ["src/**/*.ts", "scripts/**/*.ts", "test/**/*.ts"]
+    },
+    "infra/worker": {
+      "entry": ["src/index.ts", "test/*.test.ts"],
+      "project": ["src/**/*.ts", "test/**/*.ts"]
+    },
+    "apps/cli": {
+      "entry": ["test/*.test.mjs", "e2e/*.mjs"],
+      "project": ["**/*.mjs"]
+    },
+    "packages/errors": {
+      "entry": ["test/*.test.ts"],
+      "project": ["**/*.ts"]
+    },
+    "packages/jobs": {
+      "entry": ["test/*.test.ts"],
+      "project": ["**/*.ts"]
+    },
+    "packages/chat-tools": {
+      "entry": ["test/*.test.ts"],
+      "project": ["**/*.ts"]
+    },
+    "packages/config": {
+      "entry": ["scripts/*.ts", "test/*.test.ts"],
+      "project": ["**/*.ts"],
+      // src/index.ts finds varlock's cli.js by its path in node_modules and runs it in a child process; it is not an import.
+      "ignoreDependencies": ["varlock"]
+    }
+  }
+}

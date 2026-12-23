@@ -1,0 +1,26 @@
+/* Madison's accent: black in the light theme, white in the dark one. It takes the place of Zernio's coral in the `brand/*` tokens
+   (libs/design-system/product-tokens.ts, which stays as Zernio has it), so every main button, active step, count and text link follows.
+   Colours with a meaning (danger, warning, success, info) and the logos keep their own. Outside every layer: Zernio's file sets the
+   text on a main button outside them too. */
+:root[data-look='v2']:not(.dark) {
+  --brand-default: 0 0% 10.2%;
+  --brand-hover: 0 0% 20%;
+  --brand-subtle: 0 0% 89.4%;
+  --brand-text: 0 0% 10.2%;
+  --primary-foreground: 0 0% 100%;
+}
+
+:root[data-look='v2'].dark {
+  --brand-default: 0 0% 98%;
+  --brand-hover: 0 0% 83.1%;
+  --brand-subtle: 0 0% 20%;
+  --brand-text: 0 0% 98%;
+  --primary-foreground: 0 0% 10.2%;
+}
+
+/* A printed report of the dark theme: paper is white, or dark when the person prints backgrounds too. This grey shows on both. */
+@media print {
+  :root[data-look='v2'].dark {
+    --brand-default: 0 0% 42%;
+  }
+}

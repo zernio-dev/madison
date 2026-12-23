@@ -1,0 +1,19 @@
+node_modules
+*.db
+*.db-wal
+*.db-shm
+.env
+.env.*
+!.env.example
+# The schema of every setting: names and comments, no values (packages/config).
+!.env.schema
+.claude/settings.local.json
+# A company's own settings and knowledge (examples/company); its own repo, never this one.
+/company/
+# Private data: what scripts/backup writes, and the company folder that scripts/restore replaced.
+/backups/
+/company.*/
+# What scripts/setup works in. It deletes it at the end; one that was cut off can stay, and you can delete it.
+/company.setup.*
+# The Worker configs that e2e/cloud-chat/configs.mjs writes for the browser suite of cloud chats.
+wrangler.e2e.json

@@ -1,0 +1,5 @@
+{
+  "private": true,
+  "description": "The fakes of the model providers for the compose check and the browser suite. Not a workspace: its files run as they are.",
+  "type": "module"
+}

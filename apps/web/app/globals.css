@@ -1,0 +1,84 @@
+/* The look follows Zernio's UI (app/globals.css and app/site-base.css): the imports and the dashboard blocks, not the blog, calendar,
+   composer or marketing styles. Keep in step with it. */
+@import 'tailwindcss';
+@import 'tw-animate-css';
+@import './product-tokens.css';
+@import './site-base.css';
+@import './madison-charts.css';
+@import './madison-accent.css';
+
+@config '../tailwind.config.js';
+/* pnpm links the packages into apps/web/node_modules, so the classes of these two are found there. */
+@source '../node_modules/streamdown/dist/*.js';
+@source '../node_modules/@streamdown/code/dist/*.js';
+
+/* Dashboard charts read the `chart/*` tokens through `--series-*` (SERIES in libs/design-system/chart-style.ts) only
+   inside `.chart-series`: admin charts share those constants and keep their own colours until they move. */
+[data-look="v2"] .chart-series {
+  --series-1: hsl(var(--chart-1));
+  --series-2: hsl(var(--chart-2));
+  --series-3: hsl(var(--chart-3));
+  --series-4: hsl(var(--chart-4));
+  --series-5: hsl(var(--chart-5));
+  --series-panel: hsl(var(--chart-1));
+  --series-neutral: hsl(var(--chart-neutral));
+  --series-neutral-hover: hsl(var(--chart-neutral-hover));
+  --series-comparison: hsl(var(--chart-comparison));
+  --series-line: hsl(var(--chart-line));
+  --series-success: hsl(var(--chart-success));
+  --series-danger: hsl(var(--chart-danger));
+  --series-platform-instagram: hsl(var(--chart-platform-instagram));
+  --series-platform-facebook: hsl(var(--chart-platform-facebook));
+  --series-platform-twitter: hsl(var(--chart-platform-x));
+  --series-platform-linkedin: hsl(var(--chart-platform-linkedin));
+  --series-platform-tiktok: hsl(var(--chart-platform-tiktok));
+  --series-platform-youtube: hsl(var(--chart-platform-youtube));
+  --series-platform-threads: hsl(var(--chart-platform-threads));
+  --series-platform-pinterest: hsl(var(--chart-platform-pinterest));
+  --series-platform-reddit: hsl(var(--chart-platform-reddit));
+  --series-platform-bluesky: hsl(var(--chart-platform-bluesky));
+  --series-platform-telegram: hsl(var(--chart-platform-telegram));
+  --series-platform-googlebusiness: hsl(var(--chart-platform-googlebusiness));
+  --series-platform-whatsapp: hsl(var(--chart-platform-whatsapp));
+  --series-platform-discord: hsl(var(--chart-platform-discord));
+  --series-platform-snapchat: hsl(var(--chart-platform-snapchat));
+}
+[data-look="v2"] .chart-series .recharts-cartesian-grid line {
+  stroke-dasharray: 3 3;
+}
+
+/* `SheetContent` `dimmed`: a drawer people work in for a while dims the page behind it, as a dialog does. */
+[data-look="v2"] [data-overlay-backdrop][data-dimmed] {
+  background-color: hsl(var(--overlay-scrim));
+}
+
+/* Madison's own: every drawer darkens and blurs the page behind it, not only a `dimmed` one. */
+[data-look="v2"] [data-overlay-backdrop] {
+  background-color: hsl(var(--overlay-scrim));
+  backdrop-filter: blur(4px);
+}
+
+/*
+ * The support chat (Crisp) is black. `setColorTheme` alone is not enough: when Crisp's settings come after it, Crisp writes the
+ * own colour of the shared Crisp website inline on this element, without !important. These are the values of Crisp's black theme,
+ * as "r, g, b". The same list is in apps/landing/app/globals.css (a test in apps/web compares the two).
+ */
+.crisp-client {
+  --crisp-color-theme-100: 233, 233, 233 !important;
+  --crisp-color-theme-200: 102, 120, 138 !important;
+  --crisp-color-theme-500: 42, 42, 42 !important;
+  --crisp-color-theme-600: 49, 49, 49 !important;
+  --crisp-color-theme-700: 69, 69, 69 !important;
+  --crisp-color-theme-800: 82, 82, 82 !important;
+  --crisp-color-theme-900: 91, 91, 91 !important;
+  --crisp-color-theme-reverse: 255, 255, 255 !important;
+}
+
+/*
+ * The support chat (Crisp, libs/support-chat/crisp.ts) opens from the account menu. Its bubble would cover the chat's Send button,
+ * so it never shows, also not while the chat opens. Crisp marks its rules important, with many classes: the id in `:is()` only
+ * makes this one stronger.
+ */
+.crisp-client :is([data-id='chat_closed'], #crisp-bubble) {
+  display: none !important;
+}

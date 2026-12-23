@@ -1,0 +1,27 @@
+/* Madison's chart palette: brighter and more distinct than Zernio's `chart/*`, so a dashboard of many series reads apart.
+   HSL triplets like every product token; `libs/dashboards/chart-style.ts` names them. */
+@layer base {
+  :root {
+    --chart-green: 145 63% 42%;
+    --chart-blue: 215 100% 50%;
+    --chart-amber: 37 91% 55%;
+    --chart-orange: 23 93% 53%;
+    --chart-red: 358 75% 59%;
+    --chart-pink: 336 80% 58%;
+    --chart-purple: 272 51% 54%;
+    --chart-teal: 173 80% 36%;
+    --chart-gray: 0 0% 64%;
+  }
+
+  .dark {
+    --chart-green: 145 60% 50%;
+    --chart-blue: 212 100% 62%;
+    --chart-amber: 39 100% 60%;
+    --chart-orange: 24 94% 59%;
+    --chart-red: 358 85% 64%;
+    --chart-pink: 336 85% 65%;
+    --chart-purple: 272 70% 70%;
+    --chart-teal: 173 70% 45%;
+    --chart-gray: 0 0% 45%;
+  }
+}

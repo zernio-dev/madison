@@ -1,0 +1,542 @@
+// @vitest-environment jsdom
+import type { ReactNode } from 'react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { onlineManager, QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { ChatEvent } from '@madison/core/madison';
+import { ChatApiError } from './chat-api';
+import { applyEvent, emptyTranscript, type Transcript } from './transcript';
+import type { ChatState } from './chat-state';
+import type { MessageEdit } from './ChatThread';
+import type { Attention } from './conversation-attention';
+import type { MessageDraft } from './chat-api';
+
+// The edit path only: the conversation list, the stream and the panels around the thread are stand-ins.
+const SESSION_ID = '65f0000000000000000000ab';
+const h = vi.hoisted(() => ({
+  session: {
+    current: null as unknown as {
+      transcript: Transcript;
+      liveSince: number;
+      connection: string;
+      error: string | null;
+      assumeMode: () => void;
+    },
+  },
+  thread: {
+    current: null as unknown as {
+      state: ChatState;
+      edit: MessageEdit;
+      onSignedIn: (how: { auto: boolean }) => Promise<void>;
+      onReload: (() => void) | null;
+    },
+  },
+  composer: {
+    current: null as unknown as {
+      onSend: (draft: MessageDraft) => Promise<boolean>;
+      onPlanMode?: unknown;
+      onFollowUp?: unknown;
+    },
+  },
+  staged: {
+    current: null as unknown as {
+      decisionError: string | null;
+      conflict: object | null;
+      conflictAgain?: boolean;
+      deciding: boolean;
+      onDecide: (decision: 'approve' | 'reject', over?: object) => void;
+    },
+  },
+  listed: { current: [] as object[] },
+  rows: { current: [] as Attention[] },
+  decideStaged: vi.fn(),
+  sendMessage: vi.fn(),
+  rewindToMessage: vi.fn(),
+}));
+vi.mock('./use-chat-session', () => ({ useChatSession: () => h.session.current }));
+vi.mock('./use-conversations', () => ({
+  useConversations: () => ({
+    conversations: h.listed.current,
+    listed: [],
+    activeId: '65f0000000000000000000ab',
+    drafting: false,
+    error: null,
+    select: vi.fn(),
+    refresh: vi.fn(async () => {}),
+    draft: vi.fn(),
+    adopt: vi.fn(),
+    rename: vi.fn(),
+    remove: vi.fn(),
+  }),
+}));
+vi.mock('./use-routines', () => ({
+  useRoutines: () => ({
+    routines: [],
+    error: null,
+    create: vi.fn(),
+    update: vi.fn(),
+    remove: vi.fn(),
+    setEnabled: vi.fn(),
+    refresh: vi.fn(async () => {}),
+  }),
+}));
+vi.mock('./use-seen', () => ({ useSeen: () => ({ seen: {}, isMarked: () => false, markUnread: vi.fn(), markRead: vi.fn() }) }));
+vi.mock('./use-panel-widths', () => ({ usePanelWidths: () => ({ layoutRef: { current: null }, conversations: 240, staged: 240 }) }));
+vi.mock('@/hooks/use-lasting', () => ({ useLasting: () => false }));
+vi.mock('./chat-api', async () => ({
+  ...(await vi.importActual<typeof import('./chat-api')>('./chat-api')),
+  decideStaged: h.decideStaged,
+  sendMessage: h.sendMessage,
+  rewindToMessage: h.rewindToMessage,
+}));
+vi.mock('./ChatThread', () => ({
+  ChatThread: (props: typeof h.thread.current) => {
+    h.thread.current = props;
+    return null;
+  },
+}));
+vi.mock('./Composer', () => ({
+  Composer: (props: typeof h.composer.current) => {
+    h.composer.current = props;
+    return null;
+  },
+}));
+vi.mock('./ConversationSidebar', () => ({
+  ConversationSidebar: ({ conversations }: { conversations: Attention[] }) => {
+    h.rows.current = conversations;
+    return <p>The list of chats</p>;
+  },
+}));
+vi.mock('./StagedChangesSidebar', () => ({
+  StagedChangesSidebar: (props: typeof h.staged.current) => {
+    h.staged.current = props;
+    return null;
+  },
+  StagedChangesBar: () => null,
+}));
+vi.mock('./FollowUps', () => ({ ChatContextBar: () => <p>The bar of follow-ups</p> }));
+vi.mock('./ReportArtifact', () => ({
+  ReportsProvider: ({ children }: { children: ReactNode }) => <>{children}</>,
+  ReportDrawer: () => null,
+  reportViewOf: () => null,
+}));
+
+import { MadisonChat } from './MadisonChat';
+
+const stored = (seq: number, type: string, payload: Record<string, unknown>): ChatEvent => ({
+  seq,
+  sessionId: SESSION_ID,
+  ts: '2026-12-07T10:00:00.000Z',
+  type,
+  payload,
+});
+const play = (events: ChatEvent[]) => events.reduce(applyEvent, emptyTranscript({ status: 'idle', permissionMode: 'default' }));
+const stream = (events: ChatEvent[]) => {
+  h.session.current = { ...h.session.current, transcript: play(events) };
+};
+
+function show(cloud = false, ofSetup = false) {
+  const client = new QueryClient();
+  const chat = () => (
+    <QueryClientProvider client={client}>
+      <MadisonChat userId="user-1" cloud={cloud} ofSetup={ofSetup} />
+    </QueryClientProvider>
+  );
+  const view = render(chat());
+  return () => view.rerender(chat());
+}
+
+/** This tab sends a message, and the stream brings it back with Madison's answer. */
+async function sendAndAnswer(rerender: () => void): Promise<{ events: ChatEvent[]; messageId: string }> {
+  await act(async () => {
+    await h.composer.current.onSend({ text: 'Check spend', images: [] });
+  });
+  const messageId = h.sendMessage.mock.calls[0][0].messageId as string;
+  const events = [
+    stored(1, 'user.message', { messageId, text: 'Check spend', images: [], userEmail: 'staff@example.com' }),
+    stored(2, 'assistant.message', { messageId: 'a1', content: [{ type: 'text', text: 'Spend is flat.' }] }),
+    stored(3, 'turn.completed', { status: 'success', result: 'Spend is flat.', durationMs: 10, costUsd: 0 }),
+  ];
+  stream(events);
+  rerender();
+  return { events, messageId };
+}
+
+beforeEach(() => {
+  vi.resetAllMocks();
+  h.sendMessage.mockResolvedValue(undefined);
+  h.session.current = { transcript: play([]), liveSince: 0, connection: 'live', error: null, assumeMode: vi.fn() };
+});
+afterEach(cleanup);
+
+describe('MadisonChat in the cloud', () => {
+  it('has plan mode, message edit and follow-ups, as a self-hosted install', () => {
+    for (const cloud of [true, false]) {
+      show(cloud);
+      expect(h.composer.current.onPlanMode).toBeDefined();
+      expect(h.composer.current.onFollowUp).toBeDefined();
+      expect(h.thread.current.edit).not.toBeNull();
+      cleanup();
+    }
+  });
+});
+
+describe('MadisonChat for the brain build of the set-up', () => {
+  it('has the way back to the set-up, and nothing that leads to another chat', async () => {
+    show(true, true);
+    expect(screen.getByRole('link', { name: 'Back to the set-up' }).getAttribute('href')).toBe('/setup');
+    expect(screen.queryByText('The list of chats')).toBeNull();
+    expect(screen.queryByText('The bar of follow-ups')).toBeNull();
+    expect(h.composer.current.onFollowUp).toBeUndefined();
+    await act(async () => {
+      await h.composer.current.onSend({ text: 'Our shop sells bikes', images: [] });
+    });
+    expect(h.sendMessage).toHaveBeenCalledTimes(1);
+    cleanup();
+    show(true);
+    expect(screen.queryByRole('link', { name: 'Back to the set-up' })).toBeNull();
+    expect(screen.getByText('The list of chats')).toBeTruthy();
+    expect(screen.getByText('The bar of follow-ups')).toBeTruthy();
+  });
+});
+
+describe('MadisonChat message edit', () => {
+  it('sends the edited text once the chat has gone back, also when the cut arrives before the answer to the rewind', async () => {
+    const rerender = show();
+    const { events, messageId } = await sendAndAnswer(rerender);
+    expect(h.thread.current.edit.allowed).toBe(true);
+    // The service streams the cut before it answers the request: the message this tab sent is gone when the save resolves.
+    h.rewindToMessage.mockImplementation(async () => stream([...events, stored(4, 'session.rewound', { messageId, seq: 1 })]));
+
+    let saved = false;
+    await act(async () => {
+      saved = await h.thread.current.edit.save(messageId, 'Check Meta spend');
+    });
+
+    expect(saved).toBe(true);
+    expect(h.rewindToMessage).toHaveBeenCalledWith({ sessionId: SESSION_ID, messageId });
+    await waitFor(() => expect(h.sendMessage).toHaveBeenCalledTimes(2));
+    const resent = h.sendMessage.mock.calls[1][0];
+    expect(resent).toMatchObject({ sessionId: SESSION_ID, draft: { text: 'Check Meta spend', images: [] } });
+    expect(resent.messageId).not.toBe(messageId);
+    expect(screen.queryByRole('region', { name: 'Queued messages' })).toBeNull();
+  });
+
+  it("keeps working in a tab whose last message another tab's edit removed", async () => {
+    const rerender = show();
+    const { events } = await sendAndAnswer(rerender);
+    // Another tab edits this tab's message: the cut and the edited message arrive on the stream.
+    stream([
+      ...events,
+      stored(4, 'session.rewound', { messageId: 'other', seq: 1 }),
+      stored(5, 'user.message', {
+        messageId: '65f0000000000000000000cd',
+        text: 'Check Meta spend',
+        images: [],
+        userEmail: 'staff@example.com',
+      }),
+      stored(6, 'turn.completed', { status: 'success', result: 'Meta is flat.', durationMs: 10, costUsd: 0 }),
+    ]);
+    rerender();
+
+    expect(h.thread.current.edit.allowed).toBe(true);
+    await act(async () => {
+      await h.composer.current.onSend({ text: 'And Google?', images: [] });
+    });
+    expect(h.sendMessage).toHaveBeenCalledTimes(2);
+    expect(h.sendMessage.mock.calls[1][0]).toMatchObject({ draft: { text: 'And Google?' } });
+    expect(screen.queryByRole('region', { name: 'Queued messages' })).toBeNull();
+  });
+
+  it('removes nothing and sends nothing when the chat cannot go back', async () => {
+    const rerender = show();
+    const { messageId } = await sendAndAnswer(rerender);
+    const { ChatApiError } = await vi.importActual<typeof import('./chat-api')>('./chat-api');
+    h.rewindToMessage.mockRejectedValue(new ChatApiError({ message: 'Madison cannot go back to this message.', status: 409, param: null }));
+
+    let saved = true;
+    await act(async () => {
+      saved = await h.thread.current.edit.save(messageId, 'Check Meta spend');
+    });
+
+    expect(saved).toBe(false);
+    expect(screen.getByText('Madison cannot go back to this message.')).toBeTruthy();
+    expect(h.sendMessage).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole('region', { name: 'Queued messages' })).toBeNull();
+  });
+});
+
+describe('MadisonChat while another chat of the workspace has the turn', () => {
+  it('sends an edited message again after a while, with nothing new in the chat', async () => {
+    const { ChatApiError } = await vi.importActual<typeof import('./chat-api')>('./chat-api');
+    const rerender = show();
+    const messageId = '65f0000000000000000000cd';
+    stream([
+      stored(1, 'user.message', { messageId, text: 'Check spend', images: [], userEmail: 'staff@example.com' }),
+      stored(2, 'turn.completed', { status: 'done', result: null, durationMs: 10, costUsd: 0 }),
+    ]);
+    rerender();
+    vi.useFakeTimers();
+    try {
+      h.rewindToMessage.mockResolvedValue(undefined);
+      h.sendMessage.mockRejectedValueOnce(new ChatApiError({ message: 'Madison is busy', status: 409, param: null }));
+      await act(async () => void (await h.thread.current.edit.save(messageId, 'Check Meta spend')));
+      await act(async () => void (await vi.advanceTimersByTimeAsync(100)));
+      expect(h.sendMessage).toHaveBeenCalledTimes(1);
+      await act(async () => void (await vi.advanceTimersByTimeAsync(6000)));
+      expect(h.sendMessage).toHaveBeenCalledTimes(2);
+      expect(h.sendMessage.mock.calls[1]![0].draft.text).toBe('Check Meta spend');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
+
+describe('MadisonChat after a missing Claude login', () => {
+  const login = { state: 'needed', setup: 'computer', kind: null, setting: null };
+  const failed = (messageId: string, images: unknown[] = []) => [
+    stored(1, 'user.message', { messageId, text: 'Check spend', images, userEmail: 'staff@example.com' }),
+    stored(2, 'error', { code: 'login_needed', message: 'Claude needs a login.', login }),
+    stored(3, 'turn.completed', { status: 'error', result: null, durationMs: 10, costUsd: 0 }),
+  ];
+  const FAILED_ID = '65f0000000000000000000cd';
+
+  it('holds later messages, then sends the failed one again once, ahead of them', async () => {
+    const rerender = show();
+    // Typed while the first message runs, so it waits in the queue.
+    stream(failed(FAILED_ID).slice(0, 1));
+    rerender();
+    await act(async () => {
+      await h.composer.current.onSend({ text: 'And Google?', images: [] });
+    });
+    stream(failed(FAILED_ID));
+    await act(async () => rerender());
+    expect(h.sendMessage).not.toHaveBeenCalled();
+    // It is only in this page, so the browser asks before the page goes away.
+    const leaves = () => window.dispatchEvent(new Event('beforeunload', { cancelable: true }));
+    expect(leaves()).toBe(false);
+    h.rewindToMessage.mockImplementation(async () =>
+      stream([...failed(FAILED_ID), stored(4, 'session.rewound', { messageId: FAILED_ID, seq: 1 })]),
+    );
+
+    await act(async () => {
+      await h.thread.current.onSignedIn({ auto: true });
+    });
+
+    expect(h.rewindToMessage).toHaveBeenCalledWith({ sessionId: SESSION_ID, messageId: FAILED_ID });
+    await waitFor(() => expect(h.sendMessage).toHaveBeenCalled());
+    expect(h.sendMessage.mock.calls.map(([call]) => call.draft.text)).toEqual(['Check spend']);
+    expect(screen.getByRole('region', { name: 'Queued messages' }).textContent).toContain('And Google?');
+    fireEvent.click(screen.getByRole('button', { name: 'Remove queued message 1' }));
+    expect(leaves()).toBe(true);
+  });
+
+  it.each([
+    ['another tab or person sent the message again first', 404, false, []],
+    ['the chat cannot go back', 409, false, ['Check spend']],
+    ['the chat is busy, perhaps with the message that another tab sent', 409, true, []],
+    ['the service does not answer', 502, false, []],
+  ])('when %s (%i, by itself: %s), sends exactly what is still missing', async (_name, status, auto, sent) => {
+    const rerender = show();
+    stream(failed(FAILED_ID));
+    rerender();
+    const { ChatApiError } = await vi.importActual<typeof import('./chat-api')>('./chat-api');
+    h.rewindToMessage.mockRejectedValue(new ChatApiError({ message: 'no', status, param: null }));
+    await act(async () => {
+      await h.thread.current.onSignedIn({ auto });
+    });
+    expect(h.sendMessage.mock.calls.map(([call]) => call.draft.text)).toEqual(sent);
+  });
+
+  it('sends nothing when the failure is gone by the time the check answers', async () => {
+    const rerender = show();
+    stream(failed(FAILED_ID));
+    rerender();
+    const clicked = h.thread.current.onSignedIn;
+    stream([...failed(FAILED_ID), stored(4, 'session.rewound', { messageId: FAILED_ID, seq: 1 })]);
+    rerender();
+    await act(async () => {
+      await clicked({ auto: true });
+    });
+    expect(h.rewindToMessage).not.toHaveBeenCalled();
+    expect(h.sendMessage).not.toHaveBeenCalled();
+  });
+
+  it('sends a text by itself only once: when Claude refuses it again, only the button sends it', async () => {
+    const rerender = show();
+    h.rewindToMessage.mockResolvedValue(undefined);
+    stream(failed(FAILED_ID));
+    rerender();
+    await act(async () => void (await h.thread.current.onSignedIn({ auto: true })));
+    expect(h.rewindToMessage).toHaveBeenCalledTimes(1);
+    stream(failed('65f0000000000000000000ce'));
+    await act(async () => rerender());
+    await act(async () => void (await h.thread.current.onSignedIn({ auto: true })));
+    expect(h.rewindToMessage).toHaveBeenCalledTimes(1);
+    await act(async () => void (await h.thread.current.onSignedIn({ auto: false })));
+    expect(h.rewindToMessage).toHaveBeenCalledTimes(2);
+  });
+
+  it('asks for the image again instead of sending the message without it', async () => {
+    const rerender = show();
+    stream(failed(FAILED_ID, [{ mediaType: 'image/png', bytes: 1200 }]));
+    rerender();
+    await act(async () => {
+      await h.thread.current.onSignedIn({ auto: true });
+    });
+    expect(h.rewindToMessage).not.toHaveBeenCalled();
+    expect(h.sendMessage).not.toHaveBeenCalled();
+    expect(screen.getByText(/attach it and send the message again/)).toBeTruthy();
+  });
+
+  it('sends a new message at once while the queue stands still', async () => {
+    const rerender = show();
+    stream(failed(FAILED_ID).slice(0, 1));
+    rerender();
+    await act(async () => {
+      await h.composer.current.onSend({ text: 'And Google?', images: [] });
+    });
+    stream(failed(FAILED_ID));
+    await act(async () => rerender());
+    await act(async () => {
+      await h.composer.current.onSend({ text: 'Check spend, with the image', images: [] });
+    });
+    expect(h.sendMessage.mock.calls.map(([call]) => call.draft.text)).toEqual(['Check spend, with the image']);
+  });
+});
+
+describe('MadisonChat staged decision', () => {
+  it('sends a decision at once while the browser is offline, so that it fails now and is not published later by itself', async () => {
+    show();
+    h.decideStaged.mockRejectedValue(new Error('no network'));
+    onlineManager.setOnline(false);
+    try {
+      await act(async () => {
+        h.staged.current.onDecide('approve');
+      });
+      await waitFor(() => expect(h.staged.current.decisionError).toBe('no network'));
+    } finally {
+      onlineManager.setOnline(true);
+    }
+  });
+
+  it('gives a refused publish to the sidebar, also when a message goes out before the answer, and clears it on the next message', async () => {
+    const rerender = show();
+    let refuse: (error: Error) => void = () => {};
+    h.decideStaged.mockImplementation(
+      () =>
+        new Promise<void>((_resolve, reject) => {
+          refuse = reject;
+        }),
+    );
+    await act(async () => {
+      h.staged.current.onDecide('approve');
+    });
+    await sendAndAnswer(rerender);
+    expect(h.staged.current.decisionError).toBeNull();
+
+    await act(async () => {
+      refuse(new Error('over the limit of 40,000'));
+    });
+    await waitFor(() => expect(h.staged.current.decisionError).toBe('over the limit of 40,000'));
+
+    await act(async () => {
+      await h.composer.current.onSend({ text: 'Move the detail', images: [] });
+    });
+    await waitFor(() => expect(h.staged.current.decisionError).toBeNull());
+  });
+
+  it('shows the comparison of a refused publish, publishes over it, and drops it once a turn stages another set', async () => {
+    h.session.current = { ...h.session.current, transcript: { ...h.session.current.transcript, stagedVersion: 'm1' } };
+    const rerender = show();
+    const conflictOver = (now: string) =>
+      new ChatApiError({
+        message: 'knowledge/a.md changed',
+        status: 409,
+        param: null,
+        details: { conflict: { version: 'm1', files: [{ path: 'knowledge/a.md', now }] } },
+      });
+    h.decideStaged.mockRejectedValueOnce(conflictOver('e2')).mockRejectedValueOnce(conflictOver('e3'));
+    await act(async () => h.staged.current.onDecide('approve'));
+    await waitFor(() => expect(h.staged.current.conflict).toMatchObject({ files: [{ now: 'e2' }] }));
+    expect(h.staged.current.conflictAgain).toBe(false);
+
+    const seen = h.staged.current.conflict!;
+    await act(async () => h.staged.current.onDecide('approve', seen));
+    expect(h.decideStaged.mock.calls[0]![0]).toMatchObject({ decision: 'approve', version: 'm1' });
+    expect(h.decideStaged.mock.calls[1]![0]).toMatchObject({ decision: 'approve', over: seen });
+    await waitFor(() => expect(h.staged.current.conflict).toMatchObject({ files: [{ now: 'e3' }] }));
+    expect(h.staged.current.conflictAgain).toBe(true);
+
+    // Another tab's turn staged a new set: the old comparison says nothing about it.
+    h.session.current = { ...h.session.current, transcript: { ...h.session.current.transcript, staged: [] } };
+    rerender();
+    expect(h.staged.current.conflict).toBeNull();
+  });
+});
+
+it('gives the open chat and its row in the list the same state, from the click to the end, and also with a lost connection', async () => {
+  const row = { id: SESSION_ID, title: 'Spend', status: 'idle', lastTurn: null, lastSeq: 0 };
+  h.listed.current = [
+    row,
+    { ...row, id: 'other', status: 'idle', lastTurn: 'error' },
+    { ...row, id: 'asks', status: 'running', asks: true },
+  ];
+  const rerender = show();
+  const states = () => [h.thread.current.state, h.rows.current[0].state];
+  const go = (events: ChatEvent[], connection = 'live') => {
+    h.session.current = { ...h.session.current, transcript: play(events), connection } as typeof h.session.current;
+    rerender();
+    return states();
+  };
+  expect(states()).toEqual([null, null]);
+  expect(h.rows.current[1].state).toBe('failed');
+  // Hosted, the card of another chat is open before its status says so.
+  expect(h.rows.current[2].state).toBe('waiting');
+  await act(async () => void (await h.composer.current.onSend({ text: 'Check spend', images: [] })));
+  expect(states()).toEqual(['working', 'working']);
+  const messageId = h.sendMessage.mock.calls[0][0].messageId as string;
+  const asked = stored(1, 'user.message', { messageId, text: 'Check spend', images: [], userEmail: null });
+  const running = stored(2, 'session.status', { status: 'running' });
+  expect(go([asked])).toEqual(['working', 'working']);
+  expect(go([asked, running])).toEqual(['working', 'working']);
+  expect(go([asked, running], 'reconnecting')).toEqual(['working', 'working']);
+  const card = stored(3, 'request.opened', { requestId: 'q1', kind: 'question', toolUseId: 't1', questions: [] });
+  expect(go([asked, running, card])).toEqual(['waiting', 'waiting']);
+  const ended = stored(4, 'turn.completed', { status: 'interrupted', result: null, durationMs: 1, costUsd: 0 });
+  expect(go([asked, running, card, ended, stored(5, 'session.status', { status: 'idle' })])).toEqual(['stopped', 'stopped']);
+  // The chat cannot be read any more: the page does not say that it works, and the list goes by what it knows itself.
+  expect(go([asked, running], 'failed')).toEqual([null, null]);
+  h.listed.current = [];
+});
+
+it('opens a chat again whose history did not load, back in the address; a chat with messages keeps them and has no such button', () => {
+  const kept = h.session.current;
+  const reload = vi.fn();
+  const failed = { ...kept, connection: 'failed', error: 'Madison does not answer right now.', reload };
+  h.session.current = { ...failed, transcript: play([]) } as typeof kept;
+  const rerender = show();
+  expect(new URLSearchParams(window.location.search).get('conversation')).toBeNull();
+  act(() => h.thread.current.onReload?.());
+  expect(reload).toHaveBeenCalledOnce();
+  expect(new URLSearchParams(window.location.search).get('conversation')).toBe(SESSION_ID);
+
+  // It fails again, and loads by itself when the network is back.
+  h.session.current = { ...failed, connection: 'loading' } as typeof kept;
+  rerender();
+  h.session.current = { ...failed, transcript: play([]) } as typeof kept;
+  rerender();
+  expect(new URLSearchParams(window.location.search).get('conversation')).toBeNull();
+  h.session.current = { ...kept, connection: 'live' } as typeof kept;
+  rerender();
+  expect(new URLSearchParams(window.location.search).get('conversation')).toBe(SESSION_ID);
+
+  h.session.current = {
+    ...failed,
+    transcript: play([stored(1, 'user.message', { messageId: 'm1', text: 'Hi', images: [] })]),
+  } as typeof kept;
+  rerender();
+  expect(h.thread.current.onReload).toBeNull();
+  h.session.current = kept;
+  window.history.replaceState(null, '', '/');
+});

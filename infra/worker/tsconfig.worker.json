@@ -1,0 +1,21 @@
+{
+  // The Worker entry (src/index.ts) and what it imports, the core's files among them, with the Workers types, as the deploy
+  // bundles it. The core is checked with its own settings (packages/core/tsconfig.json): the dom lib, no
+  // noUncheckedIndexedAccess, and parameter properties, which the bundler compiles. The rest of src is checked strictly by
+  // tsconfig.json.
+  "compilerOptions": {
+    "target": "es2023",
+    "module": "esnext",
+    "moduleResolution": "bundler",
+    "lib": ["es2023", "dom"],
+    "types": ["@cloudflare/workers-types"],
+    "strict": true,
+    "noEmit": true,
+    "skipLibCheck": true,
+    "verbatimModuleSyntax": true,
+    "allowImportingTsExtensions": true,
+    // The core's files import each other by this alias, as in packages/core/tsconfig.json.
+    "paths": { "@madison/core/*": ["../../packages/core/*"] }
+  },
+  "include": ["src/index.ts"]
+}

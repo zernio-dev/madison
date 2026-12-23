@@ -1,0 +1,5 @@
+#!/bin/sh
+# What `claude auth login` starts as the browser in the login container (apps/server/src/claude-sign-in.ts): it only hands the link to
+# the service there. One move, so that a half-written link is never read.
+umask 077
+printf '%s' "$1" > "$MADISON_LINK_FILE.new" && mv "$MADISON_LINK_FILE.new" "$MADISON_LINK_FILE"

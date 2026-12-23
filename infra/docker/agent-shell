@@ -1,0 +1,26 @@
+#!/usr/bin/python3 -I
+"""Claude Code starts every shell command of the agent, and every hook of a project, through this program
+(CLAUDE_CODE_SHELL_PREFIX in the Dockerfile). It runs the command as the Linux user `agent`, with none of the environment
+of Claude Code. sys.argv[1] is the whole command line.
+
+Claude Code stops a command with a signal, which it cannot send to another user's process. So this program holds one end of
+a pipe open, and agent-run ends the command when the pipe closes: that happens however this program ends.
+"""
+import fcntl
+import os
+import signal
+import subprocess
+import sys
+
+signal.signal(signal.SIGINT, signal.SIG_DFL)
+read, write = os.pipe()
+write = fcntl.fcntl(write, fcntl.F_DUPFD_CLOEXEC, 10)
+os.dup2(read, 3)
+os.set_inheritable(3, True)
+command = ["/usr/bin/sudo", "-n", "-C", "4", "-u", "agent", "--", "/app/agent-run", sys.argv[1]]
+# PATH is there because Debian 13's sudo (1.9.16p2-3+deb13u5) crashes when its environment is empty. sudo gives the command its own (secure_path).
+env = {"PATH": "/usr/bin:/bin"} | {k: v for k, v in os.environ.items() if k in ("LANG", "LC_ALL", "TZ", "CLAUDECODE")}
+child = subprocess.Popen(command, pass_fds=[3], env=env)
+os.close(3)
+code = child.wait()
+sys.exit(code if code >= 0 else 128 - code)

@@ -1,0 +1,206 @@
+#!/usr/bin/env node
+/**
+ * A stand-in for OpenAI's `codex` program: the one fake of Codex. The browser suite (e2e/compose.yaml) and the compose check
+ * (.github/compose-check/compose.yaml) set CODEX_BIN to it, and the tests of the device sign-in
+ * (apps/server/test/codex-device-sign-in.test.ts) run it. No network and no real key: it answers from here, as the fake model
+ * does for Claude.
+ *
+ *   codex app-server            JSON-RPC on stdin and stdout, enough for Madison's Codex runtime (apps/server/src/runtime/codex.ts):
+ *                               initialize, thread/start, resume and fork, mcpServerStatus/list, turn/start and interrupt,
+ *                               thread/unsubscribe. A turn answers ANSWER, or with `outputSchema` (a title, a job, a rule
+ *                               draft) the smallest JSON that fits it. Without a sign-in the turn fails as `unauthorized`.
+ *   codex login status          "Logged in using ChatGPT" after a device sign-in, else "Not logged in" (exit 1).
+ *   codex login --device-auth   Prints the link and a one-time code as Codex 0.179 does (with its colours), writes its pid to
+ *                               fake-pid, signs in (a login file with a fake token) after fake-wait-ms, and ends.
+ *   codex logout                Forgets the sign-in.
+ *   codex --version             The pinned version (infra/docker/codex.json).
+ *
+ * Signed in: the API key of Madison's provider entry (config.toml `model_provider = "madison"` and MADISON_OPENAI_API_KEY in the
+ * env, a key with `wrong` in it is refused), or the file that the device sign-in wrote in CODEX_HOME.
+ *
+ * What the device sign-in does comes from files in CODEX_HOME, because Madison gives Codex no other setting:
+ *   fake-mode     approve (the default), deny, hang (prints the code and waits), silent (prints nothing and waits)
+ *   fake-wait-ms  how long it waits before it ends (default DEVICE_WAIT_MS)
+ */
+import { chmodSync, existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { join } from 'node:path';
+import { createInterface } from 'node:readline';
+
+import { smallestValue } from './schema-value.mjs';
+
+export const ANSWER = 'Hello from the fake Codex.';
+/** The version that Madison runs (infra/docker/codex.json): in a container at /opt/fake-model-pins, next to this file in a checkout. */
+function pinnedVersion() {
+  for (const path of ['/opt/fake-model-pins/codex.json', new URL('../../infra/docker/codex.json', import.meta.url)]) {
+    try {
+      return JSON.parse(readFileSync(path, 'utf8')).version;
+    } catch {}
+  }
+  return 'unknown';
+}
+const VERSION = pinnedVersion();
+const DEVICE_URL = 'https://auth.openai.com/codex/device';
+const DEVICE_CODE = 'FAKE-C0DE7';
+const DEVICE_WAIT_MS = 3_000;
+/** The token of the fake login file: the checks look that it goes to no answer and no log. */
+const FAKE_TOKEN = 'fake-codex-token-never-shown';
+
+const home = process.env.CODEX_HOME || join(homedir(), '.codex');
+const authFile = join(home, 'auth.json');
+const signedInWithChatGpt = () => existsSync(authFile);
+
+/** A setting of the fake from a file in CODEX_HOME, else the fallback. */
+function setting(name, fallback) {
+  try {
+    return readFileSync(join(home, name), 'utf8').trim() || fallback;
+  } catch {
+    return fallback;
+  }
+}
+
+function config() {
+  try {
+    return readFileSync(join(home, 'config.toml'), 'utf8');
+  } catch {
+    return '';
+  }
+}
+
+/** True when this app-server can reach "OpenAI": the API key of Madison's provider entry, or a ChatGPT sign-in. */
+function signedIn() {
+  if (/^model_provider = "madison"$/m.test(config())) {
+    const key = process.env.MADISON_OPENAI_API_KEY ?? '';
+    return key !== '' && !key.includes('wrong');
+  }
+  return signedInWithChatGpt();
+}
+
+const [command, ...rest] = process.argv.slice(2);
+
+if (command === '--version' || command === '-V') {
+  console.log(`codex-cli ${VERSION}`);
+} else if (command === 'login' && rest[0] === 'status') {
+  if (signedInWithChatGpt()) console.log('Logged in using ChatGPT');
+  else {
+    console.error('Not logged in');
+    process.exitCode = 1;
+  }
+} else if (command === 'login' && rest.includes('--device-auth')) {
+  deviceSignIn();
+} else if (command === 'logout') {
+  rmSync(authFile, { force: true });
+  console.log('Successfully logged out');
+} else if (command === 'app-server') {
+  appServer();
+} else {
+  console.error(`The fake codex has no command ${[command, ...rest].join(' ')}`);
+  process.exitCode = 2;
+}
+
+function deviceSignIn() {
+  const mode = setting('fake-mode', 'approve');
+  writeFileSync(join(home, 'fake-pid'), String(process.pid));
+  const blue = (text) => `\x1b[94m${text}\x1b[0m`;
+  if (mode !== 'silent') {
+    console.log(`\nWelcome to Codex [v\x1b[90m${VERSION}\x1b[0m]\n`);
+    console.log('Follow these steps to sign in with ChatGPT using device code authorization:\n');
+    console.log(`1. Open this link in your browser and sign in to your account\n   ${blue(DEVICE_URL)}\n`);
+    console.log(`2. Enter this one-time code \x1b[90m(expires in 15 minutes)\x1b[0m\n   ${blue(DEVICE_CODE)}\n`);
+    console.log('Device codes are a common phishing target. Never share this code.\n');
+  }
+  if (mode === 'hang' || mode === 'silent') {
+    setInterval(() => {}, 60_000);
+    return;
+  }
+  setTimeout(
+    () => {
+      if (mode === 'deny') {
+        console.error('Error: device authorization was denied');
+        process.exit(1);
+      }
+      writeFileSync(authFile, `${JSON.stringify({ auth_mode: 'chatgpt', tokens: { access_token: FAKE_TOKEN } })}\n`);
+      chmodSync(authFile, 0o600);
+      console.log('Successfully logged in');
+    },
+    Number(setting('fake-wait-ms', String(DEVICE_WAIT_MS))),
+  );
+}
+
+function appServer() {
+  let next = 1;
+  const send = (message) => process.stdout.write(`${JSON.stringify(message)}\n`);
+  const notify = (method, params) => send({ method, params });
+  const id = (prefix) => `${prefix}-${Date.now().toString(36)}-${next++}`;
+  /** The turn that runs, by thread: interrupt ends it. */
+  const running = new Map();
+
+  const servers = () => [...config().matchAll(/^\[mcp_servers\.([A-Za-z0-9_-]+)\]$/gm)].map(([, name]) => name);
+
+  function turn(threadId, params) {
+    const turnId = id('turn');
+    const text = (params.input ?? []).map((part) => part.text ?? '').join('\n');
+    setTimeout(() => {
+      running.set(threadId, turnId);
+      notify('turn/started', { threadId, turn: { id: turnId, status: 'inProgress' } });
+      if (!signedIn()) {
+        const error = { message: 'unexpected status 401 Unauthorized', codexErrorInfo: 'unauthorized' };
+        notify('error', { threadId, turnId, error, willRetry: false });
+        notify('turn/completed', { threadId, turn: { id: turnId, status: 'failed', error } });
+        running.delete(threadId);
+        return;
+      }
+      const answer = params.outputSchema ? JSON.stringify(smallestValue(params.outputSchema)) : text ? ANSWER : '';
+      const itemId = id('msg');
+      notify('item/started', { threadId, turnId, item: { type: 'agentMessage', id: itemId, text: '' } });
+      notify('item/agentMessage/delta', { threadId, turnId, itemId, delta: answer });
+      notify('item/completed', { threadId, turnId, item: { type: 'agentMessage', id: itemId, text: answer } });
+      notify('thread/tokenUsage/updated', {
+        threadId,
+        turnId,
+        tokenUsage: { total: { inputTokens: 1, outputTokens: 1 }, last: { inputTokens: 1, outputTokens: 1 } },
+      });
+      if (running.get(threadId) !== turnId) return;
+      running.delete(threadId);
+      notify('turn/completed', { threadId, turn: { id: turnId, status: 'completed', error: null } });
+    }, 50);
+    return { turn: { id: turnId, status: 'inProgress', items: [], error: null } };
+  }
+
+  const methods = {
+    initialize: () => ({ userAgent: `codex_cli_rs/${VERSION} (fake)` }),
+    'thread/start': (params) => ({ thread: { id: id('thread') }, model: params.model ?? 'gpt-fake' }),
+    'thread/resume': (params) => ({ thread: { id: params.threadId }, model: params.model ?? 'gpt-fake' }),
+    'thread/fork': (params) => ({ thread: { id: id('thread') }, model: params.model ?? 'gpt-fake' }),
+    'thread/unsubscribe': () => ({}),
+    'mcpServerStatus/list': () => ({ data: servers().map((name) => ({ name, runtimeStatus: 'connected' })), nextCursor: null }),
+    'turn/start': (params) => turn(params.threadId, params),
+    'turn/interrupt': (params) => {
+      const turnId = running.get(params.threadId);
+      if (turnId) {
+        running.delete(params.threadId);
+        notify('turn/completed', { threadId: params.threadId, turn: { id: turnId, status: 'interrupted', error: null } });
+      }
+      return {};
+    },
+  };
+
+  const lines = createInterface({ input: process.stdin });
+  lines.on('line', (line) => {
+    let message;
+    try {
+      message = JSON.parse(line);
+    } catch {
+      return;
+    }
+    // A notification of Madison (`initialized`), or an answer to a request of the fake (it sends none).
+    if (message.id === undefined || typeof message.method !== 'string') return;
+    const method = methods[message.method];
+    if (!method) return send({ id: message.id, error: { code: -32601, message: `the fake codex has no ${message.method}` } });
+    try {
+      send({ id: message.id, result: method(message.params ?? {}) });
+    } catch (error) {
+      send({ id: message.id, error: { code: -32000, message: String(error?.message ?? error) } });
+    }
+  });
+}

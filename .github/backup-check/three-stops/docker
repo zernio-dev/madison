@@ -1,0 +1,17 @@
+#!/bin/bash
+# A docker for one step of the backup check (.github/workflows/backup.yml). When scripts/restore starts the container whose command
+# has the text $STOP_AT, that command waits first, and TERM comes three times to the process group, as from a person who presses
+# Ctrl-C again and again. `docker run` gives up after the third one, and the container goes on. Once: then $STOPS_SENT is there. With
+# KEEP=1 that container waits longer and cannot be removed. All else goes to $REAL_DOCKER.
+set -u
+if [ "$1" = run ] && [ ! -e "$STOPS_SENT" ]; then
+  case "$*" in
+    *"$STOP_AT"*)
+      : > "$STOPS_SENT"
+      ( trap '' TERM; sleep 3; for _ in 1 2 3; do kill -TERM 0; sleep 0.4; done ) < /dev/null > /dev/null 2>&1 &
+      exec "$REAL_DOCKER" "${@:1:$#-1}" "sleep $([ "${KEEP:-}" = 1 ] && echo 60 || echo 12); ${*: -1}"
+      ;;
+  esac
+fi
+case "${KEEP:-} $*" in '1 rm -f madison-restore-write-'*) exit 1 ;; esac
+exec "$REAL_DOCKER" "$@"

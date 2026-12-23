@@ -1,0 +1,267 @@
+# The browser suite of the self-hosted flow (e2e/): Playwright with Chromium, on the real compose stack, started the way a new person
+# starts it (scripts/setup, then compose), against the fake Zernio API and the fake model. It needs no secret. The artifacts
+# `screens` (the walk through every screen) and `screens-<part>` have the screenshots, at 1440x900 and 390x844, light and dark.
+name: e2e
+# A run by hand that tests another commit says so: GitHub shows it on the head of its branch.
+run-name: ${{ inputs.ref && format('e2e of {0}', inputs.ref) || 'e2e' }}
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "apps/web/**"
+      - "packages/**"
+      - "apps/scheduler/**"
+      - "apps/server/**"
+      - "compose.yaml"
+      - "compose.build.yaml"
+      - ".env.example"
+      - "Dockerfile"
+      - "infra/docker/**"
+      - "examples/company/**"
+      - "infra/README.md"
+      - "infra/worker/**"
+      - "infra/sandbox/**"
+      - "scripts/cloud/hyperdrive.mjs"
+      - "scripts/setup"
+      - "package.json"
+      - "pnpm-lock.yaml"
+      - "pnpm-workspace.yaml"
+      - ".dockerignore"
+      - "e2e/**"
+      - ".github/fake-zernio/**"
+      - ".github/fake-model/**"
+      - ".github/fake-google/**"
+      - ".github/fake-internet/**"
+      - ".github/compose-check/**"
+      - ".github/workflows/e2e.yml"
+  # By hand, or with e2e/test-screens: `ref` is the commit to test (the one of the run if empty), and `screens_only` runs only the
+  # walk through the screens (e2e/tests/08-screens.spec.ts), which is faster. `spec` runs only that file of e2e/tests (its name, as
+  # 17-cloud-zernio-user.spec.ts). Both start only the part that has the file. There is no pull_request trigger.
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: "Commit or branch to test (empty: the one of this run)"
+        required: false
+        default: ""
+      screens_only:
+        description: Run only the walk through the screens (08-screens.spec.ts)
+        type: boolean
+        default: false
+      spec:
+        description: "Run only this file of e2e/tests, by its name (empty: the whole suite)"
+        required: false
+        default: ""
+      cloud_chat_only:
+        description: Run only the job of cloud chats (e2e/cloud-chat)
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  # Every push to main has its own run, and none is stopped: each commit keeps its result.
+  group: ${{ github.workflow }}-${{ github.run_id }}
+  cancel-in-progress: false
+
+jobs:
+  # The parts to start, from the one list (e2e/parts.mjs). It fails when a spec is in no part or in two.
+  parts:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      parts: ${{ steps.parts.outputs.parts }}
+      chats: ${{ steps.parts.outputs.chats }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ inputs.ref || github.sha }}
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+        with:
+          install: "false"
+      - name: The parts of the suite
+        id: parts
+        env:
+          FILE: ${{ inputs.spec || (inputs.screens_only && '08-screens.spec.ts') || '' }}
+          OLDER: ${{ inputs.ref }}
+        run: |
+          if [ -f e2e/parts.mjs ]; then parts="$(node e2e/parts.mjs "$FILE")"
+          # An older commit (`ref`) has no list: its playwright.config.ts knows two parts, and `suite` runs any one file.
+          elif [ -z "$OLDER" ]; then echo "::error::e2e/parts.mjs is missing"; exit 1
+          elif [ -n "$FILE" ]; then parts='["suite"]'
+          else parts='["suite","providers"]'; fi
+          echo "parts=$parts" | tee -a "$GITHUB_OUTPUT"
+          # The cloud chats: a commit from before their parts runs them in one job.
+          if [ -f e2e/cloud-chat/turns.spec.ts ]; then chats="$(node e2e/parts.mjs --chats)"; else chats='["all"]'; fi
+          echo "chats=$chats" | tee -a "$GITHUB_OUTPUT"
+
+  e2e:
+    needs: parts
+    if: ${{ !inputs.cloud_chat_only }}
+    # Not ubuntu-latest: Playwright supports Chromium on 24.04 and not on every newer image.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 75
+    # Each part of e2e/parts.mjs on its own runner and stack.
+    strategy:
+      fail-fast: false
+      matrix:
+        part: ${{ fromJSON(needs.parts.outputs.parts) }}
+    env:
+      E2E_PART: ${{ matrix.part }}
+      # What the fake Zernio API takes: the person types it on the sign-in page.
+      FAKE_ZERNIO_KEY: fake-zernio-api-key
+      COMPOSE_FILE: compose.yaml:compose.build.yaml:.github/compose-check/compose.yaml:e2e/compose.yaml
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ inputs.ref || github.sha }}
+      # Both images are built here, next to Chromium. The commands of .github/actions/free-disk, written out: the checkout can be an
+      # older commit (`ref`) that does not have that action.
+      - name: Free disk space
+        run: |
+          df -h /
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/lib/android /opt/hostedtoolcache/CodeQL
+          df -h /
+      - uses: ./.github/actions/setup
+        with:
+          install-args: --frozen-lockfile --filter @madison/e2e
+      # Without --with-deps: the runner has the libraries, and apt gets only fonts, which a slow package mirror can hold for minutes.
+      - name: Chromium
+        working-directory: e2e
+        run: timeout -k 10 120 pnpm exec playwright install chromium || timeout -k 10 120 pnpm exec playwright install chromium
+
+      - name: Set up and start Madison, as a new person does
+        run: |
+          e2e/start.sh
+          df -h /
+
+      - name: The suite
+        working-directory: e2e
+        env:
+          SCREENS_ONLY: ${{ inputs.screens_only && 'true' || 'false' }}
+          ONE_SPEC: ${{ inputs.spec }}
+        run: |
+          if [ -n "$ONE_SPEC" ]; then
+            # Only a name of a file in tests/, so that the input cannot name anything else.
+            case "$ONE_SPEC" in */*|*..*|-*) echo "::error::spec is a file name of e2e/tests"; exit 1 ;; esac
+            test -f "tests/$ONE_SPEC"
+            pnpm exec playwright test "tests/$ONE_SPEC"
+          elif [ "$SCREENS_ONLY" = true ]; then pnpm exec playwright test tests/08-screens.spec.ts
+          # An older `ref`: its playwright.config.ts does not choose the files of this part.
+          elif [ "$E2E_PART" = providers ] && [ ! -f parts.mjs ]; then pnpm exec playwright test tests/09-zernio-login.spec.ts tests/14-onboarding-providers.spec.ts tests/19-errors.spec.ts
+          else pnpm exec playwright test; fi
+
+      - name: Screens
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          # `screens` has the walk through the screens: e2e/test-screens downloads it. `suite` is the part of an older `ref`.
+          name: ${{ contains(fromJSON('["screens", "suite"]'), matrix.part) && 'screens' || format('screens-{0}', matrix.part) }}
+          path: e2e/screens
+          if-no-files-found: warn
+          retention-days: 30
+
+      - name: Report
+        if: failure() || cancelled()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: playwright-report-${{ matrix.part }}
+          path: |
+            e2e/playwright-report
+            e2e/test-results
+          if-no-files-found: ignore
+          retention-days: 14
+
+      - name: Logs
+        if: failure() || cancelled()
+        run: |
+          docker compose ps --all || true
+          docker compose logs --no-color --tail 300 || true
+
+      - name: Stop the services
+        if: always()
+        run: docker compose down -v
+
+  # Chats of the hosted Madison, on the Workers as the cloud runs them (e2e/cloud-chat): the app Worker, the workspace's Durable Object and
+  # its sandbox container, under `wrangler dev`. Only fakes: the job has no secret, and the Workers can look up no real name. An older
+  # commit (`ref`) has no such suite: then the job does nothing.
+  cloud-chat:
+    needs: parts
+    if: ${{ inputs.cloud_chat_only || (!inputs.screens_only && !inputs.spec) }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    # Each part of the cloud chats (CHAT_PARTS of e2e/parts.mjs) on its own runner and Workers.
+    strategy:
+      fail-fast: false
+      matrix:
+        part: ${{ fromJSON(needs.parts.outputs.chats) }}
+    env:
+      E2E_CHAT_PART: ${{ matrix.part }}
+      FAKE_ZERNIO_KEY: fake-zernio-api-key
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ inputs.ref || github.sha }}
+          persist-credentials: false
+      - name: Look for the suite in this commit
+        env:
+          OLDER: ${{ inputs.ref }}
+        run: |
+          if [ -f e2e/cloud-chat/start.sh ]; then echo "SUITE=true" >> "$GITHUB_ENV"
+          elif [ -n "$OLDER" ]; then echo "::warning::This commit has no e2e/cloud-chat: nothing was tested"
+          else echo "::error::e2e/cloud-chat/start.sh is missing"; exit 1; fi
+      - uses: ./.github/actions/setup
+        if: env.SUITE == 'true'
+      # Next to each other: the browser, the build that .github/workflows/cloud-deploy.yml deploys, and room on the disk: the sandbox
+      # mounts the brain with s3fs, which wants a tenth of the disk free. Only two of the toolsets that no job uses: all of them (the
+      # action free-disk) take three minutes.
+      - name: Chromium, the app Worker and disk space
+        if: env.SUITE == 'true'
+        run: |
+          sudo rm -rf /usr/share/dotnet /opt/hostedtoolcache/CodeQL &
+          room=$!
+          (cd e2e && { timeout -k 10 120 pnpm exec playwright install chromium || timeout -k 10 120 pnpm exec playwright install chromium; }) > chromium.log 2>&1 &
+          chromium=$!
+          pnpm --filter @madison/web cloud:build
+          wait "$chromium" || { cat chromium.log; exit 1; }
+          wait "$room"
+          df -h /
+      - name: Start the Workers and the fakes
+        if: env.SUITE == 'true'
+        run: e2e/cloud-chat/start.sh
+      - name: The suite
+        if: env.SUITE == 'true'
+        working-directory: e2e
+        run: pnpm exec playwright test --config cloud-chat/playwright.config.ts
+      # Interfaces come and go with the sandboxes; an address that changes cuts the requests of the browser (e2e/cloud-chat/start.sh).
+      - name: Changes of the network
+        if: always() && env.SUITE == 'true'
+        run: |
+          log=e2e/.cloud-chat/logs/network.log
+          echo "$(grep -c veth "$log") lines name an interface of a container. Addresses that changed:"
+          grep -E ' inet6? ' "$log" || echo none
+      - name: Screens
+        if: always() && env.SUITE == 'true'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: screens-cloud-chat${{ matrix.part == 'turns' && '-turns' || '' }}
+          path: e2e/screens
+          if-no-files-found: warn
+          retention-days: 30
+      - name: Logs
+        if: failure() || cancelled()
+        run: |
+          for log in e2e/.cloud-chat/logs/*.log; do echo "::group::$log"; tail -n 300 "$log"; echo "::endgroup::"; done
+          docker ps --all || true
+      - name: Report
+        if: failure() || cancelled()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: playwright-report-cloud-chat${{ matrix.part == 'turns' && '-turns' || '' }}
+          path: |
+            e2e/playwright-report
+            e2e/test-results
+          if-no-files-found: ignore
+          retention-days: 14

@@ -1,0 +1,72 @@
+#!/usr/bin/env bash
+# Another person takes over this Madison: docs/user/self-hosting.md ("Another owner").
+#   scripts/new-owner               asks once, then Madison forgets its owner. The next Zernio account that connects is the owner.
+#   scripts/new-owner --yes         does not ask
+#   scripts/new-owner --no-docker   for a Madison without Docker: the database of DATABASE_URL
+# It keeps all data: chats, reports, rules, the brain and the settings. It takes away the Zernio login or the stored Zernio key, and
+# logs everybody out.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+stop() {
+  echo "Stopped: $1" >&2
+  exit 1
+}
+yes=
+docker=1
+for word in "$@"; do
+  case "$word" in
+    --yes) yes=1 ;;
+    --no-docker) docker= ;;
+    *)
+      echo 'usage: scripts/new-owner [--yes] [--no-docker]' >&2
+      exit 2
+      ;;
+  esac
+done
+
+if [ -n "$docker" ]; then
+  [ -n "$(docker compose ps -q --status running postgres < /dev/null)" ] ||
+    stop 'the database of Madison does not run. Start Madison first: docker compose up -d'
+else
+  [ -n "${DATABASE_URL:-}" ] || stop 'set DATABASE_URL to the database of this Madison, as for its web app.'
+fi
+
+echo 'Madison forgets its owner. The next Zernio account that connects on this computer is the new owner.'
+echo 'With an ad account, or a rule that Madison made, it must be an account of the same Zernio workspace.'
+echo 'It keeps the chats, the reports, the brain and the settings. It removes the Zernio login or key, and logs everybody out.'
+if [ -z "$yes" ]; then
+  [ -t 0 ] || stop 'this needs a terminal to ask you. Or add --yes.'
+  printf 'Go on? [y/N] '
+  read -r answer
+  case "$answer" in y | Y | yes) ;; *) stop 'nothing changed.' ;; esac
+fi
+
+if [ -n "$docker" ]; then
+  docker compose exec -T postgres psql -q -X -v ON_ERROR_STOP=1 -U madison -d madison < scripts/new-owner.sql > /dev/null ||
+    stop 'the database did not take the change, so nothing changed.'
+else
+  # Not psql: its command line, which other users can read, would hold the password.
+  node --input-type=module -e "
+    import { readFileSync } from 'node:fs';
+    import { createRequire } from 'node:module';
+    const { Client } = createRequire(process.cwd() + '/packages/core/package.json')('pg');
+    const client = new Client({ connectionString: process.env.DATABASE_URL });
+    try {
+      await client.connect();
+      await client.query(readFileSync('scripts/new-owner.sql', 'utf8'));
+    } catch (error) {
+      console.error(error.message);
+      process.exitCode = 1;
+    } finally {
+      await client.end().catch(() => {});
+    }
+  " || stop 'the database did not take the change, so nothing changed.'
+fi
+
+echo 'Done. The new owner opens Madison now, and presses "Log in with Zernio" or uses an API key.'
+if [ -z "$docker" ]; then
+  echo 'A Zernio key in the settings of the web app wins: put a key of the new owner there, or take it out, and start Madison again.'
+elif [ -f .env ] && grep -qE '^[[:space:]]*(export[[:space:]]+)?ZERNIO_(API|STAFF_API|RULES_API)_KEY=.' .env; then
+  echo 'Your .env has a Zernio key, and that one wins. Put a key of the new owner there, or take it out. Then run: docker compose up -d'
+fi

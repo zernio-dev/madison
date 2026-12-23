@@ -1,0 +1,37 @@
+# The workspace of Madison (pnpm). The one lock file is pnpm-lock.yaml.
+packages:
+  - apps/*
+  - packages/*
+  - infra/*
+  - e2e
+
+# Versions that more than one workspace uses are set here, once. A package.json says `catalog:` instead of a version.
+catalog:
+  "@types/node": ^26.6.5
+  "@types/pg": ^8.20.3
+  croner: ^11.1.0
+  drizzle-orm: ^0.45.2
+  next: ^16.3.8
+  pg: ^8.22.0
+  typescript: ^7.0.2
+  vitest: ^4.0.18
+  yaml: ^2.9.1
+  zod: ^4.6.7
+
+# Install scripts run only for the packages that are named here. esbuild downloads its own binary.
+allowBuilds:
+  esbuild: true
+  fsevents: false
+  # wrangler's runtime: its install script only checks the binary of its platform package, which also works without it.
+  workerd: false
+
+minimumReleaseAgeExclude:
+  - knip@6.56.2
+
+# Security floors for transitive packages (Dependabot alerts). Each one lifts a version inside the same major line.
+# fast-uri comes through ajv; postcss-selector-parser through @tailwindcss/typography, which pins 6.0.10;
+# fflate through vinext and its image package satori, which pins 0.7.3.
+overrides:
+  "fast-uri@>=3.0.0 <3.1.9": ^3.1.9
+  "fflate@>=0.7.0 <0.7.5": ^0.7.5
+  "postcss-selector-parser@>=6.0.0 <6.1.5": ^6.1.5

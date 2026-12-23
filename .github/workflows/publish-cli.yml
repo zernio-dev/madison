@@ -1,0 +1,131 @@
+# Publishes the launcher apps/cli to npm as @zernio/madison (`npx @zernio/madison`). The pattern is the one of zernio-node and
+# zernio-cli (publish.yml): a tag `v*` or a start by hand, `npm publish --access public`, and a dry run. It logs in with npm
+# trusted publishing (OIDC: no stored token), or with NODE_AUTH_TOKEN from the secret NPM_TOKEN when that is set: only for the first
+# publish, because npm sets a trusted publisher only on a package that exists. docs/operations/release.md says what runs, and when.
+#
+# OFF BY DEFAULT, like release.yml (images): a real publish runs only for a pushed tag, in the public repository zernio-dev/madison,
+# when the repository variable MADISON_PUBLISH_NPM is exactly `true`. Everything else (a start by hand, a tag with the switch off, a
+# copy of this file in another repository) only checks, and runs `npm publish --dry-run`. A start by hand never publishes.
+# The package version is the release version: the tag, MADISON_VERSION in compose.yaml and the version that is published are one.
+# The job `publish` is the only one with the secret. It runs no code of a dependency (only the one npm that it installs, at a fixed version):
+# the package has none.
+name: publish-cli
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Version to check (e.g. 0.1.0). It must be the version of compose.yaml. A start by hand only does a dry run."
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: publish-cli-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    # No secret here. `id-token` only lets the dry run take the shape of a real publish with provenance.
+    permissions:
+      contents: read
+      id-token: write
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      publish: ${{ steps.version.outputs.publish }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+      - name: Version
+        id: version
+        env:
+          TAG: ${{ github.event_name == 'push' && github.ref_type == 'tag' && github.ref_name || '' }}
+          INPUT: ${{ inputs.version }}
+          SWITCH: ${{ vars.MADISON_PUBLISH_NPM }}
+          REPO: ${{ github.repository }}
+        run: |
+          version=$(grep -oE 'MADISON_VERSION:-[^}]*' compose.yaml | sort -u | sed 's/^MADISON_VERSION:-//')
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::compose.yaml must have one version such as 0.1.0, not: $version"; exit 1; }
+          server=$(jq -r .version apps/server/package.json)
+          [ "$server" = "$version" ] || { echo "::error::apps/server/package.json has the version $server, and compose.yaml starts $version"; exit 1; }
+          [ -z "$TAG" ] || [ "$TAG" = "v$version" ] || { echo "::error::The tag is $TAG, and compose.yaml starts $version"; exit 1; }
+          [ -z "$INPUT" ] || [ "$INPUT" = "$version" ] || { echo "::error::The version is $INPUT, and compose.yaml starts $version"; exit 1; }
+          if [ -n "$TAG" ] && ! git merge-base --is-ancestor "$GITHUB_SHA" origin/main; then echo "::error::The commit of $TAG is not on main"; exit 1; fi
+          publish=false
+          if [ -n "$TAG" ] && [ "$SWITCH" = true ] && [ "$REPO" = zernio-dev/madison ]; then publish=true; fi
+          { echo "version=$version"; echo "publish=$publish"; } | tee -a "$GITHUB_OUTPUT"
+      - name: Test
+        working-directory: apps/cli
+        run: npm test
+      - name: Dry run
+        working-directory: apps/cli
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+          MADISON_PUBLISH: "1"
+          # Provenance needs the public repository.
+          PROVENANCE: ${{ github.repository == 'zernio-dev/madison' && '--provenance' || '' }}
+        run: |
+          npm pkg set version="$VERSION"
+          # shellcheck disable=SC2086
+          npm publish --access public --dry-run $PROVENANCE
+      # The package as npm would publish it, run the way a person runs it (npx), in an empty home folder.
+      - name: Run the packed package
+        working-directory: apps/cli
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          home="$RUNNER_TEMP/npx-home"
+          mkdir "$home"
+          npm pack --pack-destination "$home"
+          cd "$home"
+          tarball="file:$home/zernio-madison-$VERSION.tgz"
+          said=$(HOME="$home" npm_config_cache="$home/.npm" npx --yes "$tarball" --version)
+          [ "$said" = "$VERSION" ] || { echo "::error::The packed package says $said, and the release is $VERSION"; exit 1; }
+          HOME="$home" npm_config_cache="$home/.npm" npx --yes "$tarball" --help > /dev/null
+
+  publish:
+    needs: [check]
+    if: github.event_name == 'push' && github.ref_type == 'tag' && needs.check.outputs.publish == 'true' && vars.MADISON_PUBLISH_NPM == 'true' && github.repository == 'zernio-dev/madison'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      # GitHub's own == does not look at upper and lower case. And the switch can be off since the start.
+      - name: The switch is still exactly `true`
+        env:
+          SWITCH: ${{ vars.MADISON_PUBLISH_NPM }}
+        run: test "$SWITCH" = true
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          registry-url: "https://registry.npmjs.org"
+      # Trusted publishing needs npm 11.5.1 or later (the one of the runner's Node may be older).
+      - name: Use an npm that supports trusted publishing
+        run: npm install -g npm@11.6.0
+      - name: Publish to npm
+        working-directory: apps/cli
+        env:
+          VERSION: ${{ needs.check.outputs.version }}
+          MADISON_PUBLISH: "1"
+          # Without the secret, the placeholder that setup-node uses: npm then signs in with OIDC (trusted publishing).
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN || 'XXXXX-XXXXX-XXXXX-XXXXX' }}
+        run: |
+          npm pkg set version="$VERSION"
+          npm publish --access public --provenance

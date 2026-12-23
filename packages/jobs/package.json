@@ -1,0 +1,21 @@
+{
+  "name": "@madison/jobs",
+  "version": "0.0.0",
+  "private": true,
+  "description": "What each agent job kind asks Madison to do: the task blocks and the prompt frame, shared by the self-hosted agent service and the cloud's job Workflow.",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "test": "node --test 'test/*.test.ts'",
+    "typecheck": "tsc --noEmit"
+  },
+  "devDependencies": {
+    "@types/node": "catalog:",
+    "typescript": "catalog:"
+  },
+  "engines": {
+    "node": ">=24"
+  }
+}

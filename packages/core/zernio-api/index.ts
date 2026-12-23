@@ -1,0 +1,15 @@
+export {
+  createZernioApi,
+  zernioApiFromEnv,
+  zernioApiKey,
+  envZernioKey,
+  setStoredZernioKey,
+  zernioV2,
+  ZernioApiError,
+  type ZernioApi,
+  type ZernioApiErrorReason,
+  type ZernioApiOptions,
+  type ZernioApiQuery,
+  type ZernioApiQueryValue,
+  type ZernioApiRequest,
+} from './client';

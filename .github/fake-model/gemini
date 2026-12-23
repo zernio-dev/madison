@@ -1,0 +1,129 @@
+#!/usr/bin/env node
+/**
+ * A stand-in for Google's Gemini CLI in the browser suite (e2e/compose.yaml sets GEMINI_BIN to it). No network and no real key.
+ *
+ *   gemini --acp      ACP (JSON-RPC 2.0, one message per line) on stdin and stdout, enough for Madison's Gemini runtime
+ *                     (apps/server/src/runtime/gemini.ts): initialize with the pinned version, authenticate, session/new, load,
+ *                     prompt, cancel and close. A chat's prompt gets ANSWER, a title's prompt a short title, and a prompt
+ *                     that asks for JSON of a schema (a job, a rule draft) the smallest JSON that fits it. A key with `wrong`
+ *                     in it, or none, is refused as Google refuses it.
+ *   gemini --version  The pinned version (infra/docker/gemini-cli.json, mounted next to this file by e2e/compose.yaml).
+ *
+ * The key: GEMINI_API_KEY of the env, or the one of the last `authenticate`. FAILS_FLAG makes it start as another version.
+ */
+import { existsSync, readFileSync } from 'node:fs';
+import { createInterface } from 'node:readline';
+
+import { smallestValue } from './schema-value.mjs';
+
+export const ANSWER = 'Hello from the fake Gemini.';
+const TITLE = 'A chat with the fake Gemini';
+
+function pinnedVersion() {
+  for (const path of ['/opt/fake-model-pins/gemini-cli.json', new URL('../../infra/docker/gemini-cli.json', import.meta.url)]) {
+    try {
+      return JSON.parse(readFileSync(path, 'utf8')).version;
+    } catch {}
+  }
+  return 'unknown';
+}
+const VERSION = pinnedVersion();
+/**
+ * While this file is in the agent's container, the fake starts as a Gemini CLI of another version, which Madison refuses: the suite
+ * makes a page choice of Gemini fail this way (tests/14-onboarding-providers.spec.ts).
+ */
+export const FAILS_FLAG = '/tmp/fake-gemini-fails';
+
+const args = process.argv.slice(2);
+if (args.includes('--version') || args.includes('-v')) {
+  console.log(VERSION);
+} else if (args.includes('--acp')) {
+  acp();
+} else {
+  console.error(`The fake gemini runs only with --acp or --version, not ${args.join(' ')}`);
+  process.exitCode = 2;
+}
+
+/**
+ * The answer that asks for JSON (a job, a rule draft): Madison's prompt says "It must fit this JSON schema:" and gives the schema on
+ * the next line, as one line of JSON. The smallest JSON that fits it, or null for a prompt that asks for none.
+ */
+function jsonAnswer(text) {
+  const schema = /It must fit this JSON schema:\n(.+)$/m.exec(text)?.[1];
+  if (!schema) return null;
+  try {
+    return JSON.stringify(smallestValue(JSON.parse(schema)));
+  } catch {
+    return null;
+  }
+}
+
+/** What the fake writes: JSON when the prompt asks for it, a title for a chat's title, else ANSWER. */
+function answerTo(text) {
+  return jsonAnswer(text) ?? (/^You name a chat in a sidebar/.test(text) ? TITLE : ANSWER);
+}
+
+function acp() {
+  let key = process.env.GEMINI_API_KEY ?? '';
+  let sessions = 0;
+  const send = (message) => process.stdout.write(`${JSON.stringify({ jsonrpc: '2.0', ...message })}\n`);
+  const update = (sessionId, value) => send({ method: 'session/update', params: { sessionId, update: value } });
+  /** The prompts that run, by session: a cancel ends one. */
+  const running = new Map();
+
+  function prompt(id, params) {
+    const { sessionId } = params;
+    if (!key || key.includes('wrong')) {
+      const google = { code: 400, status: 'INVALID_ARGUMENT', message: 'API key not valid. Please pass a valid API key.' };
+      return send({
+        id,
+        error: { code: -32603, message: google.message, data: { error: { ...google, details: [{ reason: 'API_KEY_INVALID' }] } } },
+      });
+    }
+    const text = (params.prompt ?? []).map((block) => (block.type === 'text' ? block.text : '')).join('\n');
+    const answer = answerTo(text);
+    const timer = setTimeout(() => {
+      running.delete(sessionId);
+      update(sessionId, { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: answer } });
+      send({ id, result: { stopReason: 'end_turn', usage: { inputTokens: 1, outputTokens: 1 } } });
+    }, 50);
+    running.set(sessionId, () => {
+      clearTimeout(timer);
+      running.delete(sessionId);
+      send({ id, result: { stopReason: 'cancelled' } });
+    });
+  }
+
+  const methods = {
+    initialize: () => ({
+      protocolVersion: 1,
+      agentInfo: { name: 'gemini-cli', title: 'Gemini CLI (fake)', version: existsSync(FAILS_FLAG) ? '0.0.0-refused' : VERSION },
+      agentCapabilities: { loadSession: true },
+      authMethods: [{ id: 'gemini-api-key', name: 'Use Gemini API key' }],
+    }),
+    authenticate: (params) => {
+      const given = params?._meta?.['api-key'];
+      if (typeof given === 'string') key = given;
+      return {};
+    },
+    'session/new': () => ({ sessionId: `fake-session-${Date.now().toString(36)}-${++sessions}`, models: { currentModelId: 'gemini-fake' } }),
+    'session/load': () => ({}),
+    'session/close': () => ({}),
+  };
+
+  const lines = createInterface({ input: process.stdin });
+  lines.on('line', (line) => {
+    let message;
+    try {
+      message = JSON.parse(line);
+    } catch {
+      return;
+    }
+    if (message.method === 'session/cancel') return running.get(message.params?.sessionId)?.();
+    if (message.id === undefined || typeof message.method !== 'string') return;
+    if (message.method === 'session/prompt') return prompt(message.id, message.params ?? {});
+    const method = methods[message.method];
+    if (!method) return send({ id: message.id, error: { code: -32601, message: `the fake gemini has no ${message.method}` } });
+    send({ id: message.id, result: method(message.params ?? {}) });
+  });
+}

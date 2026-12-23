@@ -1,0 +1,16 @@
+# One line ending in the repository, whatever the system of the person.
+* text=auto eol=lf
+
+# Files that are not text: never changed, never shown as a diff.
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.gif binary
+*.webp binary
+*.avif binary
+*.ico binary
+*.woff binary
+*.woff2 binary
+*.ttf binary
+*.otf binary
+*.eot binary

@@ -1,0 +1,60 @@
+name: Bug report
+description: Something does not work as it should.
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Do not report a security problem here. Read [SECURITY.md](https://github.com/zernio-dev/madison/blob/main/SECURITY.md).
+        Remove keys, tokens and customer data from everything that you paste.
+  - type: input
+    id: version
+    attributes:
+      label: Version or commit
+      description: The commit that you run (`git rev-parse HEAD`), or the image tag.
+    validations:
+      required: true
+  - type: input
+    id: os
+    attributes:
+      label: Operating system
+      placeholder: macOS 15, Ubuntu 24.04, Windows 11 with WSL
+    validations:
+      required: true
+  - type: dropdown
+    id: install
+    attributes:
+      label: How you run Madison
+      options:
+        - Docker compose (scripts/setup)
+        - pnpm (each part by hand)
+        - Other
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to repeat it
+      placeholder: |
+        1. ...
+        2. ...
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What you expected
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: What happened
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs
+      description: Remove keys, tokens and customer data first.
+      render: shell

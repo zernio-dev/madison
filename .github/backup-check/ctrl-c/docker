@@ -1,0 +1,76 @@
+#!/bin/bash
+# A docker for one step of the backup check (.github/workflows/backup.yml). Like Ctrl-C, it sends INT to its process group
+# at one moment of scripts/backup: when Docker gives the scheduler the signal to stop. With SECOND_INT=1 it sends one more
+# INT when Docker starts the scheduler again. Each one once: the moments go into the file $INT_SENT. All else goes to
+# $REAL_DOCKER.
+#
+# With READ_SIGNAL=TERM, in place of those: like `kill` or `timeout`, TERM to its process group when the container that reads
+# the data starts ("read" in $INT_SENT). When scripts/backup then removes that container, the containers outside compose that
+# still have the agent's volume go into the file $READ_LEFT first: there must be none, as the read ended by itself.
+#
+# With READ_EARLY=1 too, TERM comes while Docker still makes that container: `docker run` ends, and a second later the container is
+# there. It never starts.
+set -u
+
+# signal_on <signal> <container> <event>: in the background, the signal to this process group when the container has the
+# event of Docker. From a moment before the command, so that no event is missed.
+signal_on() {
+  local since events
+  since="$(date +%s.%N)"
+  exec 3< <(exec timeout 300 "$REAL_DOCKER" events --since "$since" --filter "container=$2" --filter "event=$3" --format '{{.Action}}' 2> /dev/null)
+  events=$!
+  # A job of a script ignores INT, and this one ignores TERM, so it sends the signal and goes on.
+  ( trap '' TERM; read -r _ <&3 && kill "-$1" 0; kill "$events" 2> /dev/null ) &
+  exec 3<&-
+}
+
+if [ -n "${READ_SIGNAL:-}" ]; then
+  case "$*" in
+    'run '*)
+      name= previous=
+      for arg in "$@"; do
+        [ "$previous" != --name ] || name="$arg"
+        previous="$arg"
+      done
+      case "$name" in
+        madison-backup-read-*)
+          if [ ! -e "$INT_SENT" ]; then
+            echo read > "$INT_SENT"
+            if [ "${READ_EARLY:-}" = 1 ]; then
+              trap '' "$READ_SIGNAL"
+              (sleep 1; exec "$REAL_DOCKER" create "${@:2}") < /dev/null > "$INT_SENT.made" 2>&1 &
+              kill "-$READ_SIGNAL" 0
+              exit 143
+            fi
+            signal_on "$READ_SIGNAL" "$name" start
+          fi
+          ;;
+      esac
+      ;;
+    'rm -f madison-backup-read-'*)
+      if [ "$(cat "$INT_SENT" 2> /dev/null)" = read ] && [ ! -e "$READ_LEFT" ]; then
+        # Only from a `ps` that worked: an empty file means that nothing is left. The number of a container is on those that compose
+        # made; the name of the project is on each container of an image that compose built.
+        "$REAL_DOCKER" ps -a --filter volume=madison_data --format '{{.Names}} {{.Label "com.docker.compose.container-number"}}' > "$READ_LEFT.all" &&
+          awk 'NF == 1' "$READ_LEFT.all" > "$READ_LEFT"
+      fi
+      ;;
+  esac
+  exec "$REAL_DOCKER" "$@"
+fi
+
+case "$*" in
+  'compose stop --timeout 40 '*)
+    if [ ! -e "$INT_SENT" ]; then
+      echo stop > "$INT_SENT"
+      signal_on INT "$("$REAL_DOCKER" compose ps -aq scheduler)" kill
+    fi
+    ;;
+  'compose up -d '*)
+    if [ "${SECOND_INT:-0}" = 1 ] && [ "$(cat "$INT_SENT" 2> /dev/null)" = stop ]; then
+      echo up >> "$INT_SENT"
+      signal_on INT "$("$REAL_DOCKER" compose ps -aq scheduler)" start
+    fi
+    ;;
+esac
+exec "$REAL_DOCKER" "$@"

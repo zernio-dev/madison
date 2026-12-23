@@ -1,0 +1,51 @@
+# The build context is a list of what an image may hold, and nothing else: no secret, no company file, no note, no test. A new
+# file at the top of this folder is left out until a line below lets it in. Order matters: the last line that fits a path wins.
+*
+
+# What the Dockerfile copies.
+!package.json
+!pnpm-lock.yaml
+!pnpm-workspace.yaml
+!LICENSE
+!NOTICE
+!THIRD_PARTY_NOTICES.md
+!apps/server
+!apps/web
+!apps/scheduler
+!packages
+# What the agent reads: its starting files, its settings and the scripts of its container.
+!defaults
+!infra/docker
+!.claude/settings.json
+# Two scripts of the cloud sandbox image (infra/sandbox/Dockerfile); the self-hosted images do not copy them. Wrangler
+# builds that image from the repository root with this file.
+!infra/sandbox/get-claude-code.mjs
+!infra/sandbox/meter.mjs
+# And what makes the sandbox's agent Madison: the script that lays the defaults, and the templates of a company's files.
+!infra/sandbox/agent-folder.mts
+!examples/company
+
+# Inside those folders, what an image must never hold: secrets, a company's own files, and what the build makes itself.
+**/.env
+**/.env.*
+# The schema that the apps check their settings against at start (packages/config): names, comments and defaults, no secret.
+!packages/config/.env.schema
+**/.dev.vars
+**/.dev.vars.*
+**/.vercel
+**/node_modules
+**/.next
+**/*.db
+**/*.db-*
+**/*.log
+# The notes of the web app, the scheduler and the packages. `defaults/` keeps its own: they are what the agent reads.
+apps/web/**/*.md
+apps/scheduler/**/*.md
+packages/**/*.md
+# Tests, which no image runs.
+**/__tests__
+**/*.test.*
+apps/server/test
+packages/errors/test
+packages/jobs/test
+packages/chat-tools/test

@@ -1,0 +1,7 @@
+# A web app that never becomes healthy, for one step of the backup check.
+services:
+  web:
+    healthcheck:
+      test: ["CMD", "false"]
+      interval: 1s
+      retries: 2

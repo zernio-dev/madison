@@ -1,0 +1,213 @@
+# Sets up the database of the hosted service (GitHub environment production), by
+# hand only (Actions › cloud-db-setup › Run workflow, on main). A person makes one password: the `postgres` login of the
+# database, on its direct port 5432 (never a pooler's), in the environment secret MADISON_MIGRATIONS_URL. This run then:
+# 0. checks the Hyperdrive inputs (the direct port 5432, the token) before anything changes;
+# 1. refuses a database or a server that holds data it did not make (packages/core/db/cloud-setup.ts check): no other
+#    database of the login, and the database empty with no Madison role on the server yet, or the marker of this setup
+#    (CLOUD_SETUP_ID) from an earlier run; it prints the rows of each table. Then it marks it (cloud-setup.ts mark);
+# 2. applies the migrations (packages/core/db/migrate.ts);
+# 3. makes a new password for each login role of packages/core/db/roles.ts and sets them (roles.ts, with MADISON_MODE=cloud
+#    so the roles join madison_tenant, as roles.ts says);
+# 4. creates or updates the Hyperdrive configs with those passwords (scripts/cloud/hyperdrive.mjs), all on port 5432:
+#    madison (madison_web), madison-scheduler-db (madison_scheduler, for the scheduler Worker; madison-scheduler is
+#    another config's name) and madison-staff (madison_staff). An existing config of one of these names is updated only
+#    if it points to the same database. The Workers' wrangler.jsonc name them (`hyperdrive:<name>`) and the deploy looks
+#    their ids up; no id is committed.
+#
+# Adopt mode (the input adopt = a workspace id, and expected_rows = the rows the database holds now, typed by hand): for
+# a database that already holds an older install of ONE workspace, which the hosted service takes over with all its
+# rows. Step 1 is then the adopt guard (cloud-setup.ts check-adopt: one workspace id in every row, an older journal, the
+# old roles only, no other login or object that reaches the rows, and exactly the typed row count; the host's own roles,
+# named in the variable MADISON_HOST_ROLES, may reach them). No marker yet. After the migrations, step 3 also:
+# - adopts, in ONE transaction (apps/scheduler/src/cloud-adopt.ts adopt): it locks the tables against writes, runs the
+#   guard again, makes the workspace (packages/core/madison/cloud/adopt.ts: the workspace named by the variable
+#   ADOPT_WORKSPACE_NAME, its settings, its members, the owner at the secret ADOPT_OWNER_EMAIL) and writes the marker. It
+#   stops, with nothing of this transaction kept, when a stored user has no verified address on the secret
+#   ADOPT_ALLOWED_EMAILS (the full address of each person who may join, no @domain), and prints only how many;
+# - checks it as the owner and as madison_web with its new password (cloud-adopt.ts verify; a run without the adopt
+#   input runs this check too, so a rerun after a failed check makes no config either; once a check passed, the
+#   marker keeps it and later runs skip it, as the hosted service then has other workspaces).
+# Only then does step 4 make the Hyperdrive configs, so no Worker reaches a database that failed a check. A later run of
+# the same mode passes on the marker and changes no row again.
+#
+# Running it again rotates every password and updates the configs in the same job. Between the two the app's database
+# logins fail for some seconds; if the Hyperdrive step fails, run it again.
+#
+# No step prints a value: the passwords are made by openssl into a file of mode 600 in RUNNER_TEMP, removed at the end of
+# the step, and read by node from there. It runs only in the dev repository (private), so its log may show a failed
+# connection's message, which can name the host and the login, never a password.
+name: cloud-db-setup
+
+on:
+  workflow_dispatch:
+    inputs:
+      adopt:
+        description: Adopt mode only — the workspace id that every row of the database belongs to (empty for a new database)
+        type: string
+        default: ""
+      expected_rows:
+        description: Adopt mode only — the rows that the database holds now, all tables summed; the run stops if it differs
+        type: string
+        default: ""
+      repoint:
+        description: Move the configs madison, madison-staff and madison-scheduler-db to this MADISON_MIGRATIONS_URL's database (only after the URL changed on purpose; the live Workers follow each config as it moves)
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  setup:
+    if: github.repository == 'zernio-dev/madison-dev' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment: production
+    # A group of its own: in the deploy's group, a push to main would cancel a setup that waits. A deploy that migrates at
+    # the same time takes turns with it on migrate.ts's advisory lock.
+    concurrency:
+      group: cloud-db-setup-production
+      cancel-in-progress: false
+    env:
+      # The id the database was marked with on its first run (cloud-deploy.yml checks the same one).
+      CLOUD_SETUP_ID: production
+      HYPERDRIVE_WEB: madison
+      HYPERDRIVE_SCHEDULER: madison-scheduler-db
+      HYPERDRIVE_STAFF: madison-staff
+      # The database host's own roles, by exact name and comma separated, which may reach the tables of a database to
+      # adopt (cloud-setup.ts hostRoleNames). A variable of the environment, not in this public file.
+      MADISON_HOST_ROLES: ${{ vars.MADISON_HOST_ROLES }}
+      # Inputs reach the scripts as variables only, never inside a script's text; the first step checks them.
+      ADOPT: ${{ inputs.adopt }}
+      EXPECTED_ROWS: ${{ inputs.expected_rows }}
+    steps:
+      - name: Check the settings
+        env:
+          MADISON_MIGRATIONS_URL: ${{ secrets.MADISON_MIGRATIONS_URL }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          HAS_OWNER_EMAIL: ${{ secrets.ADOPT_OWNER_EMAIL != '' }}
+          HAS_ALLOWED_EMAILS: ${{ secrets.ADOPT_ALLOWED_EMAILS != '' }}
+          ADOPT_WORKSPACE_NAME: ${{ vars.ADOPT_WORKSPACE_NAME }}
+        run: |
+          set -euo pipefail
+          missing=()
+          for name in MADISON_MIGRATIONS_URL CLOUDFLARE_API_TOKEN CLOUDFLARE_ACCOUNT_ID; do
+            if [ -z "${!name}" ]; then missing+=("$name"); fi
+          done
+          if [ "${#missing[@]}" -gt 0 ]; then
+            echo "::error::Set these secrets of the environment production: ${missing[*]}"
+            exit 1
+          fi
+          if [ -n "$ADOPT" ] || [ -n "$EXPECTED_ROWS" ]; then
+            if ! [[ "$ADOPT" =~ ^[a-z0-9][a-z0-9_-]{0,63}$ ]] || ! [[ "$EXPECTED_ROWS" =~ ^[1-9][0-9]{0,11}$ ]]; then
+              echo "::error::Adopt mode needs both inputs: adopt, a workspace id (lower case letters, digits, - and _), and expected_rows, a whole number"
+              exit 1
+            fi
+            if [ "$HAS_OWNER_EMAIL" != "true" ]; then
+              echo "::error::Set the secret ADOPT_OWNER_EMAIL of the environment production: the address of the adopted workspace's owner"
+              exit 1
+            fi
+            if [ "$HAS_ALLOWED_EMAILS" != "true" ]; then
+              echo "::error::Set the secret ADOPT_ALLOWED_EMAILS of the environment production: the full address of each person who may join the adopted workspace (no @domain), with commas between them"
+              exit 1
+            fi
+            if [ -z "$ADOPT_WORKSPACE_NAME" ] || [ -z "$MADISON_HOST_ROLES" ]; then
+              echo "::error::Set the variables ADOPT_WORKSPACE_NAME (the adopted workspace's name) and MADISON_HOST_ROLES (the database host's own roles) of the environment production"
+              exit 1
+            fi
+          fi
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+      # Names only: the password variables of roles.ts and the Hyperdrive configs to set with them.
+      - name: Plan the login roles and the Hyperdrive configs
+        id: plan
+        run: |
+          set -euo pipefail
+          password_envs="$(node --input-type=module -e "const { MADISON_ROLES } = await import('./packages/core/db/roles.ts'); console.log(MADISON_ROLES.map((role) => role.passwordEnv).join(' '))" 2>/dev/null)"
+          if [ -z "$password_envs" ]; then
+            echo "::error::Could not read the login roles of packages/core/db/roles.ts"
+            exit 1
+          fi
+          upserts="$HYPERDRIVE_WEB=madison_web:MADISON_WEB_PASSWORD $HYPERDRIVE_SCHEDULER=madison_scheduler:MADISON_SCHEDULER_PASSWORD"
+          if [[ " $password_envs " == *" MADISON_STAFF_PASSWORD "* ]]; then
+            upserts="$upserts $HYPERDRIVE_STAFF=madison_staff:MADISON_STAFF_PASSWORD"
+          else
+            echo "::warning::roles.ts has no madison_staff yet, so the config $HYPERDRIVE_STAFF is not made: run this again once it has"
+          fi
+          echo "Login roles: $password_envs"
+          echo "Hyperdrive configs: $upserts"
+          echo "password_envs=$password_envs" >> "$GITHUB_OUTPUT"
+          echo "upserts=$upserts" >> "$GITHUB_OUTPUT"
+      # Before anything changes: the URL (direct port 5432) and the token, so that no password is rotated for configs
+      # that cannot then be set.
+      - name: Check the Hyperdrive inputs
+        env:
+          MADISON_MIGRATIONS_URL: ${{ secrets.MADISON_MIGRATIONS_URL }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          UPSERTS: ${{ steps.plan.outputs.upserts }}
+          REPOINT: ${{ inputs.repoint && '--repoint' || '' }}
+        run: |
+          set -euo pipefail
+          read -ra upserts <<< "$UPSERTS"
+          # Without repoint, a config of these names on another database stops the run here, before anything changes.
+          node scripts/cloud/hyperdrive.mjs check $REPOINT "${upserts[@]}"
+      - name: Refuse a database or a server that holds data
+        env:
+          MADISON_MIGRATIONS_URL: ${{ secrets.MADISON_MIGRATIONS_URL }}
+        run: |
+          set -euo pipefail
+          if [ -n "$ADOPT" ]; then
+            node packages/core/db/cloud-setup.ts check-adopt "$CLOUD_SETUP_ID" "$ADOPT" "$EXPECTED_ROWS"
+          else
+            node packages/core/db/cloud-setup.ts check "$CLOUD_SETUP_ID"
+          fi
+      # In adopt mode the marker is written later, in the transaction that adopts the workspace.
+      - name: Mark the database as this setup's
+        if: inputs.adopt == ''
+        env:
+          MADISON_MIGRATIONS_URL: ${{ secrets.MADISON_MIGRATIONS_URL }}
+        run: node packages/core/db/cloud-setup.ts mark "$CLOUD_SETUP_ID"
+      - name: Migrate the database
+        env:
+          DATABASE_URL: ${{ secrets.MADISON_MIGRATIONS_URL }}
+        run: MADISON_MIGRATE_ON_START=1 node packages/core/db/migrate.ts
+      # In adopt mode, the adoption and its check run here, between the roles and the configs: see the top of this file.
+      - name: Set the login roles and the Hyperdrive configs
+        env:
+          MADISON_MIGRATIONS_URL: ${{ secrets.MADISON_MIGRATIONS_URL }}
+          ADOPT_OWNER_EMAIL: ${{ inputs.adopt != '' && secrets.ADOPT_OWNER_EMAIL || '' }}
+          # Also without the adopt input: the check of an adoption that did not pass yet reads it.
+          ADOPT_ALLOWED_EMAILS: ${{ secrets.ADOPT_ALLOWED_EMAILS }}
+          ADOPT_WORKSPACE_NAME: ${{ vars.ADOPT_WORKSPACE_NAME }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          PASSWORD_ENVS: ${{ steps.plan.outputs.password_envs }}
+          UPSERTS: ${{ steps.plan.outputs.upserts }}
+          REPOINT: ${{ inputs.repoint && '--repoint' || '' }}
+        run: |
+          set -euo pipefail
+          umask 077
+          env_file="$(mktemp "$RUNNER_TEMP/roles.XXXXXX")"
+          trap 'rm -f -- "$env_file"' EXIT
+          # One new password per role of roles.ts, masked in the log should anything print it. printf and echo are shell
+          # builtins: no password is on a command line.
+          for name in $PASSWORD_ENVS; do
+            password="$(openssl rand -hex 32)"
+            echo "::add-mask::$password"
+            printf '%s=%s\n' "$name" "$password" >> "$env_file"
+          done
+          unset password
+          printf 'MADISON_MODE=cloud\n' >> "$env_file"
+          node --env-file="$env_file" packages/core/db/roles.ts
+          if [ -n "$ADOPT" ]; then
+            # From apps/scheduler, whose tsx loads packages/core. The env file gives verify madison_web's new password.
+            (cd apps/scheduler && node --env-file="$env_file" --import tsx src/cloud-adopt.ts adopt "$CLOUD_SETUP_ID" "$ADOPT" "$EXPECTED_ROWS")
+          fi
+          # In both modes: every adopted workspace passes its check before any config is made (none adopted: nothing).
+          (cd apps/scheduler && node --env-file="$env_file" --import tsx src/cloud-adopt.ts verify "$CLOUD_SETUP_ID")
+          read -ra upserts <<< "$UPSERTS"
+          node --env-file="$env_file" scripts/cloud/hyperdrive.mjs upsert $REPOINT "${upserts[@]}" | tee -a "$GITHUB_STEP_SUMMARY"

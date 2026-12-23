@@ -1,0 +1,48 @@
+{
+  // The Worker of the cloud web app and API (MADISON_MODE=cloud), built by vite.config.mts with vinext and deployed by
+  // .github/workflows/cloud-deploy.yml. It is the hosted service itself. A self-hosted install does not read this file.
+  // Names and ids here are not secret. Secret values are Worker secrets set by the deploy, never in this file.
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "madison",
+  "main": "./worker/index.ts",
+  "compatibility_date": "2026-12-16",
+  "compatibility_flags": ["nodejs_compat"],
+  // No routes here: the deploy makes the host of the environment's CLOUD_URL the Worker's custom domain
+  // (.github/workflows/cloud-deploy.yml, `wrangler deploy --domain`), and that is its only address.
+  "workers_dev": false,
+  "preview_urls": false,
+  // Next to the Postgres database (AWS eu-west-2): a page makes several queries in a row.
+  "placement": { "region": "aws:eu-west-2" },
+  // The CPU time of one request (30 s by default). The export of a 500 MB brain packs and checks every byte.
+  "limits": { "cpu_ms": 120000 },
+  // Every request: Workers Logs choose at the start of a request, so any lower rate drops its errors too, and an error's
+  // id must find its line. The logs hold no keys, tokens or message text. Lower it only with a sink that keeps errors.
+  "observability": { "enabled": true, "head_sampling_rate": 1 },
+  // As `vinext init` writes it: the Worker runs first, except for the hashed build files.
+  "assets": {
+    "directory": "dist/client",
+    "binding": "ASSETS",
+    "html_handling": "none",
+    "not_found_handling": "none",
+    "run_worker_first": ["/*", "!/_next/static/*", "!/*/_next/static/*"],
+  },
+  // MADISON_SIGN_IN: who signs people in, `google`, `both` or `zernio` (apps/web/README.md › The login switch). A change is a normal deploy.
+  // VINEXT_QUIET: vinext does not log an error as it is; instrumentation.ts logs it with keys, emails and query values masked.
+  "vars": { "MADISON_MODE": "cloud", "MADISON_SIGN_IN": "zernio", "VINEXT_QUIET": "1" },
+  // Each id is `hyperdrive:<config name>`: the deploy sets the id of the config of that name
+  // (scripts/cloud/hyperdrive.mjs fill), which .github/workflows/cloud-db-setup.yml makes. No id is committed.
+  "hyperdrive": [
+    // The app's login (madison_web, a member of madison_tenant).
+    { "binding": "HYPERDRIVE", "id": "hyperdrive:madison" },
+    // The staff login (no member of madison_tenant): the admin page and the kill switch read across workspaces.
+    { "binding": "HYPERDRIVE_STAFF", "id": "hyperdrive:madison-staff" },
+  ],
+  "durable_objects": {
+    // One per workspace: chat state, Allow/Deny cards, the sandbox. Its class lives in the workspace Worker.
+    "bindings": [{ "name": "WORKSPACE", "class_name": "WorkspaceObject", "script_name": "madison-workspace" }],
+  },
+  "r2_buckets": [{ "binding": "BRAIN", "bucket_name": "madison-brain" }],
+  "queues": { "producers": [{ "binding": "SWEEPS", "queue": "madison-sweeps" }] },
+  "send_email": [{ "name": "EMAIL" }],
+  "analytics_engine_datasets": [{ "binding": "USAGE", "dataset": "madison_usage" }],
+}

@@ -1,0 +1,62 @@
+{
+  // The Worker of the scheduler in a hosted Madison with many workspaces (MADISON_MODE=cloud): an hourly cron puts one
+  // message per (workspace, ad account) with a sweep due on the sweeps queue, and the queue's consumer runs them
+  // (worker/index.ts, src/cloud/). `pnpm cloud:bundle` builds it without a deploy. It is the hosted service itself. A
+  // self-hosted install does not read this file: its Node timer runs the sweeps.
+  // Names here are not secret. Its deploy must fill in the Hyperdrive ids and set the Worker secret MADISON_SECRET_KEY, which
+  // opens each workspace's stored Zernio login or key: without it the Worker refuses every message. ZERNIO_LOGIN_CLIENT_ID and
+  // ZERNIO_LOGIN_CLIENT_SECRET (optional secrets) renew the logins: Madison's client at Zernio (scripts/cloud/zernio-client.mjs).
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "madison-scheduler",
+  "main": "./worker/index.ts",
+  "compatibility_date": "2026-12-16",
+  "compatibility_flags": ["nodejs_compat"],
+  // It answers no request.
+  "workers_dev": false,
+  "preview_urls": false,
+  // Next to the Postgres database: a sweep makes many queries.
+  "placement": { "region": "aws:eu-west-2" },
+  // Every line is kept: the hourly `PAGE STAFF` line of the kill switch is one of them (infra/README.md › Logs). The logs hold no keys,
+  // tokens or message text.
+  "observability": { "enabled": true, "head_sampling_rate": 1 },
+  // At the start of each UTC hour; each workspace's sweeps are due in its own time zone (src/cloud/sweep-kinds.ts). And each
+  // minute, for the routines that are due (src/cloud/routines.ts): `ROUTINES_CRON` of src/cloud/entry.ts is the same text.
+  "triggers": { "crons": ["0 * * * *", "* * * * *"] },
+  "vars": {
+    "MADISON_MODE": "cloud",
+    // The daily purge of chats and routines that have been in Deleted for more than 30 days, as the app tells people. Only "on" deletes: with any
+    // other value the run only logs how many it would delete. With "on" it also removes what a stopped import left in the bucket a day ago.
+    "PURGE_DELETED_CHATS": "on",
+  },
+  // The login madison_scheduler, which row-level security holds (packages/core/db/README.md › Row-level security).
+  // `hyperdrive:<config name>`: the deploy sets the id of that config (scripts/cloud/hyperdrive.mjs fill), which
+  // .github/workflows/cloud-db-setup.yml makes.
+  // HYPERDRIVE_STAFF: the staff login madison_staff, as the app's, for the hourly kill switch only (src/cloud/kill-switch.ts):
+  // the spend of all workspaces today, and its audit row.
+  "hyperdrive": [
+    { "binding": "HYPERDRIVE", "id": "hyperdrive:madison-scheduler-db" },
+    { "binding": "HYPERDRIVE_STAFF", "id": "hyperdrive:madison-staff" },
+  ],
+  "durable_objects": {
+    // The caps (startSweep, check) and the jobs' runs (runJob) of each workspace are in its Durable Object.
+    "bindings": [{ "name": "WORKSPACE", "class_name": "WorkspaceObject", "script_name": "madison-workspace" }],
+  },
+  // One instance per agent job that a sweep asks for (worker/index.ts › AgentJobWorkflow, src/cloud/jobs.ts).
+  "workflows": [{ "name": "madison-jobs", "binding": "JOBS", "class_name": "AgentJobWorkflow" }],
+  // The brain bucket: a job's prompt names the brain files it finds there (read only).
+  "r2_buckets": [{ "binding": "BRAIN", "bucket_name": "madison-brain" }],
+  "queues": {
+    "producers": [{ "binding": "SWEEPS", "queue": "madison-sweeps" }],
+    "consumers": [
+      {
+        "queue": "madison-sweeps",
+        // One message per call, so one account's sweeps fit the consumer's 15 minutes; one call at a time, because core's
+        // Zernio reads are one per process; 30 retries, for a sweep that could not start and a cap's waits
+        // (src/cloud/consume.ts › MAX_ATTEMPTS).
+        "max_batch_size": 1,
+        "max_concurrency": 1,
+        "max_retries": 30,
+      },
+    ],
+  },
+}

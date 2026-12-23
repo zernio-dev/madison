@@ -1,0 +1,78 @@
+#!/usr/bin/env bash
+# Takes the screenshots of a commit: starts the e2e workflow on it with only the walk through the screens (e2e/tests/08-screens.spec.ts),
+# waits for it, and downloads the artifact `screens` into a folder.
+#   e2e/test-screens [commit] [folder]     the commit defaults to HEAD (it must be pushed), the folder to ./screens-<short commit>
+#                                              in the folder where you run this. It must be new or empty.
+# The workflow file that starts the run is the one on `main` (set TEST_SCREENS_WORKFLOW_REF for another branch); the e2e/ folder
+# that the run uses is the one of the commit. A commit from before e2e/tests/08-screens.spec.ts, or with an older layout of folders, fails.
+# Needs the gh CLI, signed in, and a commit that GitHub has. The files are named <spec>-<number>-<screen>--<look>.png, with the looks
+# desktop-light, desktop-dark, mobile-light and mobile-dark. The same by hand:
+#   gh workflow run e2e.yml --ref main -f ref=<commit> -f screens_only=true
+#   gh run watch <run id> --exit-status
+#   gh run download <run id> -n screens -D <folder>
+set -euo pipefail
+
+[ $# -le 2 ] || { echo "usage: e2e/test-screens [commit] [folder]" >&2; exit 2; }
+command -v gh >/dev/null || { echo "test-screens: the gh CLI is not installed" >&2; exit 2; }
+here="$PWD"
+cd "$(dirname "$0")/.."
+
+sha="$(git rev-parse --verify "${1:-HEAD}^{commit}")"
+out="${2:-screens-${sha:0:8}}"
+# A relative folder is relative to where the person ran this, not to the repository.
+case "$out" in /*) ;; *) out="$here/$out" ;; esac
+if [ -e "$out" ] && [ -n "$(ls -A "$out" 2>/dev/null)" ]; then
+  echo "test-screens: $out is not empty. Give a new folder." >&2
+  exit 2
+fi
+if ! gh api "repos/{owner}/{repo}/commits/$sha" --silent 2>/dev/null; then
+  echo "test-screens: GitHub does not have commit ${sha:0:8}. Push it first." >&2
+  exit 2
+fi
+
+# The runs that exist before: the new one is the id that is not in this list (no clock of this computer is compared with GitHub's).
+list_runs() { gh run list --workflow e2e.yml --event workflow_dispatch --limit 30 --json databaseId --jq '.[].databaseId'; }
+# This first read must work: with a wrong (empty) list, an old run would look new.
+before="$(list_runs)"
+echo "Starting the e2e screens run on ${sha:0:8}"
+gh workflow run e2e.yml --ref "${TEST_SCREENS_WORKFLOW_REF:-main}" -f "ref=$sha" -f screens_only=true
+
+run=""
+for _ in $(seq 1 30); do
+  for id in $(list_runs 2>/dev/null || true); do
+    case " $(echo $before) " in *" $id "*) ;; *) run="$id"; break ;; esac
+  done
+  [ -n "$run" ] && break
+  sleep 3
+done
+# Another person's dispatch of e2e.yml at the same second would look like ours: check the URL below.
+[ -n "$run" ] || { echo "test-screens: the run did not show. Look at: gh run list --workflow e2e.yml" >&2; exit 1; }
+echo "Run $run: $(gh run view "$run" --json url --jq .url 2>/dev/null || true)"
+
+# gh run watch can fail by itself (the network): then the run goes on, and we ask again until it is over.
+failures=0
+while :; do
+  gh run watch "$run" --interval 20 >/dev/null 2>&1 || true
+  echo "$(date +%H:%M:%S) waiting for the run $run"
+  if conclusion="$(gh run view "$run" --json status,conclusion --jq 'if .status == "completed" then .conclusion else "" end' 2>/dev/null)"; then
+    failures=0
+    [ -n "$conclusion" ] && break
+  else
+    failures=$((failures + 1))
+    [ "$failures" -lt 10 ] || { echo "test-screens: GitHub does not answer. The run $run goes on; look at it by hand." >&2; exit 1; }
+  fi
+  sleep 10
+done
+echo "The run ended: $conclusion"
+
+status=0
+[ "$conclusion" = success ] || status=1
+# The artifact is saved also when a test failed.
+if gh run download "$run" -n screens -D "$out"; then
+  echo "Screens: $(find "$out" -name '*.png' | wc -l | tr -d ' ') files in $out"
+else
+  echo "test-screens: the run has no artifact screens" >&2
+  status=1
+fi
+[ "$status" -eq 0 ] || echo "test-screens: the run did not pass. Look at the PNGs, and at the run." >&2
+exit "$status"

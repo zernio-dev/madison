@@ -1,0 +1,176 @@
+# A manual check of the hosted service's Cloudflare token (Actions › cloud-token-check › Run workflow, on main), for
+# when cloud-deploy.yml or cloud-db-setup.yml gets 401 or 403 from Cloudflare. With CLOUDFLARE_API_TOKEN and
+# CLOUDFLARE_ACCOUNT_ID of the environment production, it calls both token checks (a user token answers at
+# /user/tokens/verify, an account token only at /accounts/<id>/tokens/verify), the account list, and one read of each
+# API the deploy uses. It prints only, per call, the HTTP code, Cloudflare's first error code and the token status;
+# whether the token or the account id has white space around it; whether the account list has the account; and the
+# first 12 characters of the account id's SHA-256, to compare with the expected account without naming it. Never the
+# token, an id or a response body. It changes nothing.
+#
+# A second step does the same for AI_GATEWAY_TOKEN, with which the workspace Worker calls AI Gateway (infra/worker/src/outbound.ts, the
+# only caller): both token checks, and one message to Anthropic through the gateway with a made-up key, which costs nothing. It says who
+# refused the call: the gateway (Madison's token) or Anthropic (the made-up key, so the token works). Of an error it prints the name, the
+# code and the message (at most 120 characters), with every long run of letters and digits taken out.
+#
+# The run fails only for AI_GATEWAY_TOKEN: when the gateway does not accept it, or the check got no answer (scripts/cloud/gateway-token.mjs,
+# which cloud-deploy.yml runs too, as a warning).
+name: cloud-token-check
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    if: github.repository == 'zernio-dev/madison-dev' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    environment: production
+    steps:
+      - name: Check the Cloudflare token
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          set -euo pipefail
+          umask 077
+          work="$(mktemp -d "$RUNNER_TEMP/token-check.XXXXXX")"
+          spaced() { if [[ "$1" =~ ^[[:space:]] || "$1" =~ [[:space:]]$ ]]; then echo yes; else echo no; fi; }
+          {
+            echo "| What | Answer |"
+            echo "| --- | --- |"
+            echo "| token set | $([ -n "$CLOUDFLARE_API_TOKEN" ] && echo yes || echo no) |"
+            echo "| white space around the token | $(spaced "$CLOUDFLARE_API_TOKEN") |"
+            echo "| account id set | $([ -n "$CLOUDFLARE_ACCOUNT_ID" ] && echo yes || echo no) |"
+            echo "| white space around the account id | $(spaced "$CLOUDFLARE_ACCOUNT_ID") |"
+            echo "| account id is 32 hex characters | $([[ "$CLOUDFLARE_ACCOUNT_ID" =~ ^[0-9a-f]{32}$ ]] && echo yes || echo no) |"
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+          # The token goes to curl in a header file (printf is a shell builtin), never on a command line.
+          printf 'Authorization: Bearer %s\n' "$CLOUDFLARE_API_TOKEN" > "$work/header"
+          account="$(printf '%s' "$CLOUDFLARE_ACCOUNT_ID" | tr -d '[:space:]')"
+          if ! [[ "$account" =~ ^[0-9a-f]{32}$ ]]; then account="invalid"; fi
+          echo "| account id SHA-256 (white space removed), first 12 | $(printf '%s' "$account" | sha256sum | cut -c1-12) |" | tee -a "$GITHUB_STEP_SUMMARY"
+          call() {
+            local name="$1" path="$2" code
+            # Emptied first: a curl that gets no answer leaves the file as it was, with the last call's answer.
+            : > "$work/body"
+            code="$(curl -sS -o "$work/body" -w '%{http_code}' -H @"$work/header" "https://api.cloudflare.com/client/v4$path" || true)"
+            local error status
+            error="$(jq -r '(.errors // [])[0].code // "-"' "$work/body" 2>/dev/null || echo "not JSON")"
+            status="$(jq -r '.result.status? // "-"' "$work/body" 2>/dev/null || echo "-")"
+            echo "| $name | HTTP $code | error $error | status $status |"
+          }
+          {
+            echo
+            echo "| Call | HTTP | Cloudflare error | Token status |"
+            echo "| --- | --- | --- | --- |"
+            call "user token verify" "/user/tokens/verify"
+            call "account token verify" "/accounts/$account/tokens/verify"
+            call "hyperdrive configs" "/accounts/$account/hyperdrive/configs"
+            call "workers scripts" "/accounts/$account/workers/scripts"
+            call "r2 buckets" "/accounts/$account/r2/buckets"
+            call "queues" "/accounts/$account/queues"
+            call "ai gateways" "/accounts/$account/ai-gateway/gateways?per_page=100"
+            cp "$work/body" "$work/gateways"
+            call "accounts list" "/accounts?per_page=50"
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+          # Whether the account list that the token sees has the account: yes or no, no id.
+          listed="$(jq -r --arg id "$account" '[(.result // [])[] | select(.id == $id)] | length' "$work/body" 2>/dev/null || echo 0)"
+          echo "| the token's account list has the account | $([ "$listed" = 1 ] && echo yes || echo no) |" | tee -a "$GITHUB_STEP_SUMMARY"
+          # The gateways by the two names that Madison knows only; of all others the count.
+          gateway_state() {
+            jq -r --arg id "$1" 'if .success != true then "not readable" else [(.result // [])[] | select(.id == $id)][0]
+              | if . == null then "does not exist"
+                elif .authentication == true then "exists, authentication on"
+                elif .authentication == false then "exists, authentication off"
+                else "exists, authentication not said" end end' "$work/gateways" 2>/dev/null || echo "not JSON"
+          }
+          {
+            echo
+            echo "| AI gateways | Answer |"
+            echo "| --- | --- |"
+            echo "| how many | $(jq -r 'if .success != true then "not readable" else .result_info.total_count? // ((.result // []) | length) end' "$work/gateways" 2>/dev/null || echo "not JSON") |"
+            echo "| madison | $(gateway_state madison) |"
+            echo "| madison-cloud-staging | $(gateway_state madison-cloud-staging) |"
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Check the AI Gateway token
+        if: ${{ !cancelled() }}
+        env:
+          AI_GATEWAY_TOKEN: ${{ secrets.AI_GATEWAY_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          set -euo pipefail
+          umask 077
+          work="$(mktemp -d "$RUNNER_TEMP/gateway-check.XXXXXX")"
+          account="$(printf '%s' "$CLOUDFLARE_ACCOUNT_ID" | tr -d '[:space:]')"
+          if ! [[ "$account" =~ ^[0-9a-f]{32}$ ]]; then account="invalid"; fi
+          {
+            echo
+            echo "| AI_GATEWAY_TOKEN | Answer |"
+            echo "| --- | --- |"
+            echo "| set | $([ -n "$AI_GATEWAY_TOKEN" ] && echo yes || echo no) |"
+            echo "| a space or a line end in it | $([[ "$AI_GATEWAY_TOKEN" =~ [[:space:]] ]] && echo yes || echo no) |"
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+          # The token and the key go to curl in header files (printf is a shell builtin), never on a command line.
+          printf 'Authorization: Bearer %s\n' "$AI_GATEWAY_TOKEN" > "$work/verify"
+          printf 'cf-aig-authorization: Bearer %s\n' "$AI_GATEWAY_TOKEN" > "$work/gateway"
+          : > "$work/none"
+          # No real key: Anthropic refuses it. In parts, so that a secret scan does not take it for one.
+          printf 'x-api-key: %s-ant-api03-made-up-for-the-token-check-0000\n' sk > "$work/key"
+          field() { jq -r "$1" "$work/body" 2>/dev/null || echo "not JSON"; }
+          verify() {
+            local name="$1" path="$2" code
+            : > "$work/body"
+            code="$(curl -sS --max-time 20 -o "$work/body" -w '%{http_code}' -H @"$work/verify" "https://api.cloudflare.com/client/v4$path" || true)"
+            echo "| $name | HTTP $code | error $(field '(.errors // [])[0].code // "-"') | status $(field '.result.status? // "-"') |"
+          }
+          # Printable, no table bar, at most 120 characters, and no run that can be a token or an id: 16 characters or more with a digit
+          # in it, or 30 or more.
+          clean='tostring | gsub("[^ -~]|[|]"; " ") | gsub("(?=[A-Za-z_-]*[0-9])[A-Za-z0-9_-]{16,}|[A-Za-z0-9_-]{30,}"; "***") | .[:120]'
+          message() {
+            local name="$1" gateway="$2" token="$3" code who
+            : > "$work/body"
+            code="$(curl -sS --max-time 30 -o "$work/body" -w '%{http_code}' -H @"$work/$token" -H @"$work/key" \
+              -H 'anthropic-version: 2023-06-01' -H 'content-type: application/json' -H 'cf-aig-skip-cache: true' \
+              -H 'cf-aig-collect-log-payload: false' \
+              --data '{"model":"claude-haiku-4-5","max_tokens":1,"messages":[{"role":"user","content":"Hi"}]}' \
+              "https://gateway.ai.cloudflare.com/v1/$account/$gateway/anthropic/v1/messages" || true)"
+            who="$(field 'if .name? == "AiGatewayError" and ((.message // "") | test("^credential error"; "i")) then "Anthropic, as the gateway says"
+              elif .name? == "AiGatewayError" then "the gateway"
+              elif .type? == "error" then "Anthropic" else "not known" end')"
+            echo "| $name | HTTP $code | $who | $(field "(.name? // .error.type? // \"-\") | $clean") | $(field "(.internalCode? // \"-\") | $clean") | $(field "(.message? // .error.message? // \"-\") | $clean") |"
+          }
+          {
+            echo
+            echo "| Call with AI_GATEWAY_TOKEN | HTTP | Cloudflare error | Token status |"
+            echo "| --- | --- | --- | --- |"
+            verify "user token verify" "/user/tokens/verify"
+            verify "account token verify" "/accounts/$account/tokens/verify"
+            echo
+            echo "| A message to Anthropic through the gateway | HTTP | Who refused it | Error | Code | Message |"
+            echo "| --- | --- | --- | --- | --- | --- |"
+            message "madison, with the token" madison gateway
+            message "madison, with no token" madison none
+            message "madison-cloud-staging, with the token" madison-cloud-staging gateway
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        if: ${{ !cancelled() }}
+        with:
+          persist-credentials: false
+      # The repository's Node: an older one does not run the script's main part.
+      - uses: ./.github/actions/setup
+        if: ${{ !cancelled() }}
+        with:
+          install: "false"
+      - name: Fail when the gateway does not accept the token
+        if: ${{ !cancelled() }}
+        env:
+          AI_GATEWAY_TOKEN: ${{ secrets.AI_GATEWAY_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          set -euo pipefail
+          if said="$(node scripts/cloud/gateway-token.mjs)" && [ -n "$said" ]; then echo "$said"; exit 0; fi
+          echo "::error title=AI Gateway token::${said:-the check did not run}"
+          exit 1

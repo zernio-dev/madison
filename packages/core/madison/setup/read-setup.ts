@@ -1,0 +1,152 @@
+import { relayedWords } from '@madison/errors';
+import { z } from 'zod';
+import { logger } from '@madison/core/logger';
+import { getDb } from '../../db';
+import { activeCompanyConfig } from '../active-workspace';
+import type { AgentLogin, ModelLogin } from '../agent-login';
+import { MADISON_PLATFORMS, type MadisonPlatform } from '../config';
+import { cloudMode } from '../install-mode';
+import { readAgentState } from '../services/agent-client';
+import { readCloudKeys } from './cloud-keys';
+import { CLOUD_PROVIDER_KEYS } from './cloud-keys-contract';
+import { type ZernioApi, ZernioApiError, zernioApiKey, zernioV2 } from '../../zernio-api';
+import { adAccountName } from './ad-account-list';
+import { isLimitedKey } from './change-zernio-key';
+import { isSetupComplete, needsAttention, type AdsConnection, type AdsState, type SetupStatus, type ZernioState } from './contract';
+
+/** The ads connections of each platform, by Zernio's name for it. */
+const ADS_PLATFORM: Record<MadisonPlatform, string> = { google: 'googleads', meta: 'metaads' };
+/** The connections that the settings may name. Meta ads also go through the Facebook or Instagram login. */
+const ADS_LOGINS: Record<MadisonPlatform, readonly string[]> = { google: ['googleads'], meta: ['metaads', 'facebook', 'instagram'] };
+const TIMEOUT_MS = 10_000;
+
+const healthSchema = z.object({
+  id: z.string(),
+  platform: z.string(),
+  username: z.string().nullish(),
+  displayName: z.string().nullish(),
+  needsReconnect: z.boolean(),
+  issues: z.array(z.string()).default([]),
+});
+const healthPageSchema = z.object({ data: z.array(healthSchema) });
+type Health = z.infer<typeof healthSchema>;
+
+const reasonOf = (error: unknown) => (error instanceof Error ? error.message : String(error));
+
+/** Who watches what: only the accounts of this install's own settings, never the ones built into the code. */
+const watchedAccount = (platform: MadisonPlatform) =>
+  activeCompanyConfig().accounts?.find((account) => account.platform === platform) ?? null;
+
+function adsConnection(
+  platform: MadisonPlatform,
+  state: AdsState,
+  health: Health | null = null,
+  chosenName: string | null = null,
+): AdsConnection {
+  return {
+    platform,
+    state,
+    customerId: watchedAccount(platform)?.customerId ?? null,
+    name: health ? health.displayName || health.username || null : null,
+    adAccountName: chosenName,
+    issues: (health?.issues ?? []).map((issue) => relayedWords(issue) ?? 'Zernio found a problem with this login. Look at it in Zernio.'),
+  };
+}
+
+/** What a refusal says: a made-up or malformed id, or one that the key does not reach; or a key that may not read accounts. */
+function refusedState(error: unknown): AdsState | null {
+  if (!(error instanceof ZernioApiError)) return null;
+  const { status, code } = error.details;
+  // Zernio names its reason. A refusal without one is from something in between, such as a company proxy.
+  if (!code) return null;
+  if (status === 403) return 'no_access';
+  return status === 400 || status === 404 ? 'not_found' : null;
+}
+
+async function readAds(zernio: ZernioApi, platform: MadisonPlatform): Promise<AdsConnection> {
+  const account = watchedAccount(platform);
+  if (!account) {
+    const { data } = await zernio.get('/account-health', { platform: ADS_PLATFORM[platform], limit: 1 }, healthPageSchema);
+    return adsConnection(platform, data.length > 0 ? 'not_chosen' : 'missing');
+  }
+  try {
+    const health = await zernio.get(`/accounts/${encodeURIComponent(account.socialAccountId)}/health`, {}, healthSchema);
+    if (!ADS_LOGINS[platform].includes(health.platform)) return adsConnection(platform, 'not_found');
+    // The name of the ad account is not in the settings: it is read from the list of the connection, and kept for some minutes.
+    // A login that ended cannot list its ad accounts: no look-up for it.
+    const chosenName = health.needsReconnect ? null : await adAccountName(zernio, platform, account.socialAccountId, account.customerId);
+    return adsConnection(platform, health.needsReconnect ? 'reconnect' : 'connected', health, chosenName);
+  } catch (error) {
+    const state = refusedState(error);
+    if (state) return adsConnection(platform, state);
+    throw error;
+  }
+}
+
+type AgentPart = Pick<SetupStatus, 'claude' | 'model' | 'claudeCode' | 'agentDown' | 'agentHasKey'>;
+type Env = Record<string, string | undefined>;
+
+/**
+ * The model's login in a hosted Madison with many workspaces: the workspace's chosen provider and whether its API key is stored
+ * (cloud-keys.ts). There is no agent service of the install to be down, and no subscription sign-in. A read that fails says
+ * nothing, as an agent service that does not answer says nothing: it holds no step back.
+ */
+async function readCloudLogin(env: Env): Promise<AgentPart> {
+  try {
+    const { keys, model } = await readCloudKeys(getDb, env);
+    const keyed = keys[CLOUD_PROVIDER_KEYS[model.provider]].state === 'set';
+    const runtime = model.provider;
+    const login: ModelLogin =
+      runtime === 'claude' ? { runtime, needed: !keyed } : { runtime, needed: !keyed, signedIn: keyed, how: keyed ? 'app_key' : null };
+    const claude: AgentLogin | null =
+      runtime === 'claude'
+        ? { state: keyed ? 'ok' : 'needed', setup: 'computer', kind: 'api_key', setting: null, loginSource: keyed ? 'app' : null }
+        : null;
+    return { claude, model: login, claudeCode: null, agentDown: false, agentHasKey: null };
+  } catch (error) {
+    logger.warn('[madison/setup] the keys of the workspace not read', { error: reasonOf(error) });
+    return { claude: null, claudeCode: null, agentDown: false, agentHasKey: null };
+  }
+}
+
+/** The model's login: the agent service's on one install, the workspace's keys in the cloud. */
+export const readModelLogin = (env: Env = process.env): Promise<AgentPart> => (cloudMode(env) ? readCloudLogin(env) : readAgent());
+
+async function readAgent(): Promise<AgentPart> {
+  try {
+    const { login, claudeCode, zernioKey, model } = await readAgentState();
+    return { claude: login, model, claudeCode, agentDown: false, agentHasKey: zernioKey };
+  } catch (error) {
+    logger.warn('[madison/setup] agent service not read', { error: reasonOf(error) });
+    return { claude: null, claudeCode: null, agentDown: true, agentHasKey: null };
+  }
+}
+
+async function readZernio(zernio: ZernioApi | null): Promise<Pick<SetupStatus, 'zernio' | 'ads'>> {
+  if (!zernio) return { zernio: 'no_key', ads: MADISON_PLATFORMS.map((platform) => adsConnection(platform, 'unknown')) };
+  let state: ZernioState = 'unknown';
+  const ads = await Promise.all(
+    MADISON_PLATFORMS.map(async (platform) => {
+      try {
+        const connection = await readAds(zernio, platform);
+        if (state === 'unknown') state = 'connected';
+        return connection;
+      } catch (error) {
+        // A key that may not read accounts is no use while no ad account is chosen: it must be replaced, not waited for.
+        const useless = isLimitedKey(error) && !activeCompanyConfig().accounts?.length;
+        if (useless || (error instanceof ZernioApiError && error.details.status === 401)) state = 'wrong_key';
+        else logger.warn('[madison/setup] ads connections not read', { platform, error: reasonOf(error) });
+        return adsConnection(platform, 'unknown');
+      }
+    }),
+  );
+  return { zernio: state, ads };
+}
+
+/** The live state of each set-up step. Every read fails on its own: one that does not answer is `unknown`. */
+export async function readSetup(env: Record<string, string | undefined> = process.env): Promise<SetupStatus> {
+  const key = zernioApiKey(env);
+  const [agent, zernio] = await Promise.all([readModelLogin(env), readZernio(key ? zernioV2(key, env, { timeoutMs: TIMEOUT_MS }) : null)]);
+  const status = { ...agent, ...zernio };
+  return { ...status, complete: isSetupComplete(status), attention: needsAttention(status) };
+}

@@ -1,0 +1,290 @@
+# All of a self-hosted Madison: docs/user/self-hosting.md has the steps. `docker compose up -d --wait`, then http://127.0.0.1:3000
+#
+# Postgres alone, for `pnpm start` on this computer: `MADISON_POSTGRES_PASSWORD=madison docker compose up -d --wait postgres`, with
+# DATABASE_URL=postgres://madison:madison@127.0.0.1:5432/madison (or another password in both).
+#
+# Without a finished `scripts/setup` (no MADISON_POSTGRES_PASSWORD in `.env`), every `docker compose` command stops at once with
+# "Run scripts/setup first", before it pulls or starts anything.
+#
+# Names: the project is `madison`, and each container is `madison-<service>` (`container_name`, so that `docker ps` and `docker logs` show
+# plain names, with no `-1`). A name is taken once on a computer: a second copy of this file on it needs another project name (`name:` above), other container names, other volume names and other ports.
+# The volumes keep the names `madison_<volume>` that the project gave them before, so that an update keeps your data. (A start with
+# another project name, with `-p` or `COMPOSE_PROJECT_NAME`, made other names before: this file does not follow it now.)
+# So every clone on a computer shares these volumes: `scripts/setup` asks what to do with the data of an earlier one (docs/user/self-hosting.md).
+#
+# The settings come from `.env` next to this file (.env.example). Every port answers on this computer only.
+# The images are the published ones of the release MADISON_VERSION. compose.build.yaml builds them from this folder.
+name: madison
+
+x-app: &app
+  image: ghcr.io/zernio-dev/madison-web:${MADISON_VERSION:-0.1.0}
+  restart: unless-stopped
+  networks: [app, database]
+  volumes:
+    - &company
+      type: bind
+      source: ${MADISON_COMPANY_DIR:-./company}
+      target: /company
+      read_only: true
+      bind:
+        # A missing folder stops the start, in place of an empty one that Docker makes.
+        create_host_path: false
+
+x-agent-image: &agent-image ghcr.io/zernio-dev/madison-agent:${MADISON_VERSION:-0.1.0}
+
+x-app-environment: &app-environment
+  DATABASE_URL: postgres://madison:${MADISON_POSTGRES_PASSWORD:?Run scripts/setup first}@postgres:5432/madison
+  MADISON_COMPANY_DIR: /company
+  ZERNIO_URL: ${ZERNIO_URL:-https://zernio.com}
+  ZERNIO_STAFF_API_KEY: ${ZERNIO_API_KEY:-${ZERNIO_STAFF_API_KEY:-}}
+  # Seals the Zernio key that a person types in the web app. The agent does not get it.
+  MADISON_SECRET_KEY: ${MADISON_SECRET_KEY:-}
+  # The older key during a rotation (docs/user/backup.md): it opens, and seals nothing.
+  MADISON_SECRET_KEY_V1: ${MADISON_SECRET_KEY_V1:-}
+  MADISON_AGENT_URL: http://agent:8787
+  MADISON_AGENT_TOKEN: ${MADISON_AGENT_TOKEN:-}
+  MADISON_AGENT_CALLBACK_APP: madison
+  # A self-hosted install. The scheduler and the agent read it too.
+  MADISON_AUTH: local
+
+services:
+  postgres:
+    container_name: madison-postgres
+    image: mirror.gcr.io/library/postgres:18
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: madison
+      # Read at the first start only: a later change does not change the stored password.
+      POSTGRES_PASSWORD: ${MADISON_POSTGRES_PASSWORD:?Run scripts/setup first}
+      POSTGRES_DB: madison
+    # Not the agent's network: with the database, its shell could approve its own ad changes. Docker Desktop lets a container
+    # reach the ports of the computer, so there the password is what keeps the agent out.
+    networks: [database]
+    ports:
+      - "127.0.0.1:${MADISON_POSTGRES_PORT:-5432}:5432"
+    volumes:
+      # Postgres 18 images keep their data in a folder per major version under this path.
+      - postgres:/var/lib/postgresql
+    healthcheck:
+      # Over TCP: on the first start the image runs a temporary server that answers on the socket only.
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U madison -d madison"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  # Migrates the database, then runs the sweeps and the routines on the schedules of madison.yaml.
+  scheduler:
+    container_name: madison-scheduler
+    <<: *app
+    command: ["sh", "-c", "node packages/core/db/migrate.ts && cd apps/scheduler && exec node --import tsx src/node.ts"]
+    environment:
+      <<: *app-environment
+      MADISON_MIGRATE_ON_START: "1"
+      # The route of the "Run the … checks now" buttons (POST /sweep), on the compose network only: there is no `ports` entry. It answers
+      # to CRON_SECRET only, which the web app has too. The agent does not.
+      MADISON_SCHEDULER_HOST: 0.0.0.0
+      CRON_SECRET: ${CRON_SECRET:-}
+      # Optional. The weekly keyword audit asks the classifier what each search wants; without a key it is off.
+      CLASSIFIER_API_KEY: ${CLASSIFIER_API_KEY:-}
+      # The same key as the web app's for Madison's own rules: the scheduler makes them when the try after the choice of an ad
+      # account failed. Not the agent's.
+      ZERNIO_RULES_API_KEY: ${ZERNIO_RULES_API_KEY:-}
+    depends_on:
+      postgres:
+        condition: service_healthy
+    healthcheck:
+      # The first process is `sh` while the database is migrated, then the timer, which is `node`.
+      test: ["CMD", "grep", "-qa", "^node", "/proc/1/cmdline"]
+      interval: 5s
+      timeout: 5s
+      retries: 24
+
+  web:
+    container_name: madison-web
+    <<: *app
+    environment:
+      <<: *app-environment
+      # The same port inside and outside.
+      PORT: ${MADISON_PORT:-3000}
+      # Where the company folder is on your computer, which Brain > Files shows. The container sees it at /company.
+      MADISON_COMPANY_HOST_DIR: ${MADISON_COMPANY_DIR:-./company}
+      # The command that signs in with a Claude subscription, for the page: scripts/setup writes the one that fits this install.
+      MADISON_LOGIN_COMMAND: ${MADISON_LOGIN_COMMAND:-}
+      # "Use your Claude subscription" in the page: the service below that runs Claude Code's own login.
+      MADISON_CLAUDE_LOGIN_URL: http://claude-login:8789
+      # True because of `ports` below. Do not publish the port on another address: local sign-in is for this computer only.
+      MADISON_LOCAL_PUBLISHED: loopback
+      BETTER_AUTH_SECRET: ${BETTER_AUTH_SECRET:-}
+      MADISON_AGENT_CALLBACK_TOKEN: ${MADISON_AGENT_CALLBACK_TOKEN:-}
+      # The "Run the … checks now" buttons ask the scheduler to sweep now, with CRON_SECRET.
+      MADISON_SCHEDULER_URL: http://scheduler:8788
+      CRON_SECRET: ${CRON_SECRET:-}
+      # Only while scripts/setup waits for the choice about the data of an earlier Madison: it asks the web app with this token.
+      MADISON_SETUP_TOKEN: ${MADISON_SETUP_TOKEN:-}
+      # Here and in the scheduler only. The agent service gets ZERNIO_API_KEY, and its guard refuses every change of a rule. With a read-only
+      # ZERNIO_API_KEY and a read-write key here, the agent has no key that can change one, and it cannot stage changes of ads either.
+      ZERNIO_RULES_API_KEY: ${ZERNIO_RULES_API_KEY:-}
+    networks: [app, database, claude-login]
+    ports:
+      - "127.0.0.1:${MADISON_PORT:-3000}:${MADISON_PORT:-3000}"
+    depends_on:
+      # It migrates the database first.
+      scheduler:
+        condition: service_healthy
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "node",
+          "-e",
+          "fetch('http://127.0.0.1:' + process.env.PORT).then((r) => process.exit(r.ok ? 0 : 1), () => process.exit(1))",
+        ]
+      interval: 5s
+      timeout: 5s
+      retries: 24
+
+  # Runs once at each start, and ends: gets Claude Code and its SDK from Anthropic, at a fixed version and with a fixed
+  # checksum, when they are not in the volumes yet. The images do not have them (THIRD_PARTY_NOTICES.md).
+  claude-code:
+    container_name: madison-claude-code
+    image: *agent-image
+    command: ["/app/install-claude-code"]
+    # root, so that no user of the agent's container can change what is installed. It gets no key and no capability.
+    user: "0:0"
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    restart: "no"
+    networks: [app]
+    healthcheck:
+      disable: true
+    volumes:
+      - claude-code:/opt/claude-code
+      - claude-agent-sdk:/app/node_modules/@anthropic-ai/claude-agent-sdk
+
+  # The agent service with Claude Code. Its port is not published. The image has the healthcheck.
+  agent:
+    container_name: madison-agent
+    image: *agent-image
+    restart: unless-stopped
+    networks: [app]
+    depends_on:
+      claude-code:
+        condition: service_completed_successfully
+    # Needed, not only good practice: with Docker's default rights the keys would be open (infra/docker/agent-start). The two that
+    # stay are for sudo, which starts Claude Code and the agent's commands as users of their own (infra/docker/sudoers).
+    cap_drop: [ALL]
+    cap_add: [SETUID, SETGID]
+    environment:
+      MADISON_AGENT_TOKEN: ${MADISON_AGENT_TOKEN:-}
+      MADISON_APP_CALLBACK_URL: http://web:${MADISON_PORT:-3000}
+      MADISON_APP_CALLBACK_TOKEN: ${MADISON_AGENT_CALLBACK_TOKEN:-}
+      DEFAULT_CALLBACK_APP: madison
+      # A self-hosted install.
+      MADISON_AUTH: local
+      # Only to stop when the image is made for another user.
+      MADISON_UID: ${MADISON_UID:-1000}
+      MCP_ZERNIO_API_KEY: ${ZERNIO_API_KEY:-${ZERNIO_STAFF_API_KEY:-}}
+      # The Claude login (docs/user/claude-login.md), only for this container: an Anthropic API key (recommended), or the token of
+      # `claude setup-token`. Without a value here: each is passed on when .env sets it, or the terminal that runs
+      # `docker compose`, which wins. scripts/setup takes both out of the terminal that it starts compose from.
+      ANTHROPIC_API_KEY:
+      CLAUDE_CODE_OAUTH_TOKEN:
+      # The model provider (docs/user/model-providers.md): its choice, and the key of OpenAI or Gemini, only for this container. Passed
+      # on when .env sets them. Each wins over what is typed in the page. A MADISON_PROVIDER that fails its start check stops the
+      # service; a provider chosen in the page that fails it leaves the one that ran before running.
+      MADISON_PROVIDER:
+      OPENAI_API_KEY:
+      OPENAI_BASE_URL:
+      CODEX_MODEL:
+      GEMINI_API_KEY:
+      GEMINI_MODEL:
+      GOOGLE_GEMINI_BASE_URL:
+      # Commands in scheduled routines: off, but where .env turns them on.
+      MADISON_SHELL_IN_ROUTINES:
+    # Cloud credentials for a team (Bedrock, Vertex). A file of its own, so that the keys which a terminal often has
+    # (AWS_ACCESS_KEY_ID) do not get into this container by accident. A key in `environment` above wins over this file.
+    env_file:
+      - path: .env.claude
+        required: false
+    volumes:
+      # Writable: the learnings that you approve are committed there. Only the service can open that folder.
+      - <<: *company
+        read_only: false
+      - data:/data
+      - claude-code:/opt/claude-code:ro
+      - claude-agent-sdk:/app/node_modules/@anthropic-ai/claude-agent-sdk:ro
+
+  # The login with a Claude subscription from the page (docs/user/claude-login.md, "How the login in the page works"): Claude Code's own
+  # `claude auth login`, started when the owner presses the button. Anthropic sends the browser back to a port of this computer, which
+  # the program chooses, so this container has eight ports to choose from. Outside a login nothing answers on them.
+  # It has the folder of the Claude login only, no model key and no database, and it is not on the agent's network.
+  # Madison runs without it: then the page takes an API key only.
+  claude-login:
+    container_name: madison-claude-login
+    image: *agent-image
+    command: ["node", "--disable-sigusr1", "/app/apps/server/src/claude-sign-in-main.ts"]
+    restart: unless-stopped
+    # The user that Claude Code runs as (Dockerfile), and no right to become another one.
+    user: claude
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    read_only: true
+    # /data: the image names it as a volume, and this container needs only the one folder below of it.
+    tmpfs: ["/tmp:mode=1777,size=64m", "/data:mode=755,size=1m"]
+    mem_limit: 768m
+    pids_limit: 128
+    networks: [claude-login]
+    sysctls:
+      net.ipv4.ip_local_port_range: "${MADISON_LOGIN_PORT_FIRST:-28470} ${MADISON_LOGIN_PORT_LAST:-28477}"
+      # Tries after each other, each with its own connections to Anthropic, must not use up those ports.
+      net.ipv4.tcp_tw_reuse: "1"
+    ports:
+      # Not the same numbers inside: the program's connections can hold those (claude-sign-in-main.ts).
+      - "127.0.0.1:${MADISON_LOGIN_PORT_FIRST:-28470}-${MADISON_LOGIN_PORT_LAST:-28477}:8790-8797"
+    depends_on:
+      claude-code:
+        condition: service_completed_successfully
+      # The first start of the agent makes the folders in the volume.
+      agent:
+        condition: service_started
+    environment:
+      MADISON_AUTH: local
+      MADISON_AGENT_TOKEN: ${MADISON_AGENT_TOKEN:-}
+      MADISON_LOGIN_PORT_FIRST: ${MADISON_LOGIN_PORT_FIRST:-28470}
+      MADISON_LOGIN_PORT_LAST: ${MADISON_LOGIN_PORT_LAST:-28477}
+      PORT: "8789"
+    volumes:
+      - type: volume
+        source: data
+        target: /data/claude
+        volume:
+          subpath: claude
+          nocopy: true
+      - claude-code:/opt/claude-code:ro
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:8789/health').then((r) => process.exit(r.ok ? 0 : 1), () => process.exit(1))"]
+      # Each check holds one of the eight ports above for a minute, so there are few of them once it runs.
+      start_period: 60s
+      start_interval: 2s
+      interval: 60s
+      timeout: 5s
+      retries: 3
+
+networks:
+  app:
+  database:
+  # The web app and the Claude login.
+  claude-login:
+
+# `name` is what the project made of each of them already (`madison_` and the key): a change would leave the old data behind.
+volumes:
+  postgres:
+    name: madison_postgres
+  # Of the agent service: chats, their files and Claude Code's own state.
+  data:
+    name: madison_data
+  # Claude Code and its SDK, from the service claude-code.
+  claude-code:
+    name: madison_claude-code
+  claude-agent-sdk:
+    name: madison_claude-agent-sdk

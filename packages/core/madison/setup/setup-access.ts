@@ -1,0 +1,69 @@
+import { z } from 'zod';
+import { logger } from '../../logger';
+import { type ZernioApi, ZernioApiError } from '../../zernio-api/client';
+import { activeCompanyConfig } from '../active-workspace';
+import { madisonAccounts, type MadisonConfig } from '../config';
+import { isMissingTable } from '../repositories/own-rules.repository';
+import { whyReadOnly } from '../user-rules/zernio-rules-api';
+
+/**
+ * What the set-up code needs before it touches Madison's rules in Zernio: the ad accounts of this install, whether the Zernio key
+ * sees their connection, whether it may change rules, and the words for a person when it cannot.
+ */
+
+/** Only the accounts of this install's own settings, never the ones built into the code. */
+export function chosenAccounts(): MadisonConfig[] {
+  const chosen = new Set(activeCompanyConfig().accounts?.map(({ customerId }) => customerId));
+  return madisonAccounts().filter(({ customerId, enabled }) => enabled && chosen.has(customerId));
+}
+
+/** A reason that the person can act on. */
+class SetupProblem extends Error {}
+
+const connectionSchema = z.object({ platform: z.string() });
+
+/**
+ * Zernio keeps a rule on the ads connection, also when it is made through a Facebook or Instagram login, and lists the rules of exactly
+ * the connection that is asked for. With a login in the settings Madison would not see its own rules, and each click would make them again.
+ */
+async function refuseLogin({ config: { platform, socialAccountId }, v2 }: { config: MadisonConfig; v2: ZernioApi }): Promise<void> {
+  if (platform !== 'meta') return;
+  const connection = await v2.get(`/accounts/${encodeURIComponent(socialAccountId)}/health`, {}, connectionSchema);
+  if (connection.platform !== 'metaads')
+    throw new SetupProblem(
+      'The settings name a Facebook or Instagram login for this ad account. Choose the ad account again on the Ad accounts page, so that Madison uses its ads connection.',
+    );
+}
+
+/**
+ * The key of the rules must see the connection of the ad account. Zernio answers an empty list of rules to a key that cannot see
+ * them, and Madison would then make every rule again beside the ones that are there. A Facebook or Instagram login is refused too.
+ */
+export async function seeConnection({ config, v2 }: { config: MadisonConfig; v2: ZernioApi }): Promise<void> {
+  if (config.platform === 'meta') return refuseLogin({ config, v2 });
+  await v2.get(`/accounts/${encodeURIComponent(config.socialAccountId)}/health`, {}, connectionSchema);
+}
+
+export const textOf = (error: unknown) => (error instanceof Error ? error.message : String(error));
+
+export function problemOf(error: unknown): string {
+  if (error instanceof SetupProblem) return error.message;
+  if (isMissingTable(error))
+    return 'The database of Madison is older than this version. Start Madison again, so that it updates the database.';
+  if (error instanceof ZernioApiError && error.details.status === 401)
+    return 'Zernio does not accept this Madison. Check Zernio in Settings.';
+  if (error instanceof ZernioApiError && error.details.status === 403)
+    return 'Madison may not read this ad account and its rules in Zernio.';
+  if (error instanceof ZernioApiError && error.details.status === 404)
+    return 'Zernio does not find the connection of this ad account. Choose the ad account again on the Ad accounts page, or give Madison access to it in Zernio.';
+  return 'Madison could not read the rules of this ad account. Look again.';
+}
+
+export async function readOnlyReason(): Promise<string | null> {
+  try {
+    return await whyReadOnly();
+  } catch (error) {
+    logger.warn('[setup] the access of the Zernio key was not read', { error: textOf(error) });
+    return 'Madison could not check what it may do in Zernio. Try again.';
+  }
+}

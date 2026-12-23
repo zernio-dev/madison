@@ -1,0 +1,239 @@
+name: Compose check
+description: >
+  Starts all of Madison as docs/user/self-hosting.md says, with a login that is not real, and has a chat in the web app. It needs
+  the company folder in ./company, with a sweep every two minutes, and FAKE_ZERNIO_KEY in the environment: the key that the fake
+  Zernio takes. Madison starts without a key, and the check signs in with this one.
+inputs:
+  web-image:
+    description: The web image to test, with its digest. Without it, both images are built from the checkout.
+    default: ""
+  agent-image:
+    description: The agent image to test, with its digest.
+    default: ""
+
+runs:
+  using: composite
+  steps:
+    # `fake-login` is what the chat check looks for.
+    - name: Settings and company folder for compose
+      shell: bash
+      env:
+        WEB_IMAGE: ${{ inputs.web-image }}
+        AGENT_IMAGE: ${{ inputs.agent-image }}
+      run: |
+        # A ready-made image has Madison's user with the id 1000. One that is built here gets the id of this user.
+        owner=$(id -u)
+        files=compose.yaml:compose.build.yaml:.github/compose-check/compose.yaml
+        if [ -n "$WEB_IMAGE$AGENT_IMAGE" ]; then
+          for image in "$WEB_IMAGE" "$AGENT_IMAGE"; do
+            [[ "$image" =~ @sha256:[0-9a-f]{64}$ ]] || { echo "::error::Not an image with a digest: '$image'"; exit 1; }
+          done
+          owner=1000
+          files=compose.yaml:.github/compose-check/compose.yaml:.github/compose-check/images.yaml
+          { echo "CHECK_WEB_IMAGE=$WEB_IMAGE"; echo "CHECK_AGENT_IMAGE=$AGENT_IMAGE"; } >> "$GITHUB_ENV"
+        fi
+        echo "COMPOSE_FILE=$files" >> "$GITHUB_ENV"
+        # The check starts Madison itself, with the fakes on top.
+        scripts/setup --no-start
+        test -z "$(git -C company remote)"
+        # CRON_SECRET is the password of the "Run the … checks now" buttons. scripts/setup writes it; this line is for an .env that has none.
+        grep -qE '^CRON_SECRET=.{32,}$' .env || echo "CRON_SECRET=$(openssl rand -hex 32)" >> .env
+        # The last line of a name in .env counts, and COMPOSE_FILE above wins over the one in .env.
+        {
+          echo "MADISON_UID=$owner"
+          echo "CLAUDE_CODE_OAUTH_TOKEN=fake-login"
+        } >> .env
+        sudo chown -R "$owner" company
+        # Madison itself gets no key: the chat check signs in with it.
+        test -n "$FAKE_ZERNIO_KEY"
+        if docker compose -f compose.yaml config | grep -F "$FAKE_ZERNIO_KEY"; then echo "::error::Madison has a Zernio key already"; exit 1; fi
+
+    # The free space before and after, so that a build that runs out of space shows how much it had. Then the cache mounts go
+    # (pnpm's store, Next's build cache): only a build reads them. The layer cache stays, so the build of "Go back" below is quick.
+    - name: Build the images
+      if: inputs.web-image == ''
+      shell: bash
+      run: |
+        df -h /
+        docker compose build
+        df -h /
+        docker builder prune -af --filter type=exec.cachemount
+        df -h /
+
+    - name: Start all of Madison
+      shell: bash
+      run: docker compose up -d --no-build --wait --wait-timeout 300
+
+    # --wait is content with a service that has no healthcheck; this is not. `claude-code` ends when its work is done.
+    - name: Check the services
+      shell: bash
+      run: |
+        docker compose ps --all --format '{{.Service}} {{.State}} {{.Health}}' | tee services.txt
+        test -s services.txt
+        test "$(wc -l < services.txt)" -eq "$(docker compose config --services | wc -l)"
+        grep -qE '^claude-code exited *$' services.txt
+        if grep -vE ' running healthy$|^claude-code ' services.txt; then echo "::error::A service is not healthy"; exit 1; fi
+
+    # One scheme: `madison-<service>` for a container, and `madison_<volume>` for a volume, which is the name that an install of
+    # an earlier version has: an update must find its data.
+    - name: The containers and volumes have their names
+      shell: bash
+      run: |
+        docker compose ps --all --format '{{.Service}} {{.Name}}' | tee names.txt
+        for service in web scheduler agent postgres claude-code claude-login; do grep -qx "$service madison-$service" names.txt || { echo "::error::The container of $service is not madison-$service"; exit 1; }; done
+        for volume in postgres data claude-code claude-agent-sdk; do docker volume inspect "madison_$volume" > /dev/null || { echo "::error::No volume madison_$volume"; exit 1; }; done
+        # The names are in the file, not only the project's: another project name must not change them.
+        other=$(COMPOSE_PROJECT_NAME=other docker compose config)
+        for volume in postgres data claude-code claude-agent-sdk; do grep -qx "    name: madison_$volume" <<< "$other" || { echo "::error::The volume $volume has no fixed name"; exit 1; }; done
+
+    - name: The containers run the images under test
+      if: inputs.web-image != ''
+      shell: bash
+      env:
+        WEB_IMAGE: ${{ inputs.web-image }}
+        AGENT_IMAGE: ${{ inputs.agent-image }}
+      run: |
+        runs() { test "$(docker inspect -f '{{.Config.Image}}' "$(docker compose ps --all -q "$1")")" = "$2"; }
+        runs web "$WEB_IMAGE"
+        runs scheduler "$WEB_IMAGE"
+        runs claude-code "$AGENT_IMAGE"
+        runs agent "$AGENT_IMAGE"
+        runs claude-login "$AGENT_IMAGE"
+
+    - name: Claude Code came from Anthropic, and the agent's container cannot change it
+      shell: bash
+      run: |
+        docker compose logs --no-log-prefix claude-code | tee install.txt
+        grep -q '^Claude Code .*: installed from downloads.claude.ai$' install.txt
+        grep -q '^Claude Agent SDK .*: installed from registry.npmjs.org$' install.txt
+        docker compose exec -T agent claude --version
+        # Codex is in the image, at the version of infra/docker/codex.json. Like every program there, others may run it but not read it.
+        test "$(docker compose exec -T agent codex --version < /dev/null)" = "codex-cli $(jq -r .version infra/docker/codex.json)"
+        test "$(docker compose exec -T agent stat -c '%U %a' /usr/local/bin/codex < /dev/null)" = "root 711"
+        docker compose exec -T agent test -s /usr/share/doc/codex/LICENSE < /dev/null
+        # The Gemini CLI is in the image, at the version of infra/docker/gemini-cli.json. The agent's user may run it, only root may change it.
+        test "$(docker compose exec -T -u agent -e HOME=/tmp/gemini-version agent gemini --version < /dev/null)" = "$(jq -r .version infra/docker/gemini-cli.json)"
+        test "$(docker compose exec -T agent stat -c '%U %a' /opt/gemini-cli /opt/gemini-cli/bundle/gemini.js < /dev/null | tr '\n' ' ')" = "root 755 root 755 "
+        docker compose exec -T agent test -s /usr/share/doc/gemini-cli/LICENSE < /dev/null
+        for user in agent claude; do
+          if docker compose exec -T -u "$user" agent touch /opt/gemini-cli/bundle/x < /dev/null; then echo "::error::$user can change the Gemini CLI"; exit 1; fi
+        done
+        for folder in /opt/claude-code /app/node_modules/@anthropic-ai/claude-agent-sdk; do
+          if docker compose exec -T -u root agent touch "$folder/x"; then echo "::error::$folder can be changed"; exit 1; fi
+        done
+
+    - name: A port answers on this computer only, and the agent cannot reach the database
+      shell: bash
+      run: |
+        docker compose ps --format '{{.Service}} {{.Ports}}' | tee ports.txt
+        if grep -E '(0\.0\.0\.0|\[::\]):' ports.txt; then echo "::error::A port is open to the network"; exit 1; fi
+        connect() { docker compose exec -T "$1" node -e '
+          const socket = require("net").connect({ host: process.argv[1], port: +process.argv[2], timeout: 3000 });
+          socket.once("connect", () => process.exit(0)); socket.once("timeout", () => process.exit(1)); socket.once("error", () => process.exit(1));' "$2" "$3"; }
+        connect web postgres 5432
+        connect agent web 3000
+        address=$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$(docker compose ps -q postgres)")
+        if connect agent postgres 5432 || connect agent "$address" 5432; then echo "::error::The agent reaches the database"; exit 1; fi
+
+    - name: The Claude login of the page starts Claude Code's own program, and its container is closed to the others
+      shell: bash
+      run: node .github/compose-check/claude-login.mjs
+
+    # ZERNIO-4992: a job works in a folder of the CLI's user that the shell's user (every chat command) cannot open itself. Real users of the image.
+    - name: The shell's user cannot open the jobs' folder itself
+      shell: bash
+      run: |
+        test "$(docker compose exec -T -u claude agent stat -c '%U %a' /data/work/chats/.jobs < /dev/null)" = "claude 700"
+        docker compose exec -T -u claude agent sh -c 'umask 077; mkdir -p /data/work/chats/.jobs/job-ci/knowledge && echo a > /data/work/chats/.jobs/job-ci/knowledge/a.md' < /dev/null
+        test "$(docker compose exec -T -u claude agent cat /data/work/chats/.jobs/job-ci/knowledge/a.md < /dev/null)" = "a"
+        for try in 'ls /data/work/chats/.jobs' 'ls /data/work/chats/.jobs/job-ci' 'cat /data/work/chats/.jobs/job-ci/knowledge/a.md' \
+          'echo b > /data/work/chats/.jobs/job-ci/knowledge/a.md' 'touch /data/work/chats/.jobs/x' 'cd /data/work/chats/.jobs'; do
+          if docker compose exec -T -u agent agent sh -c "$try" < /dev/null; then echo "::error::the shell's user can: $try"; exit 1; fi
+        done
+        test "$(docker compose exec -T -u claude agent cat /data/work/chats/.jobs/job-ci/knowledge/a.md < /dev/null)" = "a"
+        docker compose exec -T -u claude agent rm -r /data/work/chats/.jobs/job-ci < /dev/null
+
+    - name: The set-up page takes the Zernio key, and one chat in the web app
+      shell: bash
+      run: node .github/compose-check/chat.mjs
+
+    # The command of docs/user/self-hosting.md for a changed madison.yaml. With sudo, because the folder can belong to the image's
+    # user, and without git's lock files, which would then be root's.
+    - name: A change of the settings is committed in the container
+      shell: bash
+      run: |
+        echo '# changed' | sudo tee -a company/madison.yaml > /dev/null
+        docker compose exec -T agent git -C /company commit -am "Settings"
+        look() { sudo git --no-optional-locks -c safe.directory='*' -C company "$@"; }
+        test "$(look log -1 --format=%s)" = Settings
+        changes=$(look status --porcelain)
+        test -z "$changes"
+
+    - name: Wait for a sweep of each account by the scheduler in compose
+      shell: bash
+      run: |
+        .github/compose-check/wait-for-sweeps.sh
+        refused=$(.github/compose-check/refused-reads.sh); if [ -n "$refused" ]; then echo "$refused"; echo "::error::A read that the fake Zernio API refused"; exit 1; fi
+
+    - name: A job runs, and the agent's user cannot change its settings
+      shell: bash
+      run: node .github/compose-check/job.mjs
+
+    # The button of the web app, through the route that it calls, and the scheduler's route behind it.
+    - name: Run check starts a sweep, and the agent cannot
+      shell: bash
+      run: node .github/compose-check/run-check.mjs
+
+    # The two commands of "Madison's rules" in docs/user/self-hosting.md. The fake Zernio API keeps no hourly numbers, and refuses a
+    # rule that needs them, as Zernio does.
+    - name: The commands for Madison's rules work in the container
+      shell: bash
+      run: |
+        # The code block with this number below the heading.
+        block() { awk -v number="$1" '$0 == "## Madison'"'"'s rules" { on = 1; next } /^## / { on = 0 } inside && /^```$/ { inside = 0 } inside && count == number { print } on && /^```sh$/ { inside = 1; count++ }' docs/user/self-hosting.md; }
+        block 1 > "$RUNNER_TEMP/rules.sh"
+        block 2 > "$RUNNER_TEMP/rules-apply.sh"
+        grep -q -- --apply "$RUNNER_TEMP/rules-apply.sh"
+        bash "$RUNNER_TEMP/rules.sh" | tee rules.txt
+        grep -qE '^[a-z0-9_]+: would create ' rules.txt
+        grep -q ': left out, not possible here: create ' rules.txt
+        grep -q '^Dry run, nothing written' rules.txt
+        bash "$RUNNER_TEMP/rules-apply.sh" | tee rules-apply.txt
+        test "$(grep -cE '^[a-z0-9_]+: create ' rules-apply.txt)" = "$(grep -cE '^[a-z0-9_]+: would create ' rules.txt)"
+        made=$(docker compose exec -T postgres psql -U madison -d madison -tA -c "select count(*) from madison_own_rules, jsonb_object_keys(rule_checks) id where id like 'rule-%'" < /dev/null)
+        test "$made" = "$(grep -cE '^[a-z0-9_]+: create ' rules-apply.txt)"
+        refused=$(.github/compose-check/refused-reads.sh); if [ -n "$refused" ]; then echo "$refused"; echo "::error::A call that the fake Zernio API refused"; exit 1; fi
+
+    # Runs the code blocks of docs/user/self-hosting.md themselves. Only the first two lines of "Go back" are filled in.
+    - name: Madison goes back to its backup, as the docs say
+      shell: bash
+      run: |
+        # The first code block below a heading.
+        block() { awk -v heading="$1" '$0 == heading { on = 1 } on && inside && /^ *```$/ { exit } inside { print } on && /^ *```sh$/ { inside = 1 }' docs/user/self-hosting.md; }
+        block '## Update' > "$RUNNER_TEMP/backup.sh"
+        block '### Go back' > "$RUNNER_TEMP/go-back.sh"
+        grep -q scripts/backup "$RUNNER_TEMP/backup.sh"
+        grep -q scripts/restore "$RUNNER_TEMP/go-back.sh"
+        sql() { docker compose exec -T postgres psql -U madison -d madison -At -v ON_ERROR_STOP=1 -c "$1" < /dev/null; }
+        sql 'CREATE TABLE test_before (id int); INSERT INTO test_before VALUES (7)'
+        tables=$(sql "SELECT string_agg(relname, ' ' ORDER BY relname) FROM pg_class WHERE relkind IN ('r', 'i', 'S') AND relnamespace = 'public'::regnamespace")
+        bash "$RUNNER_TEMP/backup.sh" | tee backup.txt
+        test "$(tail -n 1 backup.txt)" = "$(git describe --tags --always)"
+        backup=$(ls backups/madison-*.tar.gz)
+        sql 'UPDATE test_before SET id = 8; CREATE TABLE test_after (id int)'
+        company() { docker compose exec -T agent git -C /company "$@" < /dev/null; }
+        before=$(company rev-parse HEAD)
+        company commit -q --allow-empty -m "After the backup"
+        # The commit of now, in place of an older one, and no question.
+        sed -i -e "s|^backup=.*|backup=$backup|" -e 's|^version=.*|version=HEAD|' -e 's|scripts/restore |scripts/restore --yes |' "$RUNNER_TEMP/go-back.sh"
+        bash "$RUNNER_TEMP/go-back.sh" | tee go-back.txt
+        grep -x 'Madison is back at HEAD.' go-back.txt
+        test "$(sql 'SELECT id FROM test_before')" = 7
+        test "$(company rev-parse HEAD)" = "$before"
+        changes=$(company status --porcelain)
+        test -z "$changes"
+        # Compose uses the last line of a name in .env.
+        test "$(sudo stat -c %u company/madison.yaml)" = "$(sed -n 's/^MADISON_UID=//p' .env | tail -n 1)"
+        test "$(sql "SELECT string_agg(relname, ' ' ORDER BY relname) FROM pg_class WHERE relkind IN ('r', 'i', 'S') AND relnamespace = 'public'::regnamespace")" = "$tables"
+        if docker compose ps --format '{{.Service}} {{.State}} {{.Health}}' | grep -v ' running healthy$'; then echo "::error::A service is not healthy"; exit 1; fi
+        test "$(docker compose ps -q web scheduler agent | wc -l)" = 3

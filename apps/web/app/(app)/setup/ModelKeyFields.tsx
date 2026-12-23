@@ -1,0 +1,101 @@
+'use client';
+
+import { useState } from 'react';
+import { useQueryClient } from '@tanstack/react-query';
+
+import {
+  CLOUD_KEY_LABELS,
+  CLOUD_PROVIDER_KEYS,
+  CLOUD_PROVIDER_LABELS,
+  CLOUD_PROVIDERS,
+  type CloudProvider,
+} from '@madison/core/madison/setup/cloud-keys-contract';
+
+import { ProviderLogo } from '@/components/shell/AgentLogo';
+import { Input } from '@/components/ui/input';
+import { Label } from '@/components/ui/label';
+
+import { CLOUD_KEYS_KEY, saveCloudKey, saveCloudModel, useCloudKeys } from '../settings/cloud-keys-api';
+import { CLOUD_KEY_PLACEHOLDERS, GetKeyLink } from '../settings/CloudKeyField';
+import { SETUP_KEY } from './use-setup';
+
+/** The key that was typed in these fields. It is out of the page at once, also when it is refused later. */
+export function takeModelKey(form: HTMLFormElement): string {
+  const field = form.elements.namedItem('modelKey');
+  if (!(field instanceof HTMLInputElement)) return '';
+  const key = field.value.trim();
+  field.value = '';
+  return key;
+}
+
+/** The model that the fields show, and the save of both: first the key, so that a key that is refused leaves the model that works. */
+export function useModelKey({ enabled }: { enabled: boolean }) {
+  const queryClient = useQueryClient();
+  const { data: keys } = useCloudKeys({ enabled });
+  const [picked, setPicked] = useState<CloudProvider | null>(null);
+  const provider = picked ?? keys?.model.provider ?? 'claude';
+  async function save(key: string) {
+    queryClient.setQueryData(CLOUD_KEYS_KEY, (await saveCloudKey(CLOUD_PROVIDER_KEYS[provider], key)).keys);
+    if (keys?.model.provider !== provider) queryClient.setQueryData(CLOUD_KEYS_KEY, await saveCloudModel({ provider, model: null }));
+    void queryClient.invalidateQueries({ queryKey: SETUP_KEY });
+  }
+  return { provider, onProvider: setPicked, save, canChange: keys?.canChange === true };
+}
+
+/**
+ * The model and its key, inside the form of the set-up's model step: the choice changes the key
+ * field at once, and the form's own button saves both. The key is read from the form when it is sent (`takeModelKey`), never kept.
+ */
+export function ModelKeyFields({
+  provider,
+  onProvider,
+  disabled,
+}: {
+  provider: CloudProvider;
+  onProvider: (provider: CloudProvider) => void;
+  disabled: boolean;
+}) {
+  const key = CLOUD_PROVIDER_KEYS[provider];
+  return (
+    <div className="space-y-2">
+      <fieldset className="space-y-2">
+        <legend className="text-sm font-medium text-foreground">Model</legend>
+        <div className="flex flex-wrap gap-x-5 gap-y-2">
+          {CLOUD_PROVIDERS.map((id) => (
+            <label key={id} className="flex items-center gap-2 text-sm text-foreground">
+              <input
+                type="radio"
+                name="provider"
+                value={id}
+                checked={provider === id}
+                disabled={disabled}
+                onChange={() => onProvider(id)}
+                className="size-4 accent-primary"
+              />
+              <ProviderLogo provider={id} />
+              {CLOUD_PROVIDER_LABELS[id]}
+            </label>
+          ))}
+        </div>
+      </fieldset>
+      <div className="space-y-1">
+        <div className="flex items-center justify-between gap-2">
+          <Label htmlFor="setup-model-key">{CLOUD_KEY_LABELS[key]}</Label>
+          <GetKeyLink name={key} />
+        </div>
+        {/* Another provider is another field: a key typed for one is never sent to the other. */}
+        <Input
+          key={key}
+          id="setup-model-key"
+          name="modelKey"
+          type="password"
+          autoComplete="off"
+          spellCheck={false}
+          required
+          placeholder={CLOUD_KEY_PLACEHOLDERS[key]}
+          disabled={disabled}
+        />
+      </div>
+    </div>
+  );
+}

@@ -1,0 +1,171 @@
+#!/usr/bin/env bash
+# Puts a backup of scripts/backup back: docs/user/backup.md.
+#   scripts/restore [--yes] <file>     --yes: do not ask
+# Everything is checked and written next to the old data first. The old data goes only at the end.
+# Only after a restore that stopped half way, the rest of the old database goes at the start of the next one.
+set -euo pipefail
+root="$(cd "$(dirname "$0")/.." && pwd -P)"
+cd "$root"
+. scripts/backup-lib.sh
+
+yes=
+[ "${1:-}" != --yes ] || { yes=1; shift; }
+[ $# -eq 1 ] && [ "${1#-}" = "$1" ] || { echo 'usage: scripts/restore [--yes] <file>' >&2; exit 2; }
+file="$1"
+case "$file" in /*) ;; *) file="$OLDPWD/$file" ;; esac
+[ -f "$file" ] && [ -r "$file" ] || die "there is no file $file that you can read."
+
+company="$(company_folder)"
+[ -n "$company" ] || die 'docker compose does not say where the company folder is.'
+stamp="$(date +%Y-%m-%d-%H%M%S)"
+new_company="$company.restoring-$stamp"
+old_company="$company.before-restore-$stamp"
+made_company=
+# This file is there from the first swap until all is swapped or undone. A later run then knows that the data is of two kinds.
+marker="$root/backups/.half-way"
+half_way=
+[ ! -e "$marker" ] || half_way=1
+step=before
+# The container that writes has this name, and `writing` is set while there can be one.
+writer="madison-restore-write-$$"
+writing=
+
+# Ctrl-C reaches docker too, and Postgres can finish a command that was stopped here. So it is asked what it did.
+undo_database() {
+  local swapped
+  in_postgres psql -q -U madison -d postgres -v ON_ERROR_STOP=1 \
+    -c "SELECT pg_terminate_backend(pid, 10000) FROM pg_stat_activity WHERE application_name = 'madison-swap'" < /dev/null > /dev/null || return 1
+  swapped="$(in_postgres psql -U madison -d postgres -At -v ON_ERROR_STOP=1 -c "SELECT count(*) FROM pg_database WHERE datname = 'madison_before'" < /dev/null)" || return 1
+  [ "$swapped" = 0 ] || in_postgres psql -q -U madison -d postgres -v ON_ERROR_STOP=1 --single-transaction \
+    -c 'ALTER DATABASE madison RENAME TO madison_restore' -c 'ALTER DATABASE madison_before RENAME TO madison' < /dev/null > /dev/null
+}
+
+lock
+# With a container that can still write, nothing else may use the data.
+stay_off() {
+  echo "It can still write, so Madison stays off and no other restore starts. When it is gone, delete $root/backups/.running" >&2
+  # Before the swap, and after one that was undone, nothing of the old data is gone.
+  if [ "$step" = load ] && [ -z "$half_way" ]; then
+    echo 'Madison has its old data. Then start it (docker compose up -d --wait), or run the restore again with the same file.' >&2
+  else
+    echo 'Then run the restore again with the same file.' >&2
+  fi
+  [ ! -e "$new_company" ] || echo "You can delete $new_company" >&2
+  [ ! -e "$old_company" ] || echo "Your old company folder is $old_company" >&2
+  exit "$code"
+}
+finish() {
+  # First of all: nothing writes any more when the rest is cleaned, Madison starts, or another restore can run.
+  [ -z "$writing" ] || remove_container "$writer" || stay_off
+  [ "$step" != company ] || undo_database || step=swap
+  if [ "$step" = swap ]; then
+    echo 'The restore stopped half way, so Madison stays off. Run it again with the same file.' >&2
+    [ ! -e "$old_company" ] || echo "Your old company folder is $old_company" >&2
+    unlock
+    exit 1
+  fi
+  if [ "$step" = company ]; then
+    [ -e "$new_company" ] || mv "$company" "$new_company"
+    [ ! -e "$old_company" ] || mv "$old_company" "$company"
+    [ -n "$half_way" ] || rm -f "$marker"
+    step=load
+  fi
+  if [ "$step" = load ]; then
+    in_postgres dropdb -U madison --if-exists --force madison_restore < /dev/null > /dev/null 2>&1
+    in_agent_image DAC_OVERRIDE,FOWNER --name "$writer" --mount "type=volume,source=$volume,target=/data" -- rm -rf /data/.restore < /dev/null > /dev/null 2>&1 ||
+      remove_container "$writer" || stay_off
+    [ ! -e "$new_company" ] || rm -rf "$new_company" 2> /dev/null || echo "You can delete $new_company" >&2
+    if [ -n "$half_way" ]; then
+      echo 'The restore did not work. An earlier one stopped half way, so Madison does not have all its data yet. Run it again with a good backup.' >&2
+    else
+      echo 'The restore did not work. Madison has its old data.' >&2
+    fi
+  fi
+  [ -z "$made_company" ] || [ "$step" = 'done' ] || rmdir "$company" 2> /dev/null
+  start_again || code=1
+  unlock
+  exit "$code"
+}
+finish_always
+
+# A new computer has no company folder yet, and the containers need one.
+[ -d "$company" ] || { mkdir -p "$company"; made_company=1; }
+find_install
+echo 'Checking the file…'
+about="$(check_backup "$file" "$newest_known")"
+
+echo
+echo "This is the backup of $about."
+echo 'It replaces all of Madison here: the database and the chats of now are deleted.'
+[ -n "$made_company" ] || echo "Your company folder of now is kept as $old_company"
+if [ -z "$yes" ]; then
+  [ -t 0 ] || die 'nobody can answer here. Add --yes to restore without a question.'
+  printf 'Type yes to go on: '
+  read -r answer || answer=
+  [ "$answer" = yes ] || die 'nothing has changed.'
+fi
+
+stop_writers
+step=load
+echo 'Loading the database…'
+# What a restore that stopped half way left.
+for name in madison_restore madison_before; do in_postgres dropdb -U madison --if-exists --force "$name" < /dev/null; done
+in_postgres createdb -U madison madison_restore < /dev/null
+in_agent_image '' -- tar -xzOf - database.dump < "$file" |
+  in_postgres pg_restore -U madison -d madison_restore --no-owner --no-acl --exit-on-error --single-transaction
+
+echo 'Writing the files…'
+writing=1
+in_agent_image CHOWN,DAC_OVERRIDE,FOWNER,FSETID --name "$writer" --mount "type=volume,source=$volume,target=/data" -- sh -ec '
+  rm -rf /data/.restore
+  mkdir -m 0700 /data/.restore
+  tar -xzpf - --numeric-owner --same-owner -C /data/.restore --strip-components=1 data
+  # The id of this user can be another one here (MADISON_UID). Those of claude and agent are the same in every image.
+  chown -hR node:node /data/.restore/service' < "$file"
+mkdir -m 0755 "$new_company"
+# As files of the service, like the ones that it writes itself. No git runs here: this folder can have hooks.
+in_agent_image CHOWN,DAC_OVERRIDE,FOWNER,FSETID --name "$writer" --mount "type=bind,source=$new_company,target=/new-company" -- sh -ec '
+  group="$(stat -c %g /new-company)"
+  # Under its new name, and not without its first folder: the rights of that folder come back too.
+  tar -xzpf - --no-same-owner -C / --transform="s,^company,new-company,S" company
+  chown -hR "node:$group" /new-company' < "$file"
+writing=
+
+# The steps that can fail come first, and are undone then: a folder that is a disk of its own cannot be renamed.
+# This takes a moment. A signal does not end this script here; a command that it does stop is undone.
+trap '' INT TERM HUP
+: > "$marker"
+step=company
+if [ -n "$made_company" ]; then rmdir "$company"; else mv "$company" "$old_company"; fi
+mv "$new_company" "$company"
+in_postgres env PGAPPNAME=madison-swap psql -q -U madison -d postgres -v ON_ERROR_STOP=1 --single-transaction \
+  -c "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = 'madison'" \
+  -c 'ALTER DATABASE madison RENAME TO madison_before' -c 'ALTER DATABASE madison_restore RENAME TO madison' < /dev/null > /dev/null
+step=swap
+writing=1
+in_agent_image CHOWN,DAC_OVERRIDE,FOWNER,FSETID --name "$writer" --mount "type=volume,source=$volume,target=/data" -- sh -ec '
+  folder() { [ -d "$3" ] || install -d -o "$1" -g "$2" -m "$4" "$3"; }
+  place() { rm -rf "/data/$1"; if [ -e "/data/.restore/$1" ]; then mv "/data/.restore/$1" "/data/$1"; fi; }
+  store=service/.local/share/madison-agentd
+  folder node node /data/service/.local 0700
+  folder node node /data/service/.local/share 0700
+  folder node node /data/$store 0700
+  folder claude chats /data/claude/.claude 0700
+  rm -f /data/$store/agentd.db-shm
+  for name in agentd.db-wal agentd.db worktrees agent-base chat-images; do place $store/$name; done
+  place claude/.claude/projects
+  place work/chats
+  folder claude chats /data/work/chats 0755
+  rm -rf /data/.restore' < /dev/null
+writing=
+step='done'
+rm -f "$marker"
+in_postgres dropdb -U madison --if-exists --force madison_before < /dev/null || echo 'The old database is still there, as madison_before.' >&2
+
+if [ "${#was_running[@]}" -gt 0 ]; then
+  echo 'The backup is back. Starting Madison…'
+  # All of it: a part can have been off only because the old data did not work.
+  was_running=("${writers[@]}")
+else
+  echo 'The backup is back. Start Madison: docker compose up -d --wait'
+fi

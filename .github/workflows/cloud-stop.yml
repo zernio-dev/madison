@@ -1,0 +1,69 @@
+# Stops the whole hosted service, or starts it again, by hand (Actions › cloud-stop › Run workflow, on main): the second way, for
+# when the staff page (/admin › Service) or the database does not answer. It builds nothing and reads no database, so it takes
+# about a minute. It sets one secret, MADISON_SERVICE_STOPPED, on the app Worker and on the workspace Worker: no turn, job or
+# sweep starts, what runs is stopped, sign-ups pause, and every read stays open (packages/core/limits/service-stop.ts).
+#
+# A deploy keeps the secret: the service stays stopped until this workflow runs with `start`. A stop of the staff page is
+# another one, and only the page ends it.
+name: cloud-stop
+
+on:
+  workflow_dispatch:
+    inputs:
+      do:
+        description: Stop Madison for everyone, or start it again
+        type: choice
+        options: [stop, start]
+        required: true
+      confirm:
+        description: Type STOP to stop, START to start
+        type: string
+        required: true
+
+env:
+  WRANGLER_SEND_METRICS: "false"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: cloud-stop-${{ github.repository }}
+  cancel-in-progress: false
+
+jobs:
+  switch:
+    if: github.repository == 'zernio-dev/madison-dev' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment: production
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+      - name: Set the switch on both Workers
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          DO: ${{ inputs.do }}
+          CONFIRM: ${{ inputs.confirm }}
+        run: |
+          set -euo pipefail
+          if [ "$CONFIRM" != "${DO^^}" ]; then
+            echo "::error::Nothing was changed: type ${DO^^} in the confirm field"
+            exit 1
+          fi
+          value=1
+          if [ "$DO" = "start" ]; then value=0; fi
+          # The workspace Worker first: it is the one that runs the agents. Both are tried, also when one fails.
+          failed=()
+          for worker in madison-workspace madison; do
+            if ! printf '%s' "$value" | pnpm --dir apps/web exec wrangler secret put MADISON_SERVICE_STOPPED --name "$worker"; then
+              failed+=("$worker")
+            fi
+          done
+          if [ "${#failed[@]}" -gt 0 ]; then
+            echo "::error::Not set on: ${failed[*]}. Run this again"
+            exit 1
+          fi
+          echo "MADISON_SERVICE_STOPPED is $value on both Workers"

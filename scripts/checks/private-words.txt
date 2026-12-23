@@ -1,0 +1,35 @@
+# Words that must not be in the public tree (scripts/checks/private-data-check.mjs). This file is public, so it has only the
+# names of well-known hosting products and general shapes. A company's own words, also the names of the services it uses, go in
+# the file that MADISON_PRIVATE_WORDS names.
+#
+# [category], then one regular expression per line. Upper and lower case are the same. It matches anywhere in the text,
+# so use \b for the edge of a word (an underscore is an edge too).
+
+[hosting]
+datadog
+digitalocean
+\bfly\.io
+heroku
+neon\.tech
+netlify
+railway\.app
+supabase
+vercel
+# A real host on workers.dev: its last label before workers.dev is the subdomain, which names the account, so a wildcard or
+# a placeholder before it (*.acme.workers.dev) is still a finding. A placeholder subdomain is written <subdomain>.
+# The cloud's product and package names (Workers, Hyperdrive, wrangler, @cloudflare/*) are public code.
+[a-z0-9-]+\.workers\.dev
+# Hosts that name an account or a team: Zero Trust Access, Stream.
+[a-z0-9-]+\.cloudflareaccess\.com
+customer-[a-z0-9]+\.cloudflarestream\.com
+[ids]
+# A project or team id of Vercel, an id of 32 hex digits (a Cloudflare account or zone, a container).
+\b(prj|team|dpl)_(?=[a-z0-9]*\d)[a-z0-9]{12,}
+(?<![0-9a-f])(?=[0-9a-f]*[a-f])(?=[0-9a-f]*\d)[0-9a-f]{32}(?![0-9a-f])
+# Hosts that only one company has: a tunnel, a tailnet.
+cfargotunnel\.com
+\.ts\.net\b
+
+[addresses]
+# A public IPv4 address. A number after `digit,` or `digit ` is left out (a path of a picture, SVG), and one after `name/` or `version ` (a browser or program version). The private ranges, the documentation ranges (RFC 5737), loopback, 1.2.3.4 and a few well-known resolvers are left out.
+(?<![\w.])(?<!\d[ ,])(?<![a-z]/)(?<!(?:v|ver|version|build|release|rev) )(?!(?:0|10|127)\.|169\.254\.|172\.(?:1[6-9]|2\d|3[01])\.|192\.168\.|192\.0\.[02]\.|198\.51\.100\.|203\.0\.113\.|198\.1[89]\.|100\.(?:6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.|2(?:2[4-9]|[3-5]\d)\.|1\.2\.3\.4|1\.[01]\.[01]\.1|8\.8\.[48]\.[48]|9\.9\.9\.9)(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)(?:\.(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)){3}(?![\w]|\.\d)

@@ -1,0 +1,24 @@
+{
+  "name": "@madison/cloud-worker",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Madison cloud (MADISON_MODE=cloud): the Workspace Durable Object, its sandbox and the outbound hook. Self-hosted Madison does not use it.",
+  "type": "module",
+  "scripts": {
+    "test": "node --experimental-transform-types --import ./test/resolve-ts.mjs --test 'test/*.test.ts'",
+    "typecheck": "tsc --noEmit && tsc --noEmit -p tsconfig.worker.json"
+  },
+  "dependencies": {
+    "@cloudflare/sandbox": "1.0.3",
+    "@madison/chat-tools": "workspace:*",
+    "@madison/errors": "workspace:*"
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "5.20261210.1",
+    "@types/node": "catalog:",
+    "typescript": "catalog:"
+  },
+  "engines": {
+    "node": ">=24"
+  }
+}

@@ -1,0 +1,34 @@
+{
+  "name": "@madison/scheduler",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Runs Madison's sweeps and chat routines on a timer in a Node process (src/node.ts). It imports packages/core through the @madison/core/* path alias.",
+  "scripts": {
+    "cloud:bundle": "wrangler deploy --dry-run --outdir .wrangler/bundle",
+    "start": "exec node --import tsx src/node.ts",
+    "cloud-adopt": "node --import tsx src/cloud-adopt.ts",
+    "rotate-keys": "node --import tsx src/rotate-keys.ts",
+    "sync-rules": "node --import tsx src/sync-rules.ts",
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@madison/config": "workspace:*",
+    "@madison/core": "workspace:*",
+    "@madison/errors": "workspace:*",
+    "@madison/jobs": "workspace:*",
+    "croner": "catalog:",
+    "drizzle-orm": "catalog:",
+    "pg": "catalog:",
+    "tsx": "^4.23.16",
+    "zod": "catalog:"
+  },
+  "devDependencies": {
+    "@electric-sql/pglite": "^0.6.3",
+    "@types/node": "catalog:",
+    "@types/pg": "catalog:",
+    "typescript": "catalog:",
+    "vitest": "catalog:",
+    "wrangler": "4.175.0"
+  }
+}

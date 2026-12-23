@@ -1,0 +1,345 @@
+/*
+  Shared base rules: variants, `type-*` roles, base resets, page canvas, keyframes and scrollbars.
+*/
+
+/* The dashboard has near-square corners while marketing keeps the radius token. Set on :root (not the shell)
+   so dialogs, sheets and menus, which portal to <body>, match too. */
+:root:has([data-surface='dashboard']) {
+  --radius: 4px;
+}
+
+/* Two looks: only the pages that set <html data-look="v2"> have the product look, and primitives
+   shared with the other pages keep the old look as their base and the product look behind `look-v2:`. Product-only code
+   uses plain classes. */
+@custom-variant look-v2 (&:where([data-look="v2"] *));
+
+/*
+  The site nav's states. They're attributes on <html>, not React state, so a script that runs before
+  the first paint can set them and the bar has the right palette on the first painted frame.
+  Matched off any ancestor, not <html> specifically, so the design system can render an
+  inert ink specimen next to a cream one by scoping the attribute to a wrapper.
+  `nav-clear` is the bar laid over a full-bleed hero image: no fill, white type.
+*/
+@custom-variant nav-dark (&:is([data-nav-dark] *));
+@custom-variant nav-clear (&:is(html:not([data-nav-scrolled]) [data-nav-clear] *));
+@custom-variant nav-scrolled (&:is([data-nav-scrolled] *));
+/* A short screen: a phone on its side, or one with the keyboard up. Drawers give their fields the height there. */
+@custom-variant short (@media (max-height: 559px));
+
+/* Dashboard text roles: use these instead of ad-hoc size + weight + colour combos. */
+@utility type-display {
+  @apply text-2xl font-semibold tracking-tight text-foreground sm:text-3xl look-v2:tracking-normal look-v2:type-heading-24;
+}
+@utility type-page-title {
+  @apply text-lg font-semibold text-foreground look-v2:type-pixel-14;
+}
+@utility type-section-title {
+  @apply text-sm font-semibold text-foreground look-v2:type-heading-14;
+}
+@utility type-body {
+  @apply text-sm text-foreground look-v2:type-body-14;
+}
+@utility type-label {
+  @apply text-xs font-medium text-foreground look-v2:type-label-14;
+}
+@utility type-caption {
+  @apply text-xs text-muted-foreground look-v2:type-body-14;
+}
+@utility type-data-label {
+  @apply text-xs text-muted-foreground look-v2:type-eyebrow-12 look-v2:text-subtle-foreground;
+}
+@utility type-eyebrow {
+  @apply text-2xs font-medium uppercase tracking-wide text-muted-foreground look-v2:type-eyebrow-12 look-v2:tracking-normal look-v2:text-subtle-foreground;
+}
+@utility type-metric {
+  @apply text-2xl font-semibold tabular-nums text-foreground look-v2:type-heading-24;
+}
+@utility type-mono {
+  @apply font-mono text-xs look-v2:type-mono-14 look-v2:text-subtle-foreground;
+}
+
+/*
+  The default border color has changed to `currentcolor` in Tailwind CSS v4,
+  so we've added these compatibility styles to make sure everything still
+  looks the same as it did with Tailwind CSS v3.
+
+  If we ever want to remove these styles, we need to add an explicit border
+  color utility to any element that depends on these defaults.
+*/
+@layer base {
+  /* Two looks: lookIcon (components/ui/look-icon.tsx) draws the Lucide glyph and a nested
+     pixelarticons <svg data-pixel> in one element; the look decides which one shows. */
+  [data-look-icon] > [data-pixel] {
+    display: none;
+  }
+  [data-look='v2'] [data-look-icon] > :not([data-pixel]) {
+    display: none;
+  }
+  [data-look='v2'] [data-look-icon] > [data-pixel] {
+    display: inline;
+  }
+  /* Statuses arrive lowercase from the API; the product look sets them in sentence case. */
+  [data-look='v2'] [data-slot='status-pill']::first-letter {
+    text-transform: uppercase;
+  }
+
+  /* The pixel rain spinner (components/ui/spinner.tsx): crisp steps, each lit cell fading 1 → 0.4 → 0.15. */
+  [data-pixel-spinner] {
+    --spinner-duration: 600ms;
+    grid-template-columns: repeat(3, var(--spinner-cell));
+    gap: var(--spinner-gap);
+  }
+  [data-pixel-spinner] > span {
+    width: var(--spinner-cell);
+    height: var(--spinner-cell);
+    background: currentColor;
+    animation: pixel-rain var(--spinner-duration) steps(1, end) infinite;
+  }
+
+  *,
+  ::after,
+  ::before,
+  ::backdrop,
+  ::file-selector-button {
+    /*
+      Under `@config` the JS-config palette isn't emitted as `--color-*` vars,
+      so the codemod's `--color-gray-200` reference fell through to
+      `currentcolor` and painted every bare `border` near-black. Resolve to the
+      design-system border token instead (theme-aware: light in light mode,
+      dark in dark mode), matching `border-border`.
+    */
+    border-color: hsl(var(--border, 0 0% 89.8%));
+  }
+
+  /*
+    Tailwind v4 Preflight changed buttons to `cursor: default` to match native
+    browser behavior. In v3 they defaulted to `cursor: pointer`, which our
+    unstyled buttons (e.g. sidebar items) relied on. Restore the v3 behavior
+    globally, per the Tailwind upgrade guide's recommended opt-in:
+    https://tailwindcss.com/docs/upgrade-guide#buttons-use-the-default-cursor
+  */
+  button:not(:disabled),
+  [role='button']:not(:disabled) {
+    cursor: pointer;
+  }
+
+  /* Phones read two quick taps on the same spot as a double-tap zoom and drop the second click: on the phone the sidebar's
+     Connections link sits where the profile switcher opens, so the next tap on the switcher did nothing. */
+  a,
+  button,
+  [role='button'] {
+    touch-action: manipulation;
+  }
+}
+
+/* iPhone zooms the page into a focused field set under 16px and leaves it zoomed. Outside any layer so it wins over the
+   fields' own text-* utilities on phones; desktop keeps each field's size. */
+@media (width < 40rem) {
+  input:not([readonly], [type='checkbox'], [type='radio'], [type='range'], [type='color'], [type='file']),
+  textarea:not([readonly]),
+  select {
+    font-size: 16px;
+  }
+}
+
+/* Thin translucent scrollbar that only shows while the pointer is over the list */
+.scrollbar-subtle {
+  scrollbar-width: thin;
+  scrollbar-color: transparent transparent;
+}
+.scrollbar-subtle:hover {
+  scrollbar-color: color-mix(in srgb, currentColor 25%, transparent) transparent;
+}
+.scrollbar-subtle::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+.scrollbar-subtle::-webkit-scrollbar-thumb {
+  background-color: transparent;
+  border-radius: 3px;
+}
+.scrollbar-subtle:hover::-webkit-scrollbar-thumb {
+  background-color: color-mix(in srgb, currentColor 25%, transparent);
+}
+
+html {
+  --page-base: #f0efeb;
+}
+
+html,
+body {
+  background-color: var(--page-base) !important;
+}
+
+html[data-surface='marketing'],
+html[data-surface='marketing'] body {
+  background-color: hsl(var(--bg-page)) !important;
+}
+
+/* No !important: Next's data-scroll-behavior override sets an inline `auto` during navigation, which !important would beat. */
+html {
+  scroll-behavior: smooth;
+}
+
+/* Color scheme hint for native browser controls (scrollbars, form inputs, autofill) */
+html {
+  color-scheme: light;
+}
+html.dark {
+  color-scheme: dark;
+}
+
+html.dark {
+  --page-base: hsl(0 0% 5%);
+}
+
+/* Overscroll and rubber-band show <html>'s background, not the page's. A page whose base isn't cream names its own with
+   `data-page-canvas`, or only its top with `data-page-canvas-top`, so the canvas matches
+   past the edges. The top one holds only at scroll 0, keyed off `data-nav-scrolled`, since a
+   single background can't differ above and below the page. */
+html:has([data-page-canvas='ink']) {
+  --page-base: var(--color-ink);
+  color-scheme: dark;
+}
+html:has([data-page-canvas='coral']) {
+  --page-base: var(--color-coral);
+}
+html:has([data-page-canvas='burgundy']) {
+  --page-base: var(--color-burgundy);
+}
+html:has([data-page-canvas='background']) {
+  --page-base: hsl(var(--background));
+}
+
+html:not([data-nav-scrolled]):has([data-page-canvas-top='ink']) {
+  --page-canvas-top: var(--color-ink);
+  color-scheme: dark;
+}
+html:not([data-nav-scrolled]):has([data-page-canvas-top='coral']) {
+  --page-canvas-top: var(--color-coral);
+}
+html:not([data-nav-scrolled]):has([data-page-canvas-top='burgundy']) {
+  --page-canvas-top: var(--color-burgundy);
+}
+html:not([data-nav-scrolled]):has([data-page-canvas-top]),
+html:not([data-nav-scrolled]):has([data-page-canvas-top]) body {
+  background-color: var(--page-canvas-top) !important;
+}
+
+/* The page scrollbar's transparent track shows <html>'s background, so it took the top colour (a coral banner) at scroll
+   0. Blink styles the page scrollbar from <body>'s pseudo-elements; `html::` and `:root::` don't reach it. */
+body::-webkit-scrollbar-track {
+  background-color: var(--page-base);
+}
+
+html:has([data-page-no-bounce]) {
+  overscroll-behavior-y: none;
+}
+
+/* Custom animations for modern UI */
+@keyframes data-table-head-follow {
+  from {
+    transform: translateY(0);
+  }
+  to {
+    transform: translateY(var(--data-table-head-travel));
+  }
+}
+
+@keyframes pixel-rain {
+  0% {
+    opacity: 1;
+  }
+  33.333% {
+    opacity: 0.4;
+  }
+  66.666%,
+  100% {
+    opacity: 0.15;
+  }
+}
+
+@keyframes fadeInUp {
+  from {
+    opacity: 0;
+    transform: translateY(20px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes fadeIn {
+  from {
+    opacity: 0;
+    transform: scale(0.95);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+/* Section reveal animations (polished blur-in transitions) */
+@keyframes fadeInBlur {
+  from {
+    opacity: 0;
+    filter: blur(8px);
+    transform: translateY(12px);
+  }
+  to {
+    opacity: 1;
+    filter: blur(0px);
+    transform: translateY(0);
+  }
+}
+
+@keyframes fadeInScale {
+  from {
+    opacity: 0;
+    transform: scale(0.95);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  /* Popups, dialogs and sheets keep their fade but drop the zoom and slide from the tw-animate-css classes. */
+  [data-state] {
+    --tw-enter-scale: 1;
+    --tw-exit-scale: 1;
+    --tw-enter-translate-x: 0;
+    --tw-enter-translate-y: 0;
+    --tw-exit-translate-x: 0;
+    --tw-exit-translate-y: 0;
+  }
+}
+
+/* Scrollbar styling */
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background-color: var(--color-charcoal-muted);
+  border-radius: 4px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background-color: var(--color-charcoal-muted);
+}
+
+/* The sign-in page is one white sheet: scrolling past its edge must not show the cream app base behind it. */
+html:has(main[data-page='sign-in']),
+html:has(main[data-page='sign-in']) body {
+  background-color: hsl(var(--background)) !important;
+  overscroll-behavior: none;
+}

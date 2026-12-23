@@ -1,0 +1,469 @@
+// @vitest-environment jsdom
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+import { type CloudKeys, type CloudZernioLogin, ZERNIO_CONNECT_RESULTS } from '@madison/core/madison/setup/cloud-keys-contract';
+
+const nav = vi.hoisted(() => ({ search: '', replace: vi.fn() }));
+vi.mock('next/navigation', () => ({
+  useRouter: () => ({ replace: nav.replace }),
+  usePathname: () => '/settings',
+  useSearchParams: () => new URLSearchParams(nav.search),
+}));
+vi.mock('next/link', () => ({
+  default: ({ href, children }: { href: string; children: React.ReactNode }) => <a href={href}>{children}</a>,
+}));
+
+import { StopAutomatic } from '../rules/StopAutomatic';
+import { CloudKeyField } from './CloudKeyField';
+import { CloudKeysNotice } from './CloudKeysNotice';
+import { ZernioConnectNotice, ZernioLoginField, ZernioWorkspaceRow } from './ZernioLoginField';
+
+const LOGIN_API = '/api/settings/zernio-login';
+const NONE = { state: 'none', last4: null } as const;
+const login = (over: Partial<CloudZernioLogin> = {}): CloudZernioLogin => ({
+  state: 'none',
+  workspaceName: null,
+  mayWrite: false,
+  connectedBy: null,
+  ...over,
+});
+const CONNECTED = login({ state: 'connected', workspaceName: 'Acme', mayWrite: true, connectedBy: 'u-olga' });
+const keysWith = (zernioLogin: CloudZernioLogin, { key = false, canChange = true } = {}) =>
+  ({
+    keys: {
+      zernio: key ? { state: 'set', last4: 'ZRN1' } : NONE,
+      anthropic: { state: 'set', last4: 'ANT1' },
+      openai: NONE,
+      gemini: NONE,
+    },
+    model: { provider: 'claude', model: null },
+    canStore: true,
+    canChange,
+    zernioLogin,
+  }) as unknown as CloudKeys;
+
+const calls: { method: string; url: string; body?: unknown }[] = [];
+const answers: { start: () => Response; disconnect: () => Response; rulesOn: () => Response; stop: () => Response; keys: CloudKeys } =
+  {} as never;
+const assign = vi.fn();
+const people: { members?: { userId: string; role: string }[] } = {};
+
+const show = (node: React.ReactNode) => render(<QueryClientProvider client={new QueryClient()}>{node}</QueryClientProvider>);
+function card(zernioLogin: CloudZernioLogin, options: { key?: boolean; canChange?: boolean } = {}) {
+  const onChange = vi.fn();
+  show(<ZernioLoginField keys={keysWith(zernioLogin, options)} login={zernioLogin} from="settings" onChange={onChange} />);
+  return onChange;
+}
+const names = () => screen.queryAllByRole('button').map((button) => button.textContent);
+const press = (name: string) => userEvent.click(screen.getByRole('button', { name }));
+
+beforeEach(() => {
+  calls.length = 0;
+  nav.search = '';
+  delete people.members;
+  nav.replace.mockReset();
+  assign.mockReset();
+  answers.start = () => Response.json({ url: 'https://zernio.test/oauth/authorize?state=s' });
+  answers.disconnect = () => Response.json({ ...keysWith(login()), ended: true });
+  answers.keys = keysWith(login());
+  answers.rulesOn = () => Response.json({ on: 0, automatic: 0, complete: true });
+  answers.stop = () => Response.json({ stopped: [], failed: [] });
+  vi.stubGlobal('location', { ...window.location, assign });
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(async (url: string, init?: RequestInit) => {
+      const method = init?.method ?? 'GET';
+      calls.push({ method, url, body: init?.body ? JSON.parse(String(init.body)) : undefined });
+      if (url === LOGIN_API) return method === 'DELETE' ? answers.disconnect() : method === 'GET' ? answers.rulesOn() : answers.start();
+      if (url === '/api/rules/stop-automatic') return answers.stop();
+      if (url === '/api/setup') return Response.json({});
+      if (url === '/api/workspace/members') return Response.json(people);
+      return Response.json(answers.keys);
+    }),
+  );
+});
+afterEach(() => {
+  cleanup();
+  vi.unstubAllGlobals();
+});
+
+describe('the Zernio connection of a workspace', () => {
+  it('takes the owner to Zernio, and stays busy until the browser leaves or comes back', async () => {
+    card(login());
+    await press('Connect Zernio');
+    await waitFor(() => expect(assign).toHaveBeenCalledExactlyOnceWith('https://zernio.test/oauth/authorize?state=s'));
+    expect(calls.filter(({ url }) => url !== '/api/workspace/members')).toEqual([
+      { method: 'POST', url: LOGIN_API, body: { from: 'settings' } },
+    ]);
+    const button = screen.getByRole('button', { name: /Connect Zernio/ }) as HTMLButtonElement;
+    expect(button.disabled || button.getAttribute('aria-busy') === 'true').toBe(true);
+    // The Back button of the browser on Zernio's page: the same page again, ready to press.
+    window.dispatchEvent(new Event('pageshow'));
+    await waitFor(() => expect((screen.getByRole('button', { name: 'Connect Zernio' }) as HTMLButtonElement).disabled).toBe(false));
+  });
+
+  it('says so when Zernio’s page cannot be opened, and offers it again', async () => {
+    answers.start = () => new Response('{}', { status: 500 });
+    card(login());
+    await press('Connect Zernio');
+    expect(await screen.findByText(/Madison could not open Zernio|Try again/)).toBeTruthy();
+    expect(assign).not.toHaveBeenCalled();
+    expect(names()).toContain('Connect Zernio');
+  });
+
+  it.each([
+    ['no login', login(), {}, 'Connect Zernio', /reads your Google Ads and Meta ads through Zernio/],
+    ['an ended login', login({ state: 'reconnect' }), {}, 'Connect again', /The connection has ended/],
+    ['a login that may only read', { ...CONNECTED, mayWrite: false }, {}, 'Allow changes', /cannot change them/],
+    ['a stored key', login(), { key: true }, 'Connect Zernio', /works with your API key now/],
+  ])('with %s: one next step, and why', async (_name, state, options, button, text) => {
+    card(state, options);
+    expect(names()).toContain(button);
+    expect(screen.getByText(text)).toBeTruthy();
+  });
+
+  it('names the Zernio workspace it works with, and hides the key when none is stored', () => {
+    card(CONNECTED);
+    expect(screen.getByText('Connected to Zernio: Acme')).toBeTruthy();
+    expect(names()).toEqual(['Connect again', 'Disconnect']);
+    expect(screen.queryByText('Use an API key instead')).toBeNull();
+  });
+
+  it('asks before it disconnects, and says when Zernio did not confirm', async () => {
+    answers.disconnect = () => Response.json({ ...keysWith(login()), ended: false });
+    const onChange = card(CONNECTED);
+    await press('Disconnect');
+    expect(screen.getByText('Disconnect Zernio? Chats and checks then stop.')).toBeTruthy();
+    expect(calls.filter(({ method }) => method !== 'GET')).toEqual([]);
+    await press('Cancel');
+    await press('Disconnect');
+    await press('Disconnect');
+    expect(await screen.findByText(/did not confirm that Madison’s access ended/)).toBeTruthy();
+    expect(calls.filter(({ method }) => method !== 'GET')).toEqual([{ method: 'DELETE', url: LOGIN_API, body: undefined }]);
+    expect(onChange).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ zernioLogin: login() }));
+  });
+
+  it('says how many rules stay on, stops the automatic ones first when the owner asks, and still disconnects', async () => {
+    let on = { on: 3, automatic: 2, complete: true };
+    answers.rulesOn = () => Response.json(on);
+    answers.stop = () => {
+      on = { on: 2, automatic: 1, complete: true };
+      return Response.json({ stopped: ['Raise winners'], failed: ['Pause losers'], unsure: null });
+    };
+    card(CONNECTED);
+    await press('Disconnect');
+    expect(await screen.findByText('3 rules stay on in Zernio. 2 of them can change your ads without asking.')).toBeTruthy();
+    await press('Stop all automatic rules');
+    expect(await screen.findByText(/^2 rules stay on in Zernio\. 1 of them/)).toBeTruthy();
+    expect(screen.getByText(/^Paused 1 automatic rule\. These rules can still change your ads\./)).toBeTruthy();
+    expect(screen.getByText('Pause losers')).toBeTruthy();
+    await press('Disconnect');
+    await waitFor(() => expect(calls.some(({ method }) => method === 'DELETE')).toBe(true));
+  });
+
+  it('offers another try when Madison is not sure that the automatic rules are off', async () => {
+    let read = () => Response.json({ on: 1, automatic: 1, complete: true });
+    answers.rulesOn = () => read();
+    answers.stop = () => {
+      read = () => Response.json({ error: { message: 'no' } }, { status: 409 });
+      return Response.json({ stopped: [], failed: [], unsure: 'Madison is not sure that all automatic rules are off.' });
+    };
+    card(CONNECTED);
+    await press('Disconnect');
+    await screen.findByText(/^1 rule stays on in Zernio/);
+    await press('Stop all automatic rules');
+    expect(await screen.findByText(/^Madison is not sure that all automatic rules are off\./)).toBeTruthy();
+    answers.stop = () => {
+      read = () => Response.json({ on: 0, automatic: 0, complete: true });
+      return Response.json({ stopped: ['a'], failed: [], unsure: null });
+    };
+    await press('Try again');
+    await waitFor(() => expect(screen.queryByText(/not sure/)).toBeNull());
+    expect(names()).toContain('Disconnect');
+  });
+
+  it('stops the rules that it can also when Madison cannot read them all, and disconnects only after the answer', async () => {
+    answers.rulesOn = () => Response.json({ on: 0, automatic: 0, complete: false });
+    let answer = (_: Response) => {};
+    answers.stop = () => new Promise<Response>((resolve) => (answer = resolve)) as unknown as Response;
+    card(CONNECTED);
+    await press('Disconnect');
+    expect(await screen.findByText(/^Madison cannot read all rules\. Rules that are on go on in Zernio/)).toBeTruthy();
+    await press('Stop all automatic rules');
+    const button = () => screen.getByRole<HTMLButtonElement>('button', { name: 'Disconnect' });
+    await waitFor(() => expect(button().disabled).toBe(true));
+    answer(Response.json({ stopped: [], failed: ['Pause losers'], unsure: null }));
+    expect(await screen.findByText('Pause losers')).toBeTruthy();
+    expect(button().disabled).toBe(false);
+  });
+
+  it('waits for a stop that the Rules page started', async () => {
+    answers.rulesOn = () => Response.json({ on: 1, automatic: 1, complete: true });
+    let answer = (_: Response) => {};
+    answers.stop = () => new Promise<Response>((resolve) => (answer = resolve)) as unknown as Response;
+    show(
+      <>
+        <StopAutomatic refresh={async () => {}} />
+        <ZernioLoginField keys={keysWith(CONNECTED)} login={CONNECTED} from="settings" onChange={vi.fn()} />
+      </>,
+    );
+    await press('Disconnect');
+    await screen.findByText(/^1 rule stays on in Zernio/);
+    const button = () => screen.getByRole<HTMLButtonElement>('button', { name: 'Disconnect', hidden: true });
+    expect(button().disabled).toBe(false);
+    fireEvent.click(screen.getAllByRole('button', { name: 'Stop all automatic rules' })[0]!);
+    fireEvent.click(await screen.findByRole('button', { name: 'Stop them all' }));
+    await waitFor(() => expect(button().disabled).toBe(true));
+    answer(Response.json({ stopped: ['a'], failed: [], unsure: null }));
+    await waitFor(() => expect(button().disabled).toBe(false));
+  });
+
+  it('says that automations that boost posts stay on', async () => {
+    card(CONNECTED);
+    await press('Disconnect');
+    expect(await screen.findByText('Automations that boost posts stay on.')).toBeTruthy();
+    cleanup();
+    for (const name of ['zernio', 'anthropic'] as const) {
+      show(<CloudKeyField name={name} keys={keysWith(login(), { key: true })} onChange={vi.fn()} />);
+      await press('Remove');
+      const said = screen.queryAllByText('Rules that are on and automations that boost posts go on in Zernio.');
+      expect(said).toHaveLength(name === 'zernio' ? 1 : 0);
+      cleanup();
+    }
+  });
+
+  it('keeps what is left on the screen when a second try gets no answer', async () => {
+    answers.rulesOn = () => Response.json({ on: 1, automatic: 1, complete: true });
+    answers.stop = () => Response.json({ stopped: [], failed: ['Night budget'], unsure: null });
+    card(CONNECTED);
+    await press('Disconnect');
+    await press('Stop all automatic rules');
+    expect(await screen.findByText('Night budget')).toBeTruthy();
+    answers.stop = () => Response.json({ error: 'Zernio did not answer.' }, { status: 502 });
+    await press('Try again');
+    expect(await screen.findByText(/Zernio did not answer\. These rules can still change your ads:/)).toBeTruthy();
+    expect(screen.getByText('Night budget')).toBeTruthy();
+  });
+
+  it('says so when the rules cannot be read, and still disconnects', async () => {
+    answers.rulesOn = () => Response.json({ error: { message: 'no' } }, { status: 502 });
+    card(login({ state: 'reconnect' }));
+    await press('Disconnect');
+    expect(await screen.findByText(/cannot read which rules are on\. Rules that are on go on in Zernio/)).toBeTruthy();
+    expect(names()).not.toContain('Stop all automatic rules');
+    await press('Disconnect');
+    await waitFor(() => expect(calls.some(({ method }) => method === 'DELETE')).toBe(true));
+  });
+
+  it('stops the rules also when the count fails, and shows the answer before the new count', async () => {
+    answers.rulesOn = () => Response.json({ error: { message: 'no' } }, { status: 503 });
+    card(CONNECTED);
+    await press('Disconnect');
+    await screen.findByText(/cannot read which rules are on\. Rules that are on go on in Zernio/);
+    let count = (_: Response) => {};
+    answers.rulesOn = () => new Promise<Response>((resolve) => (count = resolve)) as unknown as Response;
+    answers.stop = () => Response.json({ stopped: ['a'], failed: ['Pause losers'], unsure: null });
+    await press('Stop all automatic rules');
+    expect(await screen.findByText('Pause losers')).toBeTruthy();
+    expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Disconnect' }).disabled).toBe(false);
+    count(Response.json({ on: 1, automatic: 1, complete: true }));
+    expect(await screen.findByText(/^1 rule stays on in Zernio/)).toBeTruthy();
+  });
+
+  it('keeps the button while a second stop runs, also when no rule is on any more', async () => {
+    answers.rulesOn = () => Response.json({ on: 1, automatic: 1, complete: true });
+    answers.stop = () => Response.json({ stopped: [], failed: [], unsure: 'Madison is not sure.' });
+    card(CONNECTED);
+    await press('Disconnect');
+    await screen.findByText(/^1 rule stays on in Zernio/);
+    answers.rulesOn = () => Response.json({ on: 0, automatic: 0, complete: true });
+    await press('Stop all automatic rules');
+    await screen.findByText(/Madison is not sure/);
+    await waitFor(() => expect(screen.queryByText(/^1 rule stays on in Zernio/)).toBeNull());
+    answers.stop = () => new Promise<Response>(() => {}) as unknown as Response;
+    await press('Try again');
+    await waitFor(() => expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Disconnect' }).disabled).toBe(true));
+    expect(screen.getByRole<HTMLButtonElement>('button', { name: /Try again/ }).disabled).toBe(true);
+    expect(screen.getByText(/Madison is not sure/)).toBeTruthy();
+  });
+
+  it('says that rules go on also while it counts them', async () => {
+    answers.rulesOn = () => new Promise<Response>(() => {}) as unknown as Response;
+    card(CONNECTED);
+    await press('Disconnect');
+    expect(await screen.findByText(/^Checking which rules are on… Rules that are on go on in Zernio after you disconnect\./)).toBeTruthy();
+  });
+
+  it('says it when the API key went with the login', async () => {
+    card(CONNECTED, { key: true });
+    await press('Disconnect');
+    expect(screen.getByText(/works with your API key, if it is of the same Zernio workspace/)).toBeTruthy();
+    await press('Disconnect');
+    expect(await screen.findByText(/Your API key is removed too/)).toBeTruthy();
+  });
+
+  it.each([
+    ['is not there any more', [{ userId: 'u-max', role: 'owner' }], true],
+    ['is only a member now', [{ userId: 'u-olga', role: 'member' }], true],
+    ['is an owner', [{ userId: 'u-olga', role: 'owner' }], false],
+  ])('says it when the person who connected it %s: %#', async (_name, members, warns) => {
+    people.members = members;
+    card(CONNECTED);
+    if (warns) expect(await screen.findByText(/checks stop when that person removes Madison at Zernio/)).toBeTruthy();
+    else {
+      await waitFor(() => expect(calls.some(({ url }) => url === '/api/workspace/members')).toBe(true));
+      await new Promise((done) => setTimeout(done, 30));
+      expect(screen.queryByText(/removes Madison at Zernio/)).toBeNull();
+    }
+  });
+
+  it.each([
+    ['no connection', login(), {}, 'Not connected.'],
+    ['an API key', login(), { key: true }, 'Connected with an API key.'],
+    ['an ended login', login({ state: 'reconnect' }), {}, /until an owner connects again/],
+    ['a login that does not work now', login({ state: 'unavailable' }), { key: true }, /tell an owner/],
+    ['a login that may only read', { ...CONNECTED, mayWrite: false }, {}, 'Madison can read your ads, and cannot change them.'],
+  ])('with %s: a member reads the state, and nothing that only an owner can do', (_name, state, options, text) => {
+    card(state, { ...options, canChange: false });
+    expect(screen.getByText(text)).toBeTruthy();
+    expect(names()).toEqual([]);
+    expect(document.body.textContent).not.toMatch(/next page|press|Use an API key|When you connect/);
+  });
+
+  it('does not call a key that Madison cannot open a connection', () => {
+    const keys = keysWith(login(), { canChange: false });
+    keys.keys.zernio = { state: 'unreadable', last4: 'ZRN1' };
+    show(<ZernioLoginField keys={keys} login={login()} from="settings" onChange={vi.fn()} />);
+    expect(screen.getByText('Madison cannot open the saved API key. An owner must save it again.')).toBeTruthy();
+  });
+
+  it('has no title of its own in Settings, where the panel has it', () => {
+    card(login());
+    expect(screen.queryByText('Zernio')).toBeNull();
+  });
+
+  it('shows a member the state, and no button', () => {
+    card(CONNECTED, { canChange: false });
+    expect(screen.getByText('Connected to Zernio: Acme')).toBeTruthy();
+    expect(names()).toEqual([]);
+  });
+});
+
+describe('the set-up of a workspace that is not connected', () => {
+  const inSetup = () => show(<ZernioLoginField keys={keysWith(login())} login={login()} from="setup" onChange={vi.fn()} />);
+  const why = /Madison reads your Google Ads and Meta ads through Zernio/;
+
+  it('has one sentence and one button; after a login that did not connect it, the notice is that sentence', () => {
+    inSetup();
+    expect(screen.getByText(why)).toBeTruthy();
+    // "Save key" is behind "Use an API key instead", which is closed.
+    expect(names()).toEqual(['Connect Zernio', 'Save key']);
+    expect(document.querySelector('details')!.open).toBe(false);
+    cleanup();
+    nav.search = 'zernio=denied';
+    inSetup();
+    expect(screen.queryByText(why)).toBeNull();
+    expect(names()).toEqual(['Connect Zernio', 'Save key']);
+  });
+});
+
+it('the button beside the Zernio workspace opens Zernio’s page to pick another one, and comes back to the set-up', async () => {
+  show(<ZernioWorkspaceRow login={CONNECTED} mayPick busy />);
+  expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Change the Zernio workspace' }).disabled).toBe(true);
+  cleanup();
+  show(<ZernioWorkspaceRow login={CONNECTED} mayPick busy={false} />);
+  expect(screen.getByText('Acme')).toBeTruthy();
+  await press('Change the Zernio workspace');
+  await waitFor(() => expect(assign).toHaveBeenCalledTimes(1));
+  expect(calls).toContainEqual(expect.objectContaining({ method: 'POST', url: LOGIN_API, body: { from: 'setup' } }));
+  // Back at Zernio: ready to press again.
+  window.dispatchEvent(new Event('pageshow'));
+  await waitFor(() => expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Change the Zernio workspace' }).disabled).toBe(false));
+});
+
+it('a login that may only read has the way to allow changes, also once an ad account is chosen', async () => {
+  const names = () => screen.queryAllByRole('button').map((button) => button.getAttribute('aria-label') ?? button.textContent);
+  const row = (mayWrite: boolean, mayPick: boolean) => {
+    cleanup();
+    show(<ZernioWorkspaceRow login={{ ...CONNECTED, mayWrite }} mayPick={mayPick} busy={false} />);
+    return names();
+  };
+  expect(row(true, true)).toEqual(['Change the Zernio workspace']);
+  expect(row(true, false)).toEqual([]);
+  expect(row(false, true)).toEqual(['Change the Zernio workspace', 'Allow changes']);
+  expect(row(false, false)).toEqual(['Allow changes']);
+  await press('Allow changes');
+  await waitFor(() => expect(assign).toHaveBeenCalledTimes(1));
+  expect(calls).toContainEqual(expect.objectContaining({ method: 'POST', url: LOGIN_API, body: { from: 'setup' } }));
+});
+
+describe('what came of a connect', () => {
+  it.each(ZERNIO_CONNECT_RESULTS)('%s has a sentence, which closes for good', async (result) => {
+    nav.search = `zernio=${result}&tab=x`;
+    show(<ZernioConnectNotice />);
+    expect(document.body.textContent!.length).toBeGreaterThan(20);
+    await press('Close');
+    expect(nav.replace).toHaveBeenCalledExactlyOnceWith('/settings?tab=x', { scroll: false });
+  });
+
+  it('has no sentence in the set-up for a connect that worked: the workspace stands there', () => {
+    nav.search = 'zernio=stored';
+    show(<ZernioConnectNotice inSetup />);
+    expect(document.body.textContent).toBe('');
+    cleanup();
+    nav.search = 'zernio=denied';
+    show(<ZernioConnectNotice inSetup />);
+    expect(document.body.textContent).toContain('You did not finish at Zernio.');
+  });
+
+  it('says nothing for a word of a stranger', () => {
+    nav.search = 'zernio=__proto__';
+    show(<ZernioConnectNotice />);
+    expect(document.body.textContent).toBe('');
+  });
+
+  it.each([
+    ['stored', /^$/],
+    ['renewed', /^$/],
+    ['still-read-only', /Press “Allow changes”/],
+    // Settings, where Disconnect is, is closed until the set-up is finished.
+    ['kept-may-write', /may do that\.Close$/],
+  ])('in the set-up only what did not work has a sentence: %s', (result, text) => {
+    nav.search = `zernio=${result}`;
+    show(<ZernioConnectNotice inSetup />);
+    expect(document.body.textContent).toMatch(text);
+  });
+});
+
+describe('the notice over the app', () => {
+  it.each([
+    [login(), 'Madison needs Zernio to read your ads.', 'Connect Zernio'],
+    [login({ state: 'reconnect' }), 'Your Zernio connection has ended, so Madison cannot read your ads.', 'Connect again'],
+  ])('sends the owner to the connection', async (state, text, action) => {
+    answers.keys = keysWith(state);
+    show(<CloudKeysNotice />);
+    expect(await screen.findByText(new RegExp(text))).toBeTruthy();
+    expect(screen.getByRole('link', { name: action }).getAttribute('href')).toBe('/settings#zernio-login');
+  });
+
+  it.each([
+    ['a login', keysWith(CONNECTED)],
+    ['a stored key', keysWith(login(), { key: true })],
+  ])('is not there with %s', async (_name, keys) => {
+    answers.keys = keys;
+    show(<CloudKeysNotice />);
+    await waitFor(() => expect(calls.length).toBeGreaterThan(0));
+    await new Promise((done) => setTimeout(done, 20));
+    expect(document.body.textContent).toBe('');
+  });
+
+  it('tells a member who connects it', async () => {
+    answers.keys = keysWith(login({ state: 'reconnect' }), { canChange: false });
+    show(<CloudKeysNotice />);
+    expect(await screen.findByText(/An owner of the workspace connects it in Settings/)).toBeTruthy();
+    expect(screen.queryByRole('link')).toBeNull();
+  });
+});

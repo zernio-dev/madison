@@ -1,0 +1,266 @@
+[
+  {
+    "name": "account-audit",
+    "kind": "skill",
+    "title": "Account audit",
+    "description": "Review one ad account area by area (tracking, structure and bidding, budget, keywords, creative, landing pages, settings) and rank the five changes worth making.",
+    "hint": "google or meta, and the period (default the last 28 final days)",
+    "group": "Analyse"
+  },
+  {
+    "name": "campaign-analysis",
+    "kind": "skill",
+    "title": "Campaign analysis",
+    "description": "Analyse how a campaign, an ad group or a whole ad account is doing and what to change: spend, conversions, cost and return against the target, impression share, search terms, changes made, on Google…",
+    "hint": "the campaign or account and the period",
+    "group": "Analyse"
+  },
+  {
+    "name": "charts",
+    "kind": "skill",
+    "title": "Charts",
+    "description": "Show metrics visually in the chat with the render_chart tool.",
+    "hint": "the metric, the campaigns and the period to draw",
+    "group": "Analyse"
+  },
+  {
+    "name": "keyword-audit",
+    "kind": "skill",
+    "title": "Keyword audit",
+    "description": "Review the weekly keyword audit: a verdict on each keyword we bid on and each search term Google matched (mistake, watch, fine), the money lost and the narrowest fixes.",
+    "hint": "the campaign, or nothing for the whole Google account",
+    "group": "Analyse"
+  },
+  {
+    "name": "landing-audit",
+    "kind": "skill",
+    "title": "Landing page audit",
+    "description": "Audit a landing page against the ads that send traffic to it: message match, claims, price, CTA, form friction, trust, load issues, and the page's own conversion rate.",
+    "hint": "the page URL, and the ad or campaign that sends traffic to it",
+    "group": "Analyse"
+  },
+  {
+    "name": "tracking-audit",
+    "kind": "skill",
+    "title": "Tracking audit",
+    "description": "Audit conversion tracking end to end: the event contract, one real event traced from the site to the platform, duplicates, consent, windows, and the defects ranked by harm.",
+    "hint": "an event, a platform, or 'everything' for the whole chain",
+    "group": "Analyse"
+  },
+  {
+    "name": "finding-triage",
+    "kind": "skill",
+    "title": "Finding triage",
+    "description": "Decide whether a monitoring finding (spend-pace, zero-delivery, status-flip, cpc-blowout, cpc-drift, budget-limited, frequency, ...) on the Google or the Meta account matters, why it happened and…",
+    "hint": "the alert or finding to judge",
+    "group": "Monitor"
+  },
+  {
+    "name": "monitoring-review",
+    "kind": "skill",
+    "title": "Monitoring review",
+    "description": "Decide what the monitoring data means for a person, on the Google or the Meta account.",
+    "hint": "the account or the day to review",
+    "group": "Monitor"
+  },
+  {
+    "name": "weekly-review",
+    "kind": "skill",
+    "title": "Weekly review",
+    "description": "Write the weekly ads review of the Google or the Meta account as one feed item (the headline and the actions for next week) plus the report (noticing, fyi, one read per campaign, the changes worth…",
+    "hint": "the week and the account",
+    "group": "Monitor"
+  },
+  {
+    "name": "budget-pacing",
+    "kind": "skill",
+    "title": "Budget pacing",
+    "description": "Pace spend against the month's plan, judge each campaign at the margin and propose budget moves with guardrails, from the budget rule and the target in goals-and-targets.",
+    "hint": "the account or campaign, and the month or plan to pace against",
+    "group": "Plan"
+  },
+  {
+    "name": "company-brain",
+    "kind": "skill",
+    "title": "Build the company brain",
+    "description": "Build the company brain (CLAUDE.md, madison.yaml, knowledge/business, products, assets) in Madison's layout from a few questions, the website and the ad accounts.",
+    "hint": "the company's website, or nothing",
+    "group": "Plan"
+  },
+  {
+    "name": "experiment",
+    "kind": "skill",
+    "title": "Experiment",
+    "description": "Design an experiment (one variable, the metric, guardrails, duration, stopping rule) or read one out (integrity first, then the effect with its uncertainty, then the decision).",
+    "hint": "the change to test, and the campaign or ad set",
+    "group": "Plan"
+  },
+  {
+    "name": "google-ads",
+    "kind": "skill",
+    "title": "Google Ads",
+    "description": "Work in the company's Google Ads account: how campaigns, ad groups, keywords, assets and bidding fit together, how to plan a build or a change, how to diagnose delivery, cost and quality problems,…",
+    "hint": "what you want to set up, change or understand in Google Ads",
+    "group": "Platforms"
+  },
+  {
+    "name": "meta-ads",
+    "kind": "skill",
+    "title": "Meta Ads",
+    "description": "Work in Meta Ads (Facebook, Instagram) on the company's account: how campaigns, ad sets and ads fit together, audiences and placements, the learning phase, creative fatigue, how to plan a build or a…",
+    "hint": "what you want to set up, change or understand in Meta Ads",
+    "group": "Platforms"
+  },
+  {
+    "name": "competitor-research",
+    "kind": "skill",
+    "title": "Competitor research",
+    "description": "Research a competitor for paid acquisition: what they claim, how they price, which ads they run, which searches their pages are about, and where the company can win.",
+    "hint": "the competitor's name or domain, and what you want to know",
+    "group": "Research"
+  },
+  {
+    "name": "keyword-research",
+    "kind": "skill",
+    "title": "Keyword research",
+    "description": "Build a keyword list for a product, a campaign, a feature or a landing page: seeds, sizing with Google's keyword planner, intent filtering, ad groups, match types and negatives.",
+    "hint": "a product (@products/...), feature, page or campaign, and the country",
+    "group": "Research"
+  },
+  {
+    "name": "render_chart",
+    "kind": "tool",
+    "title": "Chart",
+    "description": "Draw a line, area or bar chart in the chat from the numbers in question.",
+    "hint": "the metric, the campaigns and the period",
+    "group": "Tools"
+  },
+  {
+    "name": "create_routine",
+    "kind": "tool",
+    "title": "Create routine",
+    "description": "Save a new routine for you: a prompt that runs by hand or on a schedule.",
+    "hint": "what it checks, and when it runs",
+    "group": "Tools"
+  },
+  {
+    "name": "delete_alert",
+    "kind": "tool",
+    "title": "Delete alert",
+    "description": "Clear an alert from the stream; it can be restored. You approve it on a card.",
+    "hint": "which alert",
+    "group": "Tools"
+  },
+  {
+    "name": "delete_chat",
+    "kind": "tool",
+    "title": "Delete chat",
+    "description": "Move a chat to Deleted for 30 days, where you can restore it. You approve it on a card.",
+    "hint": "which chat",
+    "group": "Tools"
+  },
+  {
+    "name": "delete_routine",
+    "kind": "tool",
+    "title": "Delete routine",
+    "description": "Delete a routine, as the routine list does. You approve it on a card.",
+    "hint": "which routine",
+    "group": "Tools"
+  },
+  {
+    "name": "edit_alert",
+    "kind": "tool",
+    "title": "Edit alert",
+    "description": "Act on an alert for you: agree or disagree with a note, clear or restore it, or ask for a new review.",
+    "hint": "which alert, and what to do",
+    "group": "Tools"
+  },
+  {
+    "name": "edit_routine",
+    "kind": "tool",
+    "title": "Edit routine",
+    "description": "Change a routine: its prompt, schedule or scope, or switch it on or off.",
+    "hint": "which routine, and what to change",
+    "group": "Tools"
+  },
+  {
+    "name": "launch_chat",
+    "kind": "tool",
+    "title": "Launch chat",
+    "description": "Open a new chat for you and send its first message. You approve it on a card.",
+    "hint": "what the new chat should work on",
+    "group": "Tools"
+  },
+  {
+    "name": "list_routines",
+    "kind": "tool",
+    "title": "List routines",
+    "description": "List the saved routines: prompt, scope, schedule, on or off, and how the last run went.",
+    "hint": null,
+    "group": "Tools"
+  },
+  {
+    "name": "propose_rule",
+    "kind": "tool",
+    "title": "Propose rule",
+    "description": "Suggest an ad rule as a card in the chat. You save it in the form that the card opens.",
+    "hint": "what to watch, and when to act",
+    "group": "Tools"
+  },
+  {
+    "name": "web_fetch",
+    "kind": "tool",
+    "title": "Read a web page",
+    "description": "Read a public web page as text, with its title and links.",
+    "hint": null,
+    "group": "Tools"
+  },
+  {
+    "name": "read_records",
+    "kind": "tool",
+    "title": "Read alerts and reports",
+    "description": "Read the open alerts, the last brief and weekly review, or one record that you name.",
+    "hint": null,
+    "group": "Tools"
+  },
+  {
+    "name": "publish_report",
+    "kind": "tool",
+    "title": "Report",
+    "description": "Publish a report in the chat that staff can open, link to, copy and save as PDF.",
+    "hint": "what the report covers and the period",
+    "group": "Tools"
+  },
+  {
+    "name": "ad-copy",
+    "kind": "skill",
+    "title": "Ad copy",
+    "description": "Write a batch of about 20 ad headlines or lines, each built on a named copywriting technique, from a context sheet filled out of the knowledge base and cut to the platform's limits.",
+    "hint": "the product or page, the platform, and a set (popular, questions, wordsmithing)",
+    "group": "Write"
+  },
+  {
+    "name": "ad-creatives",
+    "kind": "skill",
+    "title": "Ad creatives",
+    "description": "Write a creative brief for an image, carousel or video ad: the concept, the words on the creative, the format and sizes per placement, and the brand assets, colours and fonts to use.",
+    "hint": "the platform and placement, the audience and the message",
+    "group": "Write"
+  },
+  {
+    "name": "google-ads-headlines",
+    "kind": "skill",
+    "title": "Google Ads headlines",
+    "description": "Write a complete responsive search ad for Google Ads: 15 headlines of at most 30 characters, 4 descriptions of at most 90, display paths and pin advice, each with its character count.",
+    "hint": "the campaign or ad group, its keywords and the landing page",
+    "group": "Write"
+  },
+  {
+    "name": "meta-ads-copy",
+    "kind": "skill",
+    "title": "Meta ad copy",
+    "description": "Write the text of a Meta ad (Facebook, Instagram): primary text, headline, description and CTA button, as three to five variants by angle, with the first line doing the work.",
+    "hint": "the audience, the offer and the placement (feed, Stories, Reels)",
+    "group": "Write"
+  }
+]

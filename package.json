@@ -1,0 +1,28 @@
+{
+  "name": "madison",
+  "private": true,
+  "description": "Madison is an open source AI agent for your Google and Meta ads",
+  "scripts": {
+    "start": "MADISON_MIGRATE_ON_START=1 pnpm migrate && exec pnpm --filter @madison/scheduler start",
+    "rotate-keys": "pnpm --filter @madison/scheduler rotate-keys",
+    "sync-rules": "pnpm --filter @madison/scheduler sync-rules",
+    "migrate": "node packages/core/db/migrate.ts",
+    "test": "pnpm --recursive --filter '!@madison/e2e' --if-present test",
+    "typecheck": "pnpm --recursive --if-present typecheck",
+    "lint": "oxlint --deny-warnings .",
+    "lint:fix": "oxlint --fix .",
+    "knip": "knip",
+    "fmt": "oxfmt",
+    "fmt:check": "oxfmt --check"
+  },
+  "devDependencies": {
+    "@madison/config": "workspace:*",
+    "knip": "6.56.2",
+    "oxfmt": "0.83.0",
+    "oxlint": "1.98.0"
+  },
+  "engines": {
+    "node": ">=24"
+  },
+  "packageManager": "pnpm@12.29.0"
+}

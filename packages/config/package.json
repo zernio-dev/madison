@@ -1,0 +1,27 @@
+{
+  "name": "@madison/config",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Every setting of Madison, in one varlock schema (.env.schema), and the check that each app runs when it starts.",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts",
+    "./schema": "./src/schema.ts"
+  },
+  "scripts": {
+    "test": "node --test 'test/*.test.ts'",
+    "typecheck": "tsc --noEmit",
+    "check": "node src/cli.ts",
+    "env-example": "node scripts/env-example.ts"
+  },
+  "dependencies": {
+    "varlock": "1.26.0"
+  },
+  "devDependencies": {
+    "@types/node": "catalog:",
+    "typescript": "catalog:"
+  },
+  "engines": {
+    "node": ">=24"
+  }
+}

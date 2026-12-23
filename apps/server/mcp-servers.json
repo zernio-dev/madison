@@ -1,0 +1,7 @@
+{
+  "zernio": {
+    "type": "http",
+    "url": "${MCP_ZERNIO_URL:-https://mcp.zernio.com/v2/mcp}",
+    "headers": { "Authorization": "Bearer ${MCP_ZERNIO_API_KEY}" }
+  }
+}

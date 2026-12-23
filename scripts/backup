@@ -1,0 +1,74 @@
+#!/usr/bin/env bash
+# Makes one backup file of a Madison that runs with docker compose: docs/user/backup.md.
+#   scripts/backup [folder]     the folder is ./backups by default
+# Web, scheduler and agent stop while the data is read, and start again after it.
+set -euo pipefail
+root="$(cd "$(dirname "$0")/.." && pwd -P)"
+cd "$root"
+. scripts/backup-lib.sh
+
+[ $# -le 1 ] || { echo 'usage: scripts/backup [folder]' >&2; exit 2; }
+case "${1:-}" in -*) echo 'usage: scripts/backup [folder]' >&2; exit 2 ;; esac
+# The file is private: nobody else on this computer may read it.
+umask 077
+folder="${1:-backups}"
+# Seen from where the person is, not from the clone.
+[ $# -eq 0 ] || case "$folder" in /*) ;; *) folder="$OLDPWD/$folder" ;; esac
+mkdir -p "$folder"
+folder="$(cd "$folder" && pwd -P)"
+lock
+finish() {
+  [ -z "$file" ] || rm -f "$file.partial"
+  [ -z "$reading" ] || stop_reading
+  start_again || code=1
+  unlock
+  exit "$code"
+}
+file=
+reading=
+reader="madison-backup-read-$$"
+# After a signal in the read: its container and its session of the database, if they are still there, end before Madison
+# starts again.
+stop_reading() {
+  remove_container "$reader"
+  in_postgres psql -q -U madison -d postgres \
+    -c "SELECT pg_terminate_backend(pid, 10000) FROM pg_stat_activity WHERE application_name = 'madison-backup'" < /dev/null > /dev/null
+}
+finish_always
+find_install
+company="$(cd "$(company_folder)" && pwd -P)"
+case "$folder/" in
+  "$company/"*) die 'the backup cannot be in the company folder, which is part of it.' ;;
+  "$root/backups/"*) ;;
+  "$root/"*) die 'inside the clone, a backup can only be in backups/, which git ignores.' ;;
+esac
+name="madison-$(date +%Y-%m-%d-%H%M%S).tar.gz"
+[ ! -e "$folder/$name" ] || die "$folder/$name exists."
+file="$folder/$name"
+
+[ ! -e backups/.half-way ] || echo 'A restore stopped half way here, so this backup can miss files of the chats. Do not delete your older backups.' >&2
+stop_writers
+newest="$(in_postgres psql -U madison -d madison -At -v ON_ERROR_STOP=1 -c 'SELECT max(created_at) FROM drizzle.__drizzle_migrations' < /dev/null)" ||
+  die 'the database is empty. Start Madison once first.'
+echo 'Reading the data…'
+# Under tini: as the first process of its container, python does not end on TERM or HUP.
+agent_image_command DAC_READ_SEARCH --name "$reader" --volumes-from "$agent:ro" -- \
+  /usr/bin/tini -- python3 -I -c "$(cat scripts/backup_files.py)" pack "$newest"
+reading=1
+# No owners and roles: a new computer has another password. No sign-in sessions: a person signs in again.
+# Both docker commands without a function around them (agent_image_command).
+docker compose exec -T postgres env PGAPPNAME=madison-backup pg_dump -U madison -d madison --format=custom --no-owner --no-acl \
+  --exclude-table-data=public.madison_auth_sessions --exclude-table-data=public.madison_auth_verifications < /dev/null |
+  "${docker_run[@]}" > "$file.partial"
+reading=
+# A Madison that is broken can be backed up too.
+started=0
+start_again || started=1
+
+echo 'Checking the file…'
+# Against its own number: after a return to an older Madison, the database can be newer than the images.
+check_backup "$file.partial" "$newest" > /dev/null
+mv "$file.partial" "$file"
+echo "Backup: $file ($(du -h "$file" | cut -f1))"
+echo 'It is private, and not encrypted. Your .env and your Claude login are not in it: keep .env in another safe place.'
+exit "$started"

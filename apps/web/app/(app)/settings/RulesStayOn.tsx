@@ -1,0 +1,46 @@
+'use client';
+
+import { Button } from '@/components/ui/button';
+import { WaitStatus } from '@/components/ui/wait-status';
+
+import { useStop, useStopsRules, WhatIsLeft } from '../rules/StopAutomatic';
+import { useRulesOn } from './cloud-keys-api';
+
+const GO_ON = 'Rules that are on go on in Zernio after you disconnect.';
+
+/**
+ * In the question before Zernio is disconnected: how many rules go on in Zernio, and the way to stop the ones that change ads without
+ * asking, which Madison cannot do any more after that. `ended`: the login ended already, so Madison cannot stop a rule now.
+ */
+export function RulesStayOn({ ended }: { ended: boolean }) {
+  const { data: counted, error, isFetching } = useRulesOn(true);
+  const { stop, left } = useStop();
+  // Also a stop that the Rules page started.
+  const stopping = useStopsRules();
+  // After a stop, the count of before it says nothing.
+  const data = isFetching && stop.isSuccess ? undefined : counted;
+  return (
+    <div className="w-full space-y-2 text-sm">
+      {isFetching && !data ? <WaitStatus text={`Checking which rules are on… ${GO_ON}`} /> : null}
+      {error && !isFetching ? <p className="text-danger">{`Madison cannot read which rules are on. ${GO_ON}`}</p> : null}
+      {data && !error && !data.complete ? <p className="text-danger">{`Madison cannot read all rules. ${GO_ON}`}</p> : null}
+      {data && !error && data.on > 0 ? (
+        <p className="text-foreground">
+          {`${data.on === 1 ? '1 rule stays' : `${data.on} rules stay`} on in Zernio.`}
+          {data.automatic > 0 ? ` ${data.on === 1 ? 'It' : `${data.automatic} of them`} can change your ads without asking.` : null}
+        </p>
+      ) : null}
+      <p className="text-foreground">Automations that boost posts stay on.</p>
+      {left ? (
+        <p className="text-danger">
+          <WhatIsLeft {...left} />
+        </p>
+      ) : null}
+      {stopping || left || (error && !isFetching && !ended) || (data && !error && (data.automatic > 0 || !data.complete)) ? (
+        <Button type="button" size="sm" variant="outline" loading={stopping} onClick={() => stop.mutate()}>
+          {left ? 'Try again' : 'Stop all automatic rules'}
+        </Button>
+      ) : null}
+    </div>
+  );
+}

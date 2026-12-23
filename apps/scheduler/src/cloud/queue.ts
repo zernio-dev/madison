@@ -1,0 +1,50 @@
+import { z } from 'zod';
+import { SWEEP_KINDS_IN_ORDER, type SweepKind } from './sweep-kinds';
+
+// The queue between the hourly cron and the sweeps of a hosted Madison with many workspaces (MADISON_MODE=cloud).
+// The cloud entry gives these interfaces the platform's queue (bindings.ts); the tests give them fakes.
+
+/**
+ * One message: the sweeps of one ad account of one workspace in one hour. `hour` is the start of the UTC hour the cron
+ * fired in, and `kinds` the sweeps due in it, in the workspace's own time zone, in the order they run.
+ */
+export interface SweepMessage {
+  v: 1;
+  workspaceId: string;
+  customerId: string;
+  hour: string;
+  kinds: SweepKind[];
+}
+
+/** The check of a message's body on receipt: a body that does not pass is dropped, never retried. */
+export const sweepMessageSchema = z.strictObject({
+  v: z.literal(1),
+  workspaceId: z.string().regex(/^[a-z0-9][a-z0-9_-]{0,63}$/),
+  customerId: z.string().min(1).max(64),
+  hour: z.iso.datetime().refine((hour) => new Date(hour).getTime() % 3_600_000 === 0, { error: 'must be the start of an hour' }),
+  kinds: z
+    .array(z.enum(SWEEP_KINDS_IN_ORDER))
+    .min(1)
+    .refine((kinds) => new Set(kinds).size === kinds.length, { error: 'names a kind twice' }),
+});
+
+/** What sends messages: a queue's producer. */
+export interface SweepQueue {
+  /** At most `MAX_BATCH` messages per call. */
+  sendBatch(messages: readonly SweepMessage[]): Promise<void>;
+}
+
+/** The most messages one `sendBatch` takes (the platform's queues: 100 messages or 256 KB). A message here is under 300 bytes. */
+export const MAX_BATCH = 100;
+
+/** One delivery of a message to the consumer. */
+export interface QueueMessage<Body = unknown> {
+  readonly id: string;
+  readonly body: Body;
+  /** How many times the consumer has had it, this time included: 1 on the first delivery. */
+  readonly attempts: number;
+  /** When it was sent. */
+  readonly timestamp?: Date;
+  ack(): void;
+  retry(options?: { delaySeconds?: number }): void;
+}

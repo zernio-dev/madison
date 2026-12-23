@@ -1,0 +1,69 @@
+#!/usr/bin/env bash
+# Makes the three files that a GitHub release carries for `curl | sh` (scripts/install.sh), and checks them:
+#
+#   madison-<version>.tar.gz   only the files that an install takes (the list of `install.sh --list-files`), from <ref>, with the
+#                              top folder madison-<version>/. The same commit gives the same bytes.
+#   install.sh                 scripts/install.sh with the version pinned
+#   SHA256SUMS                 the checksums of the two files above, for `sha256sum -c`
+#
+#   scripts/release/release-assets <version> <ref> <out folder>
+#
+# The release workflow (.github/workflows/release.yml) runs it for a tag, and in every run as a rehearsal. It writes nothing outside the
+# out folder, which must not exist yet. It does not publish.
+set -euo pipefail
+
+version=${1:-}
+ref=${2:-}
+out=${3:-}
+[[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "usage: scripts/release/release-assets <version, such as 0.1.0> <git ref> <new out folder>" >&2; exit 2; }
+[ -n "$ref" ] && [ -n "$out" ] || { echo "usage: scripts/release/release-assets <version, such as 0.1.0> <git ref> <new out folder>" >&2; exit 2; }
+[ ! -e "$out" ] || { echo "release-assets: $out is there already" >&2; exit 1; }
+
+here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+root=$(git -C "$here" rev-parse --show-toplevel)
+script="$root/scripts/install.sh"
+archive="madison-$version.tar.gz"
+
+# The one list of paths is in install.sh.
+paths=()
+while IFS= read -r path; do paths+=("$path"); done < <(sh "$script" --list-files)
+[ "${#paths[@]}" -gt 0 ] || { echo "release-assets: install.sh gives no list of files" >&2; exit 1; }
+
+# The version of the tag, the version that compose.yaml starts at that ref and the version of the script are one.
+in_compose=$(git -C "$root" show "$ref:compose.yaml" | grep -oE 'MADISON_VERSION:-[^}]*' | sort -u | sed 's/^MADISON_VERSION:-//')
+[ "$in_compose" = "$version" ] || { echo "release-assets: $ref has compose.yaml at $in_compose, and the release is $version" >&2; exit 1; }
+# The files come from the ref, and the script and its list from this folder: they must be the same.
+git -C "$root" diff --quiet "$ref" -- scripts/install.sh || { echo "release-assets: scripts/install.sh is not the one of $ref" >&2; exit 1; }
+[ "$(grep -c '@PINNED_VERSION@' "$script")" = 1 ] || { echo "release-assets: install.sh must have its version placeholder exactly once" >&2; exit 1; }
+
+mkdir -p "$out"
+git -C "$root" archive --format=tar --prefix="madison-$version/" "$ref" -- "${paths[@]}" | gzip -n > "$out/$archive"
+sed "s/@PINNED_VERSION@/$version/" "$script" > "$out/install.sh"
+chmod 755 "$out/install.sh"
+(
+  cd "$out"
+  if command -v sha256sum > /dev/null; then sha256sum "$archive" install.sh > SHA256SUMS; else shasum -a 256 "$archive" install.sh > SHA256SUMS; fi
+)
+
+# The checks. A file that fails any of them is not published.
+sh -n "$out/install.sh"
+grep -q "^MADISON_PINNED_VERSION='$version'$" "$out/install.sh" || { echo "release-assets: the version is not pinned in install.sh" >&2; exit 1; }
+if grep -q '@PINNED_VERSION@' "$out/install.sh"; then echo "release-assets: a placeholder is left in install.sh" >&2; exit 1; fi
+diff <(sed "s/@PINNED_VERSION@/$version/" "$script") "$out/install.sh" > /dev/null
+names=$(tar -tzf "$out/$archive")
+for required in compose.yaml scripts/setup examples/company/madison.yaml; do
+  grep -qxF "madison-$version/$required" <<< "$names" || { echo "release-assets: $required is not in the archive" >&2; exit 1; }
+done
+# Nothing in the archive but the files of the list: a file is one of them, or under one of the folders. (A folder entry is only a name.)
+while IFS= read -r name; do
+  case "$name" in */) continue ;; esac
+  rel=${name#"madison-$version/"}
+  [ "$rel" != "$name" ] || { echo "release-assets: $name is outside the top folder" >&2; exit 1; }
+  ok=
+  for path in "${paths[@]}"; do
+    if [ "$rel" = "$path" ] || [[ "$rel" == "$path"/* ]]; then ok=1; fi
+  done
+  [ -n "$ok" ] || { echo "release-assets: $name is not in the list of files" >&2; exit 1; }
+done <<< "$names"
+(cd "$out" && if command -v sha256sum > /dev/null; then sha256sum -c SHA256SUMS; else shasum -a 256 -c SHA256SUMS; fi)
+echo "release-assets: $archive, install.sh and SHA256SUMS are in $out"

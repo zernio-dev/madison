@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 628" width="1200" height="628">
+  <rect width="1200" height="628" fill="#dbeafe"/>
+  <path d="M0 470 300 250l260 180 280-270 360 290v178H0z" fill="#15803d"/>
+  <path d="M0 560 400 420l380 110 420-150v248H0z" fill="#14532d"/>
+  <g fill="none" stroke="#111827" stroke-width="10" stroke-linejoin="round" stroke-linecap="round" transform="translate(690 330) rotate(-17)">
+    <circle cx="40" cy="100" r="42"/>
+    <circle cx="190" cy="100" r="42"/>
+    <path d="M40 100 80 35h75l35 65M80 35l32 65 43-65M40 100h72M68 18h28M155 35l-8-25h26"/>
+  </g>
+  <text x="60" y="120" textLength="760" lengthAdjust="spacingAndGlyphs" font-family="Georgia, serif" font-size="68" font-weight="700" fill="#14532d">The hill is the fun part</text>
+  <text x="60" y="180" font-family="Georgia, serif" font-size="36" fill="#14532d">Acme e-bike</text>
+</svg>

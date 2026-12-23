@@ -1,0 +1,6 @@
+# A scheduler that is slow to stop (slow-stop.mjs), for one step of the backup check.
+services:
+  scheduler:
+    environment:
+      NODE_OPTIONS: --import=/backup-check/slow-stop.mjs
+    volumes: ["./.github/backup-check/slow-stop.mjs:/backup-check/slow-stop.mjs:ro"]

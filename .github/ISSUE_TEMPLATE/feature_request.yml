@@ -1,0 +1,33 @@
+name: Feature request
+description: Say what Madison should do that it does not do today.
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Do not report a security problem here. Read [SECURITY.md](https://github.com/zernio-dev/madison/blob/main/SECURITY.md).
+  - type: textarea
+    id: problem
+    attributes:
+      label: The problem
+      description: What can you not do today, and why does it matter?
+    validations:
+      required: true
+  - type: textarea
+    id: idea
+    attributes:
+      label: What you would like
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Other ways that you thought of
+  - type: dropdown
+    id: install
+    attributes:
+      label: How you run Madison
+      options:
+        - Docker compose (scripts/setup)
+        - pnpm (each part by hand)
+        - Other

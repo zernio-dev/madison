@@ -1,0 +1,9 @@
+node_modules
+test-results
+playwright-report
+screens
+.baseline
+# The certificates that tests/15-cloud-sign-in.spec.ts makes for the fake Google.
+.cloud-certs/
+# What cloud-chat/start.sh works in: the certificates of the fakes, the logs and the local R2.
+.cloud-chat/

@@ -1,0 +1,12 @@
+{
+  "name": "@madison/e2e",
+  "private": true,
+  "description": "Madison's browser suite for the self-hosted flow. It runs in CI only (.github/workflows/e2e.yml), on the real compose stack and the fake Zernio API. A workspace of the root pnpm-workspace.yaml; CI installs it with `pnpm install --frozen-lockfile --filter @madison/e2e`.",
+  "type": "module",
+  "scripts": {
+    "test": "playwright test"
+  },
+  "devDependencies": {
+    "@playwright/test": "1.57.0"
+  }
+}

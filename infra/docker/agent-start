@@ -1,0 +1,40 @@
+#!/bin/sh
+# Starts the agent service in its container (Dockerfile), after checks of how the container was started. The service then
+# checks the three users itself (apps/server/src/agent-user.ts) and stops when one can read what is not its own.
+
+stop() {
+  echo "FATAL $1" >&2
+  exit 1
+}
+
+# Docker starts the first process, and each health check, with the right to read any file, unless the container runs with
+# all capabilities dropped. Both the first process and the parent: they are not the same with `docker run --init`, or where
+# the container shares the host's process list.
+if cat /proc/1/environ > /dev/null 2>&1 || cat "/proc/$PPID/environ" > /dev/null 2>&1; then
+  stop 'the keys of this container are open: start it with --cap-drop ALL --cap-add SETUID --cap-add SETGID (compose: cap_drop, cap_add), and without --init'
+fi
+
+# The users change through sudo, which needs these two capabilities.
+if ! why=$(sudo -n -u claude /bin/true 2>&1); then
+  stop "sudo does not work ($why): start this container with --cap-add SETUID --cap-add SETGID, and without no-new-privileges"
+fi
+
+# Claude Code starts a login shell with its whole environment. The files that this shell reads must be root's, in a folder
+# where only root can replace them. A folder of the host mounted on /data does not have them.
+sudo -n -u claude /bin/sh -c '
+  cd /data/claude 2> /dev/null && [ "$(stat -c %u . .bash_profile .bashrc .bash_logout 2> /dev/null | tr "\n" " ")" = "0 0 0 0 " ] && [ -k . ] &&
+    ! [ -w .bash_profile ] && ! [ -w .bashrc ] && ! [ -w .bash_logout ]' || stop '/data is not as the image makes it: use a new Docker volume there, not a folder of the host'
+
+# The images do not have Claude Code (infra/docker/install-claude-code.mjs).
+if ! [ -x /usr/local/bin/claude ] || ! [ -e /app/node_modules/@anthropic-ai/claude-agent-sdk/sdk.mjs ]; then
+  stop 'Claude Code is not here: the service claude-code of compose.yaml installs it, see docker compose logs claude-code'
+fi
+
+# A ready-made image has the user 1000. With another owner of the company folder, nothing that Madison learns could be saved.
+if [ "${MADISON_UID:-$(id -u)}" != "$(id -u)" ]; then
+  stop "MADISON_UID is $MADISON_UID, but this image is made for $(id -u): build it from source with compose.build.yaml (docs/user/self-hosting.md)"
+fi
+
+# Without the flag, SIGUSR1 from any program of this user opens node's debugger, which can read the environment.
+cd /app/apps/server
+exec node --disable-sigusr1 src/main.ts

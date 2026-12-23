@@ -1,0 +1,17 @@
+# Who may become whom in the agent image (Dockerfile). The container has no other way to change the user: it runs without
+# capabilities, except the two that sudo needs for this.
+Defaults env_reset, !lecture, !use_pty, !pam_session, !syslog
+# No message to the host's audit log: that needs one more capability, and sudo complains without it.
+Defaults !log_allowed, !log_denied
+Defaults secure_path=/usr/local/bin:/usr/bin:/bin
+# What Claude Code makes in a chat is for both users of the group `chats`. (The service's scripts set their own umask.)
+Defaults umask=0002, umask_override
+# infra/docker/agent-shell hands one open file on (sudo -C 4).
+Defaults closefrom_override
+Defaults:claude env_keep = "LANG LC_ALL TZ CLAUDECODE"
+
+# The service starts Claude Code, with the login in the environment (--preserve-env), and scripts in the chats' folders.
+node ALL = (claude) NOPASSWD: SETENV: ALL
+node ALL = (agent) NOPASSWD: ALL
+# Claude Code starts the agent's commands. `agent` may become nobody.
+claude ALL = (agent) NOPASSWD: /app/agent-run

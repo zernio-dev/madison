@@ -1,0 +1,27 @@
+#!/bin/sh
+# Runs install-claude-code.mjs for the `claude-code` service of compose.yaml, and always ends once its work is done.
+#
+# `docker compose up` waits for the end of that container with no limit, and starts the agent only then. Node can hang in its own
+# exit, after the last line of a program (https://github.com/nodejs/node/issues/64274). So the program first writes its result to a
+# file, and a node that is still there some seconds later is ended here. The time of the work itself is not limited here: a download
+# that stands still ends in the program, and a slow one goes on.
+limit=${MADISON_INSTALL_EXIT_LIMIT:-10}
+result=$(mktemp) || exit 1
+trap 'rm -f "$result"' EXIT
+MADISON_INSTALL_RESULT="$result" node "${1:-/app/install-claude-code.mjs}" &
+node=$!
+trap 'kill "$node" 2> /dev/null' TERM INT
+
+looks=$((limit * 5))
+while kill -0 "$node" 2> /dev/null; do
+  if [ -s "$result" ]; then
+    if [ "$looks" -le 0 ]; then
+      echo "The work is done, but node did not end in $limit seconds. It was stopped." >&2
+      kill -KILL "$node" 2> /dev/null
+      exit "$(cat "$result")"
+    fi
+    looks=$((looks - 1))
+  fi
+  sleep 0.2
+done
+wait "$node"

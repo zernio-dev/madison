@@ -1,0 +1,51 @@
+{
+  "$schema": "./node_modules/oxfmt/configuration_schema.json",
+  "singleQuote": true,
+  "semi": true,
+  "printWidth": 140,
+  "ignorePatterns": [
+    "**/node_modules/**",
+    "**/.next/**",
+    "**/dist/**",
+    "**/coverage/**",
+    "**/pnpm-lock.yaml",
+    "apps/web/public/**",
+    "packages/core/drizzle/**",
+    // Text that an agent or a licence reads as it is.
+    "LICENSE",
+    "NOTICE",
+    "THIRD_PARTY_NOTICES.md",
+    "company/**",
+    "CLAUDE.md",
+    ".claude/**",
+    "defaults/**",
+    // Zernio's UI kit and its platform lists: kept as Zernio has them, so that an update from Zernio is a small diff (apps/web/README.md, "UI kit").
+    "apps/web/components/ui/**",
+    "apps/web/components/ads/changes/**",
+    "apps/web/components/admin-ui/ChartCard.tsx",
+    "apps/web/components/admin-ui/chart-style.ts",
+    "apps/web/libs/design-system/**",
+    "apps/web/libs/platform-icons.tsx",
+    "apps/web/libs/ads/config.ts",
+    "apps/web/libs/ads/platform/vocabulary.ts",
+    "apps/web/libs/constants/countries.ts",
+    "apps/web/libs/dashboards/chart-style.ts",
+    "apps/web/libs/utils/website-url.ts",
+    "apps/web/app/product-tokens.css",
+    "apps/web/app/globals.css",
+    "apps/web/tailwind.config.js",
+    // A company settings file that holds the settings on one line (an environment variable holds it).
+    "deploy/company*.json",
+    // A data file: one number or object per line does not help a reader.
+    "apps/web/app/(app)/brain/demo-brain.json",
+    "packages/core/madison/cloud/disposable-domains.json"
+  ],
+  "overrides": [
+    {
+      "files": ["apps/server/**", "packages/config/**", "packages/jobs/**", "packages/chat-tools/**", "apps/cli/**"],
+      "options": { "semi": false }
+    },
+    // YAML keeps its double quotes: the check scripts of CI search these files by text.
+    { "files": ["**/*.yaml", "**/*.yml"], "options": { "singleQuote": false } }
+  ]
+}

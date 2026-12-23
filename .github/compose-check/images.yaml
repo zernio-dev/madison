@@ -1,0 +1,9 @@
+# On top of compose.yaml when the check tests ready-made images in place of a build.
+services:
+  scheduler: &web
+    image: ${CHECK_WEB_IMAGE:?}
+  web: *web
+  claude-code: &agent
+    image: ${CHECK_AGENT_IMAGE:?}
+  agent: *agent
+  claude-login: *agent

@@ -1,0 +1,125 @@
+import type { MadisonConfig } from '../config';
+import { CHECK_SOURCES, CHECKS_BY_KIND, usesCheck } from '../detectors';
+import type { CheckKey, CheckStatus, RuleSkipReason, SourceFailure, SourceKey, SweepKind, SweepRow } from '../types';
+import { checkErrorText, OUT_OF_TIME, TOO_MANY_CAMPAIGNS } from '../stored-errors';
+
+const CHECK_LABELS: Record<CheckKey, string> = {
+  'spend-pace': 'Spend pace',
+  'zero-delivery': 'Ads showing',
+  'status-flip': 'Campaign status',
+  'cpc-blowout': 'Click price spike',
+  'cpc-drift': 'Cost per click',
+  'conversion-health': 'Conversion tracking',
+  'budget-limited': 'Budget limits',
+  frequency: 'Ad frequency',
+  'search-term-waste': 'Wasted search terms',
+  'keyword-waste': 'Wasted keywords',
+  'negative-conflict': 'Blocked keywords',
+  'off-brand': 'Off-brand keywords',
+  'term-cpc-outlier': 'Overpriced clicks',
+  'user-rule': 'User rules',
+};
+
+const SOURCE_LABELS: Record<SourceKey, string> = {
+  campaigns: 'the campaign list',
+  'rule-checks': "Madison's ad rules",
+  'user-rules': 'the ad rules that people made',
+  'change-events': 'the change history',
+  'status-events': 'the campaign status changes',
+  'campaign-inventory': 'the campaign list',
+  'campaign-economics': 'the daily campaign results',
+  'impression-share-week': 'the weekly impression share',
+  'ad-strength': 'ad strength',
+  'search-terms': 'the search terms report',
+  negatives: 'the negative keywords',
+  keywords: 'the keywords',
+};
+
+function wasRead({ source, sweep }: { source: SourceKey; sweep: SweepRow }): boolean {
+  const status = sweep.summary?.sources[source]?.status;
+  return status === 'ok' || status === 'cached';
+}
+
+function unreadReason({ source, sweep }: { source: SourceKey; sweep: SweepRow }): string {
+  const error = sweep.summary?.sources[source]?.error ?? '';
+  if (error === OUT_OF_TIME) return `Could not read ${SOURCE_LABELS[source]}: the last ${sweep.kind} check did not finish in time.`;
+  if (error === TOO_MANY_CAMPAIGNS)
+    return `Could not read ${SOURCE_LABELS[source]}: this ad account has too many campaigns to read in one ${sweep.kind} check.`;
+  return `Could not read ${SOURCE_LABELS[source]}${/rate limit/i.test(error) ? ' (rate limit)' : ''}.`;
+}
+
+const RULE_SKIP_REASONS: Record<RuleSkipReason, string> = {
+  'read-failed': 'Could not read what its ad rules need from Zernio.',
+  'rule-missing': 'Not set up: what it needs in Zernio is missing or turned off.',
+  'not-available': 'Not available on this ad account: Zernio does not keep its hourly numbers.',
+  'run-failed': "Its ad rule's last run failed.",
+  'run-stale': 'Its ad rule has not run when it was due.',
+};
+
+const GAP_STATES: Partial<Record<RuleSkipReason, 'not-set-up' | 'not-available'>> = {
+  'rule-missing': 'not-set-up',
+  'not-available': 'not-available',
+};
+
+/** What no later run can do by itself, unlike a read or a rule run that failed once. */
+function gapOf({ check, sweep }: { check: CheckKey; sweep: SweepRow }): Pick<CheckStatus, 'state' | 'reason'> | null {
+  const reason = sweep.summary?.skipReasons?.[check];
+  const state = reason && GAP_STATES[reason];
+  return state ? { state, reason: RULE_SKIP_REASONS[reason] } : null;
+}
+
+function skipReason({ check, sweep }: { check: CheckKey; sweep: SweepRow }): string {
+  if (sweep.status === 'failed') return `The last ${sweep.kind} run failed${sweep.error ? `: ${checkErrorText(sweep.error)}` : '.'}`;
+  if (sweep.status === 'parked') {
+    const outOfTime = Object.values(sweep.summary?.sources ?? {}).some(({ error }) => error === OUT_OF_TIME);
+    return outOfTime ? `The last ${sweep.kind} check did not finish in time.` : `The last ${sweep.kind} run could not read any data.`;
+  }
+  const failed = CHECK_SOURCES[check].find((source) => sweep.summary?.sources[source] !== undefined && !wasRead({ source, sweep }));
+  if (failed) return unreadReason({ source: failed, sweep });
+  const ruleReason = sweep.summary?.skipReasons?.[check];
+  return ruleReason ? RULE_SKIP_REASONS[ruleReason] : 'Skipped on the last run.';
+}
+
+function statusOf({ check, kind, sweep }: { check: CheckKey; kind: SweepKind; sweep: SweepRow | undefined }): CheckStatus {
+  const base = { key: check, label: CHECK_LABELS[check], kind };
+  if (!sweep) {
+    return { ...base, state: 'not-run', reason: `Waiting for the first ${kind} run.`, lastRunAt: null };
+  }
+  const lastRunAt = (sweep.finishedAt ?? sweep.startedAt).toISOString();
+  if (sweep.summary?.checks[check] === 'ran') return { ...base, state: 'ok', reason: null, lastRunAt };
+  const gap = gapOf({ check, sweep });
+  if (gap) return { ...base, ...gap, lastRunAt };
+  return { ...base, state: 'skipped', reason: skipReason({ check, sweep }), lastRunAt };
+}
+
+/**
+ * Each check's state on the latest finished run of its kind, with the reason in words when it could not run. A check that
+ * the account does not use stays in the list, because the page takes the names of its older problems from here.
+ */
+export function describeChecks({
+  latestFinished,
+  config,
+}: {
+  latestFinished: Partial<Record<SweepKind, SweepRow>>;
+  config: Pick<MadisonConfig, 'ruleChecks' | 'enabledChecks'>;
+}): CheckStatus[] {
+  return (Object.keys(CHECKS_BY_KIND) as SweepKind[]).flatMap((kind) =>
+    CHECKS_BY_KIND[kind].map((check): CheckStatus =>
+      usesCheck({ check, config })
+        ? statusOf({ check, kind, sweep: latestFinished[kind] })
+        : { key: check, label: CHECK_LABELS[check], kind, state: 'not-used', reason: 'Not used on this ad account.', lastRunAt: null },
+    ),
+  );
+}
+
+/** Every source the latest finished run of each kind tried and could not read, including those no check depends on alone. A status automation that is not there is no failed read: its check says that it is not set up. */
+export function describeFailedSources(latestFinished: Partial<Record<SweepKind, SweepRow>>): SourceFailure[] {
+  return Object.values(latestFinished).flatMap((sweep) =>
+    (Object.keys(sweep.summary?.sources ?? {}) as SourceKey[])
+      .filter(
+        (source) =>
+          source in SOURCE_LABELS && !wasRead({ source, sweep }) && !(source === 'status-events' && gapOf({ check: 'status-flip', sweep })),
+      )
+      .map((source) => ({ kind: sweep.kind, source, reason: unreadReason({ source, sweep }) })),
+  );
+}

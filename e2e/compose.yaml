@@ -1,0 +1,130 @@
+# On top of compose.yaml and .github/compose-check/compose.yaml in the browser suite: the fake Zernio API answers on this computer too, so that
+# the suite can change what it says (.github/fake-zernio/server.mjs, `/__control/*`).
+services:
+  fake-zernio:
+    ports:
+      - "127.0.0.1:4010:4010"
+
+  # A failed try to make Madison's rules is tried again after 30 seconds, not 5 minutes (tests/11-rules-on-server.spec.ts).
+  web:
+    environment:
+      MADISON_RULES_RETRY_MINUTES: "0.5"
+      MADISON_OPENAI_URL: http://fake-model:4020
+      MADISON_GEMINI_URL: http://fake-model:4020
+  scheduler:
+    environment:
+      MADISON_RULES_RETRY_MINUTES: "0.5"
+
+  # The other model providers, faked with no network and no real key (.github/fake-model): the page checks an OpenAI or Gemini key
+  # against the fake model, and the agent runs the fake `codex` and `gemini` programs in place of the real ones, through the same
+  # settings that name the real ones (tests/14-onboarding-providers.spec.ts).
+  agent:
+    environment:
+      # Claude Code asks Anthropic for more than the model with a claude.ai login, and drops the made-up one of
+      # tests/08-claude-subscription.spec.ts when Anthropic says no.
+      CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1"
+      CODEX_BIN: /opt/fake-model/codex
+      GEMINI_BIN: /opt/fake-model/gemini
+    volumes:
+      - ./.github/fake-model:/opt/fake-model:ro
+      # The fake codex and gemini say the versions that Madison runs.
+      - ./infra/docker/codex.json:/opt/fake-model-pins/codex.json:ro
+      - ./infra/docker/gemini-cli.json:/opt/fake-model-pins/gemini-cli.json:ro
+
+  # `claude` in place of Claude Code: the same link, callback and ends, with no network (tests/08-claude-subscription.spec.ts).
+  claude-login:
+    volumes:
+      - ./.github/fake-model:/opt/claude-code:ro
+
+  # A hosted Madison (MADISON_MODE=cloud), only for tests/15-cloud-sign-in.spec.ts, which starts it (profile `cloud`): the same web
+  # image on its own database (madison_cloud) and port (3100). Google and Cloudflare are faked under their real names by
+  # fake-google (network aliases, and its own certificate authority, which only this container trusts), so Madison's code has no
+  # switch for tests. Turnstile's widget in the browser is the tests' stand-in too (fakeTurnstile in lib/google.ts).
+  fake-google:
+    profiles: [cloud]
+    image: mirror.gcr.io/library/node:24-trixie-slim
+    command: ["node", "/fake/server.mjs"]
+    environment:
+      CERT: /certs/server.pem
+      KEY: /certs/server-key.pem
+      GOOGLE_CLIENT_ID: e2e-google-client
+      GOOGLE_CLIENT_SECRET: e2e-google-secret
+      TURNSTILE_SECRET_KEY: e2e-turnstile-secret
+    volumes:
+      - ./.github/fake-google:/fake:ro
+      - ./e2e/.cloud-certs:/certs:ro
+    networks:
+      cloud:
+        aliases: [oauth2.googleapis.com, challenges.cloudflare.com]
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:8080/health').then((r) => process.exit(r.ok ? 0 : 1), () => process.exit(1))"]
+      interval: 2s
+      timeout: 5s
+      retries: 10
+
+  web-cloud:
+    profiles: [cloud]
+    image: madison-web
+    pull_policy: never
+    command:
+      [
+        "sh",
+        "-c",
+        'DATABASE_URL="$$MADISON_MIGRATIONS_URL" node packages/core/db/migrate.ts && node packages/config/src/cli.ts web && exec node apps/web/node_modules/next/dist/bin/next start apps/web -H 0.0.0.0',
+      ]
+    environment:
+      # The app's login, as in the cloud: held by row-level security (a member of madison_tenant, no superuser, not the owner),
+      # so each page and route opens its member's workspace. The spec makes it. The migrations run as the owner.
+      DATABASE_URL: postgres://madison_e2e_web:${MADISON_POSTGRES_PASSWORD:?}@postgres:5432/madison_cloud
+      MADISON_MIGRATIONS_URL: postgres://madison:${MADISON_POSTGRES_PASSWORD:?}@postgres:5432/madison_cloud
+      MADISON_MIGRATE_ON_START: "1"
+      MADISON_COMPANY_DIR: /company
+      MADISON_MODE: cloud
+      PORT: "3100"
+      BETTER_AUTH_URL: http://127.0.0.1:3100
+      BETTER_AUTH_SECRET: e2e-cloud-session-secret-0123456789abcdef
+      GOOGLE_CLIENT_ID: e2e-google-client
+      GOOGLE_CLIENT_SECRET: e2e-google-secret
+      # Cloudflare's test site key. Its real widget always passes too, with the same dummy token as the tests' stand-in.
+      TURNSTILE_SITE_KEY: 1x00000000000000000000AA
+      TURNSTILE_SECRET_KEY: e2e-turnstile-secret
+      # One new workspace a day, so that the second new person meets the waitlist. The spec of the Zernio login makes more.
+      MADISON_CAP_SIGNUPS_PER_DAY: "${MADISON_E2E_CAP_SIGNUPS:-1}"
+      # Who logs people in, as `startCloud` or `switchSignIn` (e2e/lib/cloud.ts) says, and Madison's client at the fake Zernio.
+      MADISON_SIGN_IN: ${MADISON_E2E_SIGN_IN:-google}
+      ZERNIO_LOGIN_CLIENT_ID: e2e-zernio-client
+      ZERNIO_LOGIN_CLIENT_SECRET: e2e-zernio-secret
+      # The staff login, for the kill switch's total and the login's memberships: no superuser, no member of madison_tenant.
+      # The spec makes it.
+      MADISON_STAFF_DATABASE_URL: postgres://madison_e2e_staff:${MADISON_POSTGRES_PASSWORD:?}@postgres:5432/madison_cloud
+      NODE_EXTRA_CA_CERTS: /certs/ca.pem
+      # The workspace's keys are checked against the fakes, as in the self-hosted page: the Zernio API key, and the model's API
+      # key (GET /v1/models). Network `app` reaches them.
+      ZERNIO_URL: http://fake-zernio:4010
+      # Seals the keys that an owner saves, as in the cloud: the one that scripts/setup wrote in .env.
+      MADISON_SECRET_KEY: ${MADISON_SECRET_KEY:?}
+      MADISON_ANTHROPIC_URL: http://fake-model:4020
+      MADISON_OPENAI_URL: http://fake-model:4020
+      MADISON_GEMINI_URL: http://fake-model:4020
+    volumes:
+      - type: bind
+        source: ${MADISON_COMPANY_DIR:-./company}
+        target: /company
+        read_only: true
+      - ./e2e/.cloud-certs:/certs:ro
+    networks: [cloud, database, app]
+    ports:
+      - "127.0.0.1:3100:3100"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      fake-google:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3100').then((r) => process.exit(r.ok ? 0 : 1), () => process.exit(1))"]
+      interval: 5s
+      timeout: 5s
+      retries: 24
+
+networks:
+  cloud: {}

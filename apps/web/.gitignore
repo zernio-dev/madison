@@ -1,0 +1,7 @@
+.next/
+next-env.d.ts
+*.tsbuildinfo
+.vercel
+# The cloud build (vite.config.ts) and wrangler's own files.
+dist/
+.wrangler/

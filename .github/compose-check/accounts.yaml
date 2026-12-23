@@ -1,0 +1,13 @@
+accounts:
+  - platform: google
+    customerId: "1234567890"
+    socialAccountId: "000000000000000000000001"
+    profileId: "000000000000000000000002"
+    currency: USD
+    timeZone: America/New_York
+  - platform: meta
+    customerId: act_1234567890
+    socialAccountId: "000000000000000000000003"
+    profileId: "000000000000000000000002"
+    currency: USD
+    timeZone: America/New_York

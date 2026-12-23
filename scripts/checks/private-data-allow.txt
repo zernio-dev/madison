@@ -1,0 +1,42 @@
+# Matches that scripts/checks/private-data-check.mjs lets pass: path | text | reason
+# The text is the exact match, or * for all of them. For a match on the company's own list, write its [category]: this file
+# is public, so never write the private word. Or [category]=text: that one name, where it stands alone (not a subdomain, a
+# path or a longer name). The text may name one subdomain of the match in full ([category]=app.text): only that one passes.
+# It may also name one address with its path in full ([category]=app.text/file.mp4): only that whole address passes.
+# Only for a name that is public on purpose.
+# Kept on purpose, with no entry because no word matches it: packages/core/madison/meta-activity.ts names the id of Zernio's own
+# Meta app (the one that makes the changes that Zernio does in an ad account). Meta shows an app id in every sign-in link, so it
+# is not secret, and the product needs it to tell Zernio's changes from a person's.
+scripts/checks/private-words.txt | * | the list itself
+scripts/checks/private-data-allow.txt | * | the lines below: words of the public list only
+THIRD_PARTY_NOTICES.md | vercel | the copyright line that the licence of AI Elements asks for
+scripts/checks/private-data-check.test.mjs | vercel | the tests look for a word of the public list
+scripts/release/image-scan.mjs | vercel | the name of a folder that no image may have
+scripts/release/image-scan.test.mjs | vercel | the tests look for a word of the public list
+apps/web/libs/auth/__tests__/local-request.test.ts | 172.32.0.1 | a public address next to the private range 172.16 to 172.31: the test says it is not local, on purpose
+SECURITY.md | [emails]=support@zernio.com | the contact address for security reports, public on purpose: no other address passes
+CODE_OF_CONDUCT.md | [emails]=support@zernio.com | the contact address of SECURITY.md, public on purpose
+TRADEMARK.md | [emails]=support@zernio.com | the same contact address, public on purpose
+scripts/checks/private-data-allow.txt | [emails]=support@zernio.com | the lines of this file that name that address
+README.md | [hosts]=madison.sh | the link to the product's public site, on purpose (the homepage that the owner set); a subdomain, a path or another host word still counts
+scripts/checks/private-data-allow.txt | [hosts]=madison.sh | the lines of this file that name that site
+README.md | [hosts]=app.madison.sh | the link to Madison cloud (Try it in the cloud), public on purpose; every other subdomain of madison.sh still counts
+scripts/checks/private-data-allow.txt | [hosts]=app.madison.sh | the lines of this file that name that site
+README.md | [hosts]=www.madison.sh/madison-showcase.mp4 | the link to the showcase video, public on purpose: only this whole address, no other path and no query
+scripts/checks/private-data-allow.txt | [hosts]=www.madison.sh/madison-showcase.mp4 | the lines of this file that name that video
+apps/landing/README.md | [hosts]=madison.sh | the title of the landing's README: the public site that the folder serves
+apps/landing/app/globals.css | [hosts]=madison.sh | the comment that names the public site whose styles the file holds
+apps/landing/app/layout.tsx | [hosts]=madison.sh | the page's metadataBase: the public site's own address
+apps/landing/lib/links.ts | [hosts]=app.madison.sh | APP_URL, the link to Madison cloud, public on purpose like the one in README.md
+apps/web/.gitignore | vercel | the folder that the Vercel CLI makes, which git must not keep
+.dockerignore | vercel | the folder that the Vercel CLI makes, which no image may hold
+apps/landing/vercel.json | vercel | the file name: the landing's one setting, no deploy on a commit (a hook deploys it after each export)
+pnpm-lock.yaml | vercel | package names that the dependencies bring: @vercel/oidc (of the ai package), and the optional peers of drizzle-orm
+pnpm-lock.yaml | netlify | an optional peer of drizzle-orm, which pnpm lists in the lock
+pnpm-lock.yaml | [stack] | an optional peer of drizzle-orm, which pnpm lists in the lock
+packages/core/madison/cloud/disposable-domains.json | vercel | disposable email domains of the public CC0 list that contain the word: the sign-up refuses them
+apps/server/test/web-fetch.test.ts | 93.184.215.14 | a public address that the fake DNS answers: web_fetch lets it through, on purpose
+apps/server/test/web-fetch.test.ts | 172.32.0.1 | a public address next to the private range 172.16 to 172.31: the test says it is public, on purpose
+apps/server/test/web-fetch.test.ts | 100.128.0.1 | a public address next to the shared range 100.64 to 100.127: the test says it is public, on purpose
+infra/worker/test/fakes.ts | 93.184.215.14 | a public address that the fake DNS answers: web_fetch lets it through, on purpose
+.github/fake-internet/server.mjs | 93.184.215.14 | a public address that the fake DNS answers: web_fetch lets it through, on purpose

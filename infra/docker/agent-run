@@ -1,0 +1,28 @@
+#!/usr/bin/python3 -I
+"""Runs one command of the agent as the Linux user `agent`, for agent-shell, which starts this through sudo. The command
+gets a process group of its own. When file 3, a pipe from agent-shell, closes, that group is ended."""
+import os
+import signal
+import subprocess
+import sys
+import threading
+import time
+
+child = subprocess.Popen(["/bin/bash", "-c", sys.argv[1]], start_new_session=True)
+
+
+def end_with_the_pipe():
+    while os.read(3, 1):
+        pass
+    for sig in (signal.SIGTERM, signal.SIGKILL):
+        try:
+            os.killpg(child.pid, sig)
+        except ProcessLookupError:
+            return
+        time.sleep(1)
+
+
+threading.Thread(target=end_with_the_pipe, daemon=True).start()
+code = child.wait()
+sys.stdout.flush()
+os._exit(code if code >= 0 else 128 - code)

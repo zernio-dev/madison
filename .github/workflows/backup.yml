@@ -1,0 +1,434 @@
+# Proves scripts/backup and scripts/restore (docs/user/backup.md): a first sign-in with the Zernio key, a chat and a learning, a backup, everything
+# deleted, new secrets, a restore, and then the same chat goes on and the key must be put in .env, because nobody signs in without one that Madison can read. The Zernio API and the model are the fakes of the compose check.
+name: backup
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "scripts/backup*"
+      - "scripts/restore"
+      - "scripts/setup"
+      - "docs/user/backup.md"
+      - "compose.yaml"
+      - "compose.build.yaml"
+      - ".env.example"
+      - ".gitignore"
+      - "Dockerfile"
+      - ".dockerignore"
+      - "infra/docker/**"
+      - "apps/server/**"
+      - "packages/core/db/**"
+      - "packages/core/drizzle/**"
+      - "packages/core/madison/secrets/**"
+      - "packages/core/madison/repositories/secrets.repository.ts"
+      - "packages/core/madison/setup/**"
+      - "apps/web/app/api/setup/**"
+      - "apps/web/app/api/internal/madison/zernio-key/**"
+      - "examples/company/**"
+      - ".github/fake-zernio/**"
+      - ".github/fake-model/**"
+      - ".github/compose-check/compose.yaml"
+      - ".github/backup-check/**"
+      - ".github/actions/free-disk/**"
+      - ".github/workflows/backup.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  # Every push to main has its own run, and none is stopped: each commit keeps its result.
+  group: ${{ github.workflow }}-${{ github.run_id }}
+  cancel-in-progress: false
+
+jobs:
+  backup:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    env:
+      COMPOSE_FILE: compose.yaml:compose.build.yaml:.github/compose-check/compose.yaml
+      # What the fake takes. The check types it in the web app, so it is in the database, encrypted.
+      FAKE_ZERNIO_KEY: fake-zernio-api-key
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      # Both images are built here, and the agent's a second time below.
+      - uses: ./.github/actions/free-disk
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 24
+      - name: Test the file part
+        run: python3 scripts/backup_files_test.py
+      - name: Look for mistakes in the shell scripts
+        run: shellcheck -S warning -e SC2034,SC2154 scripts/backup scripts/restore scripts/backup-lib.sh
+
+      # As docs/user/self-hosting.md says. No sweeps: this check is about the chat.
+      - name: Settings and company folder
+        run: |
+          cat > "$RUNNER_TEMP/new-env.sh" <<'END'
+          scripts/setup --no-start
+          echo "CLAUDE_CODE_OAUTH_TOKEN=fake-login" >> .env
+          END
+          bash -e "$RUNNER_TEMP/new-env.sh"
+          sed -i -E 's/^  (hourly|daily|weekly): .*/  \1: off/' company/madison.yaml
+          test "$(grep -cE '^  (hourly|daily|weekly): off$' company/madison.yaml)" = 3
+          git -C company add -A
+          git -C company -c user.name=Owner -c user.email=owner@example.com commit -q -m "My company"
+          # Nothing of a backup or a restore may need a remote.
+          test -z "$(git -C company remote)"
+
+      - name: Start Madison
+        run: |
+          docker compose build
+          df -h /
+          docker compose up -d --wait --wait-timeout 180
+
+      - name: A first sign-in with the Zernio key, a chat, an approved learning and a staged one
+        run: node .github/backup-check/check.mjs before "$RUNNER_TEMP/note.json"
+
+      # Keys where a backup must not take them from, and programs that git would run on this computer.
+      - name: Plant keys and git programs
+        run: |
+          echo "KEY=planted-key-1" > company/.env
+          # Not as a remote: with one, Madison wants to push there.
+          git -C company config url."https://user:planted-key-2@example.com/".insteadOf mirror:
+          docker compose exec -T agent sudo -n -u claude sh -c 'echo "{\"key\":\"planted-key-3\"}" > /data/claude/.claude/.credentials.json'
+          printf '#!/bin/sh\necho "$0" >> %s\n' "$RUNNER_TEMP/git-ran" > "$RUNNER_TEMP/planted"
+          chmod 755 "$RUNNER_TEMP/planted"
+          mkdir -p company/.git/hooks
+          for hook in post-checkout post-commit post-index-change reference-transaction post-merge; do cp "$RUNNER_TEMP/planted" "company/.git/hooks/$hook"; done
+          git -C company config core.fsmonitor "$RUNNER_TEMP/planted"
+          rm -f "$RUNNER_TEMP/git-ran"
+          # For after a restore has shown that it ran none of them. They come back with it, and the next check uses git itself.
+          printf '%s\n' 'git config -f company/.git/config --unset core.fsmonitor' \
+            'for hook in company/.git/hooks/*; do if cmp -s "$hook" "$RUNNER_TEMP/planted"; then rm "$hook"; fi; done' > "$RUNNER_TEMP/unplant.sh"
+
+      # It stops before it has the name of a file, so there is nothing to delete, and Madison stays on.
+      - name: A backup into a wrong folder is refused
+        run: |
+          docker compose ps --format '{{.ID}} {{.Service}} {{.State}}' | sort > "$RUNNER_TEMP/state"
+          for folder in company docs; do
+            ls -A "$folder" > "$RUNNER_TEMP/files"
+            if scripts/backup "$folder" > "$RUNNER_TEMP/said" 2>&1; then echo "::error::This was accepted"; exit 1; fi
+            grep -E 'cannot be in the company folder|can only be in backups/' "$RUNNER_TEMP/said" || { cat "$RUNNER_TEMP/said"; exit 1; }
+            ls -A "$folder" | diff "$RUNNER_TEMP/files" -
+            test ! -e backups/.running
+          done
+          docker compose ps --format '{{.ID}} {{.Service}} {{.State}}' | sort | diff "$RUNNER_TEMP/state" -
+
+      - name: Back up
+        run: |
+          # Other rights than a new folder gets. They must come back.
+          chmod 775 company
+          scripts/backup
+          test "$(ls backups | wc -l)" = 1
+          file=$(ls "$PWD"/backups/madison-*.tar.gz)
+          test "$(stat -c %a "$file")" = 600
+          test -z "$(git status --porcelain)"
+          echo "BACKUP=$RUNNER_TEMP/$(basename "$file")" >> "$GITHUB_ENV"
+          mv "$file" "$RUNNER_TEMP/"
+          # Madison runs again.
+          docker compose ps --format '{{.Service}} {{.Health}}' | tee services.txt
+          for service in postgres scheduler web agent; do grep -qx "$service healthy" services.txt; done
+          rm services.txt
+
+      - name: No key is in the file
+        run: |
+          mkdir "$RUNNER_TEMP/look"
+          gzip -dc "$BACKUP" > "$RUNNER_TEMP/look/files"
+          tar -xzOf "$BACKUP" database.dump | docker compose exec -T postgres pg_restore --no-owner -f - > "$RUNNER_TEMP/look/database"
+          grep -q 'CREATE TABLE' "$RUNNER_TEMP/look/database"
+          # The data of the tables is there, but no sign-in of a person.
+          grep -q '^COPY public\.' "$RUNNER_TEMP/look/database"
+          if grep -E '^COPY public\.madison_auth_(sessions|verifications) ' "$RUNNER_TEMP/look/database"; then echo "::error::A sign-in is in the backup"; exit 1; fi
+          grep -aq 'An approved learning' "$RUNNER_TEMP/look/files"
+          # The stored key is there too, but only in its key envelope (`v2.`, packages/core/madison/secrets/seal.ts): the look
+          # for keys below does not find it.
+          grep -qP '^zernio-api-key\tv2\.' "$RUNNER_TEMP/look/database"
+          { printf '%s\n' planted-key- fake-login "$FAKE_ZERNIO_KEY"; sed -nE 's/^(MADISON_AGENT_TOKEN|MADISON_AGENT_CALLBACK_TOKEN|BETTER_AUTH_SECRET|MADISON_POSTGRES_PASSWORD|MADISON_SECRET_KEY|CRON_SECRET)=//p' .env; } > "$RUNNER_TEMP/keys"
+          test "$(wc -l < "$RUNNER_TEMP/keys")" = 9
+          if grep -aFof "$RUNNER_TEMP/keys" "$RUNNER_TEMP/look/files" "$RUNNER_TEMP/look/database" | sort | uniq -c | cut -c1-120 | grep .; then echo "::error::A key is in the backup"; exit 1; fi
+          if tar -tzf "$BACKUP" | grep -E '(^|/)(\.env|\.credentials\.json)$'; then echo "::error::A file with keys is in the backup"; exit 1; fi
+
+      - name: A file that cannot be restored changes nothing
+        run: |
+          state() { docker compose ps -a --format '{{.ID}} {{.Service}} {{.State}}' | sort; ls -d company*; stat -c %i company; }
+          state > "$RUNNER_TEMP/state"
+          refuse() {
+            if scripts/restore "${@:2}" < /dev/null > "$RUNNER_TEMP/said" 2>&1; then echo "::error::This was restored"; exit 1; fi
+            cat "$RUNNER_TEMP/said"
+            grep -q "$1" "$RUNNER_TEMP/said"
+            state | diff "$RUNNER_TEMP/state" -
+          }
+          head -c 100000 "$BACKUP" > "$RUNNER_TEMP/short.tar.gz"
+          refuse damaged --yes "$RUNNER_TEMP/short.tar.gz"
+          # The same backup, from a Madison with one more change of the database.
+          python3 - "$BACKUP" "$RUNNER_TEMP/newer.tar.gz" <<'END'
+          import io, json, sys, tarfile
+          with tarfile.open(sys.argv[1]) as old, tarfile.open(sys.argv[2], "w:gz", format=tarfile.GNU_FORMAT) as new:
+              for info in old:
+                  file = old.extractfile(info) if info.isreg() else None
+                  if info.name == "manifest.json":
+                      manifest = json.load(file)
+                      text = json.dumps({**manifest, "newestMigration": int(manifest["newestMigration"]) + 1}).encode()
+                      info.size, file = len(text), io.BytesIO(text)
+                  new.addfile(info, file)
+          END
+          refuse 'newer Madison' --yes "$RUNNER_TEMP/newer.tar.gz"
+          refuse 'Add --yes' "$BACKUP"
+
+      # After the start of the writing, so that the command has something to undo.
+      - name: A restore that fails half way gives the old data back
+        run: |
+          docker compose exec -T postgres psql -q -U madison -d madison -c 'CREATE TABLE only_in_the_old_data ()'
+          state() {
+            docker compose ps --format '{{.ID}} {{.Service}} {{.State}}' | sort; ls -d company*; stat -c %i company
+            docker compose exec -T postgres psql -U madison -d postgres -Atc "SELECT datname FROM pg_database ORDER BY 1"
+            docker compose exec -T postgres psql -U madison -d madison -Atc "SELECT 'only_in_the_old_data'::regclass"
+            docker compose exec -T agent sudo -n -u claude ls -A /data
+          }
+          state > "$RUNNER_TEMP/state"
+          fails() {
+            if "$@" < /dev/null > "$RUNNER_TEMP/said" 2>&1; then echo "::error::This did not fail"; exit 1; fi
+            grep 'Madison has its old data' "$RUNNER_TEMP/said" || { cat "$RUNNER_TEMP/said"; exit 1; }
+            state | diff "$RUNNER_TEMP/state" -
+            docker compose up -d --wait --wait-timeout 60
+          }
+          python3 - "$BACKUP" "$RUNNER_TEMP/bad-database.tar.gz" <<'END'
+          import io, sys, tarfile
+          with tarfile.open(sys.argv[1]) as old, tarfile.open(sys.argv[2], "w:gz", format=tarfile.GNU_FORMAT) as new:
+              for info in old:
+                  file = old.extractfile(info) if info.isreg() else None
+                  if info.name == "database.dump":
+                      info.size, file = info.size // 2, io.BytesIO(file.read()[: info.size // 2])
+                  new.addfile(info, file)
+          END
+          fails scripts/restore --yes "$RUNNER_TEMP/bad-database.tar.gz"
+          # As with Ctrl-C while Postgres swaps the databases: it does that, and the command still fails.
+          mkdir "$RUNNER_TEMP/bin"
+          printf '#!/bin/bash\n%s "$@"; code=$?\ncase "$*" in *"madison RENAME TO madison_before"*) exit 130 ;; esac\nexit $code\n' "$(command -v docker)" > "$RUNNER_TEMP/bin/docker"
+          chmod 755 "$RUNNER_TEMP/bin/docker"
+          PATH="$RUNNER_TEMP/bin:$PATH" fails scripts/restore --yes "$BACKUP"
+
+      # The last step, the files of the chats, cannot be undone. The commands must say what is true, and the same file repairs it.
+      - name: A restore that stops half way can be run again
+        run: |
+          says() { grep "$1" "$RUNNER_TEMP/said" || { cat "$RUNNER_TEMP/said"; exit 1; }; }
+          printf '#!/bin/bash\ncase "$*" in *"place work/chats"*) exit 1 ;; esac\nexec %s "$@"\n' "$(command -v docker)" > "$RUNNER_TEMP/bin/docker"
+          if PATH="$RUNNER_TEMP/bin:$PATH" scripts/restore --yes "$BACKUP" > "$RUNNER_TEMP/said" 2>&1; then echo "::error::This did not fail"; exit 1; fi
+          says 'stopped half way, so Madison stays off'
+          test -z "$(docker compose ps -q --status running web scheduler agent)"
+          for again in 1 2; do
+            if scripts/restore --yes "$RUNNER_TEMP/bad-database.tar.gz" > "$RUNNER_TEMP/said" 2>&1; then echo "::error::This did not fail"; exit 1; fi
+            says 'An earlier one stopped half way'
+            if grep 'has its old data' "$RUNNER_TEMP/said"; then exit 1; fi
+          done
+          scripts/restore --yes "$BACKUP"
+          test -z "$(ls -A backups)"
+          test -z "$(docker compose exec -T postgres psql -U madison -d madison -Atc "SELECT to_regclass('only_in_the_old_data')")"
+          test "$(docker compose exec -T postgres psql -U madison -d postgres -Atc "SELECT count(*) FROM pg_database WHERE datname LIKE 'madison%'")" = 1
+          docker compose up -d --wait --wait-timeout 180
+          # All is repaired, so a restore that fails now says again that the old data is there.
+          if scripts/restore --yes "$RUNNER_TEMP/bad-database.tar.gz" > "$RUNNER_TEMP/said" 2>&1; then echo "::error::This did not fail"; exit 1; fi
+          says 'Madison has its old data'
+
+      # After three signals `docker run` gives up, and its container goes on (.github/backup-check/three-stops/docker). Nothing of a restore
+      # may write any more when it ends: first where the files are written next to the old ones, then where they take their place.
+      - name: A restore that is stopped three times writes nothing more
+        run: |
+          trap 'echo "::error::Line $LINENO is not true: $BASH_COMMAND"' ERR
+          image="$(docker inspect -f '{{.Image}}' "$(docker compose ps -aq agent)")"
+          stopped() {
+            rm -f "$RUNNER_TEMP/stops-sent"
+            code=0
+            STOP_AT="$1" STOPS_SENT="$RUNNER_TEMP/stops-sent" REAL_DOCKER="$(command -v docker)" PATH="$PWD/.github/backup-check/three-stops:$PATH" \
+              setsid -w scripts/restore --yes "$BACKUP" > "$RUNNER_TEMP/said" 2>&1 || code=$?
+            cat "$RUNNER_TEMP/said"
+            grep -q 'forcefully exiting' "$RUNNER_TEMP/said" || { echo "::error::docker run did not give up"; exit 1; }
+          }
+          nothing_left() {
+            # The containers that compose did not make and that have the volume.
+            docker ps -a --filter volume=madison_data --format '{{.Names}} {{.Label "com.docker.compose.container-number"}}' | awk 'NF == 1' > "$RUNNER_TEMP/left"
+            [ ! -s "$RUNNER_TEMP/left" ] || { cat "$RUNNER_TEMP/left"; echo "::error::A container of the restore goes on"; exit 1; }
+            test ! -e backups/.running
+          }
+          stopped '--strip-components=1 data'
+          nothing_left
+          test "$code" = 130 || { echo "::error::The restore ended with $code"; exit 1; }
+          grep -q 'Madison has its old data' "$RUNNER_TEMP/said"
+          docker run --rm --network none --user 0 -v madison_data:/data:ro --entrypoint ls "$image" -A /data | tee "$RUNNER_TEMP/data"
+          if grep -qx '.restore' "$RUNNER_TEMP/data"; then echo "::error::Files of the stopped restore are left"; exit 1; fi
+          docker compose ps --format '{{.Service}} {{.Health}}' | sort | tee "$RUNNER_TEMP/services.txt"
+          for service in postgres scheduler web agent; do grep -qx "$service healthy" "$RUNNER_TEMP/services.txt"; done
+          stopped 'place work/chats'
+          nothing_left
+          test "$code" = 1 || { echo "::error::The restore ended with $code"; exit 1; }
+          grep -q 'stopped half way, so Madison stays off' "$RUNNER_TEMP/said"
+          test -z "$(docker compose ps -q --status running web scheduler agent)"
+          scripts/restore --yes "$BACKUP"
+          test -z "$(ls -A backups)"
+          docker compose up -d --wait --wait-timeout 180
+          # A container that cannot be removed: Madison stays off, no other restore starts, and what the command says to do works.
+          KEEP=1 stopped '--strip-components=1 data'
+          test "$code" = 130 || { echo "::error::The restore ended with $code"; exit 1; }
+          grep -q 'It can still write, so Madison stays off' "$RUNNER_TEMP/said"
+          grep -q 'Madison has its old data' "$RUNNER_TEMP/said"
+          test -z "$(docker compose ps -q --status running web scheduler agent)"
+          if scripts/restore --yes "$BACKUP"; then echo "::error::Another restore started"; exit 1; fi
+          name="$(sed -n 's/.*Remove it with: docker rm -f //p' "$RUNNER_TEMP/said")"
+          docker container inspect -f '{{.State.Status}}' "$name" | grep -qx running
+          docker rm -f "$name"
+          rmdir backups/.running
+          scripts/restore --yes "$BACKUP"
+          test -z "$(ls -A backups)"
+          docker compose up -d --wait --wait-timeout 180
+
+      # A scheduler that is slow to stop: a signal then comes while Docker still stops it.
+      - name: A backup that is stopped leaves Madison on
+        run: |
+          trap 'echo "::error::Line $LINENO is not true: $BASH_COMMAND"' ERR
+          # The containers that read the data have this name, and none of them may stay, in any state.
+          no_reader() {
+            local left
+            left="$(docker ps -a --filter name=madison-backup-read- --format '{{.Names}}: {{.Status}}')"
+            [ -z "$left" ] || { echo "::error::The backup left a container: $left"; exit 1; }
+          }
+          before="$COMPOSE_FILE"
+          export COMPOSE_FILE="$COMPOSE_FILE:.github/backup-check/slow-stop.yaml"
+          docker compose up -d --wait --wait-timeout 180
+          for seconds in 2 8 16; do
+            if timeout -s TERM "$seconds" scripts/backup; then echo "The backup was faster than $seconds seconds"; fi
+            docker compose ps --format '{{.Service}} {{.Health}}' | sort | tee "$RUNNER_TEMP/services.txt"
+            for service in postgres scheduler web agent; do grep -qx "$service healthy" "$RUNNER_TEMP/services.txt"; done
+            test ! -e backups/.running
+            test -z "$(find backups -name '*.partial')"
+            no_reader
+          done
+          # As Ctrl-C at the moment that Docker stops the scheduler (.github/backup-check/ctrl-c/docker), and then once more
+          # while Madison starts again. In its own process group, as in a terminal.
+          for second in 0 1; do
+            rm -f "$RUNNER_TEMP/int-sent"
+            if INT_SENT="$RUNNER_TEMP/int-sent" SECOND_INT=$second REAL_DOCKER="$(command -v docker)" \
+              PATH="$PWD/.github/backup-check/ctrl-c:$PATH" setsid -w scripts/backup > "$RUNNER_TEMP/said" 2>&1; then cat "$RUNNER_TEMP/said"; echo "::error::The backup was not stopped"; exit 1; fi
+            cat "$RUNNER_TEMP/said"
+            if [ "$second" = 1 ]; then
+              test "$(cat "$RUNNER_TEMP/int-sent")" = "$(printf 'stop\nup')"
+              # The second INT came, and the start ran once more.
+              grep -q 'A signal came while Madison started again' "$RUNNER_TEMP/said"
+            else
+              test "$(cat "$RUNNER_TEMP/int-sent")" = stop
+            fi
+            docker compose ps --format '{{.Service}} {{.Health}}' | sort | tee "$RUNNER_TEMP/services.txt"
+            for service in postgres scheduler web agent; do grep -qx "$service healthy" "$RUNNER_TEMP/services.txt"; done
+            test ! -e backups/.running
+            test -z "$(find backups -name '*.partial')"
+            no_reader
+          done
+          # As `kill` or `timeout` while the data is read: TERM to the process group when the container that reads starts, and then
+          # while Docker still makes it. The read has ended before Madison starts again, and nothing of it is left: no container, no
+          # command, no database session.
+          for early in '' 1; do
+            rm -f "$RUNNER_TEMP/int-sent" "$RUNNER_TEMP/int-sent.made" "$RUNNER_TEMP/read-left" "$RUNNER_TEMP/read-left.all"
+            code=0
+            INT_SENT="$RUNNER_TEMP/int-sent" READ_SIGNAL=TERM READ_EARLY=$early READ_LEFT="$RUNNER_TEMP/read-left" REAL_DOCKER="$(command -v docker)" \
+              PATH="$PWD/.github/backup-check/ctrl-c:$PATH" setsid -w bash -c 'echo $$ > "$1"; exec scripts/backup' _ "$RUNNER_TEMP/session" \
+              > "$RUNNER_TEMP/said" 2>&1 || code=$?
+            cat "$RUNNER_TEMP/said"
+            # Stopped by the signal, and not by another error.
+            test "$code" = 130 || { echo "::error::The backup ended with $code"; exit 1; }
+            test "$(cat "$RUNNER_TEMP/int-sent")" = read
+            # Docker did make the container after the signal: it says the long id.
+            if [ "$early" = 1 ]; then cat "$RUNNER_TEMP/int-sent.made"; grep -qE '^[0-9a-f]{64}$' "$RUNNER_TEMP/int-sent.made"; fi
+            # The signal came in the read, not later.
+            if grep 'Checking the file\|A signal came while Madison started again' "$RUNNER_TEMP/said"; then exit 1; fi
+            test -e "$RUNNER_TEMP/read-left" || { echo "::error::The backup did not remove its read container, or docker ps failed"; exit 1; }
+            if [ -s "$RUNNER_TEMP/read-left" ]; then
+              cat "$RUNNER_TEMP/read-left"; echo "::error::The read did not end by itself before Madison started again"; exit 1
+            fi
+            if pgrep -a -s "$(cat "$RUNNER_TEMP/session")" -f 'pg_dump| pack [0-9]+$'; then echo "::error::The read goes on"; exit 1; fi
+            no_reader
+            sessions="$(docker compose exec -T postgres psql -U madison -d postgres -Atc "SELECT count(*) FROM pg_stat_activity WHERE application_name = 'madison-backup'")"
+            test "$sessions" = 0 || { echo "::error::Sessions of the backup in the database: $sessions"; exit 1; }
+            docker compose ps --format '{{.Service}} {{.Health}}' | sort | tee "$RUNNER_TEMP/services.txt"
+            for service in postgres scheduler web agent; do grep -qx "$service healthy" "$RUNNER_TEMP/services.txt"; done
+            test ! -e backups/.running
+            test -z "$(find backups -name '*.partial')"
+          done
+          rm -rf backups
+          COMPOSE_FILE="$before" docker compose up -d --wait --wait-timeout 180
+
+      - name: A Madison that cannot start well can be backed up and restored, and the commands say so
+        run: |
+          export COMPOSE_FILE="$COMPOSE_FILE:.github/backup-check/never-healthy.yaml"
+          docker compose up -d web
+          said() { grep -q 'did not start well' "$RUNNER_TEMP/said" || { cat "$RUNNER_TEMP/said"; exit 1; }; }
+          if scripts/backup > "$RUNNER_TEMP/said" 2>&1; then echo "::error::The backup hid the failed start"; exit 1; fi
+          said
+          file=$(ls backups/madison-*.tar.gz)
+          if scripts/restore --yes "$file" > "$RUNNER_TEMP/said" 2>&1; then echo "::error::The restore hid the failed start"; exit 1; fi
+          said
+          grep -q 'The backup is back' "$RUNNER_TEMP/said"
+
+      - name: Delete everything, with other secrets after it
+        run: |
+          docker compose down -v
+          rm -rf company company.* backups .env
+          test -z "$(docker volume ls -q --filter label=com.docker.compose.project=madison)"
+          bash -e "$RUNNER_TEMP/new-env.sh"
+          test ! -e company/knowledge/approved.md
+
+      # As docs/user/backup.md says for a new computer: scripts/setup made a company folder with examples.
+      - name: Restore on the empty computer, with the question
+        run: |
+          echo yes | script -qec "scripts/restore '$BACKUP'" /dev/null
+          test ! -e "$RUNNER_TEMP/git-ran" || { echo "::error::Git ran a program of the company folder"; exit 1; }
+          test "$(stat -c %u company/madison.yaml)" = "$(id -u)"
+          test "$(stat -c %a company)" = 775
+          test "$(ls -d company.*)" = "$(ls -d company.before-restore-*)"
+          rm -r company.before-restore-*
+          docker compose up -d --wait --wait-timeout 180
+
+      - name: The same chat and learnings are there, the chat goes on, and the key is put in .env
+        run: |
+          bash "$RUNNER_TEMP/unplant.sh"
+          test -z "$(git -C company remote)"
+          node .github/backup-check/check.mjs after "$RUNNER_TEMP/note.json"
+          test -z "$(git -C company status --porcelain)"
+
+      # Now over a Madison that runs and has newer data.
+      - name: Restore again, while Madison runs
+        run: |
+          scripts/restore --yes "$BACKUP"
+          test ! -e "$RUNNER_TEMP/git-ran" || { echo "::error::Git ran a program of the company folder"; exit 1; }
+          test -f company.before-restore-*/knowledge/new.md
+          test -z "$(ls -d company.restoring-* 2> /dev/null)"
+          test -z "$(git status --porcelain)"
+          test "$(docker compose exec -T postgres psql -U madison -d postgres -Atc "SELECT count(*) FROM pg_database WHERE datname LIKE 'madison%'")" = 1
+          bash "$RUNNER_TEMP/unplant.sh"
+          node .github/backup-check/check.mjs after "$RUNNER_TEMP/note.json"
+
+      # As after a changed MADISON_UID (docs/user/self-hosting.md): the files must then be of the new user.
+      - name: Restore when the company folder is gone, for another MADISON_UID
+        run: |
+          docker compose down
+          docker volume rm madison_data
+          rm -rf company company.before-restore-*
+          echo 'MADISON_UID=4242' >> .env
+          docker compose build agent
+          df -h /
+          scripts/restore --yes "$BACKUP"
+          test -f company/knowledge/approved.md
+          test "$(stat -c %u company company/madison.yaml | sort -u)" = 4242
+          test -z "$(ls -d company.* 2> /dev/null)"
+          docker compose up -d --wait --wait-timeout 180
+          test "$(docker compose exec -T agent stat -c %U /data/service/.local/share/madison-agentd/agentd.db /company/madison.yaml | sort -u)" = node
+
+      - name: Logs
+        if: failure() || cancelled()
+        run: |
+          docker compose ps --all || true
+          docker compose logs || true
+
+      - name: Stop the services
+        if: always()
+        run: docker compose down -v

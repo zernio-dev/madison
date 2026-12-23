@@ -1,0 +1,400 @@
+# The checks of every push to main: secret scan, lint, and the type checks and tests of the areas that the push changed.
+# `changes` maps the changed files to areas (.github/ci/areas.mjs). A start by hand runs every area. The last job, `check`, is the
+# one result to look at (and, in the public repository, the one required status): it fails when any job before it failed or was
+# cancelled, and a skipped area is fine.
+#
+# Not here: server.yml (it needs the company's own files, so it is not public), setup, e2e, compose, images, release and the rest.
+name: ci
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+  # A pull request runs these checks too: the trigger is added when this file is exported (the `changes` job then runs every area).
+  workflow_dispatch:
+    inputs:
+      fail_on_purpose:
+        description: "Test of the job `check`: one job fails on purpose, and `check` must fail with it"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  # Every push to main has its own run, and none is stopped: each commit keeps its result.
+  group: ${{ github.workflow }}-${{ github.run_id }}
+  cancel-in-progress: false
+
+jobs:
+  changes:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      web: ${{ steps.areas.outputs.web }}
+      core: ${{ steps.areas.outputs.core }}
+      server: ${{ steps.areas.outputs.server }}
+      scheduler: ${{ steps.areas.outputs.scheduler }}
+      config: ${{ steps.areas.outputs.config }}
+      jobs: ${{ steps.areas.outputs.jobs }}
+      chat-tools: ${{ steps.areas.outputs.chat-tools }}
+      errors: ${{ steps.areas.outputs.errors }}
+      cli: ${{ steps.areas.outputs.cli }}
+      landing: ${{ steps.areas.outputs.landing }}
+      cloud: ${{ steps.areas.outputs.cloud }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          # A push can have many commits: the diff needs the commit before the push.
+          fetch-depth: 0
+      - name: Test the mapping
+        run: node --test .github/ci/*.test.mjs
+      - name: Map the changed files to areas
+        id: areas
+        env:
+          EVENT: ${{ github.event_name }}
+          BEFORE: ${{ github.event.before }}
+          SHA: ${{ github.sha }}
+        run: node .github/ci/areas.mjs
+
+  # Looks for keys and tokens in every file (scripts/checks/secret-scan). A finding fails.
+  secrets:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: ./.github/actions/setup
+        with:
+          install: "false"
+      - name: Secret scan
+        run: scripts/checks/secret-scan .
+      # A scan that finds nothing must be able to find something: the tests plant keys.
+      - name: Test the scans
+        run: node --test scripts/checks/secret-scan.test.mjs scripts/checks/private-data-check.test.mjs scripts/checks/pnpm-version.test.mjs scripts/anthropic-key.test.mjs
+      - name: Test the cloud's scripts
+        run: node --test scripts/cloud/hyperdrive.test.mjs scripts/cloud/gateway-token.test.mjs scripts/cloud/zernio-client.test.mjs
+      # The suite itself runs in e2e.yml. A spec that is in no part of it, or in two, fails here.
+      - name: Test the parts of the browser suite
+        run: node --test e2e/parts.test.mjs
+      - name: Test the example for builders
+        run: node --test examples/build-on-zernio/first-steps.test.mjs
+
+  # oxlint (.oxlintrc.json) over every file: a warning fails. oxfmt (.oxfmtrc.json) fails on a file that is not formatted. `pnpm lint`
+  # and `pnpm fmt:check` run the same by hand; `pnpm fmt` formats.
+  lint:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: ./.github/actions/setup
+        with:
+          install-args: --frozen-lockfile --ignore-scripts
+      - name: Lint
+        run: pnpm lint
+      - name: Format
+        run: pnpm fmt:check
+      # Unused files, exports and dependencies (knip, ZERNIO-4778). `pnpm knip` runs the same by hand.
+      - name: Unused code
+        run: pnpm knip
+
+  core:
+    needs: changes
+    if: needs.changes.outputs.core == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: ./.github/actions/setup
+      - name: Type check
+        run: pnpm --filter @madison/core typecheck
+      - name: Test
+        run: pnpm --filter @madison/core test
+
+  web:
+    needs: changes
+    if: needs.changes.outputs.web == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: ./.github/actions/setup
+      - name: Type check
+        run: pnpm --filter @madison/web typecheck
+      - name: Test
+        run: pnpm --filter @madison/web test
+      # The browser suites run the image. Settings that hold for the build only, as in the Dockerfile.
+      - name: Build
+        run: pnpm --filter @madison/web build
+        env:
+          DATABASE_URL: postgres://build@127.0.0.1:1/build
+          ZERNIO_OAUTH_CLIENT_ID: build
+          ZERNIO_OAUTH_CLIENT_SECRET: build
+          BETTER_AUTH_SECRET: only-for-the-build-never-at-run-time
+      - name: The login page of an install without Docker
+        run: node .github/ci/web-without-docker.mjs
+
+  # The landing page: the type check, and the static build that the deploy makes.
+  landing:
+    needs: changes
+    if: needs.changes.outputs.landing == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: ./.github/actions/setup
+      - name: Type check
+        run: pnpm --filter @madison/landing typecheck
+      - name: Build
+        run: pnpm --filter @madison/landing build
+
+  server:
+    needs: changes
+    if: needs.changes.outputs.server == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: ./.github/actions/setup
+      - name: Type check
+        run: pnpm typecheck
+        working-directory: apps/server
+      # The three agent CLIs at the versions of the agent image: test/{claude,codex,gemini}-cli.test.ts check which tools they have.
+      - name: Get the agent CLIs
+        run: |
+          node infra/docker/get-codex.mjs amd64 "$RUNNER_TEMP/codex"
+          node infra/docker/get-gemini-cli.mjs "$RUNNER_TEMP/gemini-cli"
+          mkdir -p "$RUNNER_TEMP/get" && cp infra/sandbox/get-claude-code.mjs infra/docker/claude-code.json "$RUNNER_TEMP/get"
+          node "$RUNNER_TEMP/get/get-claude-code.mjs" "$RUNNER_TEMP/claude-code"
+      # The service's tests, with the fakes of .github/fake-model (no real key) and temporary folders of their own.
+      - name: Test
+        run: |
+          MADISON_TEST_CODEX_BIN="$RUNNER_TEMP/codex/codex" \
+          MADISON_TEST_GEMINI_BIN="$RUNNER_TEMP/gemini-cli/bundle/gemini.js" \
+          MADISON_TEST_CLAUDE_BIN="$RUNNER_TEMP/claude-code/claude" \
+            pnpm test
+        working-directory: apps/server
+
+  scheduler:
+    needs: changes
+    if: needs.changes.outputs.scheduler == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    # An empty Postgres for the migration test (apps/scheduler/src/migrate.test.ts), the image of compose.yaml.
+    services:
+      postgres:
+        image: mirror.gcr.io/library/postgres:18
+        env:
+          POSTGRES_PASSWORD: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: ./.github/actions/setup
+      - name: Type check
+        run: pnpm --filter @madison/scheduler typecheck
+      - name: Test
+        run: pnpm --filter @madison/scheduler test
+        env:
+          MADISON_TEST_DATABASE_URL: postgres://postgres:postgres@127.0.0.1:5432/postgres
+
+  # The cloud Worker (infra/worker: the Workspace Durable Object, its sandbox and the outbound hook), with fakes of the
+  # platform: no Docker and no cloud account. Its deploy is not here.
+  cloud:
+    needs: changes
+    if: needs.changes.outputs.cloud == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: ./.github/actions/setup
+      - name: Type check
+        run: pnpm --filter @madison/cloud-worker typecheck
+      # The three real agent CLIs, at the versions of the sandbox image: test/real-cli.test.ts runs chats and jobs on each, and checks that
+      # Madison's instructions and skills reach the model.
+      - name: Get the agent CLIs
+        run: |
+          node infra/docker/get-codex.mjs amd64 "$RUNNER_TEMP/codex"
+          node infra/docker/get-gemini-cli.mjs "$RUNNER_TEMP/gemini-cli"
+          mkdir -p "$RUNNER_TEMP/get" && cp infra/sandbox/get-claude-code.mjs infra/docker/claude-code.json "$RUNNER_TEMP/get"
+          node "$RUNNER_TEMP/get/get-claude-code.mjs" "$RUNNER_TEMP/claude-code"
+      - name: Test
+        # The paths are set in the script, with no expression of the workflow in it: so the step can also run outside GitHub.
+        run: |
+          MADISON_TEST_CODEX_BIN="$RUNNER_TEMP/codex/codex" \
+          MADISON_TEST_GEMINI_BIN="$RUNNER_TEMP/gemini-cli/bundle/gemini.js" \
+          MADISON_TEST_CLAUDE_BIN="$RUNNER_TEMP/claude-code/claude" \
+            pnpm --filter @madison/cloud-worker test
+
+  # Type checks packages/config and runs its tests: the schema is valid for varlock, every setting that the code reads is in it,
+  # and .env.example is what it makes.
+  config:
+    needs: changes
+    if: needs.changes.outputs.config == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: ./.github/actions/setup
+      - name: Type check
+        run: pnpm --filter @madison/config typecheck
+      - name: Test
+        run: pnpm --filter @madison/config test
+
+  # Type checks packages/jobs and runs its tests: each kind's prompt is the same, byte for byte, as the agent service built it.
+  jobs:
+    needs: changes
+    if: needs.changes.outputs.jobs == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: ./.github/actions/setup
+      - name: Type check
+        run: pnpm --filter @madison/jobs typecheck
+      - name: Test
+        run: pnpm --filter @madison/jobs test
+
+  # Type checks packages/chat-tools and runs its tests: what each of Madison's own chat tools takes and refuses.
+  chat-tools:
+    needs: changes
+    if: needs.changes.outputs.chat-tools == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: ./.github/actions/setup
+      - name: Type check
+        run: pnpm --filter @madison/chat-tools typecheck
+      - name: Test
+        run: pnpm --filter @madison/chat-tools test
+
+  # Type checks packages/errors and runs its tests: the error id, the plain texts, and what the log line and the leak list catch.
+  errors:
+    needs: changes
+    if: needs.changes.outputs.errors == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: ./.github/actions/setup
+      - name: Type check
+        run: pnpm --filter @madison/errors typecheck
+      - name: Test
+        run: pnpm --filter @madison/errors test
+
+  # Tests the launcher of apps/cli (npx @zernio/madison), also on a Mac: its tar and its bash are older or different there.
+  cli:
+    needs: changes
+    if: needs.changes.outputs.cli == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: ./.github/actions/setup
+        with:
+          install: "false"
+      - name: The Mac has its own bash
+        if: runner.os == 'macOS'
+        # The install runs scripts/setup with the bash that the person has: the old one of the system.
+        run: |
+          /bin/bash --version | head -n 1
+          mkdir "$RUNNER_TEMP/own-bash" && ln -s /bin/bash "$RUNNER_TEMP/own-bash/bash"
+          echo "$RUNNER_TEMP/own-bash" >> "$GITHUB_PATH"
+      - name: Test
+        working-directory: apps/cli
+        run: npm test
+
+  # The install the way an agent does it: a fresh folder, the packed CLI (npx) with a key file and a token file, the fake Zernio API and the
+  # fake model. It checks status, the owner, the company name, and that no secret is in the output, in `ps`, in the logs or in .env
+  # (the key). The images are built here, under the names that compose.yaml starts, for the user of the runner (MADISON_UID).
+  cli-agent-install:
+    needs: changes
+    if: needs.changes.outputs.cli == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: ./.github/actions/setup
+        with:
+          install: "false"
+      - name: Build the images that compose.yaml starts
+        run: |
+          version=$(grep -oE 'MADISON_VERSION:-[^}]*' compose.yaml | sort -u | sed 's/^MADISON_VERSION:-//')
+          docker build --target web -t "ghcr.io/zernio-dev/madison-web:$version" .
+          docker build --target agent --build-arg "MADISON_UID=$(id -u)" -t "ghcr.io/zernio-dev/madison-agent:$version" .
+      # The package as publish-cli.yml publishes it: the version of compose.yaml, packed by npm. The install runs it with npx.
+      - name: Pack the launcher
+        run: |
+          version=$(grep -oE 'MADISON_VERSION:-[^}]*' compose.yaml | sort -u | sed 's/^MADISON_VERSION:-//')
+          mkdir "$RUNNER_TEMP/pack"
+          cp -R apps/cli/. "$RUNNER_TEMP/pack/"
+          (cd "$RUNNER_TEMP/pack" && npm pkg set version="$version" && npm pack --pack-destination "$RUNNER_TEMP")
+          echo "MADISON_CLI_TARBALL=$RUNNER_TEMP/zernio-madison-$version.tgz" >> "$GITHUB_ENV"
+      - name: Install as an agent
+        env:
+          FAKE_ZERNIO_KEY: fake-zernio-api-key
+        run: |
+          # The runner's user is the one that the images were made for.
+          MADISON_UID="$(id -u)" node apps/cli/e2e/agent-install.mjs
+      - name: Logs
+        if: failure() || cancelled()
+        run: |
+          for dir in /tmp/madison\ agent\ e2e\ */fresh; do
+            [ -d "$dir" ] || continue
+            (cd "$dir" && docker compose ps --all && docker compose logs --no-color --tail 200) || true
+          done
+
+  # Start by hand with fail_on_purpose to see `check` fail.
+  fail-on-purpose:
+    if: inputs.fail_on_purpose
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - run: echo "::error::This job fails on purpose (the input fail_on_purpose)." && exit 1
+
+  # The one result. It runs even when a job before it failed, and fails with it. A skipped job (an area that did not change) is fine.
+  check:
+    if: always()
+    needs:
+      [
+        changes,
+        secrets,
+        lint,
+        core,
+        web,
+        landing,
+        server,
+        scheduler,
+        cloud,
+        config,
+        jobs,
+        chat-tools,
+        errors,
+        cli,
+        cli-agent-install,
+        fail-on-purpose,
+      ]
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: Every job passed or was skipped
+        env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: |
+          echo "Results: $RESULTS"
+          for result in $RESULTS; do
+            case "$result" in
+              success|skipped) ;;
+              *) echo "::error::A job ended as '$result', not as success or skipped."; exit 1 ;;
+            esac
+          done

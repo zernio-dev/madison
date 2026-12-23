@@ -1,0 +1,2016 @@
+#!/usr/bin/env bash
+# Prepares this clone for a first start (docs/user/self-hosting.md). It asks a few questions, makes what is missing, and changes
+# nothing that is there:
+#
+#   company/   from examples/company, as a git repository with one commit and no remote. It asks for your company's name
+#              and writes it as workspace.name and workspace.id, in a second commit.
+#   .env       from .env.example, with the secrets that Madison's own services need (a rerun adds one that is missing). It asks for your Claude login
+#              (an Anthropic API key, recommended, or the token of `claude setup-token`), and for a port only when the default one is taken.
+#
+# Data of an earlier Madison on this computer (Docker volumes madison_*) is found before anything is made. In a terminal, setup asks to
+# keep it (it asks for the folder of that Madison, and copies its .env and its company folder here) or to delete it. A delete needs a second answer, `delete`, and removes only the volumes
+# that compose.yaml names, by name. With --yes, or with no terminal, it stops and never deletes. (MADISON_SETUP_TEST_ANSWERS=1 is the
+# hook of the tests: it makes a pipe count as a person.)
+#
+# A company folder that is a git repository already is never touched, except for the name: only an unchanged copy of the
+# example workspace, on `main`, with no remote, gets it. You can run this again at any time: it asks only for what is missing.
+#
+# At the end it starts Madison (`docker compose up -d --wait`, with --build for a clone that is not a release), with a spinner and the
+# output in a log file that is shown only when the start fails. It does not start while the company's name or the company folder is
+# still open (a name written after the first start would hide the rows of the database). With --browser it starts anyway: the web
+# app then changes the shown name only, never the id.
+#
+#   scripts/setup               the questions, in a terminal; then it starts Madison
+#   scripts/setup --yes         no questions. The answers come from the environment: ANTHROPIC_API_KEY (recommended) or
+#                               CLAUDE_CODE_OAUTH_TOKEN (the API key wins when both are set), MADISON_COMPANY_NAME, MADISON_PORT,
+#                               MADISON_POSTGRES_PORT, and optionally MADISON_PROVIDER, and OPENAI_API_KEY or GEMINI_API_KEY (the
+#                               model provider and its key, docs/user/model-providers.md; also taken in a terminal). On codex or gemini
+#                               no Claude login is needed, and one of the wrong form is left out. It lists what is missing.
+#                               MADISON_SETUP_NONINTERACTIVE=1 does the same. So does an input that is no terminal.
+#   scripts/setup --ask-ports   asks for the two ports too
+#   scripts/setup --no-start    makes the files and does not start Madison (CI, or a start that you do yourself)
+#   scripts/setup --browser     does not ask for the company's name: the web app asks for it, after Zernio (the one-command
+#                               install of apps/cli uses it). A name in MADISON_COMPANY_NAME is still taken. With no name, Madison
+#                               starts at once and workspace.id stays acme: an internal id that nobody sees. The web app only sets
+#                               workspace.name. The Claude login is asked here, as without --browser (the web app also takes an Anthropic API key later).
+#   scripts/setup --web         asks nothing: the web app asks for all of it, on its first page (Zernio, the company's name and
+#                               an Anthropic API key). It makes the secrets and starts Madison, as --browser does, and writes no Zernio
+#                               key, no name and no Claude login: it does not take ANTHROPIC_API_KEY, CLAUDE_CODE_OAUTH_TOKEN or
+#                               MADISON_COMPANY_NAME of the terminal. A Claude login in .env or .env.claude stays as it is.
+#   scripts/setup --verbose     also names the settings that it writes in .env
+#   scripts/setup --company     the company folder only, for a Madison without Docker (AGENTS.md)
+#   scripts/setup --from <folder>  keeps the data of an earlier Madison on this computer: copies the .env and the company folder of
+#                               that Madison's folder here (also with --yes). In a terminal, "keep" asks for that folder.
+#   scripts/setup --fresh       deletes the data of Madison on this computer (only the Docker volumes that compose.yaml names), after
+#                               it says what goes and you type `delete`. Only in a terminal. Your .env and company folder stay.
+#   scripts/setup --claude-login  signs Madison in with your own Claude subscription (for the one person who runs Madison), and does nothing
+#                               else. Anthropic's own program does it, in the agent's container: "claude auth login" shows a link, you sign
+#                               in there, and it keeps the login in its own file, on Madison's data volume. This script never sees the
+#                               login. Then Madison checks it with one short message. An API key or a token in .env wins over it, so setup
+#                               asks before it turns that line off (a # in front). Only in a terminal.
+#   scripts/setup --open        opens the web app in the browser once it answers (`open` on a Mac, `xdg-open` on Linux with a
+#                               display). Only the address of this computer that setup makes from the port: never one from input.
+#
+# With --web, data of an earlier Madison is kept by default. Setup finds that Madison's folder itself (the compose label of its
+# containers) and copies its .env and its company folder, as --from does. In a terminal it then waits: the first page of the web
+# app offers to keep the data (nothing to do) or to start fresh, after a typed confirm. Setup asks the web app for that choice over
+# 127.0.0.1, with a token of this run (MADISON_SETUP_TOKEN in .env, removed after), and only setup deletes, with the code of
+# --fresh. Ctrl-C keeps the data. When setup cannot find that folder, the data cannot be opened (its password and secret key were
+# in that .env): in a terminal it asks keep or delete there, as without --web; else it stops and deletes nothing.
+#
+# Bash 3.2, as on a Mac.
+set -euo pipefail
+umask 077
+
+# Colour and bold only on a terminal, when NO_COLOR is not set and TERM is not dumb. Plain text in every other case. The marks
+# (◆ │ ✔ ▲ ✖ and a spinner) come with colour and a UTF-8 locale; without them the marks are ASCII: 1/4, [ok], [!].
+bold=
+dim=
+green=
+yellow=
+cyan=
+reset=
+red=
+reset_err=
+fancy=
+if [ -n "${TERM:-}" ] && [ "${TERM:-}" != dumb ] && [ -z "${NO_COLOR:-}" ]; then
+  if [ -t 1 ]; then
+    bold=$'\033[1m'
+    dim=$'\033[2m'
+    green=$'\033[32m'
+    yellow=$'\033[33m'
+    cyan=$'\033[36m'
+    reset=$'\033[0m'
+    case "${LC_ALL:-${LC_CTYPE:-${LANG:-}}}" in *[Uu][Tt][Ff]-8* | *[Uu][Tt][Ff]8*) fancy=1 ;; esac
+  fi
+  if [ -t 2 ]; then
+    red=$'\033[31m'
+    reset_err=$'\033[0m'
+  fi
+fi
+
+# The waiting animation of a start: a background loop that is stopped by spinner_stop, and by the trap on every exit.
+spin_pid=
+spinner_start() {
+  if [ -n "$fancy" ]; then
+    (
+      while :; do
+        for frame in ⠋ ⠙ ⠹ ⠸ ⠼ ⠴ ⠦ ⠧ ⠇ ⠏; do
+          printf '\r%s│%s  %s%s%s %s' "$cyan" "$reset" "$cyan" "$frame" "$reset" "$1"
+          sleep 0.1
+        done
+      done
+    ) &
+    spin_pid=$!
+  else
+    printf '  ... %s\n' "$1"
+  fi
+}
+spinner_stop() {
+  [ -n "$spin_pid" ] || return 0
+  kill "$spin_pid" 2> /dev/null || true
+  wait "$spin_pid" 2> /dev/null || true
+  spin_pid=
+  printf '\r\033[K'
+}
+
+stop() {
+  local mark=
+  spinner_stop
+  [ -z "$fancy" ] || [ -z "$red" ] || mark='✖ '
+  printf '%s%sStopped:%s %s\n' "$red" "$mark" "$reset_err" "$1" >&2
+  exit 1
+}
+
+# The output: a title, numbered steps, with a mark for each result.
+step_no=0
+step_total=4
+# The title. With colour and UTF-8: the MADISON wordmark as block art in the foreground colour of the terminal (no colour code, so it
+# reads on a light and a dark terminal), the line "Powered by zernio" under it, centred, and a blank line. The art is 78 columns wide
+# for a terminal of 80 columns or more, 58 for 60 to 79, and 34 for 36 to 59. A narrower terminal gets the name only.
+# The lines of the art are made from the brand wordmark by resvg and chafa (node scripts/checks/banner-art.mjs --write): do not edit them.
+# banner-art:begin wide (scripts/checks/banner-art.mjs makes these lines from the wordmark: do not edit them)
+banner_art_wide() {
+  local line
+  while IFS= read -r line; do printf '%s\n' "${line}"; done << 'ART'
+███▆     ▆▇██▏     ▗▆██▇▅ ▐██████▇▆▄ ▐██▋ ▅▇███████▏ ▃▆████████▇▆▃  ▆██▅    ██
+█▉▝█▙   ▟█▛▜█▏    ▄█▛▔ ▐█▌▁▁▁    ▔▀█▙ ▐█▋▕█▉▔       ▐█▛▔▗▂   ▂▖▔▜█▌▕█▊▀█▙▁  ██
+█▊ ▐█▙ ▐█▛ ▐█▏  ▁▟█▀   ▐█▌▐█▍      ██▏▕█▋ ▜███████▆ ██▏▁██▇▇▇█▉▁▕█▊▕█▊ ▝██▖ ██
+█▊  ▜█▅█▛  ▐█▏ ▗██▘ ▁▁▁▐█▌▐█▍▁▁▁▁▁▄█▛ ▕█▋ ▁▁▁▁▁▁▁▟█▍▐█▙████▕█▎██▟█▌▕█▊  ▝▜█▖██
+█▊   ▜██▏  ▐█▏▟█▛  ▐█████▌▐████████▀  ▕█▋▕████████▛  ▝▜█████████▛▘ ▕█▊    ▜██▛
+ART
+}
+# banner-art:end wide
+# banner-art:begin medium (scripts/checks/banner-art.mjs makes these lines from the wordmark: do not edit them)
+banner_art_medium() {
+  local line
+  while IFS= read -r line; do printf '%s\n' "${line}"; done << 'ART'
+▇▇▆   ▗▇▇▊    ▗▆▇▇▖▕▇▇▇▇▇▆▄▕▇▇▏▗▇▇▇▇▇▉ ▗▆▇▇▇▇▇▇▇▄ ▗▇▇▖  ▐▉
+█▎▜▙  ▟▌▐▊   ▄▛▘ ▐▉▕▄     █▌▕█▏▜▙▃▃▃▃▁ █▍ ▅▂▂▃▖ █▌▐▊▝█▖ ▐▉
+█▎ ▜▌▟▛ ▐▊  ▟▛   ▐▉▕█     █▌▕█▏ ▀▀▀▀▀█▏█▍▟██▜▛█▖█▌▐▊  ▜▙▐▉
+█▎ ▝█▛  ▐▊▗█▀ ▐▆▆▇▉▕█▆▆▆▆█▀ ▕█▏▆▆▆▆▆▇▛ ▝▜███▟▙██▀ ▐▊   ▜█▛
+ART
+}
+# banner-art:end medium
+# banner-art:begin small (scripts/checks/banner-art.mjs makes these lines from the wordmark: do not edit them)
+banner_art_small() {
+  local line
+  while IFS= read -r line; do printf '%s\n' "${line}"; done << 'ART'
+▇▙  ▇▋  ▗▀▚▝▀▀▀▅▝▋▐▀▀▀▏▅▀▀▀▀▅▗▇▖ ▇
+▋▝▖▟▏▋ ▗▘ ▐▐▎  ▐ ▋▝▆▆▆▕▌▐▅▅▎▐▐▎▜▖▉
+▋ ▜▌ ▋▗▘▗▄▟▐▙▅▅▀ ▋▗▅▅▟▘▜█▙▙█▀▐▎ ▜▉
+ART
+}
+# banner-art:end small
+# The width of the terminal: COLUMNS, else what the terminal device says (stty size), else tput, else 80. tput reads the size from its
+# stdin or stderr, so it fails when both are not the terminal (`bash scripts/setup < /dev/null`); stty reads /dev/tty.
+terminal_columns() {
+  local cols=${COLUMNS:-} size
+  case "${cols}" in '' | *[!0-9]*)
+    size=$(stty size 2> /dev/null < /dev/tty || true)
+    cols=${size##* }
+    ;;
+  esac
+  case "${cols}" in '' | *[!0-9]* | 0) cols=$(tput cols 2> /dev/null || true) ;; esac
+  case "${cols}" in '' | *[!0-9]* | 0) cols=80 ;; esac
+  echo "${cols}"
+}
+header() {
+  local cols art_cols
+  if [ -n "$fancy" ]; then
+    cols=$(terminal_columns)
+    if [ "${cols}" -ge 80 ]; then
+      art_cols=78
+      banner_art_wide
+    elif [ "${cols}" -ge 60 ]; then
+      art_cols=58
+      banner_art_medium
+    elif [ "${cols}" -ge 36 ]; then
+      art_cols=34
+      banner_art_small
+    else
+      art_cols=0
+      printf '%sMadison%s\n' "$bold" "$reset"
+    fi
+    if [ "${art_cols}" -gt 0 ]; then
+      printf '\n%*s%sPowered by zernio%s\n\n' $(((art_cols - 17) / 2)) '' "$dim" "$reset"
+    else
+      printf '%sPowered by zernio%s\n\n' "$dim" "$reset"
+    fi
+  else
+    printf 'Madison setup\n-------------\n'
+  fi
+}
+step() {
+  step_no=$((step_no + 1))
+  if [ -n "$fancy" ]; then
+    printf '%s│%s\n%s◆%s %s%s%s  %s%s/%s%s\n' "$cyan" "$reset" "$cyan" "$reset" "$bold" "$1" "$reset" "$dim" "$step_no" "$step_total" "$reset"
+  else
+    printf '\n%s%s/%s %s%s\n' "$bold" "$step_no" "$step_total" "$1" "$reset"
+  fi
+}
+# A part with no number.
+section() {
+  if [ -n "$fancy" ]; then
+    printf '%s│%s\n%s◆%s %s%s%s\n' "$cyan" "$reset" "$cyan" "$reset" "$bold" "$1" "$reset"
+  else
+    printf '\n%s%s%s\n' "$bold" "$1" "$reset"
+  fi
+}
+# The start of a line of a step, and of a question.
+if [ -n "$fancy" ]; then pre="${cyan}│${reset}  "; else pre='  '; fi
+ok() {
+  if [ -n "$fancy" ]; then printf '%s%s✔%s %s\n' "$pre" "$green" "$reset" "$1"; else printf '  %s[ok]%s %s\n' "$green" "$reset" "$1"; fi
+}
+warn() {
+  if [ -n "$fancy" ]; then printf '%s%s▲%s %s\n' "$pre" "$yellow" "$reset" "$1"; else printf '  %s[!]%s  %s\n' "$yellow" "$reset" "$1"; fi
+}
+note() {
+  if [ -n "$fancy" ]; then printf '%s  %s%s%s\n' "$pre" "$dim" "$1" "$reset"; else printf '       %s\n' "$1"; fi
+}
+# What to do when Docker is there and gives no answer. $1: what to run after that. On Linux it often runs, and only the user may not use it.
+docker_silent() {
+  case "$(uname -s)" in
+    Linux) printf 'Docker does not answer. Start it. If it runs, let your user use it: sudo usermod -aG docker $USER, then log out, log in, and run %s again.' "$1" ;;
+    *) printf 'Docker does not answer. Start it, then run %s again.' "$1" ;;
+  esac
+}
+# The two marks of scripts/backup and scripts/restore, which start Madison themselves and not with this script. $1: what was not done.
+no_backup_runs() {
+  [ ! -e backups/.running ] ||
+    stop "a backup or restore runs, so $1. Wait until it ends. If this computer was restarted since, none runs: then run rmdir $(printf '%q' "$PWD/backups/.running") and try again."
+}
+data_is_whole() {
+  no_backup_runs 'Madison was not started'
+  [ ! -e backups/.half-way ] ||
+    stop "a restore stopped half way, so Madison stays off: its data is partly old and partly new. Run scripts/restore in $PWD again with a good backup. To delete all data instead, run scripts/setup --fresh there, in a terminal."
+}
+# Before version 28, Docker on Linux lets other computers of the network reach a port that is published on 127.0.0.1 only. The
+# installs with one command (.madison-release) have said it already.
+warn_old_docker() {
+  local engine
+  [ "$(uname -s)" = Linux ] && [ ! -f .madison-release ] || return 0
+  engine="$(docker version --format '{{.Server.Version}} {{.Server.Platform.Name}}' 2> /dev/null)" || return 0
+  # Docker Desktop keeps its engine in a machine of its own. A number below 17 is the one of Podman.
+  case "$engine" in *'Docker Desktop'*) return 0 ;; esac
+  engine="${engine%% *}"
+  [[ "$engine" =~ ^([0-9]{2,3})\.[0-9A-Za-z.+~-]+$ ]] || return 0
+  [ "${BASH_REMATCH[1]}" -lt 17 ] || [ "${BASH_REMATCH[1]}" -ge 28 ] ||
+    warn "Docker $engine is old: other machines in your network can reach Madison. Update Docker to 28 or later."
+}
+# What this run wrote, one line each, for the box at the end.
+written=
+wrote() { written="$written$1"$'\n'; }
+# The company's name is still the example, and why it is: a line for the list or the box. Nothing when it is not.
+name_open_point() {
+  # With --browser the web app asks for the name, and only its name: the id stays, and Madison starts with it.
+  [ -z "$browser" ] || return 0
+  [ -f "$company/madison.yaml" ] && [ ! -L "$company/madison.yaml" ] && has_example_workspace "$company/madison.yaml" || return 0
+  if [ -n "$started" ]; then
+    echo "workspace.name in $company/madison.yaml is still the example. If Madison started here before, or Docker did not answer, do not change workspace.id: the rows of its database carry it, and a new id hides them"
+  elif [ -n "$only_company" ]; then
+    echo "your company's name is missing: change workspace.id and workspace.name in $company/madison.yaml, and commit it. Or, when the folder is still the unchanged example on main with no remote, run scripts/setup --company again with MADISON_COMPANY_NAME set"
+  else
+    echo "your company's name is missing: change workspace.id and workspace.name in $company/madison.yaml, and commit it. Or, when the folder is still the unchanged example on main with no remote, run scripts/setup again in a terminal and type the name"
+  fi
+}
+
+# What this run wrote, as lines for the box.
+written_lines() {
+  if [ -n "$written" ]; then
+    echo 'Written:'
+    printf '%s' "$written" | while IFS= read -r written_line; do echo "  $written_line"; done
+  else
+    echo 'Written: nothing.'
+  fi
+}
+# The lines on the input, in a box of at most 72 columns: a longer line is folded at a space.
+box() {
+  local line part width=0 border pad top bottom side box_lines=()
+  while IFS= read -r line; do
+    while IFS= read -r part; do
+      box_lines+=("$part")
+      [ "${#part}" -le "$width" ] || width="${#part}"
+    done <<EOF
+$(printf '%s\n' "$line" | fold -s -w 68)
+EOF
+  done
+  border=
+  pad=0
+  while [ "$pad" -lt $((width + 2)) ]; do
+    if [ -n "$fancy" ]; then border="${border}─"; else border="${border}-"; fi
+    pad=$((pad + 1))
+  done
+  if [ -n "$fancy" ]; then top="╭${border}╮"; bottom="╰${border}╯"; side='│'; else top="+${border}+"; bottom="+${border}+"; side='|'; fi
+  printf '%s%s%s\n' "$green" "$top" "$reset"
+  for line in "${box_lines[@]}"; do
+    pad=$((width - ${#line}))
+    printf '%s%s%s %s%*s %s%s%s\n' "$green" "$side" "$reset" "$line" "$pad" '' "$green" "$side" "$reset"
+  done
+  printf '%s%s%s\n' "$green" "$bottom" "$reset"
+}
+
+only_company=
+assume_yes=
+ask_ports=
+no_start=
+verbose=
+browser=
+keep_from=
+web=
+fresh=
+open_web=
+claude_login=
+flags=$#
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --company) only_company=1 ;;
+    --yes) assume_yes=1 ;;
+    --ask-ports) ask_ports=1 ;;
+    --no-start) no_start=1 ;;
+    --verbose) verbose=1 ;;
+    --browser) browser=1 ;;
+    --from=?*) keep_from="${1#--from=}" ;;
+    --from)
+      [ $# -gt 1 ] && [ -n "$2" ] || stop 'give the folder of the earlier Madison after --from.'
+      keep_from="$2"
+      shift
+      ;;
+    --web)
+      web=1
+      browser=1
+      ;;
+    --fresh) fresh=1 ;;
+    --open) open_web=1 ;;
+    --claude-login) claude_login=1 ;;
+    *) stop 'use scripts/setup, with --yes, --ask-ports, --no-start, --verbose, --browser, --web, --company, --from <folder>, --fresh, --open or --claude-login' ;;
+  esac
+  shift
+done
+[ -z "$claude_login" ] || [ "$flags" = 1 ] || stop '--claude-login only logs in to Claude: use it alone.'
+[ -z "$keep_from" ] || [ -z "$only_company" ] || stop '--from and --company do not go together: --from keeps the data of an earlier Madison.'
+[ -z "$only_company" ] || step_total=2
+[ -z "$web" ] || [ -z "$only_company" ] || stop 'use --web or --company, not both: --web makes all of Madison, and the web app asks for the name.'
+[ -z "$fresh" ] || [ -z "$only_company$keep_from" ] || stop '--fresh deletes the data of Madison: it does not go with --company or --from.'
+ask=1
+# --web asks nothing in the terminal: the web app asks.
+if [ -n "$assume_yes" ] || [ -n "$web" ] || [ "${MADISON_SETUP_NONINTERACTIVE:-}" = 1 ]; then ask=; fi
+# MADISON_SETUP_TEST_ANSWERS=1 is for the tests: they give the answers on a pipe, which is no terminal.
+if [ -n "$ask" ] && [ ! -t 0 ] && [ "${MADISON_SETUP_TEST_ANSWERS:-}" != 1 ]; then ask=; fi
+# A person at a terminal, also with --web, which asks nothing else there: only they can confirm a delete, or wait for the browser.
+terminal=
+if [ -z "$assume_yes" ] && [ "${MADISON_SETUP_NONINTERACTIVE:-}" != 1 ] && { [ -t 0 ] || [ "${MADISON_SETUP_TEST_ANSWERS:-}" = 1 ]; }; then
+  terminal=1
+fi
+[ -z "$fresh" ] || [ -n "$terminal" ] || stop '--fresh deletes data, so it asks you to confirm, in a terminal. Run it in a terminal, without --yes. Nothing was deleted.'
+# The key and the token of the environment go in variables of the shell, and out of the environment of every program that this
+# script starts (`docker compose` would pass a key of the terminal on to the agent, and it wins over .env).
+token_from_env="${CLAUDE_CODE_OAUTH_TOKEN:-}"
+key_from_env="${ANTHROPIC_API_KEY:-}"
+unset CLAUDE_CODE_OAUTH_TOKEN ANTHROPIC_API_KEY
+# The model provider and its key (docs/user/model-providers.md), the same way: setup writes them in .env, and compose reads them there.
+provider_from_env="${MADISON_PROVIDER:-}"
+openai_from_env="${OPENAI_API_KEY:-}"
+gemini_from_env="${GEMINI_API_KEY:-}"
+unset MADISON_PROVIDER OPENAI_API_KEY GEMINI_API_KEY
+# The other settings of the providers that compose passes on: a shell often has OPENAI_BASE_URL for other work. Put them in .env.
+unset OPENAI_BASE_URL CODEX_MODEL GEMINI_MODEL GOOGLE_GEMINI_BASE_URL
+# Setup makes the token of its wait itself, in .env: one from the shell would win in compose, and the wait would never end.
+unset MADISON_SETUP_TOKEN
+# Where the person started it: a relative --from is from there.
+start_dir="$PWD"
+# --web writes no Claude login and no name: the web app asks for them. What the terminal has is left out, and said below.
+web_left_out=
+if [ -n "$web" ]; then
+  [ -z "$key_from_env" ] || web_left_out="${web_left_out} ANTHROPIC_API_KEY"
+  [ -z "$token_from_env" ] || web_left_out="${web_left_out} CLAUDE_CODE_OAUTH_TOKEN"
+  [ -z "${MADISON_COMPANY_NAME:-}" ] || web_left_out="${web_left_out} MADISON_COMPANY_NAME"
+  [ -z "$provider_from_env" ] || web_left_out="${web_left_out} MADISON_PROVIDER"
+  [ -z "$openai_from_env" ] || web_left_out="${web_left_out} OPENAI_API_KEY"
+  [ -z "$gemini_from_env" ] || web_left_out="${web_left_out} GEMINI_API_KEY"
+  provider_from_env=
+  openai_from_env=
+  gemini_from_env=
+  # The Zernio key too: compose would give a key of the terminal to the containers, and the web app asks for it.
+  for zernio_name in ZERNIO_API_KEY ZERNIO_STAFF_API_KEY ZERNIO_RULES_API_KEY; do
+    eval "zernio_value=\${$zernio_name:-}"
+    [ -z "$zernio_value" ] || web_left_out="${web_left_out} $zernio_name"
+  done
+  key_from_env=
+  token_from_env=
+  unset MADISON_COMPANY_NAME ZERNIO_API_KEY ZERNIO_STAFF_API_KEY ZERNIO_RULES_API_KEY zernio_value
+fi
+cd "$(dirname "${BASH_SOURCE[0]}")/.."
+[ "$(id -u)" != 0 ] || stop 'run this as your own user, not as root.'
+[ -n "$claude_login" ] || header
+
+work=
+scratch=
+edit_tmp=
+copying=
+locked=
+start_log=
+kept_earlier=
+# Set while --claude-login starts the agent again.
+agent_off=
+setup_token=
+token_written=
+token_scratch=
+# Set while setup waits for the choice of the browser.
+waiting=
+clean() {
+  # A second signal (a closed terminal after Ctrl-C) does not cut the clean-up short.
+  trap '' INT TERM HUP
+  # A terminal that is gone fails the spinner's last write: the clean-up goes on.
+  spinner_stop || true
+  # Stopped while it waited for the browser, or after "fresh" and before anything was deleted (a closed terminal, TERM, a stop): the
+  # web app is told, as after Ctrl-C, so that the page does not wait for a delete that does not come.
+  [ -z "$waiting" ] || setup_stops || true
+  [ -z "$agent_off" ] || warn 'The agent can be off. Run scripts/setup to start it.' || true
+  # The token of this run never outlives it.
+  [ -z "$token_scratch" ] || rm -f "$token_scratch"
+  [ -z "$token_written" ] || drop_setup_token || true
+  [ -z "$work" ] || rm -rf "$work"
+  [ -z "$scratch" ] || rm -rf "$scratch"
+  [ -z "$edit_tmp" ] || rm -f "$edit_tmp"
+  [ -z "$copying" ] || rm -rf company.setup.copy .env.setup.copy .env.claude.setup.copy
+  [ -z "$locked" ] || rmdir company.setup.running
+  # The log of a start that worked. One of a start that failed stays, and the stop line says where.
+  [ -z "$start_log" ] || { rm -f "$start_log/log" "$start_log/try" && rmdir "$start_log"; } 2> /dev/null || true
+}
+# compose.yaml mounts one folder of a volume, which an older Compose cannot do: it refuses the file, or mounts the whole volume. Before
+# anything changes, so that a Madison that runs goes on. With no Docker, or a version that is no number, the start says what is wrong.
+compose_is_new() {
+  local version major minor
+  version="$(docker compose version --short 2> /dev/null < /dev/null)" || return 0
+  version="${version#v}"
+  major="${version%%.*}"
+  minor="${version#*.}"
+  minor="${minor%%.*}"
+  case "$major" in '' | *[!0-9]*) return 0 ;; esac
+  case "$minor" in '' | *[!0-9]*) return 0 ;; esac
+  [ "$major" -gt 2 ] || { [ "$major" -eq 2 ] && [ "$minor" -ge 26 ]; } ||
+    stop "Docker Compose $major.$minor is too old. Madison needs 2.26 or later. Update Docker, then run this again. Nothing was changed: a Madison that runs goes on."
+}
+[ -n "$only_company" ] || compose_is_new
+
+trap clean EXIT
+trap 'exit 130' INT TERM HUP
+if ! mkdir company.setup.running 2> /dev/null; then
+  [ -d company.setup.running ] || stop "you cannot write in $PWD."
+  stop "another scripts/setup runs. If that is not true, one was cut off: delete each folder company.setup.* in $PWD"
+fi
+locked=1
+
+# The last value of the name $2 in the env file $1, without its quotes. Empty when it has none. Never shown.
+setting_of() {
+  # C: a Mac's sed stops at a byte that is no UTF-8.
+  LC_ALL=C sed -n -E "s/^[[:space:]]*(export[[:space:]]+)?$2[[:space:]]*=[[:space:]]*//p" "$1" | tail -n 1 |
+    LC_ALL=C sed -E -e 's/^#.*//' -e 's/[[:space:]]+#.*//' -e 's/[[:space:]]+$//' -e "s/^\"(.*)\"\$/\\1/" -e "s/^'(.*)'\$/\\1/"
+}
+
+# The last value of a name in .env.
+setting() {
+  [ -f .env ] || return 0
+  setting_of .env "$1"
+}
+
+# Whether .env.claude has a Claude login: the names that madison-agentd takes for one (apps/server/src/anthropic-key.ts). The file
+# can also hold only a model or another setting.
+team_login() {
+  local login=''
+  [ -f .env.claude ] || return 1
+  [ -r .env.claude ] || stop 'you cannot read .env.claude. Make it yours first, for example: sudo chown "$USER" .env.claude'
+  for login in ANTHROPIC_API_KEY CLAUDE_CODE_OAUTH_TOKEN ANTHROPIC_AUTH_TOKEN; do
+    [ -z "$(setting_of .env.claude "$login")" ] || return 0
+  done
+  for login in CLAUDE_CODE_USE_BEDROCK CLAUDE_CODE_USE_VERTEX CLAUDE_CODE_USE_FOUNDRY; do
+    case "$(setting_of .env.claude "$login")" in '' | 0 | [Ff][Aa][Ll][Ss][Ee]) ;; *) return 0 ;; esac
+  done
+  return 1
+}
+
+# ---- The questions. A question goes to the terminal; an answer is a value in a variable, and nothing changes until all are asked.
+
+# The answer of the person, one line, in $answer. Nothing at the end of the input is an empty answer. $2 set: nothing shows.
+ask_line() {
+  answer=
+  printf '%s%s' "$pre" "$1"
+  if [ -n "${2-}" ]; then
+    IFS= read -rs answer || true
+    echo
+  else
+    IFS= read -r answer || true
+  fi
+}
+
+# $1 without the space around it.
+trim() {
+  local value="$1"
+  value="${value#"${value%%[![:space:]]*}"}"
+  value="${value%"${value##*[![:space:]]}"}"
+  printf '%s' "$value"
+}
+
+# An Anthropic API key of any kind: it starts with sk-ant-, and has only letters, digits, - and _. Nothing else is safe in .env. The
+# token of `claude setup-token` (sk-ant-oat) and an Admin API key (sk-ant-admin) are not one. It is the rule of
+# packages/errors/src/anthropic-key.ts: scripts/anthropic-key.test.mjs compares them.
+api_key_ok() {
+  case "$1" in sk-ant-oat* | sk-ant-admin*) return 1 ;; sk-ant-*) ;; *) return 1 ;; esac
+  case "$1" in *[!A-Za-z0-9_-]*) return 1 ;; esac
+  [ "${#1}" -ge 20 ] && [ "${#1}" -le 610 ]
+}
+# Why a value is not one, for the person. It never repeats the value.
+api_key_problem() {
+  case "$1" in
+    sk-ant-oat*) echo 'It is the token of a Claude subscription, not an API key' ;;
+    sk-ant-admin*) echo 'It is an Admin API key, which cannot call Claude. Make an API key in the Anthropic Console, under API keys' ;;
+    *) echo 'A key starts with sk-ant-, and has no spaces' ;;
+  esac
+}
+
+# The token of `claude setup-token`: it starts with sk-ant-oat, and has only letters, digits, - and _. Nothing else is safe in .env.
+token_ok() {
+  case "$1" in sk-ant-oat*) ;; *) return 1 ;; esac
+  case "$1" in *[!A-Za-z0-9_-]*) return 1 ;; esac
+  [ "${#1}" -ge 20 ]
+}
+
+# The model provider: claude, codex (OpenAI) or gemini.
+runtime_name() {
+  case "$1" in codex) echo Codex ;; gemini) echo Gemini ;; *) echo Claude ;; esac
+}
+provider_ok() {
+  case "$1" in claude | codex | gemini) return 0 ;; *) return 1 ;; esac
+}
+
+# An OpenAI API key: it starts with sk-, and has only letters, digits, - and _. Nothing else is safe in .env.
+openai_key_ok() {
+  case "$1" in sk-*) ;; *) return 1 ;; esac
+  case "$1" in *[!A-Za-z0-9_-]*) return 1 ;; esac
+  [ "${#1}" -ge 23 ]
+}
+
+# A Gemini API key: 30 to 300 letters, digits, ., - and _ (the rule of the web app's key field). Nothing else is safe in .env.
+gemini_key_ok() {
+  case "$1" in *[!A-Za-z0-9._-]*) return 1 ;; esac
+  [ "${#1}" -ge 30 ] && [ "${#1}" -le 300 ]
+}
+
+api_key=
+token=
+provider_value=
+openai_key=
+gemini_key=
+
+# Asks for an Anthropic API key. Three wrong ones stop the script; an empty answer skips the question.
+ask_api_key() {
+  local tries=0
+  note 'Make a key for one workspace in the Anthropic Console, under API keys: https://platform.claude.com/settings/keys'
+  note 'A key for the whole organization does not work in Madison.'
+  while [ "$tries" -lt 3 ]; do
+    ask_line 'Paste the API key here. Nothing shows while you paste. Press Enter to do it later: ' hidden
+    answer="$(trim "$answer")"
+    if [ -z "$answer" ]; then
+      warn 'Claude login: skipped. It is in the list at the end, and scripts/setup asks again the next time.'
+      return 0
+    fi
+    if api_key_ok "$answer"; then
+      api_key="$answer"
+      ok 'Claude login: accepted. It is not shown.'
+      return 0
+    fi
+    tries=$((tries + 1))
+    warn "That is not an Anthropic API key. $(api_key_problem "$answer")."
+  done
+  stop 'three keys that are not right. Nothing else changed. Make a key in the Anthropic Console, and then run scripts/setup again.'
+}
+
+ask_token() {
+  local claude_bin='' tries=0
+  if command -v claude > /dev/null 2>&1; then
+    claude_bin="$(command -v claude)"
+  elif [ -x "$HOME/.local/bin/claude" ]; then
+    claude_bin="$HOME/.local/bin/claude"
+  fi
+  if [ -n "$claude_bin" ]; then
+    ask_line 'Run `claude setup-token` now? [Y/n] '
+    case "$answer" in
+      [Nn]*) ;;
+      *)
+        # It opens a browser and prints the token. It needs the terminal, so nothing reads its output.
+        "$claude_bin" setup-token || warn 'claude setup-token did not finish.'
+        echo
+        note 'Now copy the token that it printed.'
+        ;;
+    esac
+  else
+    note 'Install Claude Code (https://code.claude.com/docs/en/setup), run `claude setup-token`, and approve it in the browser. It prints a token.'
+  fi
+  while [ "$tries" -lt 3 ]; do
+    ask_line 'Paste the token here. Nothing shows while you paste. Press Enter to do it later: ' hidden
+    answer="$(trim "$answer")"
+    if [ -z "$answer" ]; then
+      warn 'Claude login: skipped. It is in the list at the end, and scripts/setup asks again the next time.'
+      return 0
+    fi
+    if token_ok "$answer"; then
+      token="$answer"
+      ok 'Claude login: accepted. It is not shown.'
+      return 0
+    fi
+    tries=$((tries + 1))
+    warn 'That is not the token of `claude setup-token`: it starts with sk-ant-oat, and has no spaces.'
+  done
+  stop 'three tokens that are not right. Nothing else changed. Run `claude setup-token`, and then scripts/setup again.'
+}
+
+# The token of the environment, checked. A wrong one stops: it was given on purpose.
+use_env_token() {
+  token_ok "$token_from_env" || stop 'CLAUDE_CODE_OAUTH_TOKEN is not the token of `claude setup-token`: it starts with sk-ant-oat, and has no spaces. Nothing else changed.'
+  token="$token_from_env"
+  ok 'Claude login: taken from CLAUDE_CODE_OAUTH_TOKEN. It is not shown.'
+}
+
+# The Claude login, in a terminal: an API key first (recommended), then the token of a subscription.
+ask_login() {
+  local tries=0
+  note 'Madison needs a Claude login. Choose one:'
+  note '  (An Anthropic API key that you saved in Madison'"'"'s page works too: then press Enter twice, and it stays in use.)'
+  note '  1) An Anthropic API key. Recommended.'
+  note '  2) The token of your Claude subscription (`claude setup-token`). For personal use by the one person who runs Madison.'
+  while [ "$tries" -lt 3 ]; do
+    ask_line 'Which one? [1] '
+    case "$(trim "$answer")" in
+      '' | 1)
+        ask_api_key
+        return 0
+        ;;
+      2)
+        ask_token
+        return 0
+        ;;
+    esac
+    tries=$((tries + 1))
+    warn 'Type 1 or 2.'
+  done
+  warn 'Claude login: skipped. It is in the list at the end, and scripts/setup asks again the next time.'
+}
+
+# A name for the workspace id: a-z, 0-9 and -, at most 40, not empty.
+slug_of() {
+  local slug
+  slug="$(printf '%s' "$1" | LC_ALL=C tr 'A-Z' 'a-z' | LC_ALL=C tr -c 'a-z0-9' '-' | LC_ALL=C tr -s '-')"
+  slug="${slug#-}"
+  slug="${slug%-}"
+  slug="${slug:0:40}"
+  slug="${slug%-}"
+  printf '%s' "${slug:-company}"
+}
+
+# A name that fits on one line: no control characters, at most 120 characters.
+clean_name() {
+  local name
+  name="$(printf '%s' "$1" | LC_ALL=C tr '\t' ' ' | LC_ALL=C tr -d '[:cntrl:]')"
+  name="$(trim "$name")"
+  printf '%s' "${name:0:120}"
+}
+
+# The value of workspace.$2 in the file $1, without quotes and comment. Empty when it has none.
+yaml_workspace() {
+  LC_ALL=C awk -v key="$2" '
+    /^workspace:[[:space:]]*(#.*)?$/ { inside = 1; next }
+    inside && /^[^[:space:]#]/ { inside = 0 }
+    inside && $0 ~ ("^[[:space:]]+" key ":") {
+      value = $0
+      sub(/^[[:space:]]+[A-Za-z]+:[[:space:]]*/, "", value)
+      sub(/[[:space:]]+#.*$/, "", value)
+      sub(/[[:space:]]+$/, "", value)
+      if (value ~ /^".*"$/ || value ~ "^\047.*\047$") value = substr(value, 2, length(value) - 2)
+      print value
+      exit
+    }
+  ' "$1"
+}
+
+# A port that some program listens on: the connection is not refused.
+port_busy() {
+  (exec 3<> "/dev/tcp/127.0.0.1/$1") 2> /dev/null
+}
+
+port_ok() {
+  case "$1" in '' | *[!0-9]*) return 1 ;; esac
+  # 10#: "08" is a number, not a wrong octal one.
+  [ "${#1}" -le 5 ] && [ "$((10#$1))" -ge 1 ] && [ "$((10#$1))" -le 65535 ]
+}
+
+next_free_port() {
+  local port=$((10#$1))
+  while port_busy "$port" && [ "$port" -lt 65535 ]; do port=$((port + 1)); done
+  printf '%s' "$port"
+}
+
+# A port for $1 that .env does not have. $2: its default, $3: what it is. In $port_value: what to write, or empty.
+port_value=
+choose_port() {
+  local name="$1" default="$2" label="$3" given="${!1:-}" candidate proposal question tries=0
+  port_value=
+  [ -z "$(setting "$name")" ] || return 0
+  candidate="$default"
+  if [ -n "$given" ]; then
+    port_ok "$given" || stop "$name must be a number from 1 to 65535."
+    candidate=$((10#$given))
+  fi
+  question=
+  if [ -n "$ask" ]; then
+    if [ -n "$ask_ports" ]; then
+      question=1
+    elif [ -n "$fresh_env" ] && port_busy "$candidate"; then
+      question=1
+    fi
+  fi
+  if [ -n "$question" ]; then
+    proposal="$candidate"
+    if port_busy "$candidate"; then
+      warn "The port $candidate is taken by another program on this computer."
+      proposal="$(next_free_port "$candidate")"
+    fi
+    while :; do
+      ask_line "Port for the $label [$proposal]: "
+      answer="$(trim "$answer")"
+      [ -n "$answer" ] || answer="$proposal"
+      if port_ok "$answer"; then
+        candidate=$((10#$answer))
+        break
+      fi
+      tries=$((tries + 1))
+      [ "$tries" -lt 3 ] || stop "that is no port. Nothing else changed. Run scripts/setup again."
+      warn 'A port is a number from 1 to 65535.'
+    done
+  elif [ -z "$ask" ] && [ -z "$given" ] && [ -n "$fresh_env" ] && port_busy "$candidate"; then
+    candidate="$(next_free_port "$candidate")"
+    warn "The port $default is taken by another program on this computer, so the $label gets $candidate."
+  fi
+  [ "$candidate" = "$default" ] || port_value="$candidate"
+}
+
+# The ports for the Claude login of the page (compose.yaml, claude-login): 8 in a row. Nobody needs to know them, so setup asks nothing. In
+# $login_port_first: the first one, when the ones of .env or of compose.yaml are taken by another program; else empty.
+login_port_first=
+login_ports_busy() {
+  local port
+  for port in 0 1 2 3 4 5 6 7; do ! port_busy "$(($1 + port))" || return 0; done
+  return 1
+}
+choose_login_ports() {
+  local first project tries=0
+  first="$(setting MADISON_LOGIN_PORT_FIRST)"
+  port_ok "$first" || first=28470
+  login_ports_busy "$((10#$first))" || return 0
+  # Taken by the Madison that runs here already: they are its own. By the name of the project, which a second Madison has changed.
+  project="$(sed -n 's/^name: *//p' compose.yaml)"
+  [ -z "$(docker ps -q --filter "label=com.docker.compose.project=$project" --filter label=com.docker.compose.service=claude-login 2> /dev/null)" ] || return 0
+  first=28470
+  while login_ports_busy "$first"; do
+    first=$((first + 10))
+    tries=$((tries + 1))
+    # Madison runs without this login too.
+    [ "$tries" -lt 50 ] || return 0
+  done
+  login_port_first="$first"
+}
+
+# Whether the output $1 of `docker compose up` blames the service claude-login: its name, one of its ports, or what a Docker older than
+# 26 does not know of it.
+login_did_not_start() {
+  local port first ports=
+  first="$(setting MADISON_LOGIN_PORT_FIRST)"
+  port_ok "$first" || first=28470
+  for port in 0 1 2 3 4 5 6 7; do ports="$ports|$((10#$first + port))"; done
+  # A build that failed names it as "target claude-login": that is all of Madison, not this container.
+  LC_ALL=C sed '/target claude-login/d' "$1" | LC_ALL=C grep -iE "claude-login.*(error|unhealthy|exited|failed)|(error|failed).*claude-login|127\.0\.0\.1:(${ports#|})[^0-9]|subpath|start_interval" > /dev/null
+}
+
+# ---- .env, checked before anything changes
+
+# A .env without the password of the database is one that no setup has finished: there is no port of its own in it yet.
+fresh_env=
+[ -n "$(setting MADISON_POSTGRES_PASSWORD)" ] || fresh_env=1
+missing=()
+user_id=
+build=
+
+# Adds the lines $1 to .env. A new file in the same folder and then one move, so that a stop halfway leaves the old .env.
+append_env() {
+  local lines="$1"
+  [ -n "$lines" ] || return 0
+  # The last line of a file that somebody wrote by hand can have no end.
+  [ ! -s .env ] || [ -z "$(tail -c 1 .env)" ] || lines=$'\n'"$lines"
+  if [ -L .env ]; then
+    printf '%s' "$lines" >> .env
+  else
+    # printf is part of the shell: a token is in no command line.
+    scratch="$(mktemp -d ./company.setup.XXXXXX)" || stop "you cannot write in $PWD."
+    { cat .env && printf '%s' "$lines"; } > "$scratch/env"
+    chmod 600 "$scratch/env"
+    mv -f "$scratch/env" .env
+    rmdir "$scratch"
+    scratch=
+  fi
+}
+
+# The volumes that compose.yaml names: one per line, each of the form madison_<name>. Nothing else is ever deleted.
+madison_volumes() {
+  local found name
+  found="$(LC_ALL=C awk '
+    /^volumes:[[:space:]]*(#.*)?$/ { inside = 1; next }
+    inside && /^[^[:space:]#]/ { inside = 0 }
+    inside && /^[[:space:]]+name:[[:space:]]*/ { value = $0; sub(/^[[:space:]]+name:[[:space:]]*/, "", value); sub(/[[:space:]]+#.*$/, "", value); sub(/[[:space:]]+$/, "", value); print value }
+  ' compose.yaml)"
+  [ -n "$found" ] || return 1
+  while IFS= read -r name; do
+    case "$name" in madison_*) ;; *) return 1 ;; esac
+    case "$name" in *[!a-z0-9_-]*) return 1 ;; esac
+  done <<EOF
+$found
+EOF
+  printf '%s\n' "$found"
+}
+
+# Keeps the data of an earlier Madison: the .env and the company folder of its folder $1 come here, as they are (the company folder
+# with its git history), and its .env.claude (the Claude login of a team, or a model) when this folder has none. Its data carries the workspace
+# id of that company folder, and its password and secret key are in that .env. This folder's own lines stay: where the images come
+# from, the user of the files, and any setting that the old .env does not have. Nothing is changed in the folder $1.
+keep_earlier() {
+  local from="$1" here_dir from_dir old_env old_dir old_company='' copy_company=1 copy_claude kept line name own_lines moved old_uid new_uid
+  # A path that a terminal gave by drag and drop: quotes around it, or a backslash before a space or another sign.
+  case "$from" in \"*\") from="${from#\"}"; from="${from%\"}" ;; \'*\') from="${from#\'}"; from="${from%\'}" ;; esac
+  from="$(printf '%s' "$from" | LC_ALL=C sed 's/\\\(.\)/\1/g')"
+  # A ~ that the person typed, which no shell expanded: compared as text on purpose.
+  # shellcheck disable=SC2088
+  case "$from" in "~") from="$HOME" ;; "~/"*) from="$HOME/${from#\~/}" ;; esac
+  # A relative path is one from where the person started this script.
+  case "$from" in /*) ;; *) from="$start_dir/$from" ;; esac
+  [ -d "$from" ] || stop "there is no folder $from. Nothing was changed."
+  here_dir="$(pwd -P)"
+  from_dir="$(CDPATH='' cd -- "$from" && pwd -P)" || stop "you cannot open the folder $from. Nothing was changed."
+  [ "$from_dir" != "$here_dir" ] || stop "$from is this folder. Give the folder of the earlier Madison. Nothing was changed."
+  old_env="$from_dir/.env"
+  [ -f "$old_env" ] && [ -r "$old_env" ] || stop "$from has no .env that you can read, so it is not the folder of the Madison that made the data. Nothing was changed."
+  [ -n "$(setting_of "$old_env" MADISON_POSTGRES_PASSWORD)" ] || stop "the .env in $from has no database password (MADISON_POSTGRES_PASSWORD), so it cannot open the data. If that Madison started without one, its password is madison: write MADISON_POSTGRES_PASSWORD=madison in that .env, then run this again. Nothing was changed."
+  old_dir="$(setting_of "$old_env" MADISON_COMPANY_DIR)"
+  case "$old_dir" in
+    /*) copy_company= ;; # A folder of its own, out of that Madison's folder: it stays where it is, and this Madison uses it there.
+    '') old_company="$from_dir/company" ;;
+    *) old_company="$from_dir/${old_dir#./}" ;;
+  esac
+  if [ -n "$copy_company" ]; then
+    [ -z "${MADISON_COMPANY_DIR:-}" ] || stop 'MADISON_COMPANY_DIR is set in your terminal. Unset it (unset MADISON_COMPANY_DIR), then run this again. Nothing was changed.'
+    [ -z "$(setting MADISON_COMPANY_DIR)" ] || stop '.env here names a company folder (MADISON_COMPANY_DIR). Remove that line, then run this again. Nothing was changed.'
+    [ -d "$old_company" ] && [ -f "$old_company/madison.yaml" ] || stop "$old_company has no madison.yaml, so it is not the company folder of that Madison. Nothing was changed."
+    if [ -e company ] || [ -L company ]; then
+      [ -d company ] && [ ! -L company ] && [ -z "$(find company -mindepth 1 -maxdepth 1 ! -name .DS_Store)" ] ||
+        stop "this folder has a company folder already. Move ./company away, then run this again. Nothing was changed."
+    fi
+  else
+    [ -d "$old_dir" ] && [ -f "$old_dir/madison.yaml" ] || stop "the .env in $from names the company folder $old_dir, and it has no madison.yaml. Nothing was changed."
+  fi
+  [ ! -L .env ] || [ -w .env ] || stop '.env is a link to a file that you cannot write. Nothing was changed.'
+  copy_claude=
+  if [ -f "$from_dir/.env.claude" ] && [ ! -e .env.claude ] && [ ! -L .env.claude ]; then
+    [ -r "$from_dir/.env.claude" ] || stop "you cannot read $from/.env.claude. Nothing was changed."
+    copy_claude=1
+  fi
+  copying=1
+  # The lines of this .env that stay: those of this folder (where the images come from, made for which user: setup chose them
+  # above), and every other setting with a value that the old .env does not have. The first run of setup wrote them, or the person did.
+  own_lines=
+  if [ -f .env ]; then
+    while IFS= read -r line || [ -n "$line" ]; do
+      name="$(printf '%s' "$line" | LC_ALL=C sed -n -E 's/^[[:space:]]*(export[[:space:]]+)?([A-Za-z_][A-Za-z0-9_]*)[[:space:]]*=.*/\2/p')"
+      [ -n "$name" ] && [ -n "$(setting "$name")" ] || continue
+      case "$name" in
+        COMPOSE_FILE | COMPOSE_PATH_SEPARATOR | MADISON_UID) ;;
+        *) [ -z "$(setting_of "$old_env" "$name")" ] || continue ;;
+      esac
+      own_lines="$own_lines$line"$'\n'
+    done < .env
+  fi
+  # The old .env without this folder's own lines, then those.
+  { LC_ALL=C grep -v -E '^[[:space:]]*(export[[:space:]]+)?(COMPOSE_FILE|COMPOSE_PATH_SEPARATOR|MADISON_UID|MADISON_SETUP_TOKEN)[[:space:]]*=' "$old_env" |
+      { if [ -n "$copy_company" ]; then LC_ALL=C grep -v -E '^[[:space:]]*(export[[:space:]]+)?MADISON_COMPANY_DIR[[:space:]]*='; else cat; fi; } || true
+    [ -z "$(tail -c 1 "$old_env")" ] || echo
+    printf '%s' "$own_lines"
+  } > .env.setup.copy
+  chmod 600 .env.setup.copy
+  if [ -n "$copy_claude" ]; then
+    cp -p "$from_dir/.env.claude" .env.claude.setup.copy || stop "$from/.env.claude could not be copied. Nothing was changed."
+    chmod 600 .env.claude.setup.copy
+  fi
+  if [ -n "$copy_company" ]; then
+    # An empty one, or one with only the file of the Finder.
+    if [ -d company ]; then rm -f company/.DS_Store && rmdir company; fi
+    # -H: a company folder that is a link is copied as the folder that it points to.
+    cp -RpH "$old_company" company.setup.copy || stop "the company folder $old_company could not be copied. Nothing was changed."
+    # The company folder first: an .env with the password and no company folder would let the next run make a new one.
+    mv company.setup.copy company
+  fi
+  [ -z "$copy_claude" ] || mv .env.claude.setup.copy .env.claude
+  # Through a link, as append_env writes it.
+  if [ -L .env ]; then
+    if ! cat .env.setup.copy > .env; then
+      # The new .env stays as .env.setup.copy, for the person.
+      copying=
+      moved=
+      [ -z "$copy_company" ] || moved=' ./company is copied already: keep it, because the data needs it.'
+      stop "the .env that .env links to could not be written, and it may be cut short. The .env that it should have is in .env.setup.copy: put it there by hand.$moved Then run this again."
+    fi
+    rm -f .env.setup.copy
+  else
+    mv -f .env.setup.copy .env
+  fi
+  copying=
+  if [ -n "$copy_company" ]; then
+    kept="the .env and the company folder of $from"
+    wrote ".env and ./company: copied from $from"
+  else
+    kept="the .env of $from, with its company folder $old_dir"
+    wrote ".env: copied from $from"
+  fi
+  ok "Kept the data of the earlier Madison, with $kept."
+  old_uid="$(setting_of "$old_env" MADISON_UID)"
+  new_uid="$(setting MADISON_UID)"
+  [ "${old_uid:-1000}" = "${new_uid:-1000}" ] ||
+    warn "That Madison ran as the user ${old_uid:-1000}, and this one runs as ${new_uid:-1000}. Its files in Docker are of the old user: docs/user/self-hosting.md has the steps for a changed user."
+  # The .env is another one now: what it has, and what it still needs.
+  fresh_env=
+  missing=()
+  for name in MADISON_AGENT_TOKEN MADISON_AGENT_CALLBACK_TOKEN BETTER_AUTH_SECRET MADISON_POSTGRES_PASSWORD MADISON_SECRET_KEY CRON_SECRET; do
+    [ -n "$(setting "$name")" ] || missing+=("$name")
+  done
+  keep_from=
+}
+
+# The volumes that compose.yaml names and that Docker has ($volumes, the list of `docker volume ls`): in $existing, and in $ordered
+# with madison_postgres last. That is the volume that the check for earlier data looks for, so a stop halfway makes the next run ask again.
+existing_volumes() {
+  local names name
+  existing=()
+  ordered=()
+  names="$(madison_volumes)" || stop 'compose.yaml has no list of volumes that this script can read. Nothing was deleted.'
+  while IFS= read -r name; do
+    case $'\n'"$volumes"$'\n' in *$'\n'"$name"$'\n'*) existing+=("$name") ;; esac
+  done <<EOF
+$names
+EOF
+  for name in ${existing[@]+"${existing[@]}"}; do [ "$name" = madison_postgres ] || ordered+=("$name"); done
+  case " ${existing[*]-} " in *' madison_postgres '*) ordered+=(madison_postgres) ;; esac
+}
+
+# What a delete takes, said before it.
+say_what_goes() {
+  local name
+  warn 'These Docker volumes will be deleted for good: the database, the chats and their files.'
+  for name in ${existing[@]+"${existing[@]}"}; do note "$name"; done
+  note "Madison's containers are stopped and removed first, also those of another clone. Nothing else in Docker changes."
+  note 'Your .env and your company folder stay.'
+}
+
+# The typed confirm, in the terminal. Any other answer stops, and nothing is deleted.
+confirm_delete() {
+  ask_line 'Type delete to delete them, or press Enter to stop: '
+  [ "$(trim "$answer")" = delete ] || stop 'you did not type delete. Nothing was deleted.'
+}
+
+# Deletes the volumes of existing_volumes, by name: Madison's containers first. Only after a confirm (confirm_delete, or the one that
+# the person typed in the browser).
+delete_volumes() {
+  local name in_use down_out
+  # The placeholder is only for compose, which checks the variable when it reads compose.yaml. down needs no password.
+  # --remove-orphans: a container of the project `madison` that this compose.yaml does not know (an older version) holds the volumes too.
+  down_out="$(MADISON_POSTGRES_PASSWORD=unused docker compose down --remove-orphans 2>&1 < /dev/null)" ||
+    stop "docker compose down did not finish. Nothing was deleted. It said: $(printf '%s' "$down_out" | tail -n 1)"
+  # The web app is down: a "fresh" of the browser is done with it, and nothing needs to tell it any more.
+  waiting=
+  setup_token=
+  for name in ${ordered[@]+"${ordered[@]}"}; do
+    in_use="$(docker ps -a --filter "volume=$name" --format '{{.Names}}' 2> /dev/null)" || stop "Docker did not answer about $name. No volume was deleted."
+    [ -z "$in_use" ] || stop "the container $(printf '%s' "$in_use" | head -n 1) still uses $name. Nothing was deleted. Remove it (docker rm -f), then run this again."
+  done
+  for name in ${ordered[@]+"${ordered[@]}"}; do
+    docker volume rm "$name" > /dev/null 2>&1 || stop "Docker could not delete $name. Run scripts/setup again when it is free."
+    ok "Deleted the volume $name."
+  done
+  # No data is left that a restore could have left half way.
+  rm -f backups/.half-way
+  # The login with a Claude subscription was in them.
+  [ ! -f .env ] || [ -z "$(setting MADISON_CLAUDE_LOGIN)" ] || rewrite_env '/^MADISON_CLAUDE_LOGIN=/d'
+  volumes=
+}
+
+# The folder of the earlier Madison, from the label that compose puts on the containers of its project (`madison`, the name in
+# compose.yaml). Printed only when exactly one such folder, other than this one, has a .env with the database password and a company
+# folder with madison.yaml: what keep_earlier needs. Nothing when there is none, or more than one.
+find_earlier() {
+  local dirs dir here_dir old_dir old_company found='' count=0
+  dirs="$(docker ps -a --filter label=com.docker.compose.project=madison --format '{{.Label "com.docker.compose.project.working_dir"}}' 2> /dev/null | LC_ALL=C sort -u)" || return 0
+  here_dir="$(pwd -P)"
+  while IFS= read -r dir; do
+    # An absolute path, as compose writes it. Quotes and backslashes are not taken: keep_earlier reads them as a typed path.
+    case "$dir" in /*) ;; *) continue ;; esac
+    case "$dir" in *[\\\"\']*) continue ;; esac
+    [ -d "$dir" ] || continue
+    dir="$(CDPATH='' cd -- "$dir" 2> /dev/null && pwd -P)" || continue
+    [ "$dir" != "$here_dir" ] || continue
+    [ -f "$dir/.env" ] && [ -r "$dir/.env" ] || continue
+    [ -n "$(setting_of "$dir/.env" MADISON_POSTGRES_PASSWORD)" ] || continue
+    old_dir="$(setting_of "$dir/.env" MADISON_COMPANY_DIR)"
+    case "$old_dir" in
+      /*) old_company="$old_dir" ;;
+      '') old_company="$dir/company" ;;
+      *) old_company="$dir/${old_dir#./}" ;;
+    esac
+    [ -f "$old_company/madison.yaml" ] || continue
+    found="$dir"
+    count=$((count + 1))
+  done <<EOF
+$dirs
+EOF
+  [ "$count" = 1 ] || return 0
+  printf '%s\n' "$found"
+}
+
+# Data of an earlier Madison is there, and .env has no password for it. With --web setup keeps it when it finds that Madison's
+# folder. Else, in a terminal, the person chooses; in a script nothing is deleted.
+old_data_found() {
+  local choice='' tries=0 found asks="$ask"
+  if [ -n "$keep_from" ]; then
+    section 'Earlier data'
+    keep_earlier "$keep_from"
+    [ -z "$web" ] || kept_earlier=1
+    return 0
+  fi
+  if [ -n "$web" ]; then
+    found="$(find_earlier)"
+    if [ -n "$found" ]; then
+      section 'Earlier data'
+      note "Found the earlier Madison in $found. Its data stays: this Madison takes its .env and its company folder."
+      keep_earlier "$found"
+      kept_earlier=1
+      return 0
+    fi
+    # --web asks nothing else in the terminal. This it must: the web app cannot start on data that it cannot open.
+    asks="$terminal"
+  fi
+  if [ -z "$asks" ]; then
+    [ -z "$web" ] || stop 'data of an earlier Madison is here, and I did not find the folder of that Madison: its .env has the password of the data. To keep it, run scripts/setup --web --from <the folder of that Madison> in '"$PWD"'. To delete it, run scripts/setup --fresh there, in a terminal. A script never deletes.'
+    stop 'data of an earlier Madison is here, and .env has no database password. To keep it, run scripts/setup --from <the folder of that Madison> in '"$PWD"': it copies its .env and its company folder here. To delete it, run scripts/setup there, in a terminal. A script never deletes.'
+  fi
+  existing_volumes
+  case " ${existing[*]-} " in
+    *' madison_postgres '*) ;;
+    *) stop 'compose.yaml does not name madison_postgres. Nothing was deleted.' ;;
+  esac
+  section 'Earlier data'
+  warn 'Found data from an earlier Madison on this computer.'
+  [ -z "$web" ] || note 'Its folder is not found, so Madison cannot open the data: its .env has the password.'
+  while [ -z "$choice" ]; do
+    ask_line 'Keep it (you need its .env and its company folder) or delete it and start fresh? [k/d] '
+    case "$(trim "$answer")" in
+      [Kk]) choice=keep ;;
+      [Dd]) choice=delete ;;
+      *)
+        tries=$((tries + 1))
+        [ "$tries" -lt 3 ] || stop 'no answer. Nothing was deleted.'
+        warn 'Type k to keep it, or d to delete it.'
+        ;;
+    esac
+  done
+  if [ "$choice" = keep ]; then
+    note 'Madison needs the .env and the company folder of that Madison: its data carries the workspace id of that company folder.'
+    ask_line 'The folder of that Madison, to copy them from (or press Enter to stop): '
+    answer="$(trim "$answer")"
+    [ -n "$answer" ] || stop 'the data stays. Run scripts/setup --from <the folder of that Madison> to copy its .env and its company folder here. (docs/user/self-hosting.md: An earlier Madison on this computer.)'
+    keep_earlier "$answer"
+    [ -z "$web" ] || kept_earlier=1
+    return 0
+  fi
+  say_what_goes
+  confirm_delete
+  delete_volumes
+}
+
+# Takes the line MADISON_SETUP_TOKEN out of .env: a token is for one run of setup only. A new file and one move, as append_env.
+drop_setup_token() {
+  local pattern='^[[:space:]]*(export[[:space:]]+)?MADISON_SETUP_TOKEN[[:space:]]*='
+  [ -f .env ] && [ ! -L .env ] || return 0
+  LC_ALL=C grep -q -E "$pattern" .env || return 0
+  token_scratch="$(mktemp ./company.setup.XXXXXX)" || return 1
+  LC_ALL=C grep -v -E "$pattern" .env > "$token_scratch" || true
+  chmod 600 "$token_scratch"
+  mv -f "$token_scratch" .env
+  token_scratch=
+}
+
+# Puts the text $1 in place of .env: a new file beside the real one (.env can be a link) and one move, so that a stop halfway
+# leaves the old .env.
+replace_env() {
+  local file=.env link
+  while [ -L "$file" ]; do
+    link="$(readlink "$file")"
+    case "$link" in /*) file="$link" ;; *) file="$(dirname "$file")/$link" ;; esac
+  done
+  token_scratch="$(mktemp "$(dirname "$file")/company.setup.XXXXXX")" || stop "you cannot write in $(dirname "$file")."
+  printf '%s' "$1" > "$token_scratch"
+  chmod 600 "$token_scratch"
+  mv -f "$token_scratch" "$file"
+  token_scratch=
+}
+# Changes lines of .env with the sed expression $1.
+rewrite_env() {
+  local text
+  # The x keeps the empty lines at the end, which $( ) takes away.
+  text="$(LC_ALL=C sed -E "$1" .env && printf x)" || stop 'setup could not read .env. Nothing changed.'
+  replace_env "${text%x}"
+}
+
+# ---- --claude-login: the sign-in with a Claude subscription.
+
+# Anthropic's own sign-in, as the user of the container that runs Claude Code, with none of Madison's keys in its environment. It
+# talks to the person in this terminal, and nothing here reads what it says.
+anthropic_sign_in() {
+  local no_terminal=
+  [ -t 0 ] || no_terminal=-T
+  docker compose exec ${no_terminal:+"$no_terminal"} agent sudo -n -u claude -- /usr/bin/env -i HOME=/data/claude USER=claude \
+    LOGNAME=claude SHELL=/bin/bash PATH=/usr/local/bin:/usr/bin:/bin LANG=C.UTF-8 "TERM=${TERM:-dumb}" DISABLE_AUTOUPDATER=1 \
+    claude auth login --claudeai
+}
+
+# What the agent service says of the login after one short message to Claude. With 1: "<state> <kind> <where it comes from> <proof>" of
+# the login in use. With subscription: only the proof of that login, also while a key or a token wins over it. The service's own key
+# stays in the container.
+login_state() {
+  # shellcheck disable=SC2016
+  docker compose exec -T agent node --disable-sigusr1 -e '
+    fetch("http://127.0.0.1:" + (process.env.PORT || 8787) + "/login/check?prove=" + process.argv[1], {
+      method: "POST",
+      headers: { authorization: "Bearer " + process.env.MADISON_AGENT_TOKEN },
+    })
+      .then((answer) => answer.json())
+      .then(({ login, proof }) => console.log(...(login ? [login.state, login.kind, login.loginSource] : []), proof))
+      .catch(() => process.exit(1))' "$1" < /dev/null 2> /dev/null || true
+}
+
+# The same, in $state. A service that has just started can need a moment.
+check_login() {
+  local tries=0
+  state=
+  spinner_start 'Checking the login.'
+  while [ -z "$state" ] && [ "$tries" -lt 5 ]; do
+    [ "$tries" = 0 ] || sleep "${MADISON_SETUP_RETRY_WAIT:-3}"
+    state="$(login_state "$1")"
+    tries=$((tries + 1))
+  done
+  spinner_stop
+}
+
+# So that a later scripts/setup asks for no other login.
+remember_subscription() {
+  [ "$(setting MADISON_CLAUDE_LOGIN)" = subscription ] || append_env 'MADISON_CLAUDE_LOGIN=subscription'$'\n'
+}
+
+start_agent_again() {
+  docker compose up -d --no-deps --wait --wait-timeout 300 agent > /dev/null 2>&1 < /dev/null
+}
+
+sign_in_to_claude() {
+  local in_env='' what='' state='' before=''
+  [ -n "$ask" ] || stop 'the login needs a person: run it in a terminal.'
+  [ -f .env ] && [ -n "$(setting MADISON_POSTGRES_PASSWORD)" ] || stop 'Madison is not set up here yet. Run scripts/setup first.'
+  ! team_login || stop '.env.claude has a Claude login, and it wins over a subscription. Take the login out of that file first.'
+  command -v docker > /dev/null || stop 'Docker is not installed.'
+  docker info > /dev/null 2>&1 || stop "$(docker_silent 'this command')"
+  if [ -n "$(setting ANTHROPIC_API_KEY)" ]; then
+    in_env=ANTHROPIC_API_KEY
+    what='API key'
+  fi
+  if [ -n "$(setting CLAUDE_CODE_OAUTH_TOKEN)" ]; then
+    in_env="${in_env:+$in_env|}CLAUDE_CODE_OAUTH_TOKEN"
+    what="${what:+$what and the }token"
+  fi
+  if [ -n "$in_env" ]; then
+    ask_line "Use your subscription in place of the $what in .env? [y/N] "
+    case "$(trim "$answer")" in
+      [Yy] | [Yy][Ee][Ss]) ;;
+      *)
+        note "Nothing changed. Madison goes on with the $what in .env."
+        return 0
+        ;;
+    esac
+  fi
+  if ! docker compose ps --status running --services 2> /dev/null | grep -qx agent; then
+    data_is_whole
+    spinner_start 'Starting Madison.'
+    docker compose up -d --wait --wait-timeout 600 > /dev/null 2>&1 < /dev/null ||
+      docker compose up -d --wait --wait-timeout 600 --scale claude-login=0 > /dev/null 2>&1 < /dev/null ||
+      stop 'Madison did not start. "docker compose logs" in its folder says why.'
+    spinner_stop
+  fi
+  anthropic_sign_in || stop 'the login did not finish. Nothing changed. Run the same command to try again.'
+  if [ -n "$in_env" ]; then
+    # .env changes only after Claude answered with the new login: a stop before that, or a refused login, leaves the old one in use.
+    check_login subscription
+    case "$state" in
+      works) ;;
+      refused) stop "Claude does not accept this login, so Madison goes on with the $what in .env. Check that your plan has Claude Code, then run the same command again." ;;
+      *) stop "Madison could not check the login now, so it goes on with the $what in .env. Run the same command again." ;;
+    esac
+    before="$(cat .env && printf x)"
+    remember_subscription
+    rewrite_env "s/^([[:space:]]*(export[[:space:]]+)?($in_env)[[:space:]]*=)/# \\1/"
+    agent_off=1
+    spinner_start 'Starting the agent again.'
+    if ! start_agent_again; then
+      replace_env "${before%x}"
+      ! start_agent_again || agent_off=
+      stop "the agent did not start without the $what, so .env has it again. \"docker compose logs agent\" in its folder says why."
+    fi
+    agent_off=
+    spinner_stop
+    ok "The $what in .env is off now: its line has a # in front."
+  fi
+  check_login 1
+  case "$state" in
+    *' settings '*)
+      # .env has no login now, but the agent was started with one: a line that was taken out by hand, or a stop before its new start.
+      agent_off=1
+      spinner_start 'Starting the agent again.'
+      start_agent_again || stop 'the agent did not start again. "docker compose logs agent" in its folder says why.'
+      agent_off=
+      spinner_stop
+      check_login 1
+      ;;
+  esac
+  case "$state" in
+    *' settings '*) ;;
+    'ok '* | *' unclear' | '') remember_subscription ;;
+  esac
+  case "$state" in
+    'ok login '*' works') ok 'Logged in. Madison uses your Claude subscription.' ;;
+    *' app '*) warn 'Logged in. But the API key that is saved in Madison is used: remove it there to use your subscription.' ;;
+    *' settings '*) stop 'Madison still uses another Claude login, from the settings of the agent. Take it out there, then run the same command again.' ;;
+    'ok login '* | *' unclear') warn 'Logged in. Madison could not check it now.' ;;
+    'ok null '*' works') ok 'Logged in. Claude answered.' ;;
+    'ok '*) warn 'Logged in. But Madison uses another Claude login: look at the settings of the agent.' ;;
+    'needed other '* | 'needed cloud '*) stop 'Madison uses another Claude login, and Claude does not accept that one: look at the settings of the agent.' ;;
+    'needed '*' refused') stop 'Claude does not accept this login. Check that your plan has Claude Code, then run the same command again.' ;;
+    'needed '*) warn 'Madison does not see the login yet. If its page still asks for a login in a minute, run the same command again.' ;;
+    *) warn 'Logged in. Madison could not check it now.' ;;
+  esac
+}
+
+if [ -n "$claude_login" ]; then
+  sign_in_to_claude
+  exit 0
+fi
+
+# The command that the web app shows for that sign-in. It works from any folder. `npx @zernio/madison` sets MADISON_LAUNCHER=npx. Empty
+# for a folder whose name a shell or .env could read in another way: the page then shows it without the folder.
+login_command() {
+  local folder="$PWD"
+  if [ "${MADISON_LAUNCHER:-}" = npx ] && [ "$folder" = "$HOME/madison" ]; then
+    echo 'npx @zernio/madison claude-login'
+    return 0
+  fi
+  case "$folder" in *[\"\'\\\$\`\!\#]* | *$'\n'*) return 0 ;; esac
+  if [ "${MADISON_LAUNCHER:-}" = npx ]; then
+    case "$folder" in *[!A-Za-z0-9_./-]*) folder="\"$folder\"" ;; esac
+    echo "npx @zernio/madison claude-login --dir $folder"
+  else
+    folder="$folder/scripts/setup"
+    case "$folder" in *[!A-Za-z0-9_./-]*) folder="\"$folder\"" ;; esac
+    echo "$folder --claude-login"
+  fi
+}
+
+if [ -z "$only_company" ]; then
+  [ ! -e .env ] || [ -f .env ] || stop '.env is not a file.'
+  for name in MADISON_AGENT_TOKEN MADISON_AGENT_CALLBACK_TOKEN BETTER_AUTH_SECRET MADISON_POSTGRES_PASSWORD MADISON_SECRET_KEY CRON_SECRET; do
+    [ -n "$(setting "$name")" ] || missing+=("$name")
+  done
+  # First, before any step that can stop: the user of the files and where the images come from. A stop later must not leave a clone
+  # that `docker compose up` would pull published images for.
+  early=
+  if [ ! -e .env ]; then
+    # Closed from the start: umask 077.
+    cat .env.example > .env
+    wrote '.env: made from .env.example'
+  fi
+  chmod 600 .env
+  # A token of a run of setup that was cut off.
+  drop_setup_token
+  if [ "$(uname -s)" = Linux ] && [ "$(id -u)" != 1000 ] && [ -z "$(setting MADISON_UID)" ]; then
+    user_id="$(id -u)"
+    early="${early}MADISON_UID=$user_id"$'\n'
+  fi
+  # The published images are for one release and for the user 1000. Every other checkout, such as `main`, builds its own: its
+  # images may not be published, or have older code. A release is a checkout of the tag of the version in compose.yaml, as
+  # `git clone --branch v0.1.0` makes it. `main` is not one, also not while its last commit has that tag.
+  image_user="${user_id:-$(setting MADISON_UID)}"
+  version="$(sed -n -E 's/.*madison-web:\$\{MADISON_VERSION:-([^}]*)\}.*/\1/p' compose.yaml)"
+  # The files that `npx @zernio/madison` downloaded: no git history and no sources, only the file .madison-release with the version
+  # of this release. They can only start the published images.
+  release_files=
+  [ ! -f .madison-release ] || [ "$(cat .madison-release)" != "$version" ] || release_files=1
+  if [ -z "$(setting COMPOSE_FILE)" ]; then
+    if [ -n "$release_files" ]; then
+      # Another user needs images that were made for that user: MADISON_UID in the environment says that they are there.
+      [ "${image_user:-1000}" = 1000 ] || [ "${MADISON_UID:-}" = "$image_user" ] || stop "the published images are for the user 1000, and you are the user $image_user. These files have no sources to build them: install from a clone (docs/user/self-hosting.md), or set MADISON_UID=$image_user when images for your user are on this computer."
+    elif [ -f .madison-release ] && [ ! -f compose.build.yaml ]; then
+      # The marker says: made by `npx @zernio/madison`. A marker of another version means that an update stopped halfway.
+      stop "the files of this folder are of two releases ($(cat .madison-release) and $version): an update stopped halfway. Run it again: npx @zernio/madison update$([ "$PWD" = "$HOME/madison" ] || printf " --dir '%s'" "$PWD")"
+    elif [ "${image_user:-1000}" != 1000 ]; then
+      build='the published ones are for the user 1000'
+    elif env -u GIT_DIR -u GIT_WORK_TREE git symbolic-ref -q HEAD > /dev/null 2>&1 ||
+      ! env -u GIT_DIR -u GIT_WORK_TREE git tag --points-at HEAD 2> /dev/null | grep -xF "v$version" > /dev/null; then
+      build="this is not the release v$version"
+    fi
+  fi
+  if [ -n "$build" ]; then
+    early="${early}COMPOSE_FILE=compose.yaml:compose.build.yaml"$'\n'
+    # Compose separates the files with `;` there.
+    case "$(uname -s)" in MINGW* | MSYS* | CYGWIN*) early="${early}COMPOSE_PATH_SEPARATOR=:"$'\n' ;; esac
+  fi
+  append_env "$early"
+
+  # --fresh: the data of Madison goes, after the typed confirm, before anything starts.
+  if [ -n "$fresh" ]; then
+    no_backup_runs 'nothing was deleted'
+    command -v docker > /dev/null || stop 'Docker is not installed. Nothing was deleted.'
+    volumes="$(docker volume ls -q 2> /dev/null)" || stop "$(docker_silent scripts/setup) Nothing was deleted."
+    existing_volumes
+    section 'Start fresh'
+    if [ -z "${existing[*]-}" ]; then
+      ok 'There is no data of Madison on this computer to delete.'
+      rm -f backups/.half-way
+    else
+      say_what_goes
+      confirm_delete
+      delete_volumes
+    fi
+  fi
+  # A database keeps the password of its first start. A new one here would lock Madison out of it.
+  if [ -z "$(setting MADISON_POSTGRES_PASSWORD)" ] && command -v docker > /dev/null; then
+    volumes="$(docker volume ls -q 2> /dev/null)" || stop "$(docker_silent scripts/setup)"
+    case $'\n'"$volumes"$'\n' in
+      *$'\n'madison_postgres$'\n'*) old_data_found ;;
+    esac
+  fi
+  [ -z "$keep_from" ] || stop '--from keeps the data of an earlier Madison, and there is none to keep here: .env has a database password, or there is no Docker volume madison_postgres. Nothing else was changed.'
+fi
+
+# ---- The company folder: where it is, and if its name can be written
+
+# The same repository on every computer: nothing of the person's own git settings counts here, also not their ignored files.
+# maintenance.auto, gc.auto: git cleans up in the background after a commit, while setup sets the rights of those files and moves them.
+# GIT_OPTIONAL_LOCKS=0: `git status` does not refresh .git/index, which umask 077 would make unreadable for the containers.
+own_git() {
+  env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE -u GIT_OBJECT_DIRECTORY -u GIT_COMMON_DIR -u GIT_CONFIG_COUNT -u GIT_CONFIG_PARAMETERS \
+    HOME="${work:-/nonexistent}/no-home" XDG_CONFIG_HOME="${work:-/nonexistent}/no-home" GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 GIT_DEFAULT_REF_FORMAT=files GIT_DEFAULT_HASH=sha1 GIT_OPTIONAL_LOCKS=0 \
+    GIT_AUTHOR_NAME=Madison GIT_AUTHOR_EMAIL=madison@localhost GIT_COMMITTER_NAME=Madison GIT_COMMITTER_EMAIL=madison@localhost \
+    git -c maintenance.auto=false -c gc.auto=0 "$@"
+}
+
+# The git history of folder $1, made in $2 and not in the folder, so that a stop halfway leaves no broken repository there.
+make_history() {
+  own_git init -q --bare --template= "$2"
+  own_git --git-dir="$2" config core.bare false
+  own_git --git-dir="$2" symbolic-ref HEAD refs/heads/main
+  (cd "$1" && own_git --git-dir="$2" --work-tree=. add -A && own_git --git-dir="$2" --work-tree=. commit -q --no-verify -m "The company folder at the start")
+  # umask 077 made the history closed, and the containers read company/ as another user.
+  chmod -R u+rwX,go+rX "$2"
+}
+
+# One that the terminal exports wins, as in Compose.
+company="${MADISON_COMPANY_DIR-$(setting MADISON_COMPANY_DIR)}"
+[ -n "$company" ] && [ -z "$only_company" ] || company=./company
+company="${company%/}"
+[ ! -e "$company" ] || [ -d "$company" ] || stop "$company is not a folder."
+[ -e "$company" ] || [ ! -L "$company" ] || stop "$company is a link to a folder that does not exist."
+
+example_id="$(yaml_workspace examples/company/madison.yaml id)"
+example_name="$(yaml_workspace examples/company/madison.yaml name)"
+# The file $1 still has the workspace of examples/company.
+has_example_workspace() {
+  [ -n "$example_id" ] && [ "$(yaml_workspace "$1" id)" = "$example_id" ] && [ "$(yaml_workspace "$1" name)" = "$example_name" ]
+}
+
+# The file $1 is the example, as it is. A person who changed anything else has made the file theirs.
+is_example_file() {
+  cmp -s "$1" examples/company/madison.yaml
+}
+
+# A database of Madison is there: its rows carry the workspace id, so a new id would hide them.
+started=
+if command -v docker > /dev/null; then
+  # A Docker that does not answer is no proof that there is no database: the name waits (not with --company, which is for a Madison without Docker).
+  if volumes_now="$(docker volume ls -q 2> /dev/null)"; then
+    case $'\n'"$volumes_now"$'\n' in
+      *$'\n'madison_postgres$'\n'*) started=1 ;;
+    esac
+  elif [ -z "$only_company" ]; then
+    started=1
+  fi
+fi
+
+# Can this script write the company's name? A folder that is there already gets it only when nothing of the person would change:
+# a git repository on `main`, with no remote and no change in a file that git has, or one without git, which gets its history first.
+name_can_be_written() {
+  local file="$company/madison.yaml"
+  [ -z "$started" ] || return 1
+  if [ -e "$company/.git" ] || [ -L "$company/.git" ]; then
+    [ -f "$file" ] && [ ! -L "$file" ] && is_example_file "$file" || return 1
+    [ "$(own_git -C "$company" symbolic-ref -q HEAD 2> /dev/null)" = refs/heads/main ] || return 1
+    [ -z "$(own_git -C "$company" remote 2> /dev/null)" ] || return 1
+    [ -n "$(own_git -C "$company" ls-files -- madison.yaml 2> /dev/null)" ] || return 1
+    # Files that git does not know change nothing here: only madison.yaml and CLAUDE.md are written, and only when git has them.
+    status_now="$(own_git -C "$company" status --porcelain --untracked-files=no 2> /dev/null)" || return 1
+    [ -z "$status_now" ]
+  elif [ -e "$file" ] || [ -L "$file" ]; then
+    [ -f "$file" ] && [ ! -L "$file" ] && is_example_file "$file"
+  else
+    # A folder with other files and no madison.yaml is the person's.
+    [ ! -d "$company" ] || [ -z "$(find "$company" -mindepth 1 -maxdepth 1 ! -name .DS_Store)" ]
+  fi
+}
+
+# ---- The questions: the Claude login, the company's name, the ports
+
+if [ -z "$only_company" ]; then
+  step 'Claude login'
+  # In a terminal, a key that the terminal has is a question, not an answer: many terminals export one for other work. With
+  # --yes, or with no terminal, it is the answer.
+  terminal_key=
+  if [ -n "$ask" ] && [ -n "$key_from_env" ]; then
+    terminal_key="$key_from_env"
+    key_from_env=
+  fi
+  [ -z "$web_left_out" ] || note "--web does not use what this terminal sets:$web_left_out. Give it in the web app."
+  # A Codex or a Gemini install (MADISON_PROVIDER, in .env or from this terminal) runs nothing new on Claude: setup asks no Claude
+  # login. on_codex names the runtime then: codex or gemini.
+  on_codex="$(setting MADISON_PROVIDER)"
+  [ -n "$on_codex" ] || on_codex="$provider_from_env"
+  case "$on_codex" in codex | gemini) ;; *) on_codex= ;; esac
+  if [ -n "$(setting ANTHROPIC_API_KEY)" ] || [ -n "$(setting CLAUDE_CODE_OAUTH_TOKEN)" ] || team_login; then
+    ok 'Claude login: it is set already, in .env or .env.claude.'
+  elif [ -n "$(setting MADISON_CLAUDE_LOGIN)" ] && { [ -n "$ask" ] || [ -z "$key_from_env$token_from_env" ]; }; then
+    # In a terminal, a login that it has for other work does not take the place of the subscription. With --yes it is an answer.
+    ok 'Claude login: your Claude subscription. To log in again: scripts/setup --claude-login'
+    [ -z "$terminal_key$token_from_env" ] || note 'The Claude login of this terminal is not used. Set it in .env to use it.'
+  elif [ -n "$web" ] && [ -n "$on_codex" ]; then
+    ok "Claude login: not needed. Madison runs on $(runtime_name "$on_codex"), and the web app asks for its login."
+  elif [ -n "$web" ]; then
+    ok 'Claude login: the web app asks for an Anthropic API key, after Zernio and your company name.'
+  elif [ -n "$on_codex" ] && [ -n "$ask" ]; then
+    # In a terminal on Codex or Gemini, setup asks nothing, not even for a key that the terminal has. With --yes, a key or a token
+    # of the terminal is still saved below, as before.
+    ok "Claude login: not needed. Madison runs on $(runtime_name "$on_codex") (MADISON_PROVIDER=$on_codex)."
+  elif [ -n "$terminal_key" ]; then
+    if api_key_ok "$terminal_key"; then
+      ask_line 'This terminal has an ANTHROPIC_API_KEY. Use it for Madison? It is not shown. [Y/n] '
+      case "$answer" in
+        [Nn]*) ask_login ;;
+        *)
+          api_key="$terminal_key"
+          ok 'Claude login: taken from ANTHROPIC_API_KEY. It is not shown.'
+          [ -z "$token_from_env" ] || note 'CLAUDE_CODE_OAUTH_TOKEN is set too. The API key wins, so the token is not used and not saved.'
+          ;;
+      esac
+    else
+      note 'The ANTHROPIC_API_KEY of this terminal does not have the form of an Anthropic API key, so setup does not use it.'
+      if [ -n "$token_from_env" ]; then use_env_token; else ask_login; fi
+    fi
+  elif [ -n "$on_codex" ] && [ -n "$key_from_env$token_from_env" ] && ! { [ -n "$key_from_env" ] && api_key_ok "$key_from_env"; } && ! { [ -n "$token_from_env" ] && token_ok "$token_from_env"; }; then
+    # On Codex or Gemini no Claude login is needed: one of the wrong form (of other work, or of a gateway) stops nothing.
+    note 'The Claude login of this terminal does not have the form of an Anthropic API key or token, so setup does not use it.'
+    ok "Claude login: not needed. Madison runs on $(runtime_name "$on_codex") (MADISON_PROVIDER=$on_codex)."
+  elif [ -n "$key_from_env" ] && [ -n "$token_from_env" ] && ! api_key_ok "$key_from_env"; then
+    # A token is given too: a key of another form (of a gateway, or of other work) is not the one, and stops nothing.
+    note 'ANTHROPIC_API_KEY does not have the form of an Anthropic API key, so setup uses CLAUDE_CODE_OAUTH_TOKEN.'
+    use_env_token
+  elif [ -n "$key_from_env" ]; then
+    api_key_ok "$key_from_env" || stop "ANTHROPIC_API_KEY is not an Anthropic API key. $(api_key_problem "$key_from_env"). Nothing else changed."
+    api_key="$key_from_env"
+    ok 'Claude login: taken from ANTHROPIC_API_KEY. It is not shown.'
+    [ -z "$token_from_env" ] || note 'CLAUDE_CODE_OAUTH_TOKEN is set too. The API key wins, so the token is not used and not saved.'
+  elif [ -n "$token_from_env" ]; then
+    use_env_token
+  elif [ -n "$on_codex" ]; then
+    ok "Claude login: not needed. Madison runs on $(runtime_name "$on_codex") (MADISON_PROVIDER=$on_codex)."
+  elif [ -n "$ask" ]; then
+    ask_login
+  else
+    warn 'Claude login: not set in .env. It is in the list at the end.'
+  fi
+  # The model provider and its key come from the environment only: setup asks no question for them, and the web app has them in
+  # Settings. A value of a wrong form stops here, before anything changed. One that .env has already stays. A key counts only for
+  # the provider that is chosen: many shells export OPENAI_API_KEY or GEMINI_API_KEY for other work, and that key stays out.
+  if [ -n "$provider_from_env$openai_from_env$gemini_from_env" ]; then
+    step 'Model provider'
+    if [ -n "$provider_from_env" ]; then
+      provider_ok "$provider_from_env" || stop 'MADISON_PROVIDER is claude, codex (OpenAI) or gemini. Nothing else changed.'
+      if [ -n "$(setting MADISON_PROVIDER)" ]; then
+        ok 'Model provider: it is set already, in .env.'
+      else
+        provider_value="$provider_from_env"
+        ok "Model provider: $provider_value, from MADISON_PROVIDER."
+        case "$provider_value" in
+          codex) note 'Everything runs on Codex: it needs OPENAI_API_KEY or codex login, and no Claude login.' ;;
+          gemini) note 'Everything runs on Gemini: it needs GEMINI_API_KEY or a key typed in the page, and no Claude login.' ;;
+        esac
+      fi
+    fi
+    # A provider key of the terminal for another provider: say why it is not used, and where the provider is chosen (.env wins).
+    unused_key_note() {
+      if [ -n "$(setting MADISON_PROVIDER)" ]; then
+        # Only a name that setup knows is shown, never another value of .env.
+        case "$(setting MADISON_PROVIDER)" in claude | codex | gemini) named=" $(setting MADISON_PROVIDER)" ;; *) named= ;; esac
+        note "$1 of this terminal is not used: .env names the model provider$named, and .env wins. Set MADISON_PROVIDER=$2 in .env to use it."
+      else
+        note "$1 of this terminal is not used: the model provider is not $2. Set MADISON_PROVIDER=$2 to use it."
+      fi
+    }
+    chosen_provider="$(setting MADISON_PROVIDER)"
+    [ -n "$chosen_provider" ] || chosen_provider="$provider_from_env"
+    if [ -n "$openai_from_env" ] && [ "$chosen_provider" != codex ]; then
+      unused_key_note OPENAI_API_KEY codex
+    elif [ -n "$openai_from_env" ]; then
+      openai_key_ok "$openai_from_env" || stop 'OPENAI_API_KEY is not an OpenAI API key: it starts with sk-, and has no spaces. Nothing else changed.'
+      if [ -n "$(setting OPENAI_API_KEY)" ]; then ok 'OpenAI API key: it is set already, in .env.'; else openai_key="$openai_from_env"; ok 'OpenAI API key: taken from OPENAI_API_KEY. It is not shown.'; fi
+    fi
+    if [ -n "$gemini_from_env" ] && [ "$chosen_provider" != gemini ]; then
+      unused_key_note GEMINI_API_KEY gemini
+    elif [ -n "$gemini_from_env" ]; then
+      gemini_key_ok "$gemini_from_env" || stop 'GEMINI_API_KEY is not a Gemini API key: copy it again from Google AI Studio, with no spaces. Nothing else changed.'
+      if [ -n "$(setting GEMINI_API_KEY)" ]; then ok 'Gemini API key: it is set already, in .env.'; else gemini_key="$gemini_from_env"; ok 'Gemini API key: taken from GEMINI_API_KEY. It is not shown.'; fi
+    fi
+  fi
+fi
+
+step 'Company name'
+company_name=
+if ! name_can_be_written; then
+  current_id="$(yaml_workspace "$company/madison.yaml" id 2> /dev/null || true)"
+  if [ -n "$browser" ] && [ -n "$started" ] && [ -z "$only_company" ] && [ -f "$company/madison.yaml" ] && [ ! -L "$company/madison.yaml" ] && has_example_workspace "$company/madison.yaml"; then
+    # Madison started before: the web app changes the shown name only, and never the id.
+    ok 'Company name: the web app asks for it, after Zernio.'
+  elif [ -n "$browser" ] && [ -f "$company/madison.yaml" ] && [ -n "$current_id" ] && [ "$current_id" = "$example_id" ] && ! has_example_workspace "$company/madison.yaml"; then
+    ok 'Company name: it is set already.'
+  elif [ -f "$company/madison.yaml" ] && [ -n "$current_id" ] && [ "$current_id" != "$example_id" ]; then
+    ok "Company name: it is set already (workspace.id: $current_id)."
+  elif [ -f "$company/madison.yaml" ] && has_example_workspace "$company/madison.yaml"; then
+    if [ -n "$only_company" ]; then where='The box at the end says what to do.'; else where='The list at the end says what to do.'; fi
+    warn "Company name: the example stays, because the folder is not an unchanged copy of the example on main with no remote, or Madison started here before, or Docker did not answer. $where"
+  elif [ -d "$company" ] && [ -n "$(find "$company" -mindepth 1 -maxdepth 1 ! -name .DS_Store)" ] && [ ! -f "$company/madison.yaml" ]; then
+    warn "Company name: $company has no madison.yaml, so there is nothing to name."
+  elif [ -n "$started" ] && [ -n "$browser" ] && [ -z "$only_company" ] && { [ ! -d "$company" ] || [ -z "$(find "$company" -mindepth 1 -maxdepth 1 ! -name .DS_Store)" ]; }; then
+    # The company folder is made from the example below: the web app asks for the name, and never changes the id.
+    ok 'Company name: the web app asks for it, after Zernio.'
+  elif [ -n "$started" ]; then
+    warn 'Company name: it waits. Madison started here before, or Docker did not answer, and a new workspace id would hide the rows of its database.'
+  fi
+  [ -z "${MADISON_COMPANY_NAME:-}" ] || warn "MADISON_COMPANY_NAME: not used. $company has no unchanged copy of the example on main, with no remote, or a database of Madison is there, or Docker did not answer."
+else
+  if [ -n "${MADISON_COMPANY_NAME:-}" ]; then
+    company_name="$(clean_name "$MADISON_COMPANY_NAME")"
+  elif [ -n "$ask" ] && [ -z "$browser" ]; then
+    ask_line "Your company's name: "
+    company_name="$(clean_name "$answer")"
+  fi
+  if [ -n "$company_name" ]; then
+    ok "Company name: \"$company_name\", with the workspace id $(slug_of "$company_name"). It is written below."
+  elif [ -n "$browser" ] && [ -z "$only_company" ]; then
+    ok 'Company name: the web app asks for it, after Zernio.'
+  else
+    if [ -n "$only_company" ]; then
+      warn 'Company name: not set. Run scripts/setup --company again with MADISON_COMPANY_NAME set, or change workspace.id and workspace.name in the madison.yaml of the folder.'
+    else
+      warn 'Company name: not set. It is in the list at the end.'
+    fi
+  fi
+fi
+
+if [ -z "$only_company" ]; then
+  step 'Ports'
+  choose_port MADISON_PORT 3000 'web app'
+  web_port_value="$port_value"
+  choose_port MADISON_POSTGRES_PORT 5432 'database'
+  postgres_port_value="$port_value"
+  for port_name in MADISON_PORT:3000:'web app' MADISON_POSTGRES_PORT:5432:database; do
+    port_default="${port_name#*:}"
+    label="${port_default#*:}"
+    port_default="${port_default%%:*}"
+    port_name="${port_name%%:*}"
+    if [ "$port_name" = MADISON_PORT ] && [ -n "$web_port_value" ]; then chosen="$web_port_value"
+    elif [ "$port_name" = MADISON_POSTGRES_PORT ] && [ -n "$postgres_port_value" ]; then chosen="$postgres_port_value"
+    elif [ -n "$(setting "$port_name")" ]; then chosen="$(setting "$port_name") (from .env)"
+    else chosen="$port_default (the default)"; fi
+    ok "Port of the $label: $chosen."
+  done
+fi
+
+# ---- The company folder
+
+# Writes the company's name in the company folder as workspace.name, with a workspace.id from it, and commits it.
+write_company_name() {
+  local file="$company/madison.yaml" id quoted notes="$company/CLAUDE.md" files=(madison.yaml)
+  id="$(slug_of "$company_name")"
+  # A YAML string in single quotes: only a quote itself needs a second quote.
+  quoted="'$(printf '%s' "$company_name" | LC_ALL=C sed "s/'/''/g")'"
+  edit_tmp="$(mktemp "$company/.madison.yaml.XXXXXX")" || stop "you cannot write in $company."
+  # In ENVIRON, so that awk reads no backslash in a name as an escape.
+  WS_ID="$id" WS_NAME="$quoted" LC_ALL=C awk '
+    /^workspace:[[:space:]]*(#.*)?$/ { inside = 1; print; next }
+    inside && /^[^[:space:]#]/ { inside = 0 }
+    inside && /^[[:space:]]+id:/ && !wrote_id { match($0, /^[[:space:]]+/); print substr($0, 1, RLENGTH) "id: \047" ENVIRON["WS_ID"] "\047"; wrote_id = 1; next }
+    inside && /^[[:space:]]+name:/ && !wrote_name { match($0, /^[[:space:]]+/); print substr($0, 1, RLENGTH) "name: " ENVIRON["WS_NAME"]; wrote_name = 1; next }
+    { print }
+    END { if (!wrote_id || !wrote_name) exit 3 }
+  ' "$file" > "$edit_tmp" || stop "$file has no workspace id and name to change."
+  chmod 644 "$edit_tmp"
+  mv -f "$edit_tmp" "$file"
+  edit_tmp=
+  # The same id is in the notes of the agent.
+  if [ -f "$notes" ] && [ ! -L "$notes" ] && [ -n "$(own_git -C "$company" ls-files -- CLAUDE.md)" ] && LC_ALL=C grep -q "^Workspace id in Madison's database: .$example_id.[[:space:]]*\$" "$notes"; then
+    edit_tmp="$(mktemp "$company/.CLAUDE.md.XXXXXX")" || stop "you cannot write in $company."
+    LC_ALL=C sed -E "s/^(Workspace id in Madison's database: .)$example_id(.[[:space:]]*)\$/\\1$id\\2/" "$notes" > "$edit_tmp" || stop "could not change the workspace id in $notes."
+    chmod 644 "$edit_tmp"
+    mv -f "$edit_tmp" "$notes"
+    edit_tmp=
+    files+=(CLAUDE.md)
+  elif [ -e "$notes" ]; then
+    warn "$notes: change the workspace id there to $id, as in madison.yaml. The agent reads it there."
+  fi
+  # umask 022: the commit rewrites .git/index, and the containers read it as another user.
+  if ! (umask 022 && own_git -C "$company" -c commit.gpgSign=false -c core.hooksPath=/dev/null add -- "${files[@]}" &&
+    own_git -C "$company" -c commit.gpgSign=false -c core.hooksPath=/dev/null commit -q --no-verify -m 'Company name'); then
+    stop "the name is in $company, but git could not commit it. Commit it: git -C \"$company\" add madison.yaml CLAUDE.md && git -C \"$company\" commit -m \"Company name\""
+  fi
+  ok "$company: workspace.name is \"$company_name\" and workspace.id is $id, committed."
+  wrote "$company/madison.yaml: workspace.name and workspace.id, in a commit"
+}
+
+folder_problems=
+if [ -n "$only_company" ]; then step 'Company folder'; else step 'Writing files'; fi
+if [ -e "$company/.git" ] || [ -L "$company/.git" ]; then
+  ok "$company: it is a git repository already, so it stays as it is."
+  if [ -n "$(git -C "$company" remote 2> /dev/null)" ]; then main=origin/main; else main=main; fi
+  git -C "$company" rev-parse -q --verify "$main^{commit}" > /dev/null 2>&1 || {
+    warn "$company: it has no branch $main with a commit, and Madison does not start without it."
+    folder_problems="${folder_problems}$company has no branch $main with a commit, and Madison does not start without it"$'\n'
+  }
+else
+  command -v git > /dev/null || stop 'this needs git.'
+  # The folder itself when $company is a link to it.
+  if [ -d "$company" ]; then
+    place="$(cd "$company" && pwd -P)"
+  else
+    [ -d "$(dirname "$company")" ] || stop "the folder around $company does not exist."
+    place="$(cd "$(dirname "$company")" && pwd -P)/$(basename "$company")"
+  fi
+  parent="$(dirname "$place")"
+  # Beside the folder, so that the last step is one move on the same disk.
+  work="$(mktemp -d "$parent/company.setup.XXXXXX" 2> /dev/null)" || stop "you cannot write in $parent."
+  # What the Mac's Finder leaves in a folder is no file of the person.
+  if [ ! -d "$place" ] || [ -z "$(find "$place" -mindepth 1 -maxdepth 1 ! -name .DS_Store)" ]; then
+    cp -R examples/company "$work/company"
+    # The containers read it as another user.
+    chmod -R u+rwX,go+rX "$work/company"
+    make_history "$work/company" "$work/git"
+    mv "$work/git" "$work/company/.git"
+    [ ! -d "$place" ] || { rm -f "$place/.DS_Store" && rmdir "$place"; }
+    mv "$work/company" "$place"
+    ok "$company: made from examples/company, with a git history on this computer only."
+    wrote "$company: made from examples/company, with a git history"
+  else
+    # A part of another repository, which can have a remote: a repository inside it would surprise both.
+    [ -z "$(own_git -C "$place" ls-files 2> /dev/null)" ] || stop "$company is part of another git repository. Madison needs a folder of its own: move it out, or set MADISON_COMPANY_DIR in .env."
+    make_history "$place" "$work/git"
+    mv "$work/git" "$place/.git"
+    ok "$company: it had no git history, so it has one now, with your files in the first commit. Nothing leaves this computer."
+    wrote "$company: a git history for your files"
+  fi
+fi
+if [ ! -f "$company/madison.yaml" ]; then
+  warn "$company: it has no madison.yaml, and Madison does not start without it. Copy examples/company/madison.yaml there."
+  folder_problems="${folder_problems}$company has no madison.yaml, and Madison does not start without it: copy examples/company/madison.yaml there"$'\n'
+fi
+
+if [ -n "$only_company" ]; then
+  [ -z "$company_name" ] || write_company_name
+  echo
+  {
+    open_lines="$(printf '%s\n%s\n' "$(name_open_point)" "$folder_problems" | sed '/^$/d')"
+    if [ -n "$open_lines" ]; then
+      printf '%s\n' "$open_lines" | while IFS= read -r open_line; do echo "Open point: $open_line."; done
+      echo
+    fi
+    written_lines
+  } | box
+  exit 0
+fi
+
+# ---- .env
+
+lines=
+for name in ${missing[@]+"${missing[@]}"}; do
+  secret="$(od -An -N32 -tx1 /dev/urandom | tr -d ' \n')"
+  [ "${#secret}" = 64 ] || stop 'this computer gave no random number.'
+  lines="$lines$name=$secret"$'\n'
+done
+[ -z "$api_key" ] || lines="${lines}ANTHROPIC_API_KEY=$api_key"$'\n'
+[ -z "$token" ] || lines="${lines}CLAUDE_CODE_OAUTH_TOKEN=$token"$'\n'
+[ -z "$provider_value" ] || lines="${lines}MADISON_PROVIDER=$provider_value"$'\n'
+[ -z "$openai_key" ] || lines="${lines}OPENAI_API_KEY=$openai_key"$'\n'
+[ -z "$gemini_key" ] || lines="${lines}GEMINI_API_KEY=$gemini_key"$'\n'
+[ -z "$web_port_value" ] || lines="${lines}MADISON_PORT=$web_port_value"$'\n'
+[ -z "$postgres_port_value" ] || lines="${lines}MADISON_POSTGRES_PORT=$postgres_port_value"$'\n'
+choose_login_ports
+if [ -n "$login_port_first" ]; then
+  [ -z "$(setting MADISON_LOGIN_PORT_FIRST)$(setting MADISON_LOGIN_PORT_LAST)" ] || rewrite_env '/^MADISON_LOGIN_PORT_(FIRST|LAST)=/d'
+  lines="${lines}MADISON_LOGIN_PORT_FIRST=$login_port_first"$'\n'"MADISON_LOGIN_PORT_LAST=$((login_port_first + 7))"$'\n'
+fi
+# The page's command for the sign-in with a subscription. An .env of another folder (--from) has the one of that folder.
+login_command="$(login_command)"
+if [ "$(setting MADISON_LOGIN_COMMAND)" != "$login_command" ]; then
+  [ -z "$(setting MADISON_LOGIN_COMMAND)" ] || rewrite_env '/^MADISON_LOGIN_COMMAND=/d'
+  [ -z "$login_command" ] || lines="${lines}MADISON_LOGIN_COMMAND='$login_command'"$'\n'
+fi
+append_env "$lines"
+# A login that was given now wins over the subscription.
+[ -z "$api_key$token" ] || [ -z "$(setting MADISON_CLAUDE_LOGIN)" ] || rewrite_env '/^MADISON_CLAUDE_LOGIN=/d'
+if [ "${#missing[@]}" -gt 0 ]; then
+  if [ "${#missing[@]}" = 1 ]; then ok '1 secret created.'; else ok "${#missing[@]} secrets created."; fi
+  [ -z "$verbose" ] || note "${missing[*]}"
+  if [ "${#missing[@]}" = 1 ]; then wrote '.env: a new secret'; else wrote ".env: ${#missing[@]} new secrets"; fi
+else
+  ok 'The secrets are there already.'
+fi
+[ -z "$api_key$token" ] || { ok 'Claude login saved. It is not shown.'; wrote '.env: your Claude login'; }
+[ -z "$provider_value" ] || wrote ".env: the model provider $provider_value"
+[ -z "$openai_key$gemini_key" ] || { ok 'Provider key saved. It is not shown.'; wrote '.env: your provider key'; }
+[ -z "$web_port_value" ] || { ok "Web port $web_port_value saved."; wrote ".env: web port $web_port_value"; }
+[ -z "$postgres_port_value" ] || { ok "Database port $postgres_port_value saved."; wrote ".env: database port $postgres_port_value"; }
+if [ -n "$user_id" ]; then
+  ok "The files belong to your user ($user_id)."
+  note 'If you started Madison here before, docs/user/self-hosting.md has the steps for a changed user.'
+  wrote ".env: your user id $user_id"
+  [ -z "$verbose" ] || note 'MADISON_UID'
+fi
+if [ -n "$build" ]; then
+  ok "The images are built on this computer, because $build."
+  wrote '.env: the line that builds the images here'
+  [ -z "$verbose" ] || note 'COMPOSE_FILE'
+fi
+case " ${missing[*]-} " in
+  *' MADISON_SECRET_KEY '*) warn 'Back up your .env file: it holds the key that protects your Zernio key.' ;;
+esac
+
+# After .env: a stop in the name must not lose the token.
+[ -z "$company_name" ] || write_company_name
+
+# The earlier data that --web kept: setup waits for the choice of the web app's first page, and asks it with a token of this run.
+# Only with a person at the terminal (they can stop the wait), when Madison starts, and with curl to ask.
+if [ -n "$kept_earlier" ] && [ -n "$terminal" ] && [ -z "$no_start" ] && [ -f .env ] && [ ! -L .env ] && command -v curl > /dev/null; then
+  setup_token="$(od -An -N32 -tx1 /dev/urandom | tr -d ' \n')"
+  [ "${#setup_token}" = 64 ] || stop 'this computer gave no random number.'
+  token_written=1
+  append_env "MADISON_SETUP_TOKEN=$setup_token"$'\n'
+fi
+
+name_point="$(name_open_point)"
+
+# ---- Start Madison
+
+web_port="${web_port_value:-$(setting MADISON_PORT)}"
+case "$(setting COMPOSE_FILE)" in
+  *compose.build.yaml*) start_command='docker compose up -d --build --wait'; start_flags=(-d --build --wait) ;;
+  *) start_command='docker compose up -d --wait'; start_flags=(-d --wait) ;;
+esac
+# Starts Madison and waits until each part is healthy. A start that fails stops, with the end of the log.
+start_madison() {
+  section 'Starting Madison'
+  command -v docker > /dev/null || stop 'Docker is not installed. Install it, then run scripts/setup again.'
+  docker info > /dev/null 2>&1 || stop "$(docker_silent scripts/setup)"
+  data_is_whole
+  warn_old_docker
+  start_log="$(mktemp -d "${TMPDIR:-/tmp}/madison-start.XXXXXX")" || stop 'you cannot write in the temporary folder.'
+  case "$start_command" in
+    *--build*) start_what='Building Madison. The first time takes a few minutes.' ;;
+    *) start_what='Downloading Madison. The first time takes a few minutes.' ;;
+  esac
+  spinner_start "$start_what"
+  start_status=0
+  # Each try has its own output in $start_log/try, so that the end checks the last try only; log has all of them.
+  docker compose up "${start_flags[@]}" --wait-timeout 600 > "$start_log/try" 2>&1 < /dev/null || start_status=$?
+  cat "$start_log/try" > "$start_log/log"
+  # Docker Desktop on a Mac can keep an old view of a path (often one that was deleted and made again, such as a clone in the same
+  # place as an earlier one): its error says that the company folder does not exist, while it is there. A moment may help, so the
+  # start is tried again, without a new build (the images are made).
+  start_unseen=
+  start_try=0
+  while [ "$start_status" != 0 ] && [ "$start_try" -lt 3 ] && [ -d "$company" ] &&
+    LC_ALL=C grep -q 'bind source path does not exist' "$start_log/try"; do
+    start_unseen=1
+    start_try=$((start_try + 1))
+    sleep "${MADISON_SETUP_RETRY_WAIT:-5}"
+    start_status=0
+    docker compose up -d --wait --wait-timeout 600 > "$start_log/try" 2>&1 < /dev/null || start_status=$?
+    cat "$start_log/try" >> "$start_log/log"
+  done
+  # Madison needs its Claude login of the page only for that login: without it, the page takes an API key.
+  start_without_login=
+  if [ "$start_status" != 0 ] && login_did_not_start "$start_log/try"; then
+    start_without_login=1
+    start_status=0
+    # With the build, where there is one: a build that did not work must not end as an older Madison that runs.
+    docker compose up "${start_flags[@]}" --wait-timeout 600 --scale claude-login=0 > "$start_log/try" 2>&1 < /dev/null || start_status=$?
+    cat "$start_log/try" >> "$start_log/log"
+  fi
+  spinner_stop
+  if [ "$start_status" != 0 ]; then
+    printf '\n'
+    tail -n 50 "$start_log/log"
+    printf '\n'
+    kept="$start_log"
+    start_log=
+    if [ -n "$start_unseen" ] && LC_ALL=C grep -q 'bind source path does not exist' "$kept/try"; then
+      stop "Docker does not see the folder $company, but it is there. Docker Desktop keeps an old view of a path that was deleted and made again. Restart Docker Desktop, then run scripts/setup again: it keeps what it made. The full log is in $kept/log"
+    fi
+    stop "Madison did not start. The full log is in $kept/log. When a part of Madison stopped, docker compose logs says why: run it in $PWD."
+  fi
+  ok 'Madison is running.'
+  [ -z "$start_without_login" ] ||
+    warn 'The login with a Claude subscription does not run in the page. Use an Anthropic API key there, or run scripts/setup --claude-login.'
+  started_now=1
+  # The log of a start that worked.
+  { rm -f "$start_log/log" "$start_log/try" && rmdir "$start_log"; } 2> /dev/null || true
+  start_log=
+}
+
+# The program that opens a page in the browser on this computer: `open` on a Mac, `xdg-open` on Linux with a display. Nothing (and
+# 1) when there is none, as on a server with no screen.
+browser_opener() {
+  case "$(uname -s)" in
+    Darwin) command -v open > /dev/null && echo open ;;
+    Linux) [ -n "${DISPLAY:-}${WAYLAND_DISPLAY:-}" ] && command -v xdg-open > /dev/null && echo xdg-open ;;
+    *) return 1 ;;
+  esac
+}
+
+# Opens the address $1 with the program $2 (browser_opener). The address is always the one that setup made from the port number of
+# this Madison: never one from input.
+open_browser() {
+  case "$1" in http://127.0.0.1:[0-9]*) ;; *) return 1 ;; esac
+  case "${1#http://127.0.0.1:}" in *[!0-9]*) return 1 ;; esac
+  case "$2" in open | xdg-open) "$2" "$1" > /dev/null 2>&1 < /dev/null ;; *) return 1 ;; esac
+}
+
+# The web app answers at $1: up to 30 seconds. Without curl, the health check of `up --wait` is the answer.
+web_answers() {
+  local tries=0
+  command -v curl > /dev/null || return 0
+  until curl -q --noproxy '*' -s -o /dev/null --max-time 5 "$1"; do
+    tries=$((tries + 1))
+    [ "$tries" -lt 30 ] || return 1
+    sleep 1
+  done
+}
+
+# Waits for the choice of the first page about the earlier data: it asks the web app every 2 seconds, with the token of this run.
+# The answer is only `keep` or `fresh`; nothing in it is run. Ctrl-C stops the wait, and the data stays. Sets $chosen.
+# Tells the web app that setup does not wait any more and deletes nothing: it took no answer, or it took "fresh" and stopped before
+# compose down. The page then shows that the data stays, and does not wait for a delete that does not come. The token goes on curl's input, as in wait_for_choice.
+setup_stops() {
+  printf 'header = "authorization: Bearer %s"\n' "$setup_token" |
+    curl -q -K - --noproxy '*' -s -o /dev/null --max-time 5 -X DELETE "$web_address/api/internal/setup/earlier-data" > /dev/null 2>&1 || true
+  # After the call: one that a signal cut short is sent again by clean, which ignores the signals.
+  waiting=
+}
+
+wait_for_choice() {
+  local said='' stopped=''
+  chosen=
+  section 'Earlier data'
+  note "In the browser, log in. The first page lets you keep the earlier data (nothing to do) or start fresh."
+  note 'Waiting for your choice there. Press Ctrl-C to stop waiting: the data stays.'
+  trap 'stopped=1' INT
+  waiting=1
+  while [ -z "$stopped" ]; do
+    # The token goes to curl on its input, as a line of its settings: it is in no command line. -q first: no ~/.curlrc.
+    said="$(printf 'header = "authorization: Bearer %s"\n' "$setup_token" |
+      curl -q -K - --noproxy '*' -s --max-time 5 "$web_address/api/internal/setup/earlier-data" 2> /dev/null)" || said=
+    case "$said" in
+      '{"choice":"fresh"}') chosen=fresh ;;
+      '{"choice":"keep"}') chosen=keep ;;
+    esac
+    [ -z "$chosen" ] || break
+    sleep "${MADISON_SETUP_POLL_WAIT:-2}" || true
+  done
+  # A Ctrl-C that came with the answer wins: stopped means no delete.
+  [ -z "$stopped" ] || chosen=
+  # Stopped (with an answer or not): the web app is told; a second Ctrl-C does not stop that. Keep: nothing more to tell. Fresh: setup still waits, in the eyes of the web app, until
+  # compose down (delete_volumes); a stop before it tells the web app (clean), so the page does not wait for a delete that does not come.
+  case "$chosen" in
+    '')
+      trap '' INT
+      setup_stops
+      ;;
+    keep) waiting= ;;
+  esac
+  trap 'exit 130' INT
+  drop_setup_token
+  token_written=
+  [ -n "$waiting" ] || setup_token=
+}
+
+started_now=
+if [ -z "$no_start" ] && [ -z "$folder_problems" ] && { [ -z "$name_point" ] || [ -n "$started" ]; }; then
+  start_madison
+fi
+
+# The address of the web app on this computer: only a port number from .env goes in it.
+case "${web_port:-}" in '' | *[!0-9]*) web_address='http://127.0.0.1:3000' ;; *) web_address="http://127.0.0.1:$web_port" ;; esac
+if [ -n "$started_now" ] && [ -n "$open_web" ]; then
+  opener="$(browser_opener)" || opener=
+  if [ -n "$opener" ] && web_answers "$web_address" && open_browser "$web_address" "$opener"; then
+    ok "Opened $web_address in your browser."
+  else
+    note "Open $web_address in your browser."
+  fi
+fi
+chosen=
+if [ -n "$started_now" ] && [ -n "$setup_token" ]; then
+  wait_for_choice
+  case "$chosen" in
+    fresh)
+      section 'Start fresh'
+      ok 'You chose to start fresh, in the browser.'
+      volumes="$(docker volume ls -q 2> /dev/null)" || stop 'Docker does not answer. Nothing was deleted: the data stays.'
+      existing_volumes
+      say_what_goes
+      delete_volumes
+      start_madison
+      ok 'Madison started fresh, with no data. Reload the page in the browser, and log in again.'
+      ;;
+    keep) ok 'You kept the earlier data.' ;;
+    *) ok 'Stopped waiting. The earlier data stays. To start fresh later, run scripts/setup --fresh in this folder.' ;;
+  esac
+fi
+
+echo
+echo 'Next:'
+open_points=0
+todo() { echo "  - $1"; open_points=$((open_points + 1)); }
+# A Gemini install needs a Gemini key: in .env, or typed in the page.
+[ "$(setting MADISON_PROVIDER)" != gemini ] || [ -n "$(setting GEMINI_API_KEY)" ] || [ -n "$web" ] || todo 'the Gemini API key: type it in the page (Settings > Connections), or set GEMINI_API_KEY in .env. Skip this if you typed it already'
+# A Codex install (MADISON_PROVIDER=codex) runs nothing new on Claude: it needs no Claude login, but Codex's sign-in.
+[ "$(setting MADISON_PROVIDER)" != codex ] || [ -n "$(setting OPENAI_API_KEY)" ] || [ -n "$web" ] || todo 'log Codex in: set OPENAI_API_KEY in .env, or run the ChatGPT login that the page shows (Settings > Connections). Skip this if Codex is logged in already'
+[ "$(setting MADISON_PROVIDER)" = codex ] || [ "$(setting MADISON_PROVIDER)" = gemini ] || [ -n "$(setting ANTHROPIC_API_KEY)" ] || [ -n "$(setting CLAUDE_CODE_OAUTH_TOKEN)" ] || team_login || [ -n "$(setting MADISON_CLAUDE_LOGIN)" ] || [ -n "$web" ] || todo 'your Claude login is missing in .env: run scripts/setup again in a terminal, and it asks for it. An Anthropic API key saved in Madison'"'"'s page, or a login there, also works'
+[ -z "$name_point" ] || todo "$name_point"
+while IFS= read -r folder_problem; do
+  [ -z "$folder_problem" ] || todo "$folder_problem"
+done <<EOF
+$folder_problems
+EOF
+[ "$open_points" -gt 0 ] || echo '  - nothing: all is set'
+echo "  - when you want, fill in the files of $company. $company/README.md explains them. The chats read the last commit, so commit what you change"
+
+echo
+if [ -n "$fancy" ]; then arrow='→'; else arrow='->'; fi
+{
+  if [ -n "$started_now" ]; then
+    echo "Madison is running $arrow http://127.0.0.1:${web_port:-3000}"
+    if [ -n "$web" ]; then
+      echo 'Open it to finish the set-up there:'
+      if [ "$(setting MADISON_PROVIDER)" = codex ]; then
+        echo 'your Zernio login, your company name and the login of Codex (OpenAI).'
+      elif [ "$(setting MADISON_PROVIDER)" = gemini ]; then
+        echo 'your Zernio login, your company name and a Gemini API key.'
+      else
+        echo 'your Zernio login, your company name and an Anthropic API key.'
+      fi
+    elif [ -n "$(setting ZERNIO_API_KEY)$(setting ZERNIO_STAFF_API_KEY)$(setting ZERNIO_RULES_API_KEY)${ZERNIO_API_KEY:-}${ZERNIO_STAFF_API_KEY:-}${ZERNIO_RULES_API_KEY:-}" ]; then
+      echo 'Paste your Zernio API key there to log in.'
+    else
+      echo 'Press "Log in with Zernio" there.'
+    fi
+  else
+    if [ "$open_points" -gt 0 ]; then echo 'Madison is set up. Look at the list above, under Next, first.'; else echo 'Madison is set up.'; fi
+    echo
+    written_lines
+    echo
+    echo "Start:  $start_command"
+    echo "Open:   http://127.0.0.1:${web_port:-3000}"
+  fi
+} | box

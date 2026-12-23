@@ -1,0 +1,26 @@
+{
+  "name": "@madison/errors",
+  "version": "0.0.0",
+  "private": true,
+  "description": "What a person reads when something fails: the error id, the plain text, the server log line, and the list of private patterns for the leak tests. No dependencies: every app and the cloud Worker use it.",
+  "type": "module",
+  "sideEffects": false,
+  "exports": {
+    ".": "./src/index.ts",
+    "./anthropic-key": "./src/anthropic-key.ts",
+    "./leaks": "./src/leaks.ts",
+    "./redact": "./src/redact-url-secrets.ts"
+  },
+  "scripts": {
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit"
+  },
+  "devDependencies": {
+    "@types/node": "catalog:",
+    "typescript": "catalog:",
+    "vitest": "catalog:"
+  },
+  "engines": {
+    "node": ">=24"
+  }
+}

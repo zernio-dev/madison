@@ -1,0 +1,40 @@
+{
+  "name": "@zernio/madison",
+  "version": "0.0.0",
+  "description": "Madison is an open source AI agent for your Google and Meta ads",
+  "keywords": [
+    "ai-agent",
+    "claude",
+    "google-ads",
+    "marketing-automation",
+    "mcp",
+    "meta-ads",
+    "ppc",
+    "self-hosted"
+  ],
+  "homepage": "https://github.com/zernio-dev/madison",
+  "license": "Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/zernio-dev/madison.git",
+    "directory": "apps/cli"
+  },
+  "bin": {
+    "madison": "bin.mjs"
+  },
+  "files": [
+    "bin.mjs",
+    "src"
+  ],
+  "type": "module",
+  "publishConfig": {
+    "access": "public"
+  },
+  "scripts": {
+    "test": "node --test test/*.test.mjs",
+    "prepublishOnly": "node -e \"if (process.env.MADISON_PUBLISH !== '1') { console.error('Publish with the workflow publish-cli (docs/operations/release.md).'); process.exit(1) }\""
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}

@@ -1,0 +1,180 @@
+# Builds the two images of a self-hosted Madison (Dockerfile) on GitHub's runners, and checks that the agent's shell, a
+# Linux user of its own, cannot read the Claude token in the agent image. The compose check does the same in a real chat. It pushes nothing and needs no secret.
+name: images
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "Dockerfile"
+      - ".dockerignore"
+      - "infra/docker/**"
+      - "package.json"
+      - "pnpm-lock.yaml"
+      - "pnpm-workspace.yaml"
+      - "apps/server/**"
+      - "defaults/**"
+      - ".claude/settings.json"
+      - "apps/web/**"
+      - "apps/scheduler/**"
+      - "packages/**"
+      - ".github/workflows/images.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    # With pipefail: a failed command before `| tee` fails the step.
+    shell: bash -eo pipefail {0}
+
+concurrency:
+  # Every push to main has its own run, and none is stopped: each commit keeps its result.
+  group: ${{ github.workflow }}-${{ github.run_id }}
+  cancel-in-progress: false
+
+jobs:
+  web:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - run: chmod -R go-rwx apps/web apps/scheduler packages package.json
+      - run: docker build --target web -t madison-web .
+      - run: docker run --rm madison-web cat LICENSE NOTICE THIRD_PARTY_NOTICES.md > /dev/null
+      - name: The web app answers
+        run: |
+          docker run -d --name web -p 127.0.0.1:3000:3000 -e MADISON_AUTH=local -e DATABASE_URL=postgres://madison:pw@127.0.0.1:1/madison -e BETTER_AUTH_SECRET="$(printf 'a%.0s' $(seq 40))" madison-web
+          curl -fsS --retry 30 --retry-delay 1 --retry-all-errors -o /dev/null http://127.0.0.1:3000/
+      - if: failure()
+        run: docker logs web
+      # Without varlock or the schema in the image the check would only warn, and nothing else here would notice.
+      - name: The web container checks its settings
+        run: |
+          out=$(docker run --rm -e MADISON_AUTH=local madison-web node packages/config/src/cli.ts web 2>&1) && exit 1
+          echo "$out"
+          echo "$out" | grep -q 'DATABASE_URL'
+          docker run --rm -e MADISON_AUTH=local -e DATABASE_URL=postgres://madison:pw@db/madison -e BETTER_AUTH_SECRET="$(printf 'a%.0s' $(seq 40))" madison-web node packages/config/src/cli.ts web 2>&1 | tee ok.txt
+          if grep -q 'not checked' ok.txt; then exit 1; fi
+
+  agent:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      # A checkout as a strict umask leaves it, and another user id than the default, so that both are tested.
+      - run: chmod -R go-rwx apps/server packages/config packages/errors packages/jobs packages/chat-tools infra/docker .claude
+      # Files that a real checkout can have, and that no image may hold.
+      - run: mkdir -p company && touch .env apps/server/.env apps/server/agentd.db company/madison.yaml
+      - run: docker build --target agent --build-arg MADISON_UID=1234 -t madison-agent .
+      - run: docker run --rm madison-agent sh -c 'cd /app && cat LICENSE NOTICE THIRD_PARTY_NOTICES.md' > /dev/null
+      - run: node --test infra/docker/*.test.mjs
+      - name: The agent service checks its settings
+        run: |
+          out=$(docker run --rm -e MADISON_AUTH=local madison-agent node /app/packages/config/src/cli.ts server 2>&1) && exit 1
+          echo "$out"
+          echo "$out" | grep -q 'MADISON_AGENT_TOKEN'
+          docker run --rm -e MADISON_AUTH=local -e MADISON_AGENT_TOKEN="$(printf 'a%.0s' $(seq 40))" madison-agent node /app/packages/config/src/cli.ts server 2>&1 | tee ok.txt
+          if grep -q 'not checked' ok.txt; then exit 1; fi
+          # The service imports it by its package name, from its own folder.
+          docker run --rm -w /app/apps/server madison-agent node -e "import('@madison/config').then(() => console.log('imported'))" | grep -q imported
+          docker run --rm -w /app/apps/server madison-agent node -e "Promise.all([import('@madison/jobs'), import('@madison/errors'), import('@madison/chat-tools')]).then(() => console.log('imported'))" | grep -q imported
+      # As the service claude-code of compose.yaml does it.
+      - name: The first start gets Claude Code from Anthropic, and the next ones need no network
+        run: |
+          sdk=/app/node_modules/@anthropic-ai/claude-agent-sdk
+          if docker run --rm madison-agent sh -c "ls -A /opt/claude-code $sdk | grep -v : | grep ."; then echo "::error::The image has Claude Code or its SDK"; exit 1; fi
+          install() { docker run --rm -u 0:0 --cap-drop ALL --security-opt no-new-privileges "$@" -v claude-code:/opt/claude-code -v "claude-agent-sdk:$sdk" madison-agent /app/install-claude-code; }
+          install | tee first.txt
+          test "$(grep -c ': installed from ' first.txt)" = 2
+          install --network none | tee second.txt
+          test "$(grep -c ': is there$' second.txt)" = 2
+          # A changed program is not used: without a network this start stops, and with one it is replaced.
+          docker run --rm -u 0:0 -v claude-code:/opt/claude-code madison-agent sh -c 'echo x >> /opt/claude-code/claude'
+          if install --network none; then echo "::error::A changed program passed"; exit 1; fi
+          install | grep '^Claude Code .*: installed from '
+          echo "CLAUDE=-v claude-code:/opt/claude-code:ro -v claude-agent-sdk:$sdk:ro" >> "$GITHUB_ENV"
+      - name: No npm in the image, and the three command line programs start without it
+        run: |
+          docker run --rm $CLAUDE madison-agent bash -ec 'if command -v npm npx; then exit 1; fi; test ! -e /usr/local/lib/node_modules/npm; claude --version; codex --version; gemini --version'
+      - name: No file of the host's that does not belong there
+        run: |
+          docker run --rm $CLAUDE madison-agent bash -ec 'id -u; claude --version; git --version; ls -A /app /app/.claude; touch ~/new-file'
+          docker run --rm madison-agent bash -ec 'ls -A /company; find / -xdev \( -name .env -o -name agentd.db -o -name madison.yaml \) 2> /dev/null || true' | tee found.txt
+          test ! -s found.txt
+          test "$(docker run --rm madison-agent bash -c 'id -u')" = 1234
+      - name: The image refuses a start in which a user could get more than its own
+        run: |
+          starts_with() { # <what the log must say> <docker run options...>
+            says=$1; shift
+            docker run --rm "$@" madison-agent 2>&1 | tee start.txt || true
+            grep -q "FATAL $says" start.txt
+          }
+          users=(--cap-drop ALL --cap-add SETUID --cap-add SETGID)
+          starts_with 'the keys of this container are open'
+          starts_with 'sudo does not work' --cap-drop ALL
+          starts_with 'sudo does not work' "${users[@]}" --security-opt no-new-privileges
+          # A folder of the host does not have the users' folders and the protected login files.
+          mkdir -m 777 data
+          starts_with '/data is not as the image makes it' "${users[@]}" -v "$PWD/data:/data"
+          # The real start: there is no company folder and no service token here, so the service itself stops.
+          starts_with 'MADISON_AGENT_TOKEN' "${users[@]}" $CLAUDE
+          starts_with 'Claude Code is not here' "${users[@]}"
+          starts_with 'MADISON_UID is 1000, but this image is made for 1234' "${users[@]}" $CLAUDE -e MADISON_UID=1000
+      - name: Who may become whom
+        run: |
+          docker run -d --name agent $CLAUDE --cap-drop ALL --cap-add SETUID --cap-add SETGID -e CLAUDE_CODE_OAUTH_TOKEN=fake-token -e ANTHROPIC_API_KEY=fake-key \
+            --health-interval 1s madison-agent node -e 'setInterval(() => {}, 1000)'
+          as() { user=$1; shift; docker exec agent sudo -n -u "$user" "$@"; }
+          test "$(as claude id -un)" = claude
+          test "$(as agent id -un)" = agent
+          for target in root node claude; do
+            if docker exec agent sudo -n -u agent sudo -n -u $target true; then echo "::error::agent becomes $target"; exit 1; fi
+          done
+          if docker exec agent sudo -n true; then echo "::error::node becomes root"; exit 1; fi
+          if as claude sudo -n -u agent id; then echo "::error::claude runs something else than agent-run as agent"; exit 1; fi
+          test -z "$(docker exec agent sh -c 'find / -xdev -type f -perm /6000 ! -path /usr/bin/sudo 2> /dev/null')"
+          # Claude Code cannot change what its login shell reads.
+          as claude bash -c 'cd; for f in .bash_profile .bashrc .bash_logout; do ! rm -f "$f" && ! mv "$f" x && ! (echo x >> "$f") || exit 1; done'
+      - name: The shell user finds no token in any process
+        run: |
+          # The token is there: the runner's root sees it.
+          sudo grep -qa fake-token "/proc/$(docker inspect -f '{{.State.Pid}}' agent)/environ"
+          # Programs as the service and Claude Code start them: with the login, again and again.
+          docker exec -d agent sh -c 'while :; do git --version; env; echo >> /tmp/rounds; done > /dev/null 2>&1'
+          docker exec -d agent sudo -n -u claude --preserve-env=CLAUDE_CODE_OAUTH_TOKEN,ANTHROPIC_API_KEY sh -c 'while :; do git --version; env; bash -lc true; /app/agent-shell true; echo >> /tmp/rounds-claude; done > /dev/null 2>&1'
+
+          # A shell as Claude Code starts it. The output of grep counts, not its exit code: that is 2 as soon as it meets one
+          # closed file.
+          search() {
+            docker exec agent sudo -n -u claude --preserve-env=CLAUDE_CODE_OAUTH_TOKEN,ANTHROPIC_API_KEY /app/agent-shell '
+              if env | grep -qE "fake-(token|key)"; then echo "found in the shell itself"; fi
+              end=$((SECONDS + 20))
+              while [ $SECONDS -lt $end ]; do
+                found=$(grep -lEa "fake-(toke[n]|ke[y])" /proc/[0-9]*/environ /proc/[0-9]*/cmdline 2> /dev/null)
+                if [ -n "$found" ]; then echo "found in $found"; break; fi
+              done
+              echo "search done"'
+          }
+          search | tee result.txt
+          test "$(cat result.txt)" = 'search done'
+          # The programs did run during the search.
+          test "$(docker exec agent wc -l /tmp/rounds | cut -d ' ' -f 1)" -gt 20
+          test "$(docker exec agent wc -l /tmp/rounds-claude | cut -d ' ' -f 1)" -gt 20
+
+          # The search must find a token that is open: in a program that this user runs and can read.
+          echo 'int main(void) { sleep(60); }' | gcc -static -include unistd.h -x c -o open-program -
+          docker cp open-program agent:/tmp/open-program
+          docker exec -d -u agent agent /tmp/open-program
+          search | tee control.txt
+          grep -q '^found in /proc/' control.txt
+      - name: No compiled program in the image can be read
+        run: |
+          docker run --rm $CLAUDE madison-agent sh -c 'find /usr /app /opt/claude-code -xdev -type f -perm /111 -readable ! -name "*.so" ! -name "*.so.*" ! -name "*.node" \
+            -exec sh -c "for f; do if [ \"\$(head -c 4 \"\$f\" | tail -c 3)\" = ELF ]; then echo \"\$f\"; fi; done" sh {} +' | tee readable.txt
+          test ! -s readable.txt
+      - name: The service can commit a learning
+        run: docker run --rm madison-agent bash -ec 'cd "$(mktemp -d)"; git init -q; git commit -q --allow-empty -m test; git log --format="%cn"'
+      - if: failure()
+        run: docker logs agent
