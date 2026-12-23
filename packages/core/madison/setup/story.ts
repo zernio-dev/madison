@@ -1,12 +1,12 @@
 // The steps of the first-run page and where a person is in them: pure, for the page and the routes. setup-story.ts stores them.
-import { hasWorkingAdAccount, loginNeeded, type SetupStatus } from './contract';
+import { hasModel, hasWorkingAdAccount, type SetupStatus } from './contract';
 
 /**
- * Every step of the first-run page, in order. `connect`: the ad accounts (and the Zernio key). `claude`: the login of the model (Claude,
- * Codex or Gemini), in the cloud the workspace's key of its model. `brain` and `rules` are optional. `done`: the last screen, what Madison does from now on, whose button stores the
- * end of the set-up (setup-done.ts).
+ * Every step of the first-run page, in order. `connect`: the ad accounts (and the Zernio key). `brain` and `rules` are optional. `done`:
+ * the last screen, what Madison does from now on, whose button stores the end of the set-up (setup-done.ts). The model is no step: Madison
+ * asks for it where a person first uses it. An outcome of the step `claude`, which older versions had, counts as nothing.
  */
-export const STORY_STEPS = ['connect', 'claude', 'brain', 'rules', 'done'] as const;
+export const STORY_STEPS = ['connect', 'brain', 'rules', 'done'] as const;
 export type StoryStepId = (typeof STORY_STEPS)[number];
 /** The steps that Madison works without: only these can be skipped. The others need their live state to work. */
 const OPTIONAL_STEPS: ReadonlySet<StoryStepId> = new Set(['brain', 'rules']);
@@ -61,18 +61,17 @@ const zernioWorks = ({ zernio }: Pick<Live, 'zernio'>): boolean => zernio !== 'n
 
 /** Whether Continue may be pressed on a step, from the live state. */
 function isReady(id: StoryStepId, live: Live): boolean {
-  const { claude, model, ads } = live;
-  if (id === 'connect') return zernioWorks(live) && hasWorkingAdAccount(ads);
-  // Step 2 is the login of the runtime: Claude's, Codex's or Gemini's key.
-  if (id === 'claude') return !loginNeeded({ claude, model });
-  return true;
+  const { ads } = live;
+  return id !== 'connect' || (zernioWorks(live) && hasWorkingAdAccount(ads));
 }
 
 /** The story from what is stored and the live state. Pure, for the page and for the routes. */
 export function storyOf({ record, live }: { record: StoryRecord; live: Live }): SetupStory {
   // Without an ad account that works there is nothing to suggest a rule for: a person who went past the first step gets no empty step.
   const noAds = record.outcomes.connect === 'no_ad_account' && !hasWorkingAdAccount(live.ads);
-  const ids = STORY_STEPS.filter((id) => !(noAds && id === 'rules'));
+  // Madison builds the brain from a website with the model. A build that was started keeps its step.
+  const builds = hasModel(live) || record.brainRun !== null;
+  const ids = STORY_STEPS.filter((id) => !(noAds && id === 'rules') && (builds || id !== 'brain'));
   const steps = ids.map((id) => {
     const optional = OPTIONAL_STEPS.has(id);
     const ready = isReady(id, live);
@@ -84,11 +83,36 @@ export function storyOf({ record, live }: { record: StoryRecord; live: Live }): 
       settled: optional || ready || (id === 'connect' && noAds && zernioWorks(live)),
     };
   });
-  const open = steps.find(({ id, outcome, settled }) => id !== 'done' && (outcome === null || !settled));
-  return { steps, current: open?.id ?? 'done', brainRun: record.brainRun };
+  return { steps, current: firstOpen(steps), brainRun: record.brainRun };
 }
 
-/** Whether the set-up may end: Zernio and the model work, and an ad account works or the person went on without one. */
+/** The first step that is not finished: a step with no outcome, or one that Madison needs and that does not work (any more). */
+const firstOpen = (steps: readonly StoryStep[]): StoryStepId =>
+  steps.find(({ id, outcome, settled }) => id !== 'done' && (outcome === null || !settled))?.id ?? 'done';
+
+/**
+ * The story for a page that went past the place of the brain with no model: a model that comes meanwhile, as in the panel of a new rule, does
+ * not take the person back to a step that they never saw. A build that was started has its step.
+ */
+export function withoutBrainStep(story: SetupStory): SetupStory {
+  if (story.brainRun !== null) return story;
+  const steps = story.steps.filter(({ id }) => id !== 'brain');
+  return { ...story, steps, current: firstOpen(steps) };
+}
+
+/**
+ * The story for a page that is open while the agent service does not say whether there is a model, as when it starts again: the step of the
+ * brain that the page had stays, so nobody is taken off it. `last`: the story of the last clear answer.
+ */
+export function keepBrainStep(story: SetupStory, last: SetupStory | null): SetupStory {
+  const brain = last?.steps.find(({ id }) => id === 'brain');
+  if (!brain || story.steps.some(({ id }) => id === 'brain')) return story;
+  const [connect, ...rest] = story.steps;
+  const open = brain.outcome === null && story.current !== 'connect';
+  return { ...story, steps: [connect!, brain, ...rest], current: open ? 'brain' : story.current };
+}
+
+/** Whether the set-up may end: Zernio works, and an ad account works or the person went on without one. It never waits for a model. */
 export const mayFinish = ({ steps }: Pick<SetupStory, 'steps'>): boolean => steps.every(({ settled }) => settled);
 
 /** Whether a step takes this outcome at all. A `done` on a step that Madison needs also waits for its live state (`ready`). */

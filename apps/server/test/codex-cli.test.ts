@@ -1,4 +1,4 @@
-// The Codex runtime against the REAL Codex (ZERNIO-5082): skipped unless MADISON_TEST_CODEX_BIN names the program. The model is a
+// The Codex runtime against the REAL Codex: skipped unless MADISON_TEST_CODEX_BIN names the program. The model is a
 // fake OpenAI API on 127.0.0.1, which calls Codex's own tools for a command and for a file. No network, no key.
 
 import '../../../scripts/checks/test-temp.mjs'

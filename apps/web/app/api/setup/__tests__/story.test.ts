@@ -48,17 +48,15 @@ describe('POST /api/setup/story', () => {
     const response = await POST(request({ step: 'connect', outcome: 'done' }));
     expect(response.status).toBe(200);
     expect(h.saveStoryOutcome).toHaveBeenCalledExactlyOnceWith('connect', 'done');
-    expect((await response.json()).story.current).toBe('claude');
+    expect((await response.json()).story.current).toBe('brain');
   });
 
   it('stores a skip on the brain and the rules only, and refuses a step that it does not know', async () => {
     for (const step of ['brain', 'rules']) expect((await POST(request({ step, outcome: 'skipped' }))).status).toBe(200);
     // Not the page alone refuses it, also when the step works.
-    for (const step of ['connect', 'claude']) {
-      const refused = await POST(request({ step, outcome: 'skipped' }));
-      expect(refused.status).toBe(409);
-      expect((await refused.json()).error).toContain('cannot be skipped');
-    }
+    const refused = await POST(request({ step: 'connect', outcome: 'skipped' }));
+    expect(refused.status).toBe(409);
+    expect((await refused.json()).error).toContain('cannot be skipped');
     for (const step of ['done', 'next']) expect((await POST(request({ step, outcome: 'skipped' }))).status).toBe(400);
     expect(h.saveStoryOutcome.mock.calls).toEqual([
       ['brain', 'skipped'],
@@ -80,7 +78,7 @@ describe('POST /api/setup/story', () => {
       expect((await goOn()).status).toBe(409);
     }
     h.readSetup.mockResolvedValue({ ...live, ads });
-    for (const step of ['claude', 'brain', 'rules']) expect((await goOn(step)).status).toBe(409);
+    for (const step of ['brain', 'rules']) expect((await goOn(step)).status).toBe(409);
     expect(h.saveStoryOutcome).not.toHaveBeenCalled();
     expect((await goOn()).status).toBe(200);
     expect(h.saveStoryOutcome).toHaveBeenCalledExactlyOnceWith('connect', 'no_ad_account');
@@ -91,11 +89,21 @@ describe('POST /api/setup/story', () => {
     const connect = await POST(request({ step: 'connect', outcome: 'done' }));
     expect(connect.status).toBe(409);
     expect((await connect.json()).error).toContain('choose an ad account');
-    h.readSetup.mockResolvedValue({ ...live, claude: { state: 'needed' } });
-    expect((await POST(request({ step: 'claude', outcome: 'done' }))).status).toBe(409);
     expect(h.saveStoryOutcome).not.toHaveBeenCalled();
     // An optional or a plain step has no live state to wait for.
     expect((await POST(request({ step: 'brain', outcome: 'done' }))).status).toBe(200);
+  });
+
+  it('answers the story to an open page of an older version that presses its step of the model, and stores nothing', async () => {
+    h.readSetup.mockResolvedValue({ ...live, claude: { state: 'needed' } });
+    for (const outcome of ['done', 'skipped']) {
+      const response = await POST(request({ step: 'claude', outcome }));
+      expect(response.status).toBe(200);
+      const { story } = await response.json();
+      expect([story.current, story.steps.map(({ id }: { id: string }) => id)]).toEqual(['rules', ['connect', 'rules', 'done']]);
+    }
+    expect(h.saveStoryOutcome).not.toHaveBeenCalled();
+    expect(h.saveBrainRun).not.toHaveBeenCalled();
   });
 
   it('refuses the done step, an unknown step or outcome, and a body that is not one of the two', async () => {
@@ -111,8 +119,37 @@ describe('POST /api/setup/story', () => {
     expect(h.saveBrainRun).not.toHaveBeenCalled();
   });
 
+  it('asks Zernio for the first step only, and never waits for a model', async () => {
+    await POST(request({ step: 'connect', outcome: 'done' }));
+    // What a read with no question to Zernio answers.
+    h.readSetup.mockResolvedValue({ ...live, zernio: 'unknown', ads: [{ ...chosen, state: 'unknown' }] });
+    for (const step of ['brain', 'rules']) expect((await POST(request({ step, outcome: 'done' }))).status).toBe(200);
+    await POST(request({ brainRun: null }));
+    expect(h.readSetup.mock.calls.map(([, how]) => how)).toEqual(['states', 'nothing', 'nothing', 'nothing']);
+    h.readSetup.mockResolvedValue({ ...live, zernio: 'unknown', claude: { state: 'needed' } });
+    // A brain that was built keeps its step when the model stops: Continue goes on.
+    for (const step of ['brain', 'rules']) expect((await POST(request({ step, outcome: 'done' }))).status).toBe(200);
+  });
+
+  it('keeps a person on the first step who stored a later one without it', async () => {
+    h.readStoryRecord.mockResolvedValue({ outcomes: { brain: 'done', rules: 'done' }, brainRun: null });
+    h.readSetup.mockResolvedValue({ ...live, zernio: 'unknown', ads: [{ ...chosen, customerId: null, state: 'unknown' }] });
+    const response = await POST(request({ step: 'rules', outcome: 'done' }));
+    expect((await response.json()).story.current).toBe('connect');
+  });
+
   it('forgets the chat of a brain build', async () => {
     expect((await POST(request({ brainRun: null }))).status).toBe(200);
+    expect(h.saveBrainRun).toHaveBeenCalledExactlyOnceWith(null);
+  });
+
+  it('forgets only the build that the person looked at, and not one that another window started since', async () => {
+    const [seen, newer] = ['a'.repeat(24), 'b'.repeat(24)];
+    h.readStoryRecord.mockResolvedValue({ outcomes: { connect: 'done' }, brainRun: newer });
+    const response = await POST(request({ brainRun: null, was: seen }));
+    expect((await response.json()).story.brainRun).toBe(newer);
+    expect(h.saveBrainRun).not.toHaveBeenCalled();
+    await POST(request({ brainRun: null, was: newer }));
     expect(h.saveBrainRun).toHaveBeenCalledExactlyOnceWith(null);
   });
 

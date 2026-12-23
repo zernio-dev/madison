@@ -4,6 +4,8 @@ import type { Database } from '../../db';
 import { madisonAudit, madisonUsage, madisonWorkspaces } from '../../db/schema/madison-tenancy';
 import { WORKSPACE_SETTING } from '../../db/workspace-setting';
 import { windowKey } from '../../limits/counters';
+import { lastCapsSet } from '../../limits/pg';
+import { type Caps, type CapOverrides, USER_CAP_NAMES } from '../../limits/policy';
 import type { MadisonQueries } from '../types';
 
 /**
@@ -29,16 +31,12 @@ export async function isSuspendedByStaff(db: Pick<MadisonQueries, 'select'>, wor
   return last?.action === 'limits.suspended';
 }
 
-/** The monthly infrastructure limit that staff set for this workspace, or null. From the audit log too: the delete removes the limits' row. */
-async function ownInfraLimit(db: Pick<MadisonQueries, 'select'>, workspaceId: string): Promise<number | null> {
-  const [last] = await db
-    .select({ detail: madisonAudit.detail })
-    .from(madisonAudit)
-    .where(and(eq(madisonAudit.workspaceId, workspaceId), eq(madisonAudit.action, 'limits.caps_set')))
-    .orderBy(desc(madisonAudit.createdAt))
-    .limit(1);
-  const after = (last?.detail as { after?: { infraUsdPerMonth?: unknown } } | null | undefined)?.after;
-  return typeof after?.infraUsdPerMonth === 'number' ? after.infraUsdPerMonth : null;
+/** The limits that staff had set for this workspace under the install's, without the ones that its own people set. */
+async function lowerLimits(db: Pick<MadisonQueries, 'select'>, workspaceId: string, base: Caps): Promise<CapOverrides> {
+  const own = await lastCapsSet(db, workspaceId);
+  for (const name of Object.keys(own) as (keyof CapOverrides)[])
+    if (USER_CAP_NAMES.includes(name) || own[name]! >= base[name]) delete own[name];
+  return own;
 }
 
 /**
@@ -49,9 +47,9 @@ async function ownInfraLimit(db: Pick<MadisonQueries, 'select'>, workspaceId: st
 export async function whenNewWorkspace(
   db: Pick<Database, 'select' | 'execute'>,
   last: { freeWorkspaceId: string | null; workspaceAt: Date | null } | undefined,
-  { infraUsdPerMonth, now = new Date() }: { infraUsdPerMonth: number; now?: Date },
-): Promise<{ when: NewWorkspace; spentUsd: number }> {
-  const none = (when: NewWorkspace) => ({ when, spentUsd: 0 });
+  { caps, now = new Date() }: { caps: Caps; now?: Date },
+): Promise<{ when: NewWorkspace; spentUsd: number; limits: CapOverrides }> {
+  const none = (when: NewWorkspace) => ({ when, spentUsd: 0, limits: {} });
   if (!last?.workspaceAt) return none('now');
   const { freeWorkspaceId: workspaceId, workspaceAt } = last;
   if (!workspaceId) return none('still-there');
@@ -66,11 +64,10 @@ export async function whenNewWorkspace(
     .from(u)
     .where(and(eq(u.workspaceId, workspaceId), gte(u.day, `${windowKey('month', now)}-01`)));
   const spentUsd = Number(month?.usd ?? 0);
-  // A new workspace has the install's limit; the last one was held to its own.
-  const own = await ownInfraLimit(db as unknown as MadisonQueries, workspaceId);
+  // The last one was held to its own limits, and the new one keeps the lower ones.
+  const limits = await lowerLimits(db as unknown as MadisonQueries, workspaceId, caps);
   // Staff allowed it no spend at all: no month ends that.
-  if (own === 0) return none('suspended');
-  const limit = Math.min(infraUsdPerMonth, own ?? infraUsdPerMonth);
-  if (spentUsd >= limit) return { when: 'next-month', spentUsd };
-  return { when: windowKey('day', workspaceAt) >= windowKey('day', now) ? 'tomorrow' : 'now', spentUsd };
+  if (limits.infraUsdPerMonth === 0) return none('suspended');
+  if (spentUsd >= (limits.infraUsdPerMonth ?? caps.infraUsdPerMonth)) return { when: 'next-month', spentUsd, limits };
+  return { when: windowKey('day', workspaceAt) >= windowKey('day', now) ? 'tomorrow' : 'now', spentUsd, limits };
 }

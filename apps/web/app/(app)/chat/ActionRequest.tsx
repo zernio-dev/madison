@@ -139,15 +139,19 @@ function ChatDelete({ call }: { call: Of<'delete_chat'> }) {
   );
 }
 
-function RoutineCreate({ call }: { call: Of<'create_routine'> }) {
-  return <Shown title={actionTitle(call)} lines={newRoutineLines(call.input, useAccountNames())} warning={RUNS_COST} />;
+/** The person who asked can be another one than the person who allows it. A message with no person counts as one of the chat's owner. */
+const runsFor = (askedBy: string | null): ActionLine => ({ label: 'Runs for', value: askedBy ? whoIs(askedBy) : 'the owner of this chat' });
+
+function RoutineCreate({ call, askedBy }: { call: Of<'create_routine'>; askedBy: string | null }) {
+  const lines = newRoutineLines(call.input, useAccountNames());
+  return <Shown title={actionTitle(call)} lines={[runsFor(askedBy), ...lines]} warning={RUNS_COST} />;
 }
 
 /** What Madison asks to change with one of her own tools, in words. The Allow under it sends the call's own input, as it came. */
 export function ActionRequest({ call, askedBy }: { call: ActionCall; askedBy: string | null }) {
   switch (call.tool) {
     case 'create_routine':
-      return <RoutineCreate call={call} />;
+      return <RoutineCreate call={call} askedBy={askedBy} />;
     case 'edit_routine':
       return <RoutineChange call={call} askedBy={askedBy} />;
     case 'delete_routine':
@@ -159,6 +163,7 @@ export function ActionRequest({ call, askedBy }: { call: ActionCall; askedBy: st
         <Shown
           title={actionTitle(call)}
           lines={[
+            runsFor(askedBy),
             ...(call.input.permissionMode === 'plan' ? [{ label: 'Mode', value: 'Plan first' }] : []),
             { label: 'Message', value: call.input.message },
           ]}

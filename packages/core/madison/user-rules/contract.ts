@@ -449,18 +449,34 @@ export interface RulesElsewhere {
   count: number;
 }
 
+/**
+ * An ad account with no check of Madison's that the page knows. `finding`: Madison has not found its own rules there yet, or makes them
+ * now, so the `rules` that Zernio has on it are in no list of the page: each can be a person's or Madison's. `asks`: one of them asks
+ * before it changes ads, so a change can wait for approval. `none`: Madison never made a rule there.
+ */
+export interface UncheckedAccount {
+  platform: MadisonPlatform;
+  state: 'finding' | 'none';
+  rules: number;
+  asks: boolean;
+}
+
 export interface UserRulesPage {
   items: UserRule[];
   /** Madison's own rules on the same accounts. They open like any other. */
   own: UserRule[];
   /** Only the accounts that have such rules. */
   elsewhere: RulesElsewhere[];
+  /** The ad accounts where Madison has no check yet. Empty when each has one. */
+  unchecked: UncheckedAccount[];
   /** False when the Zernio key may not change rules, or when Zernio did not say: the page only reads. */
   canWrite: boolean;
   /** False only when Zernio said that the key may not change rules. A pause stays possible while Zernio does not say. */
   canPause: boolean;
   /** Why the page only reads, in words; null when it can write. */
   readOnlyBecause: string | null;
+  /** The ad accounts that Zernio does not show any more, in words: the rules that are on there go on. It is in `readOnlyBecause` too. */
+  notReached: string | null;
   /** Which rules are missing from the lists, in words; null when none is. */
   notShown: string | null;
   /** Where a person makes a new rule: Zernio's rule builder. */
@@ -483,6 +499,8 @@ export const approvalDecisionSchema = z.strictObject({
   customerId: z.string().min(1).max(64),
   decision: z.enum(['approve', 'reject']),
   requestId: z.uuid(),
+  /** `RuleApproval.version`. An approval without it is refused. */
+  version: z.string().max(100).optional(),
 });
 /** Where the server finds the change again. It reads the change itself, so the page cannot name another ad account. */
 export const undoChangeSchema = z.strictObject({ ruleId: z.string().regex(ZERNIO_ID), createdAt: z.iso.datetime() });
@@ -493,6 +511,9 @@ export interface ChangedValue {
   to: number | string | null;
   money: boolean;
 }
+
+/** A value that a change sets next to its main one, under the name that Zernio gives it. */
+export type OtherValue = ChangedValue & { name: string };
 
 /** Changes that a rule holds until an approver decides. */
 export interface RuleApproval {
@@ -507,12 +528,15 @@ export interface RuleApproval {
   /** True when Zernio sent this request to the signed-in person, and the rule still names them. With `canDecide` false, that person decides with the link in the email. */
   emailed: boolean;
   expiresAt: string;
-  changes: Array<ChangedValue & { id: string; name: string; type: string }>;
+  /** Which changes the person sees: an approval counts for these only. */
+  version: string;
+  changes: Array<ChangedValue & { id: string; name: string; type: string; others: OtherValue[] }>;
 }
 /** `unread`: the rules whose requests are not all in `items`, by name. `complete` is false when Zernio did not give all rules. */
 export interface RuleApprovals {
   items: RuleApproval[];
   unread: string[];
+  /** False when a request can wait on a rule that is not in `unread` by name. */
   complete: boolean;
 }
 

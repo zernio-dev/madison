@@ -6,6 +6,7 @@ import { ErrorCodes } from '@madison/core/api/error-codes';
 import { ApiError } from '@madison/core/api/errors';
 import { createChatSession, saveBrainRun, sendChatMessage } from '@madison/core/madison';
 import { logger } from '@madison/core/logger';
+import { requireModel } from '@madison/core/madison/services/require-model';
 import { readModelLogin } from '@madison/core/madison/setup/read-setup';
 
 import { afterAnswer } from '@/libs/api/after-answer';
@@ -45,7 +46,7 @@ function websiteOf(input: string): string | null {
 /**
  * The Brain step of the first-run page, "Build from a website": a chat of the signed-in owner that runs the company-brain skill on
  * the brand and its website. Its edits are staged like those of any chat, and the person publishes them there. Refused while the
- * agent service is down or its runtime (Claude, Codex or Gemini) has no login: the step offers Skip then. Answers the chat's id.
+ * agent service is down or its runtime (Claude, Codex or Gemini) has no login. Answers the chat's id.
  */
 export const POST = withApiErrors('setup/brain', async (request: Request) => {
   await requireOnboardingChange(request);
@@ -55,6 +56,7 @@ export const POST = withApiErrors('setup/brain', async (request: Request) => {
   if (!parsed.success) throw zodToApiError(parsed.error, { input });
   const website = websiteOf(parsed.data.website);
   if (!website) throw new ApiError({ code: ErrorCodes.INVALID_FIELD_VALUE, status: 400, message: WEB_URL_ERROR, param: 'website' });
+  await requireModel({ workspaceId: staff.workspaceId });
   // The agent service's login, or in the cloud the workspace's model and its key. A read that fails gives no login.
   const state = await readModelLogin();
   // Every runtime reads the website: Claude Code with its own WebFetch (Madison's web_fetch in the cloud), Codex and Gemini with
@@ -66,13 +68,13 @@ export const POST = withApiErrors('setup/brain', async (request: Request) => {
       throw new ApiError({
         code: ErrorCodes.INVALID_RESOURCE_STATE,
         status: 409,
-        message: `Madison is not logged in to ${model.runtime === 'codex' ? 'OpenAI (Codex)' : 'Gemini'} yet. Skip this step, and build the brain later from the Brain page.`,
+        message: `Madison is not logged in to ${model.runtime === 'codex' ? 'OpenAI (Codex)' : 'Gemini'} now. Build the brain later from the Brain page.`,
       });
   } else if (state.claude?.state !== 'ok')
     throw new ApiError({
       code: ErrorCodes.INVALID_RESOURCE_STATE,
       status: 409,
-      message: 'Madison is not logged in to Claude yet. Skip this step, and build the brain later from the Brain page.',
+      message: 'Madison is not logged in to Claude now. Build the brain later from the Brain page.',
     });
   const session = await createChatSession({
     workspaceId: staff.workspaceId,

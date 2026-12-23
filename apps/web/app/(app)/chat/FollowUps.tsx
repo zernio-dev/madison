@@ -12,6 +12,7 @@ import type { FormViewField } from '@/components/ui/form-view-types';
 import { DateTimePicker } from '@/components/ui/date-time-picker';
 import { ROUTINE_ISSUES } from '@madison/core/madison/chat/routine-issues';
 import { formatDateTime } from '@madison/core/madison/format';
+import { NoModelGiven, useModelNeed } from '../model-provider/model-need';
 import { MADISON_QUERY_KEY } from '../paged-list';
 import { useWatchedAccounts } from '../platform';
 import { browserTimeZone, createFollowup, deleteRoutine, listFollowups, runRoutine, type FollowupDraft } from './chat-api';
@@ -174,9 +175,16 @@ export function ChatContextBar({
     refetchInterval: 60 * 1000,
     retry: false,
   });
+  const { withModel } = useModelNeed();
   const refresh = () => queryClient.invalidateQueries({ queryKey: key });
   const cancel = useMutation({ mutationFn: deleteRoutine, onSettled: refresh, onError });
-  const run = useMutation({ mutationFn: (routineId: string) => runRoutine({ routineId }), onSettled: refresh, onError });
+  const run = useMutation({
+    mutationFn: (routineId: string) => withModel(() => runRoutine({ routineId })),
+    onSettled: refresh,
+    onError: (error: Error) => {
+      if (!(error instanceof NoModelGiven)) onError(error);
+    },
+  });
   const items = followups.data?.items ?? [];
   const pending = items.filter(({ enabled }) => enabled);
   // Its time passed while no run could start. It never starts by itself later: a person says whether it still matters.

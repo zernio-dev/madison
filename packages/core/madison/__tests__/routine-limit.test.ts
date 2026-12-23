@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-const steps = vi.hoisted(() => ({ done: [] as string[], live: 0 }));
+const steps = vi.hoisted(() => ({ done: [] as string[], live: 0, deleted: 0 }));
 const tx = { name: 'tx' };
 const db = {
   name: 'db',
@@ -24,14 +24,16 @@ vi.mock('../repositories/chat-routines.repository', () => ({
     steps.done.push(`count ${one.name}`);
     return steps.live;
   },
+  countDeletedChatRoutines: async () => steps.deleted,
 }));
 
-import { LIVE_ROUTINES_MAX } from '../chat/routine-issues';
+import { DELETED_ROUTINES_MAX, LIVE_ROUTINES_MAX } from '../chat/routine-issues';
 import { addWithinRoutineLimit } from '../chat/routine-limit';
 
-const add = (added: unknown = { id: 'r1' }) =>
+const add = (added: unknown = { id: 'r1' }, fromDeleted?: boolean) =>
   addWithinRoutineLimit({
     workspaceId: 'acme',
+    fromDeleted,
     add: async (one) => {
       steps.done.push(`add ${(one as unknown as { name: string }).name}`);
       return added;
@@ -41,7 +43,7 @@ const add = (added: unknown = { id: 'r1' }) =>
 describe('the limit on the routines of a workspace', () => {
   beforeEach(() => {
     vi.stubEnv('MADISON_MODE', 'cloud');
-    Object.assign(steps, { done: [], live: 1 });
+    Object.assign(steps, { done: [], live: 1, deleted: 0 });
   });
   afterEach(() => vi.unstubAllEnvs());
 
@@ -58,6 +60,16 @@ describe('the limit on the routines of a workspace', () => {
       message: 'This workspace has 50 routines and follow-ups, the most it can have. Delete one, then try again.',
     });
     expect(steps.done.at(-1)).toBe('rollback');
+  });
+
+  it('adds nothing more while Deleted is full', async () => {
+    steps.deleted = DELETED_ROUTINES_MAX - 1;
+    expect(await add()).toEqual({ id: 'r1' });
+    steps.deleted = DELETED_ROUTINES_MAX;
+    await expect(add()).rejects.toMatchObject({ status: 409, message: expect.stringContaining('500 routines in Deleted') });
+    expect(steps.done.at(-1)).toBe('rollback');
+    // One that goes out of Deleted always may.
+    expect(await add({ id: 'r1' }, true)).toEqual({ id: 'r1' });
   });
 
   it('answers as the add when it added nothing', async () => {

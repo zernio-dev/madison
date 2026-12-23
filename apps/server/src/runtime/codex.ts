@@ -1,4 +1,4 @@
-// The Codex runtime (ZERNIO-4956): OpenAI's own agent program, `codex app-server`, behind the AgentProcess interface.
+// The Codex runtime: OpenAI's own agent program, `codex app-server`, behind the AgentProcess interface.
 // One app-server per install (one login file, as OpenAI asks), one Codex thread per chat. After the MCP server list changed
 // (the Zernio key came or went), the login or its key changed, or the ChatGPT login file changed (a sign-in, or Codex's own
 // refresh), an old app-server runs on beside the new one until the turns on it end (renewProcesses closes those chats after
@@ -24,7 +24,7 @@ export const CODEX_LOGIN_MESSAGE =
 export const isCodexConversation = (id: string | null | undefined): boolean => !!id && id.startsWith(CODEX_PREFIX)
 const threadOf = (conversationId: string) => conversationId.slice(CODEX_PREFIX.length)
 
-/** What the Codex runtime needs from the MCP proxy (mcp-proxy.ts, ZERNIO-4970). */
+/** What the Codex runtime needs from the MCP proxy (mcp-proxy.ts). */
 export type CodexProxy = {
   processServers(all: Record<string, McpServerConfig>): { servers: Record<string, McpServerConfig>; key: string; release(): void }
   bindThread(key: string, threadId: string, scope: ProxyScope): void
@@ -185,7 +185,7 @@ export class CodexServer {
       }
       const rpc = opts.start
         ? await opts.start(env)
-        : await startCodexRpc({ bin: opts.bin, env, cwd: opts.home, clientVersion: opts.version })
+        : await startCodexRpc({ bin: opts.bin, env, cwd: opts.home, clientVersion: opts.version, log: opts.log })
       rpc.listen((n) => {
         const threadId = typeof n.params?.threadId === 'string' ? n.params.threadId : n.params?.thread?.id
         if (typeof threadId === 'string') this.threads.get(threadId)?.notify(n)
@@ -599,6 +599,8 @@ export function codexProcess(server: CodexServer, opts: CodexThreadOptions): Age
       approvalPolicy: 'never',
       sandbox: 'read-only',
     }
+    // Without its old turns, which can be more than one line may hold: Madison has them in its own log.
+    const old = { ...params, excludeTurns: true }
     const open = async (method: string, params: unknown) => {
       try {
         return await rpc.request(method, params)
@@ -612,8 +614,8 @@ export function codexProcess(server: CodexServer, opts: CodexThreadOptions): Age
     }
     const r = opts.resume
       ? opts.resume.lastTurnId
-        ? await open('thread/fork', { threadId: threadOf(opts.resume.conversationId), lastTurnId: opts.resume.lastTurnId, ...params })
-        : await open('thread/resume', { threadId: threadOf(opts.resume.conversationId), ...params })
+        ? await open('thread/fork', { threadId: threadOf(opts.resume.conversationId), lastTurnId: opts.resume.lastTurnId, ...old })
+        : await open('thread/resume', { threadId: threadOf(opts.resume.conversationId), ...old })
       : await rpc.request('thread/start', params)
     const id = String(r?.thread?.id ?? '')
     if (!id) throw new Error('Codex gave no thread id')

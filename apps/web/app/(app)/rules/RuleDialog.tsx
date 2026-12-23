@@ -47,7 +47,7 @@ import {
   writtenForm,
 } from './rule-form';
 import { changeLabel, dayLabel, durationLabel, everyLabel, levelLabel, OWNER_CHANGES_ADS } from './rule-words';
-import { type ModelNeed, OpenLogin, WriteRule } from './RuleWords';
+import { type ModelNeed, OpenModel, WriteRule } from './RuleWords';
 import { createRule, draftFromWords, RuleSaveError, updateRule } from './rules-api';
 
 const DIRECTION_OPTIONS: FilterOption[] = [
@@ -312,31 +312,20 @@ export function RuleDialog({
         },
       ];
   /** The main button of the words: they make the rule in the form, and only the form saves it. */
-  const wordsButton = ({ values, setValue }: { values: RuleForm; setValue: FormViewSetValue<RuleForm> }) =>
-    needs ? (
-      needs.action && (
-        <OpenLogin
-          action={needs.action}
-          mayLeave={async () =>
-            (values.words.trim() === '' && !ruleChanged({ values, start: initial })) ||
-            confirm({
-              title: 'Discard changes?',
-              description: 'Your edits to this form will be lost.',
-              confirmLabel: 'Discard',
-              cancelLabel: 'Keep editing',
-            })
-          }
+  const wordsButton = ({ values, setValue }: { values: RuleForm; setValue: FormViewSetValue<RuleForm> }) => (
+    <>
+      <OpenModel label={needs?.action?.label ?? null} />
+      {needs ? null : (
+        <WriteRule
+          ready={values.words.trim() !== ''}
+          writing={write.isPending}
+          arrived={(!ownersRule && write.data?.draft) || null}
+          onWrite={() => void askForRule(values)}
+          onArrive={() => void takeRule({ values, setValue })}
         />
-      )
-    ) : (
-      <WriteRule
-        ready={values.words.trim() !== ''}
-        writing={write.isPending}
-        arrived={(!ownersRule && write.data?.draft) || null}
-        onWrite={() => void askForRule(values)}
-        onArrive={() => void takeRule({ values, setValue })}
-      />
-    );
+      )}
+    </>
+  );
 
   const ruleFields: Array<FormViewField<RuleForm> | false> = [
     {

@@ -12,6 +12,7 @@ import { ALL, ErrorBanner, isNarrowed, ListSkeleton, usePagedList } from './page
 import { ProblemsByCheck } from './ProblemsByCheck';
 import { IMPORTANT, OPEN_ONLY, ProblemFilters, ProblemsPanel } from './ProblemsPanel';
 import { DaysFilter, ScopeFields, type Scope } from './ScopeFilters';
+import { emptyOf } from './unwatched';
 import { useClearSignal } from './use-clear-signal';
 
 export type MonitorView = 'signals' | 'changes' | 'runs';
@@ -200,6 +201,7 @@ export function MonitoringTab({
               pager={problems.pager}
               filtered={narrowed}
               showingCleared={state.showCleared !== ALL}
+              empty={emptyOf(data.status)}
               checks={data.status.checks}
               now={data.generatedAt}
             />

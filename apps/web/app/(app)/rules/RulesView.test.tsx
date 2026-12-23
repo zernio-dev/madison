@@ -25,6 +25,7 @@ import { type ConditionValues, conditionsProblem, draftOf, fieldErrorOf, filters
 import { everyLabel, limitsSentence, ruleSubject, scheduleLabel } from './rule-words';
 import { AccountsProvider, type WatchedAccount } from '../platform';
 import { RULES_ON_KEY } from '../settings/cloud-keys-api';
+import { RULES_KEY } from './rules-api';
 import { RulesView } from './RulesView';
 
 /** A notice is one paragraph: its headline, then the rest. */
@@ -209,6 +210,7 @@ let rulesFail: boolean;
 /** What GET /api/setup answers: null answers the page's list, as a test that does not care about the set-up. */
 let setupAnswer: Record<string, unknown> | null = null;
 let peopleAnswer: Record<string, unknown> = {};
+let keysAnswer: Record<string, unknown> = {};
 let suggested: RuleSuggestion[];
 let outcome: ApprovalOutcome;
 let log: Record<string, { items: RuleLogEntry[]; nextCursor: string | null }>;
@@ -246,6 +248,7 @@ const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
   }
   if (url === '/api/setup') return setupAnswer ? Response.json(setupAnswer) : Response.json({ error: 'not here' }, { status: 404 });
   if (url === '/api/workspace/members') return Response.json(peopleAnswer);
+  if (url === '/api/settings/keys') return Response.json(keysAnswer);
   if (url === '/api/rules/suggestions') return Response.json({ items: suggested, canWrite: true, readOnlyBecause: null });
   if (url === '/api/rules/options' && optionsFail) return Response.json({ error: 'Zernio did not answer' }, { status: 502 });
   if (url.startsWith('/api/rules/scope?')) {
@@ -260,9 +263,9 @@ const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
   return Response.json(url === '/api/rules/options' ? (noAccounts ? { accounts: [] } : OPTIONS) : page);
 });
 
-const show = (readOnly = false) =>
+const show = (readOnly = false, client = new QueryClient({ defaultOptions: { queries: { retry: false } } })) =>
   render(
-    <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+    <QueryClientProvider client={client}>
       <AccountsProvider value={watched}>
         <RulesView readOnly={readOnly} />
       </AccountsProvider>
@@ -292,9 +295,11 @@ beforeEach(() => {
     items: [rule()],
     own: [],
     elsewhere: [],
+    unchecked: [],
     canWrite: true,
     canPause: true,
     readOnlyBecause: null,
+    notReached: null,
     notShown: null,
     newRuleUrl: ZERNIO_NEW,
   };
@@ -321,6 +326,7 @@ beforeEach(() => {
   down = FROM_ZERNIO;
   setupAnswer = null;
   peopleAnswer = {};
+  keysAnswer = {};
   suggested = [];
   outcome = { done: true, results: [{ name: 'Brand', status: 'applied', reason: null }] };
   log = { '/api/rules/changes': { items: [], nextCursor: null } };
@@ -444,7 +450,9 @@ describe('RulesView', () => {
     url.set('rule=r1');
     render(
       <QueryClientProvider client={client}>
-        <RulesView />
+        <AccountsProvider value={watched}>
+          <RulesView />
+        </AccountsProvider>
       </QueryClientProvider>,
     );
     await userEvent.click(await screen.findByRole('switch', { name: 'Madison follows this rule' }));
@@ -703,9 +711,11 @@ describe('RulesView', () => {
       items: [rule({ name: 'Off' }), rule({ id: 'r2', name: 'On', active: true })],
       own: [],
       elsewhere: [],
+      unchecked: [],
       canWrite: false,
       canPause: true,
       readOnlyBecause: 'For now you can only pause rules here.',
+      notReached: null,
       notShown: null,
       newRuleUrl: ZERNIO_NEW,
     };
@@ -828,6 +838,7 @@ describe('RulesView on a self-hosted install', () => {
         canDecide: true,
         emailed: true,
         expiresAt: '2026-12-15T09:00:00.000Z',
+        version: 'seen-1',
         changes: [],
       },
     ];
@@ -895,7 +906,9 @@ describe('RulesView after a problem', () => {
     const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     render(
       <QueryClientProvider client={client}>
-        <RulesView />
+        <AccountsProvider value={watched}>
+          <RulesView />
+        </AccountsProvider>
       </QueryClientProvider>,
     );
     await openRow('Spend watch');
@@ -955,7 +968,9 @@ describe('RulesView after a problem', () => {
     });
     render(
       <QueryClientProvider client={client}>
-        <RulesView />
+        <AccountsProvider value={watched}>
+          <RulesView />
+        </AccountsProvider>
       </QueryClientProvider>,
     );
     await userEvent.click(await screen.findByRole('button', { name: 'New rule' }));
@@ -1340,7 +1355,8 @@ describe('the changes that wait for a person', () => {
     canDecide: true,
     emailed: true,
     expiresAt: '2026-12-15T09:00:00.000Z',
-    changes: [{ id: 'c1-0', name: 'Brand', type: 'ads.set_budget', from: 50, to: 40, money: true }],
+    version: 'seen-1',
+    changes: [{ id: 'c1-0', name: 'Brand', type: 'ads.set_budget', from: 50, to: 40, money: true, others: [] }],
     ...overrides,
   });
 
@@ -1363,6 +1379,36 @@ describe('the changes that wait for a person', () => {
       ['/api/rules/r1/approvals/p1', 'reject', 'g1'],
     ]);
     expect(sent[0].body.requestId).not.toBe(sent[1].body.requestId);
+    expect(sent[0].body.version).toBe('seen-1');
+  });
+
+  it('show each value that a change holds, in the list and before the approval', async () => {
+    watched = [{ customerId: 'g1', platform: 'google', currency: 'EUR' }];
+    page.items = [acting('ask')];
+    const [change] = held().changes;
+    const others = [
+      { name: 'bidAmount', from: 1, to: 2.5, money: true },
+      { name: 'status', from: null, to: 'ACTIVE', money: false },
+      { name: 'bidStrategy', from: 'COST_CAP', to: null, money: false },
+      { name: 'strategyType', from: 'TARGET_CPA', to: 'TARGET_CPA', money: false },
+    ];
+    approvals = [held({ changes: [{ ...change!, others }] })];
+    show();
+    const text =
+      'Brand: Set a fixed daily budget: 50 EUR to 40 EUR, bid amount: 1 EUR to 2.50 EUR, status: ACTIVE, bid strategy now: COST_CAP, strategy type stays TARGET_CPA';
+    expect(await screen.findByText(text)).toBeTruthy();
+    await userEvent.click(screen.getByRole('button', { name: 'Approve' }));
+    expect(within(await screen.findByRole('dialog')).getByText(text)).toBeTruthy();
+  });
+
+  it('show an amount with all its decimals, and the signs of a name that do not show', async () => {
+    watched = [{ customerId: 'g1', platform: 'google', currency: 'USD' }];
+    page.items = [acting('ask')];
+    approvals = [
+      held({ changes: [{ id: 'c1-0', name: 'Brand\u202E', type: 'ads.set_bid', from: 0.121, to: 0.124, money: true, others: [] }] }),
+    ];
+    show();
+    expect(await screen.findByText('Brand[U+202E]: Set a fixed bid cap: 0.121 USD to 0.124 USD')).toBeTruthy();
   });
 
   it('name the currency of the ad account of each request, in the list and in the question', async () => {
@@ -1378,7 +1424,7 @@ describe('the changes that wait for a person', () => {
         customerId: 'm1',
         platform: 'meta',
         canDecide: false,
-        changes: [{ id: 'c2-0', name: 'Sale', type: 'ads.set_budget', from: 5, to: 7.5, money: true }],
+        changes: [{ id: 'c2-0', name: 'Sale', type: 'ads.set_budget', from: 5, to: 7.5, money: true, others: [] }],
       }),
     ];
     show();
@@ -1780,5 +1826,122 @@ describe('RulesView with its whole form', () => {
     await userEvent.click(form.getByRole('button', { name: 'Save' }));
     await waitFor(() => expect(sent).toHaveLength(1));
     expect(sent[0].body).toMatchObject({ draft: { scope: { campaignIds: ['11'], excludedCampaignIds: [], adSetIds: [], adIds: [] } } });
+  });
+});
+
+describe('an ad account with no check of Madison', () => {
+  const READ_ONLY = 'Madison can only read in Zernio.';
+  const ads = [{ platform: 'google', state: 'ready', customerId: 'g1', issues: [] }];
+  const cloud = (canChange = true, mayWrite = false) => {
+    setupAnswer = { zernio: 'connected', cloud: true, ads };
+    keysAnswer = { keys: {}, canChange, zernioLogin: { state: 'connected', workspaceName: 'Acme', mayWrite, connectedBy: 'u1' } };
+  };
+  const reading = { items: [], canWrite: false, canPause: false, readOnlyBecause: READ_ONLY };
+  const finding = (rules = 0, asks = false) => ({ platform: 'google' as const, state: 'finding' as const, rules, asks });
+  const none = { platform: 'google' as const, state: 'none' as const, rules: 0, asks: false };
+
+  it.each([
+    ['before the first check', finding()],
+    ['after it', none],
+  ])('gives an owner whose login may only read the title and the button of Monitoring, %s', async (_name, account) => {
+    cloud();
+    page = { ...page, ...reading, unchecked: [account] };
+    const fetched = fetchMock.getMockImplementation()!;
+    fetchMock.mockImplementation(async (url, init) =>
+      url === '/api/settings/zernio-login' ? Response.json({ error: 'busy' }, { status: 503 }) : fetched(url, init),
+    );
+    try {
+      show();
+      expect(await screen.findByText('Madison does not watch your ads yet')).toBeTruthy();
+      expect(screen.queryByText('No rules yet')).toBeNull();
+      expect(screen.queryByText(READ_ONLY)).toBeNull();
+      await userEvent.click(screen.getByRole('button', { name: 'Allow changes' }));
+      const [, init] = fetchMock.mock.calls.find(([url]) => url === '/api/settings/zernio-login')!;
+      expect(JSON.parse(String(init?.body))).toEqual({ from: 'rules' });
+    } finally {
+      fetchMock.mockImplementation(fetched);
+    }
+  });
+
+  it('tells a member that an owner allows it, with no button', async () => {
+    cloud(false);
+    page = { ...page, ...reading, unchecked: [none] };
+    show();
+    expect(await screen.findByText('An owner allows it in Settings.')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Allow changes' })).toBeNull();
+  });
+
+  it('keeps the bar over an open rule, and says it when rules are on another connection', async () => {
+    cloud();
+    page = { ...page, ...reading, items: [rule()], unchecked: [none] };
+    showRule('r1');
+    expect(await screen.findByText('Madison does not watch your ads yet.')).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Allow changes' })).toBeTruthy();
+    cleanup();
+    url.set('');
+    page = { ...page, items: [], elsewhere: [{ customerId: 'g1', platform: 'google', count: 2 }] };
+    show();
+    expect(await screen.findByText(/2 rules on another connection/)).toBeTruthy();
+  });
+
+  it('keeps the list of a person, with the button over it', async () => {
+    cloud();
+    page = { ...page, ...reading, items: [rule()], unchecked: [none] };
+    show();
+    expect(await screen.findByText('Madison does not watch your ads yet.')).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Allow changes' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: /Spend watch/ })).toBeTruthy();
+  });
+
+  it('says why with the words of the server, where Madison works with a key', async () => {
+    page = { ...page, ...reading, unchecked: [none] };
+    show();
+    expect(await screen.findByText('Madison does not watch your ads yet')).toBeTruthy();
+    expect(screen.getByText(READ_ONLY)).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Allow changes' })).toBeNull();
+  });
+
+  it('says that Madison sets its checks up and how many rules wait, then shows the rules by itself', async () => {
+    cloud(true, true);
+    page = { ...page, items: [], unchecked: [finding(2)] };
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    show(false, client);
+    expect(await screen.findByText('Madison is setting up its checks')).toBeTruthy();
+    expect(screen.getByText('2 rules in Zernio show here when that is done.')).toBeTruthy();
+    expect(screen.queryByText('No rules yet')).toBeNull();
+    const suggestionReads = () => fetchMock.mock.calls.filter(([url]) => url === '/api/rules/suggestions').length;
+    const before = suggestionReads();
+    page = { ...page, items: [rule()], unchecked: [] };
+    await act(() => client.invalidateQueries({ queryKey: RULES_KEY }));
+    expect(await screen.findByRole('button', { name: /Spend watch/ })).toBeTruthy();
+    expect(screen.queryByText(/setting up its checks/)).toBeNull();
+    await waitFor(() => expect(suggestionReads()).toBeGreaterThan(before));
+  });
+
+  it('does not say of an open rule that it may be deleted, while Madison finds its own rules', async () => {
+    cloud(true, true);
+    page = { ...page, items: [], unchecked: [finding(1)] };
+    showRule('r1');
+    expect(await screen.findByText('Madison is setting up its checks')).toBeTruthy();
+    expect(screen.getByText('1 rule in Zernio shows here when that is done.')).toBeTruthy();
+    expect(screen.queryByText(/may have been deleted/)).toBeNull();
+  });
+
+  it('says that a change can wait for approval, when a rule that is in no list yet asks first', async () => {
+    cloud(true, true);
+    allRules = false;
+    page = { ...page, unchecked: [finding(1, true)] };
+    show();
+    expect(await screen.findByText('Not every rule is read yet, so more changes can wait for approval.')).toBeTruthy();
+    expect(screen.getByText('Madison is setting up its checks.')).toBeTruthy();
+  });
+
+  it('says that rules go on at Zernio, also to an owner whose login may only read', async () => {
+    cloud();
+    const notReached = 'Madison cannot reach the Google Ads account g1 in Zernio. Rules that are on there go on.';
+    page = { ...page, ...reading, readOnlyBecause: notReached, notReached, unchecked: [none] };
+    show();
+    expect(await screen.findByRole('button', { name: 'Allow changes' })).toBeTruthy();
+    expect(screen.getAllByText(notReached)).toHaveLength(1);
   });
 });

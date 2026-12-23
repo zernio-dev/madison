@@ -1,4 +1,4 @@
-// Several chats of one workspace at once (ZERNIO-5046): each run in a sandbox of its own, with the HOME of its chat only. All share the
+// Several chats of one workspace at once: each run in a sandbox of its own, with the HOME of its chat only. All share the
 // workspace's caps, and leave one place for a job.
 
 import './long-timers.ts';

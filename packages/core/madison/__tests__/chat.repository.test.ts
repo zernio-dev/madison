@@ -64,14 +64,16 @@ describe('contiguousAck', () => {
 
 describe('chat repository', () => {
   it('storeChatEvents overwrites a seq it already holds and moves the ack past what is now unbroken', async () => {
-    answers = [[], [[5], [6], [8]], []];
+    answers = [[[SESSION_ID]], [], [[5], [6], [8]], []];
     const ack = await storeChatEvents(fakeDb(), {
       session: { workspaceId: 'w', id: SESSION_ID, lastSeq: 4 },
       events: [event(5), event(6), event(8)],
       state: { status: 'running' },
     });
     expect(ack).toBe(6);
-    const [insert, scan, update] = statements;
+    const [lock, insert, scan, update] = statements;
+    expect(lock.text).toMatch(/from "madison_chat_sessions" where .* for update$/);
+    expect(lock.values).toEqual(['w', SESSION_ID]);
     expect(insert.text).toContain('insert into "madison_chat_events"');
     expect(insert.text).toContain(
       'on conflict ("workspace_id","session_id","seq") do update set "type" = excluded.type, "payload" = excluded.payload, "ts" = excluded.ts',
@@ -85,9 +87,14 @@ describe('chat repository', () => {
     expect(update.values).toEqual(expect.arrayContaining(['running', 6, 'w', SESSION_ID]));
   });
   it('storeChatEvents with an empty batch only reports where the session stands', async () => {
-    answers = [[], []];
+    answers = [[[SESSION_ID]], [], []];
     expect(await storeChatEvents(fakeDb(), { session: { workspaceId: 'w', id: SESSION_ID, lastSeq: 9 }, events: [], state: {} })).toBe(9);
     expect(statements.some((statement) => statement.text.startsWith('insert'))).toBe(false);
+  });
+  it('storeChatEvents writes nothing for a chat that a purge removed meanwhile', async () => {
+    const session = { workspaceId: 'w', id: SESSION_ID, lastSeq: 4 };
+    expect(await storeChatEvents(fakeDb(), { session, events: [event(5)], state: { status: 'running' } })).toBeNull();
+    expect(statements).toHaveLength(1);
   });
   it('listChatEvents reads forward from a seq, oldest first', async () => {
     await listChatEvents(fakeDb(), { workspaceId: 'w', sessionId: SESSION_ID, after: 12, limit: 500 });
@@ -190,10 +197,12 @@ describe('chat repository', () => {
   it('lists the chats deleted before the cut-off, oldest first, for the daily purge', async () => {
     const olderThan = new Date('2026-09-14T10:00:00Z');
     answers = [[[SESSION_ID]]];
-    expect(await listExpiredDeletedChatIds(fakeDb(), { workspaceId: 'w', olderThan, limit: 100 })).toEqual([SESSION_ID]);
-    expect(statements[0].text).toContain('("madison_chat_sessions"."workspace_id" = $1 and "madison_chat_sessions"."deleted_at" < $2)');
+    expect(await listExpiredDeletedChatIds(fakeDb(), { workspaceId: 'w', olderThan, limit: 100, skip: ['c7'] })).toEqual([SESSION_ID]);
+    expect(statements[0].text).toContain(
+      '("madison_chat_sessions"."workspace_id" = $1 and "madison_chat_sessions"."deleted_at" < $2 and "madison_chat_sessions"."id" not in ($3))',
+    );
     expect(statements[0].text).toContain('order by "madison_chat_sessions"."deleted_at" asc');
-    expect(statements[0].values).toEqual(expect.arrayContaining(['w', olderThan.toISOString(), 100]));
+    expect(statements[0].values).toEqual(['w', olderThan.toISOString(), 'c7', 100]);
   });
 });
 

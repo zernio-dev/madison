@@ -24,7 +24,7 @@ permissions:
 
 jobs:
   check:
-    if: github.repository == 'zernio-dev/madison-dev' && github.ref == 'refs/heads/main'
+    if: github.repository_owner == 'zernio-dev' && github.repository != 'zernio-dev/madison' && vars.CLOUD_DEV_REPOSITORY == 'true' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     environment: production

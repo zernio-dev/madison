@@ -1,4 +1,4 @@
-// The Claude runtime (ZERNIO-4956): Claude Code through the Agent SDK, behind the AgentProcess interface of types.ts.
+// The Claude runtime: Claude Code through the Agent SDK, behind the AgentProcess interface of types.ts.
 // `claudeEvents` turns each SDK message into Madison's agent events; `claudeProcess` wraps one `query()` stream. The
 // options (hooks, deny rules, MCP servers) are built in agent.ts, as before.
 

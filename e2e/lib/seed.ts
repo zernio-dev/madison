@@ -23,6 +23,14 @@ export function seedSetupDone({ run, workspace }: SeedTarget = selfHosted()): vo
   );
 }
 
+/** Madison knows this newest release, from a check a moment ago: so it asks GitHub nothing in the test. */
+export function seedNewestRelease(newest: string, { run, workspace }: SeedTarget = selfHosted()): void {
+  const map = json({ newest, checkedAt: new Date().toISOString() });
+  run(
+    `INSERT INTO madison_state (customer_id, pending_findings, created_at, updated_at, workspace_id) VALUES ('install:updates', ${map}, now(), now(), ${quote(workspace)}) ON CONFLICT (workspace_id, customer_id) DO UPDATE SET pending_findings = excluded.pending_findings`,
+  );
+}
+
 /** Takes the end of the set-up away again, and says that the workspace was not in use: the set-up opens, whatever is in the database. */
 export function unseedSetup({ run, workspace }: SeedTarget = selfHosted()): void {
   run(`DELETE FROM madison_state WHERE customer_id = 'install:setup-done' AND workspace_id = ${quote(workspace)}`);

@@ -1,3 +1,4 @@
+import { localMoment } from '@madison/core/limits/retry-time';
 import type { FeedResponse, SweepKind } from '@madison/core/madison';
 import type { MadisonPlatform } from '@madison/core/madison/config';
 import type { FeedSweep } from '@madison/core/madison/types';
@@ -10,35 +11,48 @@ const QUEUE_WAIT_MS = 5 * 60 * 1000;
 const LOOK_EVERY_MS = 5 * 1000;
 const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
-/** The first look at the feed of one platform that shows the end of the run of `kind` that started after `queuedAt`; null when none came in time. */
-async function endOn(platform: MadisonPlatform, kind: SweepKind, queuedAt: string, until: number): Promise<FeedSweep | null> {
-  while (Date.now() < until) {
-    await pause(LOOK_EVERY_MS);
+/** The order goes before its run is there, for a moment: only a second look without both says that no check comes. */
+const LOOKS_WITH_NONE = 2;
+
+/** The run of `kind` on one platform that started at `since` or later, when it ended. `none`: no such check runs or waits. Null: not in time. */
+async function endOn(platform: MadisonPlatform, kind: SweepKind, since: string, until: number): Promise<FeedSweep | 'none' | null> {
+  let none = 0;
+  for (; Date.now() < until; await pause(LOOK_EVERY_MS)) {
     // A look with no answer is no end of the check: the next one sees it.
-    const feed = await getJson<FeedResponse>(`/api/feed?platform=${platform}`).catch(() => null);
-    const last = feed?.status.kinds[kind].last;
-    if (last && last.startedAt >= queuedAt && last.finishedAt) return last;
+    const seen = (await getJson<FeedResponse>(`/api/feed?platform=${platform}`).catch(() => null))?.status.kinds[kind];
+    if (!seen) continue;
+    if (seen.last && seen.last.startedAt >= since && seen.last.finishedAt) return seen.last;
+    none = seen.running ? 0 : none + 1;
+    if (none >= LOOKS_WITH_NONE) return 'none';
   }
   return null;
 }
 
+export interface CheckEnd {
+  endedAt: string;
+  /** The problems that the check found and that were not open before; null when not every ad account was checked. */
+  opened: number | null;
+}
+
 /**
- * Waits for the runs that one press put on the queue, one per platform (`platforms`), and answers when the last one ended. The feed of all
- * platforms has the state of the first one only, so each is looked at by itself. Throws what did not end well.
+ * Waits for the runs that answer one press, one per platform, and says how they ended: at once when they ended before the press. The feed of
+ * all platforms has the last run of the first one only, so each is looked at by itself. Null when one still runs or waits after five minutes:
+ * the feed goes on saying so. Throws what did not end well.
  */
-export async function endOfQueued(
-  kind: SweepKind,
-  { queuedAt, platforms }: { queuedAt: string; platforms: MadisonPlatform[] },
-): Promise<string> {
+export async function endOfChecks(kind: SweepKind, since: Partial<Record<MadisonPlatform, string>>): Promise<CheckEnd | null> {
   const until = Date.now() + QUEUE_WAIT_MS;
-  const ends = await Promise.all(platforms.map(async (platform) => ({ platform, end: await endOn(platform, kind, queuedAt, until) })));
-  const named = (list: typeof ends) => list.map(({ platform }) => MADISON_PLATFORM_LABELS[platform]).join(' and ');
-  const failed = ends.filter(({ end }) => end?.status === 'failed');
-  if (failed.length > 0) throw new Error(`The ${kind} check of ${named(failed)} did not finish. The next one runs by itself.`);
-  const open = ends.filter(({ end }) => end === null);
-  if (open.length > 0) throw new Error(`The ${kind} check of ${named(open)} still waits for its turn. Look again in a few minutes.`);
-  return ends
-    .map(({ end }) => end!.finishedAt!)
-    .sort()
-    .at(-1)!;
+  const asked = Object.entries(since) as Array<[MadisonPlatform, string]>;
+  const ends = await Promise.all(asked.map(async ([platform, from]) => ({ platform, end: await endOn(platform, kind, from, until) })));
+  const ended: Array<{ at: string; opened: number }> = [];
+  for (const { platform, end } of ends) {
+    const check = `The ${kind} check of ${MADISON_PLATFORM_LABELS[platform]}`;
+    if (end === 'none') throw new Error(`${check} has not started yet. The next one runs by itself.`);
+    // `parked`: it could read no data.
+    if (end?.finishedAt && end.status !== 'ok')
+      throw new Error(`${check} failed ${localMoment(new Date(end.finishedAt))}. The next one runs by itself.`);
+    if (end?.finishedAt) ended.push({ at: end.finishedAt, opened: end.counts?.opened ?? 0 });
+  }
+  if (ended.length === 0 || ended.length < ends.length) return null;
+  const [last] = ended.map(({ at }) => at).toSorted((a, b) => b.localeCompare(a));
+  return { endedAt: last, opened: ended.reduce((sum, { opened }) => sum + opened, 0) };
 }

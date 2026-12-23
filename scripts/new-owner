@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
-# Another person takes over this Madison: docs/user/self-hosting.md ("Another owner").
+# Another person takes over this Madison: docs/user/self-hosting.md ("Another person takes over").
 #   scripts/new-owner               asks once, then Madison forgets its owner. The next Zernio account that connects is the owner.
 #   scripts/new-owner --yes         does not ask
 #   scripts/new-owner --no-docker   for a Madison without Docker: the database of DATABASE_URL
 # It keeps all data: chats, reports, rules, the brain and the settings. It takes away the Zernio login or the stored Zernio key, and
-# logs everybody out.
+# logs everybody out. The agent is off while the owner changes, so nothing that a chat started is left. With a Zernio key in the settings
+# it stops before it changes anything: that key logs in, and nobody can say here whose it is.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -28,13 +29,29 @@ done
 if [ -n "$docker" ]; then
   [ -n "$(docker compose ps -q --status running postgres < /dev/null)" ] ||
     stop 'the database of Madison does not run. Start Madison first: docker compose up -d'
+  # Only whether there is one. In the web app ZERNIO_API_KEY has the name ZERNIO_STAFF_API_KEY (compose.yaml).
+  if [ -f .env ] && grep -qE '^[[:space:]]*(export[[:space:]]+)?ZERNIO_(API|STAFF_API|RULES_API)_KEY[[:space:]]*=[[:space:]]*[^[:space:]#]' .env; then
+    stop 'your .env has a Zernio key, and that key logs in. Take every ZERNIO_..._KEY out of .env, run "docker compose up -d", and run this again. After this command you can put a key of the new owner there. Nothing changed.'
+  fi
+  # shellcheck disable=SC2016
+  if [ -n "$(docker compose ps -q --status running web < /dev/null)" ] &&
+    ! docker compose exec -T web sh -c '[ -z "$ZERNIO_API_KEY$ZERNIO_STAFF_API_KEY$ZERNIO_RULES_API_KEY" ]' < /dev/null > /dev/null 2>&1; then
+    stop 'the web app that runs still has a Zernio key of the settings. Run "docker compose up -d", and run this again. Nothing changed.'
+  fi
 else
   [ -n "${DATABASE_URL:-}" ] || stop 'set DATABASE_URL to the database of this Madison, as for its web app.'
+  [ -z "${ZERNIO_API_KEY:-}${ZERNIO_STAFF_API_KEY:-}${ZERNIO_RULES_API_KEY:-}" ] ||
+    stop 'the settings have a Zernio key, and that key logs in. Take it out, start the web app again, and run this again. Nothing changed.'
 fi
 
 echo 'Madison forgets its owner. The next Zernio account that connects on this computer is the new owner.'
 echo 'With an ad account, or a rule that Madison made, it must be an account of the same Zernio workspace.'
 echo 'It keeps the chats, the reports, the brain and the settings. It removes the Zernio login or key, and logs everybody out.'
+if [ -n "$docker" ]; then
+  echo 'The agent stops for a moment: an answer that it writes now ends.'
+else
+  echo 'First stop the agent service, and start it again after this. No Zernio key may be in the settings of the web app.'
+fi
 if [ -z "$yes" ]; then
   [ -t 0 ] || stop 'this needs a terminal to ask you. Or add --yes.'
   printf 'Go on? [y/N] '
@@ -43,8 +60,50 @@ if [ -z "$yes" ]; then
 fi
 
 if [ -n "$docker" ]; then
-  docker compose exec -T postgres psql -q -X -v ON_ERROR_STOP=1 -U madison -d madison < scripts/new-owner.sql > /dev/null ||
-    stop 'the database did not take the change, so nothing changed.'
+  agent="$(docker compose ps -q --status running --status restarting agent < /dev/null)"
+  asked=
+  database=(docker compose exec -T -e PGAPPNAME=madison-new-owner postgres psql -q -X -v ON_ERROR_STOP=1 -U madison -d madison)
+  # Ctrl-C reaches docker too, and Postgres can finish a command that was stopped here. So its session ends, and then Postgres is asked.
+  what_changed() {
+    local owned=
+    if "${database[@]}" -c "SELECT pg_terminate_backend(pid, 10000) FROM pg_stat_activity WHERE application_name = 'madison-new-owner' AND pid <> pg_backend_pid()" < /dev/null > /dev/null 2>&1; then
+      owned="$("${database[@]}" -At -c "SELECT count(*) FROM madison_secrets WHERE name IN ('zernio-owner', 'zernio-login', 'zernio-api-key')" < /dev/null 2> /dev/null)"
+    fi
+    case "$owned" in
+      0) echo 'Stopped, and Madison has no owner now. The next Zernio account that connects is the new owner.' >&2 ;;
+      '') echo 'Stopped, and the database does not say whether Madison forgot its owner. Run this again.' >&2 ;;
+      *) echo 'Stopped: the database did not take the change, so nothing changed.' >&2 ;;
+    esac
+  }
+  # A stop that a signal cut short goes on in Docker, and a start leaves alone a container that is still going away. This stop waits for it.
+  # As start_again of scripts/backup-lib.sh: a try in which a signal came runs again.
+  start_agent() {
+    local again=1 failed=
+    [ -n "$agent" ] || return 0
+    echo 'The agent starts again. Wait until this ends.'
+    trap 'again=1' INT TERM HUP
+    while [ -n "$again" ]; do
+      again=
+      failed=
+      docker compose stop --timeout 40 agent < /dev/null > /dev/null 2>&1
+      docker compose start agent < /dev/null > /dev/null 2>&1 || failed=1
+    done
+    [ -z "$failed" ] || echo 'The agent did not start again. Run: docker compose up -d' >&2
+  }
+  # Without `set -e`: a closed terminal takes no text any more, and the agent must start all the same.
+  leave() {
+    set +e
+    trap '' INT TERM HUP PIPE
+    [ -z "$asked" ] || what_changed
+    start_agent
+  }
+  trap leave EXIT
+  if [ -n "$agent" ]; then
+    docker compose stop --timeout 40 agent < /dev/null > /dev/null 2>&1 || stop 'the agent did not stop, so nothing changed.'
+  fi
+  asked=1
+  "${database[@]}" < scripts/new-owner.sql > /dev/null
+  asked=
 else
   # Not psql: its command line, which other users can read, would hold the password.
   node --input-type=module -e "
@@ -65,8 +124,3 @@ else
 fi
 
 echo 'Done. The new owner opens Madison now, and presses "Log in with Zernio" or uses an API key.'
-if [ -z "$docker" ]; then
-  echo 'A Zernio key in the settings of the web app wins: put a key of the new owner there, or take it out, and start Madison again.'
-elif [ -f .env ] && grep -qE '^[[:space:]]*(export[[:space:]]+)?ZERNIO_(API|STAFF_API|RULES_API)_KEY=.' .env; then
-  echo 'Your .env has a Zernio key, and that one wins. Put a key of the new owner there, or take it out. Then run: docker compose up -d'
-fi

@@ -477,6 +477,7 @@ describe('the chat routes in the cloud', () => {
     expect((await setMode(fromApp(`/sessions/${SESSION}/mode`, { permissionMode: 'plan' }), segment())).status).toBe(200);
     expect(object.setChatMode).toHaveBeenCalledWith('w1', { chatId: SESSION, permissionMode: 'plan' });
     const messageId = '65f0000000000000000000ef';
+    object.chatRuntime.mockResolvedValue({ runtime: null, newChats: null });
     object.rewindChat.mockResolvedValue({ ok: true, seq: 9 });
     const rewound = await rewind(fromApp(`/sessions/${SESSION}/rewind`, { messageId }), segment());
     expect([rewound.status, await rewound.json()]).toEqual([200, { seq: 9 }]);

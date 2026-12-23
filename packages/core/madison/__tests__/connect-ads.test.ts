@@ -3,20 +3,29 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 const h = vi.hoisted(() => ({
   save: vi.fn(),
   remove: vi.fn(),
+  undo: vi.fn(),
   adopt: vi.fn(),
   start: vi.fn(),
   status: vi.fn(),
   after: vi.fn(),
   active: vi.fn(async () => {}),
+  sweep: vi.fn(),
+  setupDone: vi.fn(async () => true),
   accounts: undefined as unknown,
   /** The Zernio login on file, look by look; the last one stays. */
   sources: [] as unknown[],
   load: vi.fn(),
 }));
 vi.mock('next/server', () => ({ after: h.after }));
+vi.mock('../services/request-sweep', () => ({ requestSweep: h.sweep }));
+vi.mock('../setup/setup-done', () => ({ wasSetupDone: h.setupDone }));
 vi.mock('../workspace-active', () => ({ requireActiveWorkspace: h.active }));
 vi.mock('../setup/setup-rules', () => ({ adoptRulesAfterChoice: h.adopt, startRulesAfterChoice: h.start, readRulesStatus: h.status }));
-vi.mock('../services/agent-client', () => ({ saveCompanyAdAccount: h.save, removeCompanyAdAccount: h.remove }));
+vi.mock('../services/agent-client', () => ({
+  saveCompanyAdAccount: h.save,
+  removeCompanyAdAccount: h.remove,
+  undoCompanyAdAccount: h.undo,
+}));
 vi.mock('../../db', async (original) => ({ ...(await original<object>()), getDb: () => ({}) }));
 vi.mock('../zernio-login/known-workspace', async (original) => ({
   ...(await original<object>()),
@@ -30,7 +39,7 @@ vi.mock('../company-config', async (original) => ({
 
 import { setStoredZernioKey } from '../../zernio-api';
 import { adAccountName, forgetAdAccountNames } from '../setup/ad-account-list';
-import { chooseAdAccount, hasAdAccountToChoose, listAdAccounts, tryFailedRulesAgain } from '../setup/connect-ads';
+import { chooseAdAccount, hasAdAccountToChoose, listAdAccounts, readAdAccountList, tryFailedRulesAgain } from '../setup/connect-ads';
 
 const KEY = 'sk_fake_key';
 const id = (letter: string) => letter.repeat(24);
@@ -99,6 +108,7 @@ describe('self-hosted, when the Zernio login changes in another tab', () => {
       'GET /ad-accounts': () => page([adAccount()]),
     };
     h.save.mockResolvedValue({ ok: true, agentKnows: true });
+    h.undo.mockResolvedValue(true);
   });
   afterEach(() => setStoredZernioKey(null));
 
@@ -123,7 +133,45 @@ describe('self-hosted, when the Zernio login changes in another tab', () => {
     expect(h.adopt).not.toHaveBeenCalled();
   });
 
-  it('takes the ad account away again when another workspace came during the save', async () => {
+  it.each([[undefined], [[{ platform: 'google', customerId: '999' }]]])(
+    'has the choice taken back when another workspace came during the save: %j',
+    async (accounts) => {
+      h.accounts = accounts;
+      h.sources = [ONE, ONE, TWO];
+      await expect(choose()).rejects.toMatchObject({ status: 409 });
+      expect(h.undo).toHaveBeenCalledExactlyOnceWith(
+        'google',
+        expect.objectContaining({ customerId: '1234567890', socialAccountId: id('a') }),
+      );
+      expect(h.save).toHaveBeenCalledTimes(1);
+      expect(h.remove).not.toHaveBeenCalled();
+      expect(h.adopt).not.toHaveBeenCalled();
+    },
+  );
+
+  it('looks at the login also after a save that gave no answer, and gives the reason of the save', async () => {
+    h.save.mockRejectedValue(new Error('no answer in time'));
+    h.undo.mockRejectedValue(new Error('no answer to the undo'));
+    h.sources = [ONE];
+    await expect(choose()).rejects.toThrow('no answer in time');
+    expect(h.undo).not.toHaveBeenCalled();
+    h.sources = [ONE, ONE, TWO];
+    await expect(choose()).rejects.toThrow('no answer in time');
+    expect(h.undo).toHaveBeenCalledExactlyOnceWith(
+      'google',
+      expect.objectContaining({ customerId: '1234567890', socialAccountId: id('a') }),
+    );
+  });
+
+  it('says it when the undo fails', async () => {
+    h.undo.mockRejectedValue(new Error('the company folder did not take the change'));
+    h.sources = [ONE, ONE, TWO];
+    await expect(choose()).rejects.toThrow('could not take this ad account out again');
+    expect(h.adopt).not.toHaveBeenCalled();
+  });
+
+  it('takes the ad account away itself when the service does not know what was there before', async () => {
+    h.undo.mockResolvedValue(false);
     h.sources = [ONE, ONE, TWO];
     await expect(choose()).rejects.toMatchObject({ status: 409 });
     expect(h.save).toHaveBeenCalledTimes(1);
@@ -132,7 +180,8 @@ describe('self-hosted, when the Zernio login changes in another tab', () => {
     expect(h.start).not.toHaveBeenCalled();
   });
 
-  it('puts the ad account of before back, when there was one', async () => {
+  it('puts the ad account of before back itself, when there was one', async () => {
+    h.undo.mockResolvedValue(false);
     const before = { customerId: '999', socialAccountId: id('c'), profileId: id('1'), currency: 'EUR', timeZone: 'Europe/Madrid' };
     h.accounts = [{ platform: 'google', ...before }];
     h.sources = [ONE, ONE, TWO];
@@ -160,6 +209,7 @@ describe('connecting an ad platform', () => {
       'forgetAdAccount',
       'hasAdAccountToChoose',
       'listAdAccounts',
+      'readAdAccountList',
       'tryFailedRulesAgain',
     ]);
   });
@@ -176,11 +226,34 @@ describe('connecting an ad platform', () => {
     await tryFailedRulesAgain();
     expect(h.start.mock.calls).toEqual([[{ platform: 'google', customerId: '2' }], [{ platform: 'meta', customerId: '4' }]]);
     // Another try holds the last one.
-    expect(h.after.mock.calls).toEqual([[done]]);
+    expect(h.after.mock.calls).toEqual([[expect.any(Promise)]]);
     h.start.mockClear();
     h.active.mockRejectedValueOnce(new Error('suspended'));
     await expect(tryFailedRulesAgain()).rejects.toThrow('suspended');
     expect(h.start).not.toHaveBeenCalled();
+  });
+
+  it('then asks for one hourly check of the ad account whose rules are made, after they are, and only with the set-up behind', async () => {
+    const google = { platform: 'google', customerId: '2' };
+    const tried = async (state: 'ready' | 'failed') => {
+      vi.clearAllMocks();
+      let end = () => {};
+      h.start.mockResolvedValueOnce({ done: new Promise<void>((resolve) => (end = resolve)) });
+      h.status.mockResolvedValueOnce([{ ...google, state: 'failed' }]).mockResolvedValue([{ ...google, state }]);
+      await tryFailedRulesAgain();
+      await Promise.resolve();
+      expect(h.sweep).not.toHaveBeenCalled();
+      end();
+      await h.after.mock.calls[0]![0];
+      return h.sweep.mock.calls;
+    };
+    expect(await tried('ready')).toEqual([[{ kind: 'hourly', platform: 'google' }]]);
+    expect(await tried('failed')).toEqual([]);
+    h.setupDone.mockResolvedValueOnce(false);
+    expect(await tried('ready')).toEqual([]);
+    // The queue refuses it: the next hour runs the check, and nothing is thrown after the answer.
+    h.sweep.mockRejectedValueOnce(new Error('no queue'));
+    expect(await tried('ready')).toHaveLength(1);
   });
 });
 
@@ -201,6 +274,7 @@ describe('the ad accounts', () => {
       ['1234567890', 'Acme', id('a')],
       ['222', 'Acme', id('a')],
     ]);
+    expect((await readAdAccountList('google')).missing).toBeNull();
   });
   it('has one to choose only when Madison can work on it: not one with no currency, and not a list that Zernio does not give', async () => {
     const google = [{ platform: 'google', state: 'not_chosen' }] as const;
@@ -222,19 +296,41 @@ describe('the ad accounts', () => {
     routes['GET /ad-accounts'] = (body, query) =>
       query.get('connectionId') === id('b') ? failure(400, 'platform_error', 'The login ended') : works(body, query);
     expect((await listAdAccounts('google')).map(({ customerId }) => customerId)).toEqual(['1234567890', '222']);
+    expect((await readAdAccountList('google')).missing).toBe('ended');
+    routes['GET /ad-accounts'] = (body, query) =>
+      query.get('connectionId') === id('b') ? works(body, query) : failure(400, 'platform_error', 'Not now');
+    expect((await readAdAccountList('google')).missing).toBe('some');
+    // More pages than Madison reads.
+    routes['GET /ad-accounts'] = () => page([adAccount()], 'more');
+    expect((await readAdAccountList('google')).missing).toBe('some');
+    routes['GET /ad-accounts'] = (body, query) =>
+      query.get('connectionId') === id('b') ? failure(400, 'platform_error', 'The login ended') : works(body, query);
     expect(await hasAdAccountToChoose(google)).toBe(true);
     routes['GET /ad-accounts'] = () => failure(400, 'platform_error', 'The login ended');
     await expect(listAdAccounts('google')).rejects.toMatchObject({ status: 409 });
   });
+  it('reads each connection of a slow Zernio, however long all of them take together', async () => {
+    const limits = vi.spyOn(AbortSignal, 'timeout');
+    routes['GET /account-health'] = () => page([health('a'), health('c')]);
+    await listAdAccounts('google');
+    // The limit of one call, and none for all calls together.
+    expect(new Set(limits.mock.calls.map(([ms]) => ms))).toEqual(new Set([45_000]));
+    limits.mockRestore();
+  });
   it('asks for no other connection after a refused key, a rate limit or no answer, and keeps what it has', async () => {
     const google = () => page([health('a'), health('c'), health('d')]);
     routes['GET /account-health'] = google;
-    for (const status of [401, 429, 503]) {
+    // The last two can pass: the same call has one second try.
+    for (const [status, asked] of [
+      [401, 2],
+      [429, 3],
+      [503, 3],
+    ] as const) {
       calls.length = 0;
       routes['GET /ad-accounts'] = (_body, query) =>
         query.get('connectionId') === id('a') ? page([adAccount()]) : failure(status, 'x', 'Not now');
       expect(await listAdAccounts('google')).toHaveLength(1);
-      expect(calls.filter(({ path }) => path === '/v2/ad-accounts')).toHaveLength(2);
+      expect(calls.filter(({ path }) => path === '/v2/ad-accounts')).toHaveLength(asked);
     }
   });
   it('has none to choose when only a login that has ended reaches it: the list still shows it', async () => {

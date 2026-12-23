@@ -1,7 +1,6 @@
-// The Zernio v1 MCP tools outside ads, read on 2026-12-14 from the server's source (zernio-dev/zernio-python,
-// src/late/mcp: generated_tools.py, server.py and apps/tools.py). guard.ts denies a v1 tool that is neither in this list,
-// nor an ads read, nor a stageable write (zernio-stageable-tools.ts). Before you add a name, check that the tool cannot
-// write to an ad network or hand out access to Zernio. Left out on purpose, 41 tools:
+// The Zernio v1 MCP tools outside ads, read on 2026-12-14 from the server's source. guard.ts denies a
+// v1 tool that is neither in this list, nor an ads read, nor a stageable write (zernio-stageable-tools.ts). Before you
+// add a name, check that the tool cannot write to an ad network or hand out access to Zernio. Left out on purpose, 41 tools:
 // - They write to an ad network with no staged change: creator_campaigns_launch_campaign_ads,
 //   automations_approve_automation_approval, accounts_send_gohighlevel_past_won_deals,
 //   accounts_start_gohighlevel_audience_sync, whatsapp_send_whats_app_conversion, whatsapp_create_whats_app_dataset,

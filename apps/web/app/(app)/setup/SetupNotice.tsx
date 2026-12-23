@@ -21,7 +21,7 @@ export function SetupBanner() {
   const { data: setup } = useSetup();
   const { data: people, isLoadingError } = useWorkspacePeople({ enabled: setup?.cloud === true && setup.attention });
   if (!setup?.attention) return null;
-  const said = setup.cloud && (setup.zernio === 'no_key' || loginNeeded(setup));
+  const said = setup.cloud && (setup.zernio === 'no_key' || (loginNeeded(setup) && !setup.modelNone));
   const chosen = setup.ads.some(({ customerId }) => customerId !== null);
   const page =
     settingsNeedAttention(setup) && !said

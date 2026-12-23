@@ -18,6 +18,7 @@ const h = vi.hoisted(() => ({
 vi.mock('../services/agent-client', () => ({
   saveCompanyAdAccount: h.save,
   removeCompanyAdAccount: h.remove,
+  undoCompanyAdAccount: vi.fn(),
   saveCompanyWorkspaceName: h.saveName,
 }));
 vi.mock('../workspace-settings-write', async (actual) => ({

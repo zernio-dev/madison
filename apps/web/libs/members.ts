@@ -13,6 +13,11 @@ const ANSWERS: Record<MembersProblem, { status: number; code: ErrorCode; message
   'bad-email': { status: 400, code: ErrorCodes.INVALID_FIELD_VALUE, message: 'Type one email address' },
   'already-member': { status: 409, code: ErrorCodes.INVALID_RESOURCE_STATE, message: 'This person is already a member' },
   'too-many': { status: 409, code: ErrorCodes.INVALID_RESOURCE_STATE, message: 'A workspace has at most 20 people, invites included' },
+  'too-many-today': {
+    status: 429,
+    code: ErrorCodes.USAGE_LIMIT_REACHED,
+    message: 'This workspace made 50 invites in 24 hours, the most it can. Try again tomorrow.',
+  },
   'not-found': { status: 404, code: ErrorCodes.RESOURCE_NOT_FOUND, message: 'Not found' },
   expired: { status: 409, code: ErrorCodes.INVALID_RESOURCE_STATE, message: 'This invite has expired' },
   used: { status: 409, code: ErrorCodes.INVALID_RESOURCE_STATE, message: 'This invite was used or canceled' },

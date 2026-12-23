@@ -1,4 +1,4 @@
--- ZERNIO-4974: the sweep lock. At most one running sweep of a kind per ad account: the unique index refuses a second one, in
+-- The sweep lock. At most one running sweep of a kind per ad account: the unique index refuses a second one, in
 -- place of a read and then an insert, which two runners could both pass. Before the index, every running row but the newest
 -- of its (workspace, account, kind) is closed as failed, or the index could not be made. Drizzle runs all of it in one
 -- transaction; the table lock keeps a scheduler of the old code from adding a second running row between the two.

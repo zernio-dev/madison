@@ -238,4 +238,16 @@ describe('members and invites, held by row-level security', () => {
     // A new link to the same address replaces the old one: it does not count twice.
     await open('a', (a) => createInvite(a, { workspaceId: 'a', inviterId: 'user-a', email: 'p0@a.example' }, NOW));
   });
+
+  it('makes at most 50 invites in 24 hours, the replaced ones too', async () => {
+    const at = (hours: number) => new Date(NOW.getTime() + (100 + hours) * 3_600_000);
+    const invite = (hours: number) =>
+      open('b', (b) => createInvite(b, { workspaceId: 'b', inviterId: 'user-b', email: 'same@b.example' }, at(hours)));
+    for (let n = 0; n < 50; n++) await invite(0);
+    expect(await problem(invite(23))).toBe('too-many-today');
+    // The one that is open still works: nothing was changed.
+    const { invites } = await open('b', (b) => listPeople(b, 'b', 'user-b', at(23)));
+    expect(invites.filter((one) => one.email === 'same@b.example')).toHaveLength(1);
+    expect(await problem(invite(25))).toBe('no problem');
+  });
 });

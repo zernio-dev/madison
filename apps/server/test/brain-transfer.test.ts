@@ -312,6 +312,8 @@ test('a bad zip is refused before any change, with its reason', () =>
     await assert.rejects(transfer.preview(rawZip([{ name: 'link', data: Buffer.from('/etc'), mode: 0o120777 }])), refusedWith(/link/))
     await assert.rejects(transfer.preview(await zipOf({ '.git/config': 'x' })), refusedWith(/no file of a brain/))
     await assert.rejects(transfer.preview(await zipOf({ 'madison.yaml': '- not settings' })), refusedWith(/no settings/))
+    const large = `# ${'x'.repeat(300 * 1024)}\nworkspace: { id: x }\n`
+    await assert.rejects(transfer.preview(await zipOf({ 'madison.yaml': large })), refusedWith(/over 256 KB/))
     assert.equal(git(dir, 'status', '--porcelain'), '')
   }))
 

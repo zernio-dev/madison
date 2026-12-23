@@ -1,4 +1,4 @@
-// web_fetch on a self-hosted Madison (ZERNIO-5033): a chat's read of any public web page, for every agent program (Claude
+// web_fetch on a self-hosted Madison: a chat's read of any public web page, for every agent program (Claude
 // Code in-process, Codex and Gemini through the MCP proxy), run by this service. The address rules, the text and the
 // answer are shared with the cloud Worker (web-page.ts); the connection is made here with job-fetch.ts's checked lookup,
 // so a name that points to this computer or a private network is refused as the socket connects, also on each redirect

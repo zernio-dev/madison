@@ -83,7 +83,7 @@ const titleSchema = z.object({ title: z.string() });
 // A title is one short model call; past this, the chat keeps its first line.
 const TITLE_TIMEOUT_MS = 20_000;
 
-function requireAgentEndpoint(): AgentEndpoint {
+export function requireAgentEndpoint(): AgentEndpoint {
   const off = (error: unknown) =>
     new ApiError({
       code: ErrorCodes.TEMPORARILY_UNAVAILABLE,
@@ -647,6 +647,7 @@ export interface ChosenAdAccount {
 /** `agentKnows` is false when the agent's own list of ad accounts, in the company's `CLAUDE.md`, could not change. */
 const savedSchema = z.object({ ok: z.literal(true), agentKnows: z.boolean() });
 export type SavedAdAccount = z.infer<typeof savedSchema>;
+const undoneSchema = savedSchema.extend({ undone: z.boolean() });
 /** The service can wait for its other work in the company folder, then takes new commits from the remote, pushes, and asks the remote again when the push fails: at most a minute each. */
 const COMPANY_SAVE_TIMEOUT_MS = 260_000;
 const companyAccountPath = (platform: MadisonPlatform) => `/company/ad-accounts/${platform}`;
@@ -654,6 +655,24 @@ const companyAccountPath = (platform: MadisonPlatform) => `/company/ad-accounts/
 /** Has madison-agentd write the ad account in the company's `madison.yaml`. The web app has that folder read-only. */
 export async function saveCompanyAdAccount(platform: MadisonPlatform, account: ChosenAdAccount): Promise<SavedAdAccount> {
   return callJson({ path: companyAccountPath(platform), method: 'PUT', body: account, timeoutMs: COMPANY_SAVE_TIMEOUT_MS }, savedSchema);
+}
+
+/**
+ * Takes back the choice of this ad account over this connection, with the whole entry of before. False when the service does not know what was there before,
+ * or is an older one without this route: then nothing changed.
+ */
+export async function undoCompanyAdAccount(
+  platform: MadisonPlatform,
+  { customerId, socialAccountId }: { customerId: string; socialAccountId: string },
+): Promise<boolean> {
+  const path = `${companyAccountPath(platform)}/${encodeURIComponent(customerId)}?socialAccountId=${encodeURIComponent(socialAccountId)}`;
+  try {
+    const { undone } = await callJson({ path, method: 'DELETE', timeoutMs: COMPANY_SAVE_TIMEOUT_MS }, undoneSchema);
+    return undone;
+  } catch (error) {
+    if (error instanceof NoSuchRouteError) return false;
+    throw error;
+  }
 }
 
 /** The service refuses to take the only ad account away, but for `undo`: a choice that was made just now goes back to none. */

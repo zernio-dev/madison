@@ -1,4 +1,4 @@
-// The two short model calls of the workspace object (ZERNIO-5043): the title of a new chat, and a rule from a person's words. They go
+// The two short model calls of the workspace object: the title of a new chat, and a rule from a person's words. They go
 // through the hook as a CLI's calls do, with the workspace's key and its tokens per day, and start no sandbox.
 
 import assert from 'node:assert/strict';

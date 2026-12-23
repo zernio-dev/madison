@@ -1,4 +1,4 @@
-// Editing a message of a cloud chat (ZERNIO-5043): the chat goes back to before it, and the next message starts a new CLI session that
+// Editing a message of a cloud chat: the chat goes back to before it, and the next message starts a new CLI session that
 // knows what was said before the cut and nothing of what came after.
 
 import assert from 'node:assert/strict';

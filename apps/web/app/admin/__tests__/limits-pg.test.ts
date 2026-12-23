@@ -84,16 +84,14 @@ describe('the Postgres side of the limits', () => {
     expect(await repo.read('acme')).toMatchObject({ status: 'active', flaggedAt: NOW, flagReason: 'cpu' });
     expect(await repo.read('nobody')).toBeNull();
 
-    // A workspace that is being deleted: the update finds no row, the transaction rolls back, no audit row stays.
+    // A workspace that is being deleted takes no other limits, and no audit row stays.
     const before = (await db.select().from(madisonAudit)).length;
-    await expect(
-      repo.apply(
-        'gone',
-        { kind: 'status', status: 'suspended' },
-        { workspaceId: 'gone', action: 'limits.suspended', actorUserId: 'staff-1' },
-      ),
-    ).rejects.toThrow('being deleted');
+    await expect(setWorkspaceCaps(repo, { workspaceId: 'gone', actorUserId: 'staff-1', caps: { turnsPerHour: 1 } })).rejects.toThrow(
+      'being deleted',
+    );
     expect((await db.select().from(madisonAudit)).length).toBe(before);
+    // Staff suspend it all the same: it stays `deleting`, and the log says it.
+    await suspendWorkspace(repo, { workspaceId: 'gone', actorUserId: 'staff-1', reason: 'abuse' });
     expect((await repo.read('gone'))?.status).toBe('deleting');
 
     await clearFlag(repo, { workspaceId: 'acme', actorUserId: 'staff-2' });
@@ -103,11 +101,12 @@ describe('the Postgres side of the limits', () => {
       expect.arrayContaining([
         ['beta', 'limits.caps_set', 'staff-1'],
         ['beta', 'limits.suspended', 'staff-1'],
+        ['gone', 'limits.suspended', 'staff-1'],
         ['acme', 'limits.flagged', null],
         ['acme', 'limits.flag_cleared', 'staff-2'],
       ]),
     );
-    expect(log).toHaveLength(4);
+    expect(log).toHaveLength(5);
   });
 
   it("gives a Durable Object the workspace's status and caps", async () => {

@@ -1,29 +1,66 @@
 import { listAdSetNames } from '@madison/core/ads';
 import { getDb } from '@madison/core/db';
+import { activeCompanyConfig } from '../active-workspace';
 import { madisonAccountsOf, type MadisonConfig, type MadisonPlatform } from '../config';
 import { listEventScopes } from '../repositories/events.repository';
 import { listFindingScopes } from '../repositories/findings.repository';
 import { findLatestSnapshot } from '../repositories/snapshots.repository';
-import { findLatestSweepsPerKind } from '../repositories/sweeps.repository';
+import { isMissingTable } from '../repositories/own-rules.repository';
+import { findRulesSetup } from '../repositories/rules-setup.repository';
+import { cloudMode } from '../install-mode';
+import { orderKey, readFirstOrders, readSweepOrders, sweepTurn } from '../repositories/sweep-orders';
+import { findFirstGoodSweeps, findLatestSweepsPerKind } from '../repositories/sweeps.repository';
 import { SWEEP_KINDS } from '../schedule';
 import { nextRunsNow } from '../setup/next-runs';
-import type { CheckStatus, FeedSweep, JobsStatus, SourceFailure, SweepKind, SweepReviewJob } from '../types';
+import type { CheckStatus, FeedSweep, JobsStatus, SourceFailure, SweepKind, SweepReviewJob, SweepRow } from '../types';
 import { describeChecks, describeFailedSources } from './describe-checks';
 import { describeScopes, type FeedScopes } from './describe-scopes';
 import { readJobsStatus, readLastSweepReviews } from './list-jobs';
 import { toFeedSweep } from './map-rows';
+
+/**
+ * How the first check of a new workspace goes, until one of any kind has ended well: `none` ran yet, it is `running` (or waits for its turn),
+ * or it `failed`. `done`: one has ended well.
+ */
+export type FirstCheck = 'none' | 'running' | 'failed' | 'done';
+
+/**
+ * The ad accounts in view that none of Madison's own checks watches, because what they need in Zernio is not there. `missing`: not made.
+ * `making`: a run makes it now. `made`: it is there, and no check has read it yet.
+ */
+export interface Unwatched {
+  state: 'missing' | 'making' | 'made';
+  platforms: MadisonPlatform[];
+  /** The platforms in view whose checks run, and have ended well at some time. */
+  checked: MadisonPlatform[];
+  /** Why the last try to make it failed, for a person. */
+  problem: string | null;
+  /** `missing`, and it was made before: it is deleted or turned off in Zernio since. */
+  gone?: true;
+}
 
 export interface FeedResponse {
   status: {
     campaignsWatched: number | null;
     checks: CheckStatus[];
     failedSources: SourceFailure[];
-    /** `lastJob` is Madison's latest review of that kind of sweep, the step after the checks. `nextAt` is null when its schedule is off. */
+    firstCheck: FirstCheck;
+    /** The person has had results for more than an hour, of these ad accounts or of earlier ones: nothing is their first check. */
+    hadResults: boolean;
+    /** Null: at least one of Madison's own checks works on each ad account in view, or none has run yet. */
+    unwatched: Unwatched | null;
+    /**
+     * `running`: it runs, or waits for its turn on the cloud's queue, on one of the accounts in view. `lastJob` is Madison's latest review of that kind of sweep, the step
+     * after the checks. `nextAt` is null when its schedule is off.
+     */
     kinds: Record<SweepKind, { last: FeedSweep | null; nextAt: string | null; running: boolean; lastJob: SweepReviewJob | null }>;
     jobs: JobsStatus;
   };
   scopes: FeedScopes;
-  /** The accounts in view. `status`, `timeZone`, `currency` and `customerId` are the first one's: Google when both are. */
+  /**
+   * The accounts in view. `timeZone`, `currency` and `customerId` are the first one's (Google when both are), and so is `status`, but for what
+   * runs now, for the first check and for `unwatched`: these look at all of them.
+   */
   accounts: Array<{ platform: MadisonPlatform; customerId: string; currency: string; timeZone: string; campaignsWatched: number | null }>;
   timeZone: string;
   currency: string;
@@ -31,15 +68,63 @@ export interface FeedResponse {
   generatedAt: string;
 }
 
-async function readAccount({
+/**
+ * Whether what Madison's checks need in Zernio is missing on the whole ad account. One check that works is enough to say that Madison
+ * watches it, and one that Zernio has no numbers for says nothing. The rules that people made are not Madison's checks. A weekly check
+ * does not count: its good run can be older than the alerts that are gone.
+ */
+async function readUnwatched({
   db,
   workspaceId,
   account,
+  checks,
+  finished,
   now,
 }: {
   db: ReturnType<typeof getDb>;
   workspaceId: string;
   account: MadisonConfig;
+  checks: CheckStatus[];
+  finished: Partial<Record<SweepKind, SweepRow>>;
+  now: Date;
+}): Promise<Pick<Unwatched, 'state' | 'problem' | 'gone'> | null> {
+  if (!account.enabled) return null;
+  const own = checks.filter(
+    ({ key, kind }) => kind !== 'weekly' && (key === 'status-flip' || account.ruleChecks.some((check) => check === key)),
+  );
+  const gaps = own.filter(({ state }) => state === 'not-set-up');
+  if (gaps.length === 0 || own.some(({ state }) => state === 'ok')) return null;
+  const row = await findRulesSetup(db, { workspaceId, customerId: account.customerId }).catch((error: unknown) => {
+    if (isMissingTable(error)) return null;
+    throw error;
+  });
+  // A try that stopped with its process holds the row until then, and makes nothing after it.
+  if (row?.state === 'making' && row.lockedUntil && row.lockedUntil > now) return { state: 'making', problem: null };
+  // Made after the start of each check that missed it.
+  const isNewer = row?.state === 'ready' && gaps.every(({ kind }) => row.updatedAt > finished[kind]!.startedAt);
+  if (isNewer) return { state: 'made', problem: null };
+  // A check that was cut short, or whose alert did not run, does not say that nothing is there. Only a try that failed does.
+  if ((!row || row.state === 'ready') && own.some(({ state }) => state === 'skipped')) return null;
+  return { state: 'missing', problem: row?.problem ?? null, ...(row?.state === 'ready' ? { gone: true } : {}) };
+}
+
+async function readAccount({
+  db,
+  workspaceId,
+  account,
+  orders,
+  checkedBefore,
+  hadResults,
+  now,
+}: {
+  db: ReturnType<typeof getDb>;
+  workspaceId: string;
+  account: MadisonConfig;
+  /** The checks that were ordered, and may wait for their turn. */
+  orders: Record<string, unknown>;
+  /** A check of the account has ended well at some time. */
+  checkedBefore: boolean;
+  hadResults: boolean;
   now: Date;
 }) {
   const { customerId } = account;
@@ -69,20 +154,67 @@ async function readAccount({
         {
           last: last ? toFeedSweep(last) : null,
           nextAt: nextRuns[kind],
-          running: last?.status === 'running',
+          running: sweepTurn({ last, order: orders[orderKey(kind, customerId)], now }).state === 'busy',
           lastJob: reviews[kind],
         },
       ];
     }),
   ) as FeedResponse['status']['kinds'];
+  const busy = Object.values(kinds).some(({ running }) => running);
+  const ended = Object.values(sweepsPerKind.finished);
+  // The first good check can end between the two reads.
+  const checked = checkedBefore || ended.some((sweep) => sweep?.status === 'ok');
+  const checks = describeChecks({ latestFinished: sweepsPerKind.finished, config: account });
+  const unwatched = await readUnwatched({ db, workspaceId, account, checks, finished: sweepsPerKind.finished, now });
+  const { platform } = account;
   const status: FeedResponse['status'] = {
     campaignsWatched: snapshot ? snapshot.payload.campaigns.filter((campaign) => campaign.status === 'ENABLED').length : null,
-    checks: describeChecks({ latestFinished: sweepsPerKind.finished, config: account }),
+    checks,
     failedSources: describeFailedSources(sweepsPerKind.finished),
+    firstCheck: checked ? 'done' : busy ? 'running' : ended.length > 0 ? 'failed' : 'none',
+    hadResults,
+    unwatched: unwatched && { ...unwatched, platforms: [platform], checked: [] },
     kinds,
     jobs,
   };
   return { status, scopeRows, campaignNames, adSetNames };
+}
+
+/** Two ad accounts that a person chose in the set-up have their first checks in the same hour. */
+const FIRST_CHECKS_MS = 3_600_000;
+
+/** What needs a person first: an ad account with nothing made, then one where it is being made. */
+function unwatchedInView(all: ReadonlyArray<{ platform: MadisonPlatform; status: FeedResponse['status'] }>): Unwatched | null {
+  const checked = all.flatMap(({ platform, status }) => (status.unwatched || status.firstCheck !== 'done' ? [] : [platform]));
+  for (const state of ['missing', 'making', 'made'] as const) {
+    const found = all.flatMap(({ status: { unwatched } }) => (unwatched?.state === state ? [unwatched] : []));
+    if (found.length > 0)
+      return {
+        state,
+        platforms: found.flatMap(({ platforms }) => platforms),
+        checked,
+        problem: found.find(({ problem }) => problem !== null)?.problem ?? null,
+        ...(found.every(({ gone }) => gone) ? { gone: true } : {}),
+      };
+  }
+  return null;
+}
+
+/**
+ * The first account's status, with what runs on any of them, the ones that nothing watches, and the first check of the ads in view. For a person who has had results
+ * for longer (`hadResults`), one ad account with results is enough: the first check of one that came later is no news for the whole view.
+ */
+function statusInView(accounts: ReadonlyArray<{ platform: MadisonPlatform; status: FeedResponse['status'] }>): FeedResponse['status'] {
+  const all = accounts.map(({ status }) => status);
+  const [first] = all;
+  const order: FirstCheck[] = first.hadResults ? ['done', 'running', 'failed'] : ['running', 'done', 'failed'];
+  const runs = (kind: SweepKind) => ({ ...first.kinds[kind], running: all.some(({ kinds }) => kinds[kind].running) });
+  return {
+    ...first,
+    firstCheck: order.find((state) => all.some(({ firstCheck }) => firstCheck === state)) ?? 'none',
+    unwatched: unwatchedInView(accounts),
+    kinds: { hourly: runs('hourly'), daily: runs('daily'), weekly: runs('weekly') },
+  };
 }
 
 /** `platform` narrows to one platform's accounts; absent covers every account Madison watches. */
@@ -97,10 +229,22 @@ export async function listFeed({
 }): Promise<FeedResponse> {
   const db = getDb();
   const accounts = madisonAccountsOf(platform);
-  const reads = await Promise.all(accounts.map((account) => readAccount({ db, workspaceId, account, now })));
+  const customerIds = accounts.map(({ customerId }) => customerId);
+  // The accounts of config.ts stand for none that a person chose: no check starts for them.
+  const chosen = customerIds.filter((id) => activeCompanyConfig().accounts?.some(({ customerId }) => customerId === id));
+  const [orders, firstGood] = await Promise.all([
+    cloudMode() ? readSweepOrders(db, workspaceId) : readFirstOrders(db, { workspaceId, customerIds: chosen, now }),
+    findFirstGoodSweeps(db, { workspaceId }),
+  ]);
+  const hadResults = [...firstGood.values()].some((at) => now.getTime() - at.getTime() > FIRST_CHECKS_MS);
+  const reads = await Promise.all(
+    accounts.map((account) =>
+      readAccount({ db, workspaceId, account, orders, checkedBefore: firstGood.has(account.customerId), hadResults, now }),
+    ),
+  );
   const [first] = accounts;
   return {
-    status: reads[0].status,
+    status: statusInView(accounts.map(({ platform: of }, index) => ({ platform: of, status: reads[index].status }))),
     scopes: describeScopes({
       rows: reads.flatMap((read) => read.scopeRows),
       campaignNames: new Map(reads.flatMap((read) => [...read.campaignNames])),

@@ -125,7 +125,10 @@ describe('the body of a request', () => {
     const image = read.get('images') as File;
     expect([read.get('text'), image.name, image.type, image.size]).toEqual(['Hello €', 'a.png', 'image/png', 4 * MB]);
     expect(new Uint8Array(await image.arrayBuffer()).every((byte) => byte === 7)).toBe(true);
-    expect(await answerOf((request) => readFormData(request, BODY_LIMITS.CHAT_MESSAGE), await form(5 * MB))).toEqual(tooBig('5 MB'));
+    expect(await answerOf((request) => readFormData(request, BODY_LIMITS.CHAT_MESSAGE), await form(5 * MB))).toMatchObject({
+      status: 413,
+      body: { error: 'The images of one message can total at most 4 MB' },
+    });
   });
 });
 

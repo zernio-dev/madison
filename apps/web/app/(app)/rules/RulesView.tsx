@@ -33,6 +33,7 @@ import { FollowSwitch } from './FollowSwitch';
 import { RulesNeed } from './RulesNeed';
 import { StopAutomatic } from './StopAutomatic';
 import { UsualSpendRow } from './UsualSpendRow';
+import { useUnchecked } from './unchecked';
 
 const canEdit = (rule: UserRule) => rule.draft !== null;
 
@@ -127,6 +128,16 @@ export function RulesView({ readOnly = false }: { readOnly?: boolean }) {
     if (returnedTo !== null && openId === null) setReturnedTo(null);
   }, [returnedTo, openId]);
 
+  const unchecked = useUnchecked({ page: rules.data, cloud: setup?.cloud === true });
+  const { finding } = unchecked;
+  // The suggestions leave out an account whose rules Madison has not found yet: they are read again when it has.
+  const [wasFinding, setWasFinding] = useState(finding);
+  useEffect(() => {
+    if (wasFinding === finding) return;
+    setWasFinding(finding);
+    if (!finding) void queryClient.invalidateQueries({ queryKey: SUGGESTIONS_KEY });
+  }, [finding, wasFinding, queryClient]);
+
   // Not `isPending`: that is true again at each new read of a set-up that failed, and the page would lose what the person typed.
   if (!setupQuery.isFetched) return <Skeleton className="h-40 w-full" aria-label="Loading the rules" />;
   if (noKey) return <RulesNeed what="key" cloud={setup?.cloud === true} />;
@@ -150,6 +161,7 @@ export function RulesView({ readOnly = false }: { readOnly?: boolean }) {
     </label>
   );
 
+  const notReached = rules.data?.notReached ? <NoticeBar tone="neutral" title={rules.data.notReached} /> : null;
   const own = rules.data?.own ?? [];
   const tabs: SubNavItem<Tab>[] = [
     { value: 'rules', label: 'Rules', count: rules.data?.items.length },
@@ -206,7 +218,8 @@ export function RulesView({ readOnly = false }: { readOnly?: boolean }) {
   if (openId !== null) {
     return (
       <main className="flex flex-col gap-(--size-page-gutter) text-foreground">
-        {!readOnly && rules.data?.readOnlyBecause ? <NoticeBar tone="neutral" title={rules.data.readOnlyBecause} /> : null}
+        {readOnly ? null : notReached}
+        {readOnly || (finding && !detail) ? null : unchecked.bar}
         {detail ? problem : null}
         {formProblem}
         {detail && !readOnly ? (
@@ -243,13 +256,20 @@ export function RulesView({ readOnly = false }: { readOnly?: boolean }) {
         ) : detail ? (
           <RuleDetail rule={detail} onBack={back} readOnly />
         ) : (
-          <MissingRule loading={!rules.data && !rules.error} problem={problem} notShown={rules.data?.notShown ?? null} onBack={back} />
+          <MissingRule
+            loading={!rules.data && !rules.error}
+            problem={problem ?? (finding ? unchecked.empty : null)}
+            notShown={rules.data?.notShown ?? null}
+            onBack={back}
+          />
         )}
         {formAndReview}
       </main>
     );
   }
 
+  /** In place of the list: no rule of a person is in it, and the page says what Madison has not done yet. */
+  const showsEmpty = !readOnly && shown === 'rules' && !problem && rules.data?.items.length === 0 && unchecked.empty !== null;
   /** "New rule" makes a rule here; Zernio's builder is linked only when this page cannot make one. */
   const hasNewRule = !readOnly && !(rules.data && !canPause) && canWrite;
   return (
@@ -274,14 +294,17 @@ export function RulesView({ readOnly = false }: { readOnly?: boolean }) {
           ) : null}
         </div>
       </div>
-      {!readOnly && rules.data?.readOnlyBecause ? <NoticeBar tone="neutral" title={rules.data.readOnlyBecause} /> : null}
+      {readOnly ? null : notReached}
+      {readOnly || showsEmpty ? null : unchecked.bar}
       {formProblem}
       {/* With no list of rules, a change can still wait. `isError` is false while the list is read again. */}
       {readOnly ? null : (
         <RuleApprovals
           asking={
             rules.data
-              ? rules.data.notShown !== null || rules.data.items.some(({ approval }) => approval === 'ask')
+              ? rules.data.notShown !== null ||
+                rules.data.items.some(({ approval }) => approval === 'ask') ||
+                rules.data.unchecked.some(({ asks }) => asks)
               : rules.errorUpdateCount > 0
           }
           refresh={refreshChanges}
@@ -290,7 +313,8 @@ export function RulesView({ readOnly = false }: { readOnly?: boolean }) {
       )}
       {problem}
       {rules.data?.notShown ? <NoticeBar tone="warning" title={rules.data.notShown} /> : null}
-      {shown === 'rules' && !problem ? (
+      {showsEmpty ? unchecked.empty : null}
+      {shown === 'rules' && !problem && !showsEmpty ? (
         <RuleList
           rules={rules.data?.items}
           empty={rules.data ? whyNoRules(rules.data) : null}

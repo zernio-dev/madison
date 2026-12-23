@@ -1,7 +1,8 @@
-// The Zernio rule (ZERNIO-4215 and on): which Zernio MCP calls Madison may make, through either gateway or as a direct
+// The Zernio rule: which Zernio MCP calls Madison may make, through either gateway or as a direct
 // tool. Pure code with no `node:` import and no SDK import, so the cloud outbound hook (infra/worker) runs this same rule;
 // guard.ts re-exports it for the agent service.
 
+import { caseClash } from './mcp-message.ts'
 import { ZERNIO_STAGEABLE_WRITES } from './zernio-stageable-tools.ts'
 import { ZERNIO_V1_ASK_WRITES, ZERNIO_V1_READS, ZERNIO_V1_REFUSED_WRITES } from './zernio-v1-tools.ts'
 import {
@@ -46,7 +47,7 @@ export const deny = (message: string): ToolDecision => ({ behavior: 'deny', mess
 /** `ask`: only after a staff member allows this exact call on the chat's Allow / Deny card. Whoever cannot show one refuses it. */
 export type ZernioDecision = ToolDecision | { behavior: 'ask'; message: string }
 
-/** The name the v2 server gives an operation's own tool: its operationId in snake_case (zernio-python, v2/input_schema.py, tool_name). */
+/** The name the v2 server gives an operation's own tool: its operationId in snake_case. */
 export const zernioV2ToolName = (operationId: string): string =>
   operationId
     .replace(/([A-Z]+)([A-Z][a-z])/g, '$1_$2')
@@ -129,8 +130,6 @@ const OUTLOOK_ID = /^(?=.{60,}$)(?!(?:.*\/)?[a-z-]*(?:\/|$))(?:[A-Za-z0-9+/_-]{4
 const CONVERSION_ACTION = /^customers\/\d+\/conversionActions\/\d+$/
 const CUSTOM_GOAL = /^customers\/\d+\/customConversionGoals\/\d+$/
 const GOOGLE_REVIEW = /^[0-9a-f]{24}:accounts\/\d+\/locations\/\d+\/reviews\/[A-Za-z0-9_-]+$/
-/** The templates of Zernio have names of words: `comment-keyword-dm`. */
-const TEMPLATE_NAME = /^[a-z0-9][a-z0-9_-]{0,79}$/
 /** A field of the query, never of the path: a calendar's address holds `#`, a shop's own number and a comment's id hold anything. */
 const QUERY_TEXT = /^[^\x00-\x1f\x7f]+$/
 /** The v2 fields that may hold more than a plain id, by tool name and argument, each with the only other form that it takes. */
@@ -151,7 +150,6 @@ const V2_FORMS: Readonly<Record<string, Readonly<Record<string, RegExp>>>> = {
   update_tracking_custom_goal: { goalid: CUSTOM_GOAL },
   delete_tracking_custom_goal: { goalid: CUSTOM_GOAL },
   get_tracking_metrics: { destinationid: CONVERSION_ACTION },
-  get_automation_template: { templateid: TEMPLATE_NAME },
   create_review_reply: { reviewid: GOOGLE_REVIEW },
   list_calendar_events: { calendarid: QUERY_TEXT, icaluid: QUERY_TEXT },
   get_calendar_event: { calendarid: QUERY_TEXT, eventid: OUTLOOK_ID },
@@ -163,27 +161,78 @@ const V2_FORMS: Readonly<Record<string, Readonly<Record<string, RegExp>>>> = {
   list_post_comments: { parentcommentid: QUERY_TEXT },
 }
 
-/** `name`: of the argument, in small letters. Each item of a list must be plain; an object is no id. */
-function plainV2(name: string, value: unknown): boolean {
-  if (Array.isArray(value)) return value.every((item) => plainV2(name, item))
-  if (typeof value !== 'string') return !isRecord(value)
-  if (/^\.{1,2}$/.test(value) || V2_NOT_PLAIN.test(value)) return false
-  const isId = /(?:id|token)$/.test(name) && !V2_QUERY_NAME.test(name)
-  return !isId || !V2_WORDS.test(value.trim()) || V2_ID_WORDS.test(value)
+/** v1 has the values of the body next to those of the path. These ids of the body can be a word: the calendar `primary`, a voice. */
+const V1_WORD_ID = /^(?:calendarid|voiceid|modelid)$/
+/** The v1 tools publish an empty text as the default of these two. */
+const V1_EMPTY_ID = /^(?:profileid|accountid)$/
+/** As V2_FORMS, for v1, with names that the caller chooses and ids of Reddit, which can have letters only. */
+const V1_FORMS: Readonly<Record<string, Readonly<Record<string, RegExp>>>> = {
+  workflows_create_workflow: { entrynodeid: V2_WORDS },
+  workflows_update_workflow: { entrynodeid: V2_WORDS },
+  sms_create_sms_sender_id: { senderid: V2_WORDS },
+  commerce_upsert_commerce_marketing_activity: { remoteid: V2_WORDS },
+  commerce_add_commerce_marketing_engagement: { remoteid: V2_WORDS },
+  files_upload_file: { parentid: V2_WORDS },
+  files_create_folder: { parentid: V2_WORDS },
+  reddit_get_reddit_post_comments: { postid: V2_WORDS, commentid: V2_WORDS },
+  instagram_search_instagram_hashtag: { hashtag: QUERY_TEXT },
+  conversion_audit_get_latest_conversion_audit: { host: QUERY_TEXT },
+  email_get_email_draft: { draftid: OUTLOOK_ID },
+  email_update_email_draft: { draftid: OUTLOOK_ID },
+  email_send_email_draft: { draftid: OUTLOOK_ID },
+  email_get_email_message: { messageid: OUTLOOK_ID },
+  email_update_email_message: { messageid: OUTLOOK_ID },
+  email_reply_email_message: { messageid: OUTLOOK_ID },
+  email_forward_email_message: { messageid: OUTLOOK_ID },
+  email_download_email_attachment: { messageid: OUTLOOK_ID, attachmentid: OUTLOOK_ID },
+  email_get_email_thread: { threadid: OUTLOOK_ID },
+  email_update_email_thread: { threadid: OUTLOOK_ID },
+  calendar_list_calendar_events: { calendarid: QUERY_TEXT, icaluid: QUERY_TEXT },
+  calendar_get_calendar_event: { calendarid: QUERY_TEXT, eventid: OUTLOOK_ID },
+  calendar_list_calendar_event_instances: { calendarid: QUERY_TEXT, eventid: OUTLOOK_ID },
+  calendar_update_calendar_event: { eventid: OUTLOOK_ID },
+  calendar_rsvp_calendar_event: { eventid: OUTLOOK_ID },
+  reviews_reply_to_inbox_review: { reviewid: GOOGLE_REVIEW },
+  product_catalogs_list_ad_catalog_products: { retailerid: QUERY_TEXT },
 }
 
-function unsafeArgument({ api, name: tool, args }: ZernioCall): string | undefined {
+/** Whether an id is empty or a word: with either one, the path is that of another call. A read may send an empty one for "no filter". */
+const noId = (name: string, value: string, reads: boolean): boolean =>
+  /(?:id|token)$/.test(name) &&
+  !V2_QUERY_NAME.test(name) &&
+  (value.trim() === '' ? !reads : V2_WORDS.test(value.trim()) && !V2_ID_WORDS.test(value))
+
+function plainV1(name: string, value: unknown, reads: boolean): boolean {
+  if (Array.isArray(value)) return value.every((item) => plainV1(name, item, reads))
+  if (typeof value !== 'string') return true
+  if (/^\.{1,2}$/.test(value) || NOT_PLAIN.test(value)) return false
+  return V1_WORD_ID.test(name) || !noId(name, value, reads || V1_EMPTY_ID.test(name))
+}
+
+/** `name`: of the argument, in small letters. Each item of a list must be plain; an object is no id. */
+function plainV2(name: string, value: unknown, reads: boolean): boolean {
+  if (Array.isArray(value)) return value.every((item) => plainV2(name, item, reads))
+  if (typeof value !== 'string') return !isRecord(value)
+  if (/^\.{1,2}$/.test(value) || V2_NOT_PLAIN.test(value)) return false
+  return !noId(name, value, reads)
+}
+
+function unsafeArgument({ api, name: tool, kind, args }: ZernioCall): string | undefined {
+  const reads = kind === 'read'
   return Object.entries(args).find(([key, value]) => {
     if (typeof value === 'string' && /^\.{1,2}$/.test(value)) return true
     const name = plainKey(key)
     if (BODY_ARGUMENT.test(name)) return false
-    if (api === 'v1') return typeof value === 'string' && ID_ARGUMENT.test(name) && NOT_PLAIN.test(value)
+    const isForm = (all: typeof V2_FORMS, key: string) => {
+      const forms = Object.hasOwn(all, key) ? all[key]! : {}
+      return typeof value === 'string' && Object.hasOwn(forms, name) && forms[name]!.test(value)
+    }
+    if (api === 'v1')
+      return (ID_ARGUMENT.test(name) || V2_PATH_ARGUMENT.test(name)) && !plainV1(name, value, reads) && !isForm(V1_FORMS, tool)
     const operation = zernioV2ToolName(tool)
     if (!ID_ARGUMENT.test(name) && !V2_PATH_ARGUMENT.test(name) && !(name === 'name' && operation === 'get_whats_app_library_template'))
       return false
-    const forms = Object.hasOwn(V2_FORMS, operation) ? V2_FORMS[operation]! : {}
-    const form = Object.hasOwn(forms, name) ? forms[name] : undefined
-    return !plainV2(name, value) && !(typeof value === 'string' && form?.test(value))
+    return !plainV2(name, value, reads) && !isForm(V2_FORMS, operation)
   })?.[0]
 }
 
@@ -200,10 +249,12 @@ const isRecord = (v: unknown): v is Record<string, unknown> => !!v && typeof v =
 function zernioCallOf(toolName: string, input: Record<string, unknown>): ZernioCall | string {
   const call = namedZernioCall(toolName, input)
   if (typeof call === 'string') return call
+  const clash = caseClash(call.args)
+  if (clash) return `The arguments have keys the server could read as one key: ${clash.slice(0, 100)}. Send each key once, in one spelling.`
   const unsafe = unsafeArgument(call)
   return unsafe === undefined
     ? call
-    : `"${unsafe.slice(0, 60)}" must be a plain id or name: no path or query characters, and no plain word in place of an id. Send it as Zernio gave it, not URL-encoded.`
+    : `"${unsafe.slice(0, 60)}" must be a plain id or name: not empty, no path or query characters, and no plain word in place of an id. Leave out one that the call does not need. Send another one as Zernio gave it, not URL-encoded.`
 }
 
 function namedZernioCall(toolName: string, input: Record<string, unknown>): ZernioCall | string {
@@ -271,10 +322,26 @@ const SCOPED_RULES: readonly { write: RegExp; key: string; when: (value: unknown
 ]
 const plainKey = (key: string): string => key.replace(/[_-]/g, '').toLowerCase()
 
-function refusedArgument(name: string, value: unknown): { key: string; why: keyof typeof REFUSED_REASON } | null {
+/** `why` is null for a text with more JSON than is looked at. A server may read JSON out of a text, so what is in it counts as if it was sent plain. */
+function refusedArgument(name: string, value: unknown, at = ''): { key: string; why: keyof typeof REFUSED_REASON | null } | null {
+  if (typeof value === 'string' && /^\s*[[{"]/.test(value)) {
+    if (hasMoreValues(value, MAX_VALUES)) return { key: at, why: null }
+    let inner: unknown
+    try {
+      inner = JSON.parse(value)
+    } catch {
+      // Another reader may take it (`NaN`): the names that are refused with any value.
+      for (const [, key] of value.matchAll(/"([^"\\]{1,60})"\s*:/g)) {
+        const rule = Object.hasOwn(ARGUMENT_RULES, plainKey(key!)) ? ARGUMENT_RULES[plainKey(key!)] : undefined
+        if (rule?.when(undefined)) return { key: key!, why: rule.why }
+      }
+      return null
+    }
+    return refusedArgument(name, inner, at)
+  }
   if (Array.isArray(value)) {
     for (const item of value) {
-      const found = refusedArgument(name, item)
+      const found = refusedArgument(name, item, at)
       if (found) return found
     }
     return null
@@ -285,7 +352,7 @@ function refusedArgument(name: string, value: unknown): { key: string; why: keyo
     const rule = Object.hasOwn(ARGUMENT_RULES, plain) ? ARGUMENT_RULES[plain] : undefined
     if (rule?.when(inner)) return { key, why: rule.why }
     if (SCOPED_RULES.some((scoped) => scoped.key === plain && scoped.write.test(name) && scoped.when(inner))) return { key, why: 'deletes' }
-    const found = refusedArgument(name, inner)
+    const found = refusedArgument(name, inner, key)
     if (found) return found
   }
   return null
@@ -342,7 +409,9 @@ export function zernioDecision(toolName: string, input: Record<string, unknown>)
     // A server may read JSON out of a string, so what is in it would go unchecked, and staff could not read it on the card.
     if (hasJsonBody(args)) return deny(`Send "body" as a JSON object, not as a string, and call ${shown} again.`)
     const argument = refusedArgument(name, args)
-    if (argument)
+    if (argument && argument.why === null)
+      return deny(`Send "${argument.key.slice(0, 60)}" as JSON values, not as a text, and with fewer of them, and call ${shown} again.`)
+    if (argument?.why)
       return deny(
         `${shown} with "${argument.key.slice(0, 60)}" is not available to you: ${REFUSED_REASON[argument.why]}. Leave it out, or tell the staff member exactly what you would do, and they do it by hand in Zernio.`,
       )
@@ -384,7 +453,8 @@ export function zernioDecision(toolName: string, input: Record<string, unknown>)
 /** True for a call whose answer may name a newly staged change (ad-changes.ts): a write that can be staged, or a failed change staged again. */
 export function isZernioStagingCall(toolName: string, input: unknown): boolean {
   if (!toolName.startsWith(ZERNIO_TOOL_PREFIX) || !isRecord(input)) return false
-  const call = zernioCallOf(toolName, input)
+  // By its name only: the log of a chat can hold a call from before a rule of today.
+  const call = namedZernioCall(toolName, input)
   return typeof call !== 'string' && (call.kind === 'stageable' || ZERNIO_RESTAGE.has(call.name))
 }
 
@@ -400,7 +470,10 @@ const OPENING_READS: readonly { read: RegExp; keys: RegExp }[] = [
   { read: /keyword_?ideas/i, keys: /url$/ },
   { read: /discover_?imap/i, keys: /^(?:email|emailaddress|mail|username|user|domain|host)$/ },
 ]
-/** An argument that holds an address in any call: there a bare name (`example.com/a.png`) counts as one too. */
+/**
+ * An argument that holds an address in any call: there a bare name (`example.com/a.png`) counts as one too, but not behind a whole
+ * address, and not under another name (`images`, `website`): Zernio opens only whole addresses there.
+ */
 const ADDRESS_KEY = /(?:url|uri|link|href|src)s?$/
 const BARE_ADDRESS = /^(?:[\\/]{2,})?[^\s\\/?#.。．｡()[\]{}\"]+[.。．｡][^\s]/
 /** Texts that Zernio hands to an ad network or a search as they are: an address in one is a word to look for. */
@@ -488,9 +561,18 @@ function findHosts(value: unknown, key: string, keys: RegExp | undefined, look: 
     if (/^[\x00-\x20]*https?:/i.test(value.replace(/[\t\n\r]/g, '').trim())) add(value)
     let left = MAX_ADDRESSES
     for (const signs of [WHOLE_ADDRESS, NEXT_ADDRESS])
-      for (const [whole, next] of value.matchAll(signs)) {
+      for (const match of value.matchAll(signs)) {
         if (left-- <= 0 || look.addresses <= 0) return void found.add(NO_HOST)
-        add(next ?? whole)
+        const address = match[1] ?? match[0]
+        add(address)
+        // Cut before its path: a space or a quote can stand before the "@" of an address, and the host comes after it. Not in a text
+        // with words before the address, which nothing opens as one.
+        const isOne = keys?.test(key) || ADDRESS_KEY.test(key) || value.slice(0, match.index).trim() === ''
+        if (isOne && /^https?:[\\/]*[^\\/?#]*$/i.test(address)) {
+          const end = match.index + address.length
+          const rest = /^[^\\/?#,;|]*/.exec(value.slice(end, end + 2048))![0]
+          if (rest.includes('@')) add(address + rest)
+        }
       }
   }
 }

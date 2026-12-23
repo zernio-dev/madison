@@ -1359,7 +1359,7 @@ test('the words of a command are read as the shell reads them', () => {
   assert.deepEqual(parseShell(`'$a' "$b" \${c:-$d} \\$e`).variables, ['b', 'c', 'd'])
 })
 
-// ---- SSH keys, the Claude login and the saved passwords of git (ZERNIO-4775)
+// ---- SSH keys, the Claude login and the saved passwords of git
 
 /** Each way to name `~/.ssh/<name>`, `~/.claude.json` or `~/.git-credentials` in a home. */
 const loginPaths = (path: string): string[] => [

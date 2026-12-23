@@ -5,6 +5,7 @@ import { useQueryClient } from '@tanstack/react-query';
 
 import type { AdsConnection, SetupAnswer } from '@madison/core/madison';
 import type { MadisonPlatform } from '@madison/core/madison/config';
+import { type PaymentWords, paymentWordsOf, type ZernioPage, zernioPageOf } from '@madison/core/madison/setup/connect-contract';
 
 import { MADISON_PLATFORM_LABELS } from '../platform';
 import { readConnect } from './connect-api';
@@ -14,12 +15,13 @@ import { SETUP_KEY } from './use-setup';
 /**
  * How the login of an ad platform goes, for its row. `platform` is null while only the server knows it: the person came back in a
  * browser that did not start the login. `retry`: what Try again does, the login once more or only the question how it ended. `again`:
- * the login was a new sign-in for the account that is chosen already; a problem has it only where this browser started the login.
+ * the login was a new sign-in for the account that is chosen already; a problem has it only where this browser started the login. `page`:
+ * the person has something to do in Zernio first, on this page of it.
  */
 export type LoginReturn = { platform: MadisonPlatform | null } & (
   | { kind: 'checking'; text: string }
   | { kind: 'connected'; again: boolean }
-  | { kind: 'problem'; text: string; tone: 'danger' | 'info'; retry: 'connect' | 'check'; again?: boolean }
+  | { kind: 'problem'; text: string; tone: 'danger' | 'info'; retry: 'connect' | 'check'; again?: boolean; page?: ZernioPage }
 );
 
 /** No login to tell about: for a page that shows the connections with no way back from a login. */
@@ -34,14 +36,28 @@ export interface ConnectReturnState {
 }
 
 /** What Zernio puts on the way back (`redirectUrl` of the login), besides the state of Madison. None of it is believed: Zernio is asked how it ended. */
-const ZERNIO_PARAMS = ['connected', 'accountId', 'profileId', 'username', 'error', 'error_message'];
+const ZERNIO_PARAMS = [
+  ...['connected', 'accountId', 'profileId', 'profile', 'username', 'platform'],
+  ...[
+    'error',
+    'error_message',
+    'error_reason',
+    'retry_after',
+    'is_user_fixable',
+    'platform_error',
+    'platform_error_reason',
+    'platform_error_description',
+  ],
+  // Of a refusal for the billing: only the first two are read, as words of a fixed list.
+  ...['reason', 'can_add_card', 'dashboard_url'],
+];
 
 /** Zernio can send the person back a moment before it has the result: the question is asked again for this long. */
 const SETTLES_MS = 20 * 1000;
 const ASK_EVERY_MS = 2500;
 const UNKNOWN = 'This login link is old or was already used. If your account is not listed below, connect it again.';
 
-type Ask = Pick<StartedLogin, 'state'> & { login: StartedLogin | null; cameBack: boolean };
+type Ask = Pick<StartedLogin, 'state'> & { login: StartedLogin | null; cameBack: boolean; words?: PaymentWords };
 
 /** The row's state in the set-up answer that the page has, until the new look has it from Zernio. */
 const connectedRow = (row: AdsConnection): AdsConnection =>
@@ -75,12 +91,12 @@ export function useConnectReturn(): ConnectReturnState {
       show({ platform: known, kind: 'checking', text });
       try {
         const until = Date.now() + (ask.cameBack ? SETTLES_MS : 0);
-        let outcome = await readConnect(ask.state);
+        let outcome = await readConnect(ask.state, ask.words);
         while (outcome?.status === 'pending' && Date.now() < until) {
           show({ platform: outcome.platform, kind: 'checking', text });
           await new Promise((resolve) => setTimeout(resolve, ASK_EVERY_MS));
           if (number !== asks.current) return;
-          outcome = await readConnect(ask.state);
+          outcome = await readConnect(ask.state, ask.words);
         }
         if (number !== asks.current) return;
         if (outcome?.status === 'pending') markTold(ask.state);
@@ -90,7 +106,7 @@ export function useConnectReturn(): ConnectReturnState {
           show(ask.cameBack ? { platform: known, kind: 'problem', tone: 'info', retry: 'connect', again, text: UNKNOWN } : null);
           return;
         }
-        const { platform, status, message, denied } = outcome;
+        const { platform, status, message, denied, zernioPage } = outcome;
         const name = MADISON_PLATFORM_LABELS[platform];
         if (status === 'connected') {
           queryClient.setQueryData<SetupAnswer>(
@@ -104,7 +120,7 @@ export function useConnectReturn(): ConnectReturnState {
           const why = denied
             ? `${name} is not connected, because access was not allowed. Try again and allow access to your ad accounts.`
             : [`${name} is not connected.`, message].filter(Boolean).join(' ');
-          show({ platform, kind: 'problem', tone: 'danger', retry: 'connect', again, text: why });
+          show({ platform, kind: 'problem', tone: 'danger', retry: 'connect', again, text: why, page: zernioPageOf(zernioPage) });
         }
       } catch (error) {
         const why = error instanceof Error ? error.message : 'Try again.';
@@ -131,12 +147,13 @@ export function useConnectReturn(): ConnectReturnState {
         if (login && !login.told) void check({ state: login.state, login, cameBack: false });
         return;
       }
+      const words = paymentWordsOf(url.searchParams);
       for (const name of ['connect', ...ZERNIO_PARAMS]) url.searchParams.delete(name);
       window.history.replaceState(window.history.state, '', `${url.pathname}${url.search}${url.hash}`);
       // Next takes an address over only from a call without its own state, and only once the page is up: else it writes the login's
       // parameters back at the next refresh, and a reload then says that the link is old.
       setTimeout(() => window.history.replaceState(null, '', window.location.href));
-      void check({ state, login: login?.state === state ? login : null, cameBack: true });
+      void check({ state, login: login?.state === state ? login : null, cameBack: true, words });
     };
     // Once, also where React runs an effect twice: the first look takes the state out of the address.
     if (!looked.current) {

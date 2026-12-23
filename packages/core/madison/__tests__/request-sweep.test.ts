@@ -15,6 +15,13 @@ const GOOGLE = {
 const META = { ...GOOGLE, platform: 'meta', customerId: 'act_99', socialAccountId: 'a2' };
 
 const fetchMock = vi.fn<typeof fetch>();
+const latest: Record<string, object> = {};
+vi.mock('@madison/core/db', () => ({ getDb: () => ({}) }));
+const requireModel = vi.fn(async () => {});
+vi.mock('../services/require-model', () => ({ requireModel: () => requireModel() }));
+vi.mock('../repositories/sweeps.repository', () => ({
+  findLatestSweepsPerKind: async (_db: unknown, { customerId }: { customerId: string }) => ({ latest: latest[customerId] ?? {} }),
+}));
 
 /** A fresh process with these settings: they are read once, when the modules load. */
 async function requestSweepOf(settings: unknown) {
@@ -75,6 +82,20 @@ describe('requestSweep with no ad account', () => {
     expect(JSON.parse(String(fetchMock.mock.calls[0][1]?.body))).toEqual({ kind: 'daily' });
   });
 
+  it('asks for no daily or weekly check with no model, which writes their review; the hourly one goes', async () => {
+    const requestSweep = await requestSweepOf({ workspace: { id: 'acme' }, accounts: [GOOGLE] });
+    fetchMock.mockImplementation(async () => Response.json({ sweepId: 's2', status: 'ok', counts: null }));
+    requireModel.mockRejectedValue(new Error('Madison needs a model first.'));
+    try {
+      for (const kind of ['daily', 'weekly'] as const) await expect(requestSweep({ kind })).rejects.toThrow('Madison needs a model first.');
+      expect(fetchMock).not.toHaveBeenCalled();
+      await requestSweep({ kind: 'hourly' });
+      expect(fetchMock).toHaveBeenCalledOnce();
+    } finally {
+      requireModel.mockResolvedValue(undefined);
+    }
+  });
+
   it('sweeps a chosen account that is switched off, as the scheduler lets it', async () => {
     const requestSweep = await requestSweepOf({ workspace: { id: 'acme' }, accounts: [{ ...GOOGLE, enabled: false }] });
     fetchMock.mockImplementation(async () => Response.json({ sweepId: 's3', status: 'ok', counts: null }));
@@ -97,6 +118,24 @@ describe('requestSweep with no ad account', () => {
     ]);
     vi.stubEnv('MADISON_SCHEDULER_URL', '');
     await expect(requestSweep({ kind: 'hourly' })).rejects.toMatchObject({ status: 503 });
+  });
+});
+
+describe('requestSweep while a check of that kind runs', () => {
+  it('answers with the run of each account asked for, and with the refusal only when there is none', async () => {
+    const requestSweep = await requestSweepOf({ workspace: { id: 'acme' }, accounts: [GOOGLE, { ...META, enabled: false }] });
+    fetchMock.mockImplementation(async () => Response.json({ error: 'A hourly sweep is already running' }, { status: 409 }));
+    await expect(requestSweep({ kind: 'hourly' })).rejects.toMatchObject({ status: 409, message: 'A hourly sweep is already running' });
+    const run = (time: string) => ({ hourly: { status: 'running', startedAt: new Date(time) } });
+    latest[GOOGLE.customerId] = run('2026-12-21T14:07:00Z');
+    latest[META.customerId] = run('2026-12-21T14:08:00Z');
+    try {
+      expect(await requestSweep({ kind: 'hourly' })).toEqual({ since: { google: '2026-12-21T14:07:00.000Z' } });
+      expect(await requestSweep({ kind: 'hourly', platform: 'meta' })).toEqual({ since: { meta: '2026-12-21T14:08:00.000Z' } });
+      await expect(requestSweep({ kind: 'daily' })).rejects.toMatchObject({ status: 409 });
+    } finally {
+      for (const id of [GOOGLE.customerId, META.customerId]) delete latest[id];
+    }
   });
 });
 

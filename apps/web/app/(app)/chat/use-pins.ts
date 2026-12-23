@@ -2,29 +2,24 @@
 
 import { useEffect, useState } from 'react';
 
+import { keepForViewer, readOfViewer } from './viewer-storage';
+
 const STORAGE_KEY = 'madison.chat.pins';
 
-/** Per browser: pins are how one viewer sorts the shared chats. Newest pin first. */
-function readStored(): string[] {
+/** Per browser and person: pins are how one viewer sorts the shared chats. Newest pin first. */
+function readStored(userId: string): string[] {
   try {
-    const parsed: unknown = JSON.parse(window.localStorage.getItem(STORAGE_KEY) ?? '[]');
+    const parsed: unknown = JSON.parse(readOfViewer(STORAGE_KEY, userId) ?? '[]');
     return Array.isArray(parsed) ? parsed.filter((id): id is string => typeof id === 'string') : [];
   } catch {
     return [];
   }
 }
 
-function store(value: string[]): void {
-  try {
-    window.localStorage.setItem(STORAGE_KEY, JSON.stringify(value));
-  } catch {
-    // A browser that refuses storage still keeps the pins for this visit.
-  }
-}
-
-export function usePins() {
+export function usePins(userId: string) {
   const [pinned, setPinned] = useState<string[]>([]);
-  useEffect(() => setPinned(readStored()), []);
+  useEffect(() => setPinned(readStored(userId)), [userId]);
+  const store = (value: string[]) => keepForViewer(STORAGE_KEY, userId, value);
 
   return {
     pinned,

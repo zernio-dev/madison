@@ -26,5 +26,5 @@ export function useNoAdAccount({ zernio, ads }: Pick<SetupAnswer, 'zernio' | 'ad
       retry: false,
     })),
   });
-  return asks && lists.every(({ data, isError }) => (data ? !data.some(isReadyToChoose) : isError));
+  return asks && lists.every(({ data, isError }) => (data ? !data.adAccounts.some(isReadyToChoose) : isError));
 }

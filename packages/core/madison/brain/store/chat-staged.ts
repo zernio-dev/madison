@@ -1,5 +1,5 @@
 // Workers-safe: no node imports. What a cloud chat staged in its working copy of the brain, kept in R2 until a person
-// approves or rejects it (ZERNIO-5033), as madison-agentd keeps it in the chat's worktree:
+// approves or rejects it, as madison-agentd keeps it in the chat's worktree:
 //   ws/<id>/chat-staged/<chat>/manifest.json   each staged path: added, modified or deleted, its base version (R2 etag),
 //                                              and the SHA-256 of the staged bytes
 //   ws/<id>/chat-staged/<chat>/files/<path>    the bytes of each added or modified file

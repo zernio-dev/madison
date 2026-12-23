@@ -9,6 +9,7 @@ const h = vi.hoisted(() => ({
   execute: vi.fn(),
   sendAgentJob: vi.fn(),
   requireSignedInAgent: vi.fn(),
+  requireModel: vi.fn(),
 }));
 vi.mock('@madison/core/db', () => {
   const db = { fake: true, execute: h.execute, transaction: async (run: (tx: unknown) => unknown) => run(db) };
@@ -19,6 +20,7 @@ vi.mock('../repositories/feed-items.repository', () => ({ findFeedItem: h.findFe
 vi.mock('../repositories/findings.repository', () => ({ findFindingsByIds: h.findFindingsByIds }));
 vi.mock('../repositories/agent-jobs.repository', () => ({ listReviewJobs: h.listReviewJobs, insertJob: h.insertJob }));
 vi.mock('../jobs/send-job', () => ({ sendAgentJob: h.sendAgentJob }));
+vi.mock('../services/require-model', () => ({ requireModel: h.requireModel }));
 vi.mock('../services/agent-client', () => ({ requireSignedInAgent: h.requireSignedInAgent }));
 
 import { parseCompanyConfig } from '../company-schema';
@@ -84,6 +86,14 @@ describe('requestReview', () => {
         },
       }),
     );
+  });
+  it('writes and sends nothing with no model', async () => {
+    const none = new Error('Madison needs a model first.');
+    h.requireModel.mockRejectedValueOnce(none);
+    await expect(requestReview({ workspaceId: 'zernio', itemId: ITEM_ID, now: NOW })).rejects.toBe(none);
+    expect(h.requireModel).toHaveBeenCalledWith({ workspaceId: 'zernio' });
+    expect(h.sendAgentJob).not.toHaveBeenCalled();
+    expect(h.insertJob).not.toHaveBeenCalled();
   });
   it('in the cloud, writes the row only: the scheduler starts the job, and no agent service is asked', async () => {
     vi.stubEnv('MADISON_MODE', 'cloud');

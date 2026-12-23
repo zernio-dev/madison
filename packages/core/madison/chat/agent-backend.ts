@@ -108,7 +108,7 @@ export interface AgentBackend {
     seen?: string | null;
   }): Promise<{ status: number; body: unknown; asked: boolean; change: MadisonStagedAdChange | null }>;
   /**
-   * Staff's decision on the brain files the chat staged (ZERNIO-5033): approve publishes them, reject drops them. Refused
+   * Staff's decision on the brain files the chat staged: approve publishes them, reject drops them. Refused
    * (409) while the chat's turn runs. Self-hosted: the service commits them as Madison; in the cloud the app publishes them
    * through the workspace's brain store (its caps, its lock, its history for Undo), as the person who approved. There, a
    * file that someone changed since the chat started from it is a 409 whose `details.conflict` (StagedConflict) shows the

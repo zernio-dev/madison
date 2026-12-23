@@ -25,6 +25,7 @@ import {
   INVITE_NOT_VALID,
   SIGNED_OUT,
   signInErrorMessage,
+  STATE_MISMATCH,
   WAITLISTED,
 } from '@/libs/auth/sign-in-errors';
 
@@ -84,7 +85,10 @@ export default async function LandingPage({
   const asksToStart = cloud && !code && WAYS_IN.both.some((one) => one === start);
   // The same for one who comes with the page that they asked for (`next`): Back at Zernio leads here after the login is done. Not with an
   // `error`: the person reads it first, and a page that sent an old session here with one (join/page.tsx) would else get it back.
-  const goesOn = asksToStart || (cloud && !code && nextParam !== undefined);
+  // One `error` goes on too: the address that a login came back to, opened again after that login. It says nothing about the session, and
+  // no page sends one here with it. With an invite the person reads the page.
+  const openedAgain = cloud && code === STATE_MISMATCH && inviteParam === undefined;
+  const goesOn = asksToStart || openedAgain || (cloud && !code && nextParam !== undefined);
   if (goesOn && !invite && (await workspaceOfRequest().catch(() => null)) !== null) redirect(next ?? '/');
   return (
     <SignInFrame page="sign-in">

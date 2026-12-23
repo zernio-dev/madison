@@ -130,7 +130,7 @@ export function mentions(text: string, skills: Set<string>): string[] {
     if (kind === 'products') out.add(`${PRODUCTS_DIR}/${name}.md`)
     else if (skills.has(name)) out.add(skillId(name))
   }
-  for (const m of text.matchAll(/`([a-z0-9][a-z0-9-]*)`|\b([a-z0-9][a-z0-9-]*) skill\b|\bskills\/([a-z0-9][a-z0-9-]*)/g)) {
+  for (const m of text.matchAll(/`([a-z0-9][a-z0-9-]*)`|\b([a-z0-9][a-z0-9-]{0,63}) skill\b|\bskills\/([a-z0-9][a-z0-9-]*)/g)) {
     const name = m[1] ?? m[2] ?? m[3]!
     if (skills.has(name)) out.add(skillId(name))
   }

@@ -139,7 +139,7 @@ runs:
       shell: bash
       run: node .github/compose-check/claude-login.mjs
 
-    # ZERNIO-4992: a job works in a folder of the CLI's user that the shell's user (every chat command) cannot open itself. Real users of the image.
+    # A job works in a folder of the CLI's user that the shell's user (every chat command) cannot open itself. Real users of the image.
     - name: The shell's user cannot open the jobs' folder itself
       shell: bash
       run: |

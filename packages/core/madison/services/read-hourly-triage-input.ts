@@ -395,8 +395,9 @@ function candidatesOf({ live, job, account }: { live: FindingRow[]; job: AgentJo
   omitted: JobOmitted;
 } {
   const byId = new Map(live.map((row) => [row.id, row]));
-  const why = new Map(job.candidates.map((candidate) => [candidate.findingId, candidate.why]));
-  const rows = job.candidates.flatMap((candidate) => byId.get(candidate.findingId) ?? []);
+  const shown = job.candidates.filter(({ leftOut }) => !leftOut);
+  const why = new Map(shown.map((candidate) => [candidate.findingId, candidate.why]));
+  const rows = shown.flatMap((candidate) => byId.get(candidate.findingId) ?? []);
   const left = live.filter((row) => !why.has(row.id) && isTriageProblem(row, account));
   return { rows, whyOf: (row) => why.get(row.id) ?? 'stale', omitted: countOmitted(left) };
 }

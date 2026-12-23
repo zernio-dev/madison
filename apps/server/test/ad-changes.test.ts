@@ -10,8 +10,8 @@ const TOKEN = 't'.repeat(32)
 const ID = 'a'.repeat(24)
 const OTHER = 'b'.repeat(24)
 const DIFF = [{ field: 'budget.amount', before: 5, after: 6, beforeAvailable: true }]
-/** The version of a v1 change with these lines, and no type or ids. */
-const seenOf = (diff: unknown) => versionOf([diff, undefined, undefined, undefined, undefined])
+/** The version of a v1 change with these lines, and no type, ids or request. */
+const seenOf = (diff: unknown) => versionOf([diff, undefined, undefined, undefined, undefined, diff, undefined, undefined])
 const READ = { status: 200, body: { change: { id: ID, status: 'staged', diff: DIFF } } }
 
 type Call = { url: string; method: string; authorization: string | null }
@@ -72,6 +72,49 @@ test('listStaged follows the pages of the list until it holds every change it wa
 
   assert.deepEqual(reply.body, { changes: [{ id: ID, type: 'campaign_update', diff: DIFF, version: seenOf(DIFF) }] })
   assert.equal(calls.length, 3)
+})
+
+test('a v1 change has the values of its request next to the lines of Zernio, and its version is of both', async () => {
+  const read = async (change: Record<string, unknown>) => {
+    const { client } = zernio({
+      'GET ?limit=50': { status: 200, body: { changes: [{ id: ID }], nextCursor: null } },
+      [`GET /${ID}`]: { status: 200, body: { change: { id: ID, status: 'staged', diff: DIFF, ...change } } },
+    })
+    const { body } = await client.listStaged()
+    return (body as { changes: { diff: { field: string; after: unknown }[]; version: string }[] }).changes[0]!
+  }
+  const typed = { type: 'campaign_update', targetId: OTHER }
+  const seen = await read({ ...typed, body: { budget: { amount: 6, type: 'daily' }, name: 'Spring' } })
+  assert.deepEqual(
+    seen.diff.map(({ field, after }) => [field, after]),
+    [
+      ['budget.amount', 6],
+      ['budget.type', 'daily'],
+      ['name', 'Spring'],
+    ],
+  )
+  const flags = { stage: true, validateOnly: false, platform: 'meta', name: 'Spring' }
+  const named = await read({ ...typed, platform: 'meta', body: flags })
+  assert.deepEqual(
+    named.diff.map(({ field }) => field),
+    ['budget.amount', 'name'],
+    'the line of Zernio, and only what changes of the request',
+  )
+  assert.notEqual(seen.version, (await read({ ...typed, body: { budget: { amount: 6, type: 'daily' }, name: 'Autumn' } })).version)
+
+  const asRequest = await read({
+    type: 'operation',
+    targetId: OTHER,
+    body: {},
+    request: { params: { keywordId: '77' }, query: { force: 'yes' } },
+  })
+  assert.deepEqual(
+    asRequest.diff.slice(1).map(({ field, after }) => [field, after]),
+    [
+      ['force', 'yes'],
+      ['keywordId', '77'],
+    ],
+  )
 })
 
 test('listStaged passes a refused list on as it came', async () => {
@@ -348,6 +391,7 @@ test('GET /sessions/:id/ad-changes lists only what that conversation staged', as
     store: {
       getSession: (id: string) => (id === SESSION ? { id: SESSION, status: 'idle' } : null),
       eventsAfter: (_id: string, after: number) => events.filter((event) => event.seq > after),
+      stagedChanges: () => [],
     },
     adChanges: {
       listStaged: async (only?: readonly string[]) => {

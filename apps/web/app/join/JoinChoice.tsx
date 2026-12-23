@@ -1,6 +1,6 @@
 'use client';
 
-import { useState } from 'react';
+import { useState, useSyncExternalStore } from 'react';
 
 import type { WorkspaceUse } from '@madison/core/madison/members/unused-workspace';
 import type { WaitingInvite } from '@madison/core/madison/members/waiting-invites';
@@ -11,6 +11,15 @@ import { SIGN_OUT_FAILED, signOutHere } from '@/libs/auth/leave';
 import { useBackFromZernio } from '@/libs/auth/start-zernio-login';
 import { failedRequest } from '@/libs/failed-request';
 import { timedFetch } from '@/libs/timed-fetch';
+
+const noChange = () => () => {};
+/** Whether the page's own code runs. The server draws the buttons before that, and a click in that moment would be lost. */
+const usePageRuns = () =>
+  useSyncExternalStore(
+    noChange,
+    () => true,
+    () => false,
+  );
 
 type Own = { state: 'empty' | 'suspended' | 'unknown' | 'member' } | { state: 'used'; uses: WorkspaceUse[]; free: boolean };
 
@@ -61,21 +70,24 @@ export function JoinChoice({
   next?: string | null;
 }) {
   const home = next ?? '/';
-  const [asked, setAsked] = useState<WaitingInvite | null>(null);
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
+  const runs = usePageRuns();
+  // Busy and not only disabled: so the buttons keep their colours until the page runs, and nothing jumps.
+  const off = { disabled: busy || !runs, 'aria-busy': !runs || undefined };
   // The choice is made: a person who pressed Back at Zernio goes on in the app.
   useBackFromZernio(() => busy && window.location.assign('/'));
 
   const send = (url: string, body: unknown) => {
     setBusy(true);
     setProblem(null);
-    // It stays busy after a yes: the browser is on its way to the app.
+    // It stays busy after a good answer: the browser is on its way to the app.
     choose(url, body, home).catch((error: unknown) => {
       setProblem(error instanceof Error ? error.message : 'Something went wrong. Try again.');
       setBusy(false);
     });
   };
+  // An own workspace that nobody used goes with the join. The server looks again whether it is empty (libs/join.ts).
   const join = (invite: WaitingInvite) =>
     send('/api/join', {
       ...(invite.id === link?.id ? { invite: link.token } : { inviteId: invite.id }),
@@ -86,72 +98,57 @@ export function JoinChoice({
       type="button"
       variant={invites.length > 0 ? 'outline' : 'default'}
       className="w-full"
-      disabled={busy}
+      {...off}
       onClick={() => send('/api/join/own', {})}
     >
       Make my own workspace
     </Button>
   );
   const openMine = (
-    <Button type="button" variant="outline" className="w-full" disabled={busy} onClick={() => window.location.assign(home)}>
+    <Button type="button" variant="outline" className="w-full" {...off} onClick={() => window.location.assign(home)}>
       Open my workspace
     </Button>
   );
   const canJoin = own === null || own.state === 'empty';
+  // Without the link, Madison does not know of every open invite (waiting-invites.ts): it does not say that one is gone.
+  const nothing = link
+    ? {
+        title: 'No invite waits for you',
+        text: `The invite for ${email} was canceled or used, or it expired. Ask for a new link, or make your own workspace.`,
+      }
+    : { title: 'Open the link of your invite', text: `The link for ${email} opens your invite. Or make your own workspace.` };
 
   return (
-    <div className="space-y-5 [&_button]:h-11 [&_button]:text-base">
-      <h1 className="text-2xl font-medium tracking-tight text-foreground">
-        {invites.length > 0 ? 'You are invited' : 'No invite waits for you'}
-      </h1>
+    <div className="space-y-5 [&_button]:h-11 [&_button]:text-base [&_button[aria-busy=true]]:opacity-100">
+      <h1 className="text-2xl font-medium tracking-tight text-foreground">{invites.length > 0 ? 'You are invited' : nothing.title}</h1>
       {problem ? (
         <Callout tone="danger" className="text-left">
           {problem}
         </Callout>
       ) : null}
 
-      {asked ? (
-        <div role="group" aria-label="Confirm" className="space-y-3">
+      {invites.map((invite) => (
+        <div key={invite.id} className="space-y-3">
           <p className="text-base text-muted-foreground">
-            Your own workspace is empty. It goes for good when you join <Name>{asked.workspaceName}</Name>.
+            <Name>{invite.inviterName}</Name>
+            {invite.inviterEmail ? ` (${invite.inviterEmail})` : ''} invited {email} to <Name>{invite.workspaceName}</Name>.
           </p>
-          <Button type="button" className="w-full" disabled={busy} onClick={() => join(asked)}>
-            Join, and remove my empty workspace
-          </Button>
-          <Button type="button" variant="outline" className="w-full" disabled={busy} onClick={() => setAsked(null)}>
-            Back
-          </Button>
-        </div>
-      ) : (
-        <>
-          {invites.map((invite) => (
-            <div key={invite.id} className="space-y-3">
-              <p className="text-base text-muted-foreground">
-                <Name>{invite.inviterName}</Name>
-                {invite.inviterEmail ? ` (${invite.inviterEmail})` : ''} invited {email} to <Name>{invite.workspaceName}</Name>.
-              </p>
-              {canJoin ? (
-                <Button type="button" className="w-full" disabled={busy} onClick={() => (own ? setAsked(invite) : join(invite))}>
-                  <span className="truncate">Join {invite.workspaceName}</span>
-                </Button>
-              ) : null}
-            </div>
-          ))}
-          {invites.length === 0 ? (
-            <p className="text-base text-muted-foreground">
-              The invite for {email} was canceled or used, or it expired. Ask for a new link, or make your own workspace.
-            </p>
+          {canJoin ? (
+            <Button type="button" className="w-full" {...off} onClick={() => join(invite)}>
+              <span className="truncate">Join {invite.workspaceName}</span>
+            </Button>
           ) : null}
-          {own && !canJoin ? <InTheWay own={own} inviter={invites[0]?.inviterName ?? 'the owner'} /> : null}
-          {own ? openMine : makeOwn}
-        </>
-      )}
+        </div>
+      ))}
+      {invites.length === 0 ? <p className="text-base text-muted-foreground">{nothing.text}</p> : null}
+      {own && !canJoin ? <InTheWay own={own} inviter={invites[0]?.inviterName ?? 'the owner'} /> : null}
+      {own ? openMine : makeOwn}
 
       <Button
         type="button"
         variant="ghost"
         className="w-full"
-        disabled={busy}
+        {...off}
         onClick={() => {
           setBusy(true);
           setProblem(null);

@@ -4,18 +4,31 @@ const h = vi.hoisted(() => ({
   listFindingScopes: vi.fn(),
   listEventScopes: vi.fn(),
   findLatestSweepsPerKind: vi.fn(),
+  findFirstGoodSweeps: vi.fn(),
   findLatestSnapshot: vi.fn(),
   listAdSetNames: vi.fn(),
   listJobCosts: vi.fn(),
   findLastFailedJob: vi.fn(),
   findLatestSweepJob: vi.fn(),
+  readSweepOrders: vi.fn(),
+  readFirstOrders: vi.fn(),
+  findRulesSetup: vi.fn(),
 }));
 vi.mock('@madison/core/db', () => ({ getDb: () => ({ fake: true }) }));
 vi.mock('@madison/core/ads', () => ({ listAdSetNames: h.listAdSetNames }));
 vi.mock('../repositories/findings.repository', () => ({ listFindingScopes: h.listFindingScopes }));
 vi.mock('../repositories/events.repository', () => ({ listEventScopes: h.listEventScopes }));
 vi.mock('../repositories/snapshots.repository', () => ({ findLatestSnapshot: h.findLatestSnapshot }));
-vi.mock('../repositories/sweeps.repository', () => ({ findLatestSweepsPerKind: h.findLatestSweepsPerKind }));
+vi.mock('../repositories/sweeps.repository', () => ({
+  findLatestSweepsPerKind: h.findLatestSweepsPerKind,
+  findFirstGoodSweeps: h.findFirstGoodSweeps,
+}));
+vi.mock('../repositories/sweep-orders', async (original) => ({
+  ...(await original<object>()),
+  readSweepOrders: h.readSweepOrders,
+  readFirstOrders: h.readFirstOrders,
+}));
+vi.mock('../repositories/rules-setup.repository', () => ({ findRulesSetup: h.findRulesSetup }));
 vi.mock('../repositories/agent-jobs.repository', () => ({
   listJobCosts: h.listJobCosts,
   findLastFailedJob: h.findLastFailedJob,
@@ -58,6 +71,10 @@ beforeEach(() => {
   h.listJobCosts.mockResolvedValue([{ kind: 'hourly-triage', jobs: 2, costUsd: 0.08 }]);
   h.findLastFailedJob.mockResolvedValue(null);
   h.findLatestSweepJob.mockResolvedValue(null);
+  h.readSweepOrders.mockResolvedValue({});
+  h.readFirstOrders.mockResolvedValue({});
+  h.findFirstGoodSweeps.mockResolvedValue(new Map());
+  h.findRulesSetup.mockResolvedValue(null);
   h.findLatestSnapshot.mockResolvedValue({
     id: 'snap',
     takenAt: NOW,
@@ -140,6 +157,180 @@ describe('listFeed', () => {
       '2026-12-22T05:00:00.000Z',
       '2026-12-28T05:00:00.000Z',
     ]);
+  });
+  describe('the check that a new person waits for', () => {
+    const ORDER = { 'hourly:1234567890': '2026-10-08T17:00:00.000Z' };
+    const runs = (byAccount: Record<string, object>) =>
+      h.findLatestSweepsPerKind.mockImplementation(async (_db: unknown, { customerId }: { customerId: string }) => ({
+        latest: {},
+        finished: {},
+        ...byAccount[customerId],
+      }));
+    const read = async (platform?: 'google' | 'meta') => {
+      const { status } = await listFeed({ workspaceId: 'zernio', platform, now: NOW });
+      return [status.firstCheck, ...Object.values(status.kinds).map((kind) => kind.running)];
+    };
+    const GOOGLE = '1234567890';
+    const META = 'act_1234567890';
+    const row = (over: Record<string, unknown>) => ({ hourly: sweepRow(over) });
+    const FAILED = row({ status: 'failed', error: 'Zernio 500', startedAt: new Date('2026-10-08T17:20:00Z') });
+
+    it('waits on the cloud queue: it runs, on that account and in the view of both', async () => {
+      runs({});
+      h.readSweepOrders.mockResolvedValue(ORDER);
+      vi.stubEnv('MADISON_MODE', 'cloud');
+      const company = parseCompanyConfig({ raw: { ...companyConfig(), workspace: { id: 'zernio' } }, source: 'the settings of the test' });
+      const inCloud = (platform?: 'google' | 'meta') =>
+        runInWorkspaceContext({ workspaceId: 'zernio', company, zernioKey: null }, () => read(platform));
+      expect(await inCloud('google')).toEqual(['running', true, false, false]);
+      expect(await inCloud('meta')).toEqual(['none', false, false, false]);
+      expect(await inCloud()).toEqual(['running', true, false, false]);
+      expect(h.readFirstOrders).not.toHaveBeenCalled();
+    });
+
+    it('starts just after the set-up of a self-hosted install, which has no queue', async () => {
+      runs({});
+      expect(await read()).toEqual(['none', false, false, false]);
+      h.readFirstOrders.mockResolvedValue(ORDER);
+      expect(await read()).toEqual(['running', true, false, false]);
+      expect(h.readFirstOrders).toHaveBeenCalledWith({ fake: true }, { workspaceId: 'zernio', customerIds: [GOOGLE, META], now: NOW });
+      expect(h.readSweepOrders).not.toHaveBeenCalled();
+    });
+
+    it('runs, fails, runs again and ends well: only then is it done, and stays so when a later one fails', async () => {
+      const hourly = async (over: object) => {
+        runs({ [GOOGLE]: over });
+        return (await read('google'))[0];
+      };
+      expect(await hourly({ latest: row({ status: 'running' }) })).toBe('running');
+      expect(await hourly({ latest: FAILED, finished: FAILED })).toBe('failed');
+      expect(await hourly({ latest: row({ status: 'running' }), finished: FAILED })).toBe('running');
+      // It ended well after the look for the first good one.
+      expect(await hourly({ latest: row({}), finished: row({}) })).toBe('done');
+      // Whatever the rows of the last days say.
+      h.findFirstGoodSweeps.mockResolvedValue(new Map([[GOOGLE, new Date('2026-08-01T00:00:00Z')]]));
+      expect(await hourly({ latest: FAILED, finished: FAILED })).toBe('done');
+      expect(await hourly({ latest: row({ status: 'running' }), finished: FAILED })).toBe('done');
+    });
+
+    it('of two accounts: it runs until both have ended, and one that ended well is enough', async () => {
+      const DONE = { latest: row({}), finished: row({}) };
+      h.findFirstGoodSweeps.mockResolvedValue(new Map([[GOOGLE, new Date('2026-10-08T17:25:00Z')]]));
+      runs({ [GOOGLE]: DONE, [META]: { latest: row({ status: 'running' }) } });
+      expect(await read()).toEqual(['running', true, false, false]);
+      runs({ [GOOGLE]: DONE, [META]: { latest: FAILED, finished: FAILED } });
+      expect(await read()).toEqual(['done', false, false, false]);
+      h.findFirstGoodSweeps.mockResolvedValue(new Map());
+      runs({ [GOOGLE]: { latest: FAILED, finished: FAILED } });
+      expect(await read()).toEqual(['failed', false, false, false]);
+    });
+
+    it('is no first one for a person who has had results, of an account that came later or in the place of another', async () => {
+      const said = async (platform?: 'google' | 'meta') => {
+        const { status } = await listFeed({ workspaceId: 'zernio', platform, now: NOW });
+        return [status.firstCheck, status.hadResults];
+      };
+      const old = new Date('2026-10-01T00:00:00Z');
+      runs({ [GOOGLE]: { latest: row({}), finished: row({}) }, [META]: { latest: row({ status: 'running' }) } });
+      h.findFirstGoodSweeps.mockResolvedValue(new Map([[GOOGLE, old]]));
+      expect(await said()).toEqual(['done', true]);
+      expect(await said('meta')).toEqual(['running', true]);
+      // The account with the results was replaced: nobody has checked the ads in view.
+      h.findFirstGoodSweeps.mockResolvedValue(new Map([['999', old]]));
+      runs({ [GOOGLE]: { latest: row({ status: 'running' }) } });
+      expect(await said()).toEqual(['running', true]);
+      runs({ [GOOGLE]: { latest: FAILED, finished: FAILED } });
+      expect(await said()).toEqual(['failed', true]);
+      // Results of this hour only: still a new person.
+      h.findFirstGoodSweeps.mockResolvedValue(new Map([[GOOGLE, new Date(NOW.getTime() - 60_000)]]));
+      expect(await said()).toEqual(['done', false]);
+    });
+  });
+  describe('the ad accounts that no check of Madison watches', () => {
+    const GOOGLE = '1234567890';
+    const META = 'act_1234567890';
+    const HOURLY = ['spend-pace', 'zero-delivery', 'cpc-blowout'];
+    /** The last hourly check, which ended ten minutes ago: what it said of each check, and which ran. */
+    const ended = (skipReasons: Record<string, string>, ran: string[] = []) => {
+      const checks = Object.fromEntries([...ran.map((key) => [key, 'ran']), ...Object.keys(skipReasons).map((key) => [key, 'skipped'])]);
+      const startedAt = new Date(NOW.getTime() - 10 * 60_000);
+      return { finished: { hourly: sweepRow({ startedAt, summary: { checks, counts: {}, sources: {}, skipReasons } }) } };
+    };
+    /** No hourly numbers at Zernio, and nothing is made: the hourly rules are "not available", the rest is missing. */
+    const NOTHING = ended({ ...Object.fromEntries(HOURLY.map((key) => [key, 'not-available'])), 'status-flip': 'rule-missing' }, [
+      'user-rule',
+    ]);
+    const WATCHED = ended(Object.fromEntries(HOURLY.map((key) => [key, 'not-available'])), ['status-flip', 'user-rule']);
+    const read = async (byAccount: Record<string, object>, rows: Record<string, object> = {}) => {
+      h.findLatestSweepsPerKind.mockImplementation(async (_db: unknown, { customerId }: { customerId: string }) => ({
+        latest: {},
+        finished: {},
+        ...byAccount[customerId],
+      }));
+      h.findRulesSetup.mockImplementation(async (_db: unknown, { customerId }: { customerId: string }) => rows[customerId] ?? null);
+      return (await listFeed({ workspaceId: 'zernio', now: NOW })).status.unwatched;
+    };
+    const minutes = (count: number) => new Date(NOW.getTime() + count * 60_000);
+
+    it('are none while one check works, and when Zernio only has no hourly numbers', async () => {
+      expect(await read({ [GOOGLE]: WATCHED, [META]: WATCHED })).toBeNull();
+      expect(await read({ [GOOGLE]: ended(Object.fromEntries(HOURLY.map((key) => [key, 'not-available']))) })).toBeNull();
+      // Nothing ran yet: that is the first check, which has its own words.
+      expect(await read({})).toBeNull();
+      expect(h.findRulesSetup).not.toHaveBeenCalled();
+    });
+
+    it('are those with nothing made, also when a rule of a person works, with the reason of the last try', async () => {
+      const failed = { state: 'failed', problem: 'Madison may not.', updatedAt: NOW };
+      expect(await read({ [GOOGLE]: NOTHING, [META]: NOTHING }, { [META]: failed })).toEqual({
+        state: 'missing',
+        platforms: ['google', 'meta'],
+        checked: [],
+        problem: 'Madison may not.',
+      });
+      expect(await read({ [GOOGLE]: WATCHED, [META]: NOTHING })).toEqual({
+        state: 'missing',
+        platforms: ['meta'],
+        checked: ['google'],
+        problem: null,
+      });
+    });
+
+    it.each([
+      ['a run makes it now', { state: 'making', lockedUntil: minutes(5), updatedAt: NOW }, 'making'],
+      ['the run that made it stopped', { state: 'making', lockedUntil: minutes(-1), updatedAt: NOW }, 'missing'],
+      ['made after the last check', { state: 'ready', updatedAt: minutes(-2) }, 'made'],
+      ['made before the last check, and gone since', { state: 'ready', updatedAt: minutes(-30) }, 'missing'],
+    ])('%s', async (_name, row, state) => {
+      const unwatched = await read({ [GOOGLE]: NOTHING, [META]: WATCHED }, { [GOOGLE]: row });
+      expect(unwatched).toMatchObject({ state, platforms: ['google'] });
+      expect(unwatched?.gone).toBe(row.state === 'ready' && state === 'missing' ? true : undefined);
+    });
+
+    it('are none for one hourly check that was cut short, but after a try that failed', async () => {
+      const daily = sweepRow({
+        kind: 'daily',
+        startedAt: minutes(-600),
+        summary: { checks: {}, counts: {}, sources: {}, skipReasons: { 'cpc-drift': 'rule-missing' } },
+      });
+      const cut = { finished: { hourly: sweepRow({ status: 'failed', startedAt: minutes(-10), summary: null }), daily } };
+      expect(await read({ [GOOGLE]: cut }, { [GOOGLE]: { state: 'ready', updatedAt: minutes(-9_000) } })).toBeNull();
+      expect(await read({ [GOOGLE]: cut })).toBeNull();
+      const failed = { state: 'failed', problem: 'Madison may not.', updatedAt: NOW };
+      expect(await read({ [GOOGLE]: cut }, { [GOOGLE]: failed })).toMatchObject({ state: 'missing', problem: 'Madison may not.' });
+    });
+
+    it('are those whose alerts are gone since the last good weekly check', async () => {
+      const weekly = sweepRow({
+        kind: 'weekly',
+        startedAt: minutes(-4_000),
+        summary: { checks: { 'search-term-waste': 'ran', 'keyword-waste': 'ran' }, counts: {}, sources: {} },
+      });
+      expect(await read({ [GOOGLE]: { finished: { ...NOTHING.finished, weekly } } })).toMatchObject({
+        state: 'missing',
+        platforms: ['google'],
+      });
+    });
   });
   it('lists the sources the latest finished run of each kind could not read', async () => {
     const daily = sweepRow({

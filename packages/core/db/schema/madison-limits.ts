@@ -3,7 +3,7 @@ import { requiredTimestamps, workspaceColumn, workspaceRowSecurity } from '../sc
 
 /**
  * What staff changed about one workspace's limits on the admin page (packages/core/limits): its own caps, and the flag of
- * the CPU guard. No row means the install's caps and no flag. Suspending a workspace is `madison_workspaces.status`.
+ * the CPU guard, which nothing runs yet. No row means the install's caps and no flag. Suspending a workspace is `madison_workspaces.status`.
  * Every change here has a `madison_audit` row (`limits.*`).
  */
 export const madisonWorkspaceLimits = pgTable(
@@ -11,7 +11,7 @@ export const madisonWorkspaceLimits = pgTable(
   {
     /** Caps of this workspace that differ from the install's (`CapOverrides` of limits/policy.ts), by cap name. */
     caps: jsonb().$type<Record<string, number>>().notNull().default({}),
-    /** When the CPU guard (or staff) flagged the workspace for a look; null when not flagged. */
+    /** When the workspace was flagged for a look (for the CPU guard, which nothing runs yet); null when not flagged. */
     flaggedAt: timestamp(),
     flagReason: text(),
     ...requiredTimestamps(),

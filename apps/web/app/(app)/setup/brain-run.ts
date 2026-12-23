@@ -2,8 +2,10 @@ import { leaveWhenSignedOut } from '@/libs/auth/signed-out';
 import { failedRequest } from '@/libs/failed-request';
 import { timedFetch } from '@/libs/timed-fetch';
 
-/** A brain file that the website run staged: its path and what was done to it (the chat's card has the diff). */
-export type StagedFile = { path: string; status: 'modified' | 'added' | 'deleted' };
+import type { StagedFile as ChatStagedFile } from '../chat/transcript';
+
+/** A brain file that the website run staged: its path and what was done to it. An empty `diff`: the server did not read its text. */
+export type StagedFile = ChatStagedFile;
 /** `version`: of the staged set, for the decision. `end`: the run's last words, which say why one that is over has no file. */
 export type BrainRun = { status: string; staged: StagedFile[]; version?: string | null; end?: { text: string; error: boolean } | null };
 

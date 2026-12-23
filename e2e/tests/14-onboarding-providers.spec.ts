@@ -1,7 +1,8 @@
 import { expect, test, type Page } from '@playwright/test';
 
 import { KEY, usual } from '../lib/fake';
-import { chooseAdAccount, finishSetup, storyStep } from '../lib/flow';
+import { inTheAppWithItsMenu } from '../lib/account-menu';
+import { chooseAdAccount, finishSetup, modelBar, modelPanel, storyStep } from '../lib/flow';
 import {
   ANSWERS,
   DEVICE_CODE,
@@ -24,16 +25,17 @@ import { compose, freshMadison, waitHealthy } from '../lib/stack';
 import { shot, signedIn, textOf } from '../lib/ui';
 
 /**
- * The whole onboarding for each model provider (ZERNIO-4980): Claude with an API key, OpenAI with an API key, OpenAI with the
+ * The whole onboarding for each model provider: Claude with an API key, OpenAI with an API key, OpenAI with the
  * ChatGPT sign-in, and Gemini with an API key, each from a fresh install and from an install with earlier data. Each walks every
  * step of the set-up to a chat answer and one job result, and checks that no step dead-ends: every Continue opens, every button
  * pressed has its effect, and no text sends the person to Claude while another provider is chosen.
  *
- * The install chooses the provider (MADISON_PROVIDER in .env, as `scripts/setup --provider` writes it): the agent runs it, and step 2
- * reads it from the agent and asks for its key or sign-in. Fresh: what `scripts/setup --web` leaves, with no Claude login in .env.
+ * The set-up has no step for the model: the panel of the model takes its key or sign-in, from a new rule on the starter alerts. An
+ * install whose model works already has the brain as a step. The install chooses the provider (MADISON_PROVIDER in .env, as
+ * `scripts/setup --provider` writes it): the agent runs it, and the panel reads it from the agent. Fresh: what `scripts/setup --web` leaves, with no Claude login in .env.
  * Earlier data: the Madison of before ran on Claude, with a Claude login and a chat; setup kept its data (the token in .env) and its
  * .env, so the page asks whether to keep the data, and the person keeps it.
- * Then the page chooses (no MADISON_PROVIDER): OpenAI or Gemini picked in step 2 runs new chats and jobs, also after a restart of
+ * Then the page chooses (no MADISON_PROVIDER): OpenAI or Gemini picked in Settings runs new chats and jobs, also after a restart of
  * the agent service, and a choice whose runtime cannot start leaves Claude running.
  * No real provider runs: the fake model answers for Claude, the fake `codex` and `gemini` programs for the others
  * (.github/fake-model, set in e2e/compose.yaml), and the fake model checks the keys typed in the page.
@@ -43,8 +45,8 @@ const STARTS = ['fresh', 'earlier'] as const;
 const EARLIER_QUESTION = 'Hello, Madison, from the Madison of before.';
 
 /** The steps of one walk, in order. */
-type Step = 'step 1' | 'step 2 sign-in' | 'step 2 continue' | 'steps 3 to 5' | 'chat' | 'job';
-const STEPS: Step[] = ['step 1', 'step 2 sign-in', 'step 2 continue', 'steps 3 to 5', 'chat', 'job'];
+type Step = 'step 1' | 'model' | 'alerts to done' | 'chat' | 'job';
+const STEPS: Step[] = ['step 1', 'model', 'alerts to done', 'chat', 'job'];
 
 /**
  * What main cannot do yet, with the issue that brings it: such a step runs as `test.fixme`, and every step after it too (each step
@@ -69,45 +71,23 @@ async function sendChat(page: Page, text: string): Promise<void> {
   await page.getByRole('button', { name: 'Send' }).click();
 }
 
-/** The main button of step 2 with a typed key: it saves it, and the set-up goes on once the agent has it. Then back to step 2, to look at it. */
-async function saveAndGoBack(page: Page): Promise<void> {
-  await storyStep(page, 2).getByRole('button', { name: 'Save and continue' }).click();
-  await expect(storyStep(page, 3)).toBeVisible({ timeout: 120_000 });
-  await press(page, 3, 'Back');
-  await expect(storyStep(page, 2)).toBeVisible({ timeout: 60_000 });
-}
-
-/** The panel of step 2 shows the provider that the install chose, as chosen. */
+/** The panel of the model shows the provider that the install chose, as chosen. */
 async function expectProvider(page: Page, label: 'OpenAI' | 'Gemini'): Promise<void> {
   const panel = providerPanel(page);
   await expect(panel).toBeVisible({ timeout: 60_000 });
   await expect(panel.getByRole('radio', { name: new RegExp(`^${label}`) })).toHaveAttribute('aria-checked', 'true', { timeout: 60_000 });
 }
 
-/**
- * Saves a provider key in its field of the panel. The set-up then goes on by itself, and Back shows the key as saved. `another`: another
- * model runs already, so the step waits for nothing: the key has a Save of its own beside its field, and Continue is open.
- */
-async function saveProviderKey(page: Page, name: 'openai' | 'gemini', key: string, another = false): Promise<void> {
+/** Saves a provider key in its field, with the Save beside it. */
+async function saveProviderKey(page: Page, name: 'openai' | 'gemini', key: string): Promise<void> {
   const field = page.locator(`input#provider-key-${name}`);
   await expect(field).toBeVisible({ timeout: 60_000 });
-  if (another) {
-    const step = storyStep(page, 2);
-    const save = field.locator('xpath=ancestor::form[1]').getByRole('button', { name: 'Save', exact: true });
-    await expect(save).toBeVisible({ timeout: 60_000 });
-    await expect(step.getByRole('button', { name: 'Save and continue' })).toHaveCount(0);
-    await field.fill(key);
-    await save.click();
-    await expect(step.getByRole('button', { name: 'Continue', exact: true })).toBeEnabled({ timeout: 60_000 });
-  } else {
-    await field.fill(key);
-    await saveAndGoBack(page);
-  }
-  await expect(field).toHaveCount(0, { timeout: 60_000 });
-  await expect(providerPanel(page).getByRole('img', { name: 'Saved' }).first()).toBeVisible({ timeout: 30_000 });
+  await field.fill(key);
+  await field.locator('xpath=ancestor::form[1]').getByRole('button', { name: 'Save', exact: true }).click();
+  await expect(field).toHaveCount(0, { timeout: 120_000 });
 }
 
-/** Step 1: the company's name when asked, and an ad account; its Continue opens step 2. */
+/** Step 1: the company's name when asked, and an ad account; its Continue opens the next step. */
 async function stepOne(page: Page): Promise<void> {
   const company = page.getByRole('group', { name: 'Your company' });
   if (await company.getByLabel('Company name').isVisible()) {
@@ -196,74 +176,75 @@ for (const start of STARTS)
         await stepOne(page);
       });
 
-      test(`step 2: ${label}${provider === 'openai-chatgpt' ? ' with the ChatGPT sign-in' : ' with its key'}`, async () => {
-        pendingStep(provider, 'step 2 sign-in');
-        if (provider === 'claude') {
-          const claude = page.getByRole('group', { name: 'Claude', exact: true });
-          if (start === 'fresh') {
-            const field = claude.locator('input#anthropic-key');
-            await expect(field).toBeVisible({ timeout: 60_000 });
-            await field.fill(KEYS.anthropic);
-            await saveAndGoBack(page);
-            await expect(field).toHaveCount(0, { timeout: 60_000 });
-          }
-          // Signed in: the agent took the key over its callback route, or has .env's login of before.
-          await expect
-            .poll(
-              async () => {
-                await page.reload();
-                await expect(storyStep(page, 2)).toBeVisible({ timeout: 60_000 });
-                return (await claude.textContent().catch(() => '')) ?? '';
-              },
-              { timeout: 120_000, intervals: [3_000] },
-            )
-            .toContain('Connected');
-        } else {
+      // An install whose Claude login works already is asked for nothing: it has the brain as its step 2.
+      const signedInBefore = provider === 'claude' && start === 'earlier';
+
+      test(`the model: ${label}${provider === 'openai-chatgpt' ? ' with the ChatGPT sign-in' : ' with its key'}, asked for by a new rule`, async () => {
+        pendingStep(provider, 'model');
+        const step = storyStep(page, 2);
+        if (signedInBefore) {
+          await expect(step).toContainText('Teach Madison your company', { timeout: 60_000 });
+          return;
+        }
+        await expect(step).toContainText('Choose your starter alerts', { timeout: 60_000 });
+        await step.getByRole('button', { name: 'New rule' }).click();
+        const rule = page.getByRole('dialog', { name: 'New rule' });
+        const ask = {
+          claude: 'Log in to Claude',
+          'openai-key': 'Log in to OpenAI',
+          'openai-chatgpt': 'Log in to OpenAI',
+          gemini: 'Add a Gemini key',
+        };
+        // The rule asks for the chosen provider: no line sends the person to Claude.
+        if (provider !== 'claude') await expect(rule).not.toContainText(NAMES_CLAUDE, { timeout: 60_000 });
+        await rule.getByRole('button', { name: ask[provider] }).click();
+        const panel = modelPanel(page);
+        await expect(panel).toBeVisible({ timeout: 60_000 });
+        if (provider !== 'claude') {
           await expectProvider(page, label as 'OpenAI' | 'Gemini');
-          if (provider === 'openai-key') await saveProviderKey(page, 'openai', KEYS.openai);
-          if (provider === 'gemini') await saveProviderKey(page, 'gemini', KEYS.gemini);
-          if (provider === 'openai-chatgpt') {
-            // The ChatGPT login: Madison runs Codex's device flow and shows its link and code.
-            await providerPanel(page).getByRole('button', { name: 'Use your ChatGPT subscription' }).click();
-            const signIn = page.getByRole('group', { name: 'ChatGPT login' });
-            await signIn.getByRole('button', { name: 'Log in with ChatGPT' }).click();
-            await expect(signIn.getByRole('link', { name: DEVICE_LINK.replace('https://', '') })).toBeVisible({ timeout: 60_000 });
-            await expect(signIn.getByLabel('One-time code')).toContainText(DEVICE_CODE);
-            await shot(page, `${tag}-device-code`, { only: 'desktop' });
-            await expect(signIn).toContainText('Logged in with ChatGPT.', { timeout: 60_000 });
-            await expect(providerPanel(page)).toContainText('Logged in with ChatGPT', { timeout: 60_000 });
-          }
+          await expect(panel).not.toContainText(NAMES_CLAUDE);
         }
         await page.waitForLoadState('networkidle');
-        await shot(page, `${tag}-step-2`, { only: 'desktop' });
-      });
-
-      test(`step 2 is about ${label}, and its Continue opens`, async () => {
-        pendingStep(provider, 'step 2 continue');
-        const step = storyStep(page, 2);
-        // The step is about the chosen provider: no line sends the person to Claude.
-        if (provider !== 'claude') {
-          await expect(step).not.toContainText(NAMES_CLAUDE, { timeout: 60_000 });
-          await expect(step).toContainText(label);
+        await shot(page, `${tag}-model`);
+        if (provider === 'claude') {
+          const claude = page.getByRole('group', { name: 'Claude', exact: true });
+          await claude.locator('input#anthropic-key').fill(KEYS.anthropic);
+          await claude.getByRole('button', { name: 'Save', exact: true }).click();
         }
-        await press(page, 2, 'Continue');
-        await expect(storyStep(page, 3)).toBeVisible({ timeout: 60_000 });
+        if (provider === 'openai-key') await saveProviderKey(page, 'openai', KEYS.openai);
+        if (provider === 'gemini') await saveProviderKey(page, 'gemini', KEYS.gemini);
+        if (provider === 'openai-chatgpt') {
+          // The ChatGPT login: Madison runs Codex's device flow and shows its link and code.
+          await providerPanel(page).getByRole('button', { name: 'Use your ChatGPT subscription' }).click();
+          const signIn = page.getByRole('group', { name: 'ChatGPT login' });
+          await signIn.getByRole('button', { name: 'Log in with ChatGPT' }).click();
+          await expect(signIn.getByRole('link', { name: DEVICE_LINK.replace('https://', '') })).toBeVisible({ timeout: 60_000 });
+          await expect(signIn.getByLabel('One-time code')).toContainText(DEVICE_CODE);
+          await shot(page, `${tag}-device-code`, { only: 'desktop' });
+        }
+        // The agent has it: the panel gives way to the words of the rule, and the person is on the same step.
+        await expect(page.getByRole('textbox', { name: /^The rule, in your words/ })).toBeVisible({ timeout: 120_000 });
+        await expect(panel).toHaveCount(0);
+        await page.keyboard.press('Escape');
+        await expect(storyStep(page, 2)).toContainText('Choose your starter alerts', { timeout: 60_000 });
       });
 
-      test('steps 3 to 5: the brain and the rules skipped, what comes next, and Done opens Madison', async () => {
-        pendingStep(provider, 'steps 3 to 5');
-        await press(page, 3, 'Skip');
-        const rules = storyStep(page, 4);
+      test('the starter alerts, what comes next, and Done opens Madison', async () => {
+        pendingStep(provider, 'alerts to done');
+        const at = signedInBefore ? 3 : 2;
+        if (signedInBefore) await press(page, 2, 'Skip');
+        const rules = storyStep(page, at);
         await expect(rules).toBeVisible({ timeout: 60_000 });
         await expect(
           rules.getByRole('region', { name: 'Suggested for your account' }).or(rules.getByText(/No suggestions right now/)),
         ).toBeVisible({ timeout: 120_000 });
         if (provider !== 'claude') await expect(rules).not.toContainText(NAMES_CLAUDE);
-        await press(page, 4, 'Continue');
-        const done = storyStep(page, 5).getByRole('button', { name: 'Open Madison' });
+        await press(page, at, 'Continue');
+        const done = storyStep(page, at + 1).getByRole('button', { name: 'Open Madison' });
         await expect(done, 'Done stays closed').toBeEnabled({ timeout: 120_000 });
         await done.click();
-        await expect(page.getByRole('heading', { name: 'Set up Madison' })).toHaveCount(0, { timeout: 30_000 });
+        await inTheAppWithItsMenu(page);
+        await expect(modelBar(page)).toHaveCount(0);
       });
 
       test(`a chat answers from ${label}`, async () => {
@@ -298,22 +279,32 @@ const runsLine = (setting: 'codex' | 'gemini') => `provider: ${setting} runs new
 /** The flag file that makes the fake gemini start as a version Madison refuses (.github/fake-model/gemini). */
 const GEMINI_FAILS = '/tmp/fake-gemini-fails';
 
-/** Chooses the provider in the panel of step 2 (no MADISON_PROVIDER), and saves its key there. */
-async function chooseInPage(page: Page, provider: 'openai-key' | 'gemini', another = false): Promise<void> {
+/** Opens the panel of the model in Settings. It is open by itself while a key or a login is missing. */
+async function openModel(page: Page): Promise<void> {
+  await page.goto('/settings');
   const panel = providerPanel(page);
-  await expect(panel).toBeVisible({ timeout: 60_000 });
+  await expect(async () => {
+    if (!(await panel.isVisible())) await page.getByRole('button', { name: 'Change the model' }).click({ timeout: 2_000 });
+    await expect(panel).toBeVisible({ timeout: 2_000 });
+  }).toPass({ timeout: 60_000 });
+}
+
+/** Chooses the provider in Settings (no MADISON_PROVIDER), and saves its key there. */
+async function chooseInPage(page: Page, provider: 'openai-key' | 'gemini'): Promise<void> {
+  await openModel(page);
+  const panel = providerPanel(page);
   const radio = panel.getByRole('radio', { name: new RegExp(`^${LABELS[provider]}`) });
   await expect(radio).toBeEnabled({ timeout: 60_000 });
   await radio.click();
   await expect(panel.getByRole('status')).toHaveText(`Saved: ${LABELS[provider]}.`, { timeout: 30_000 });
   await expect(radio).toHaveAttribute('aria-checked', 'true');
-  if (provider === 'gemini') await saveProviderKey(page, 'gemini', KEYS.gemini, another);
-  else await saveProviderKey(page, 'openai', KEYS.openai, another);
+  if (provider === 'gemini') await saveProviderKey(page, 'gemini', KEYS.gemini);
+  else await saveProviderKey(page, 'openai', KEYS.openai);
 }
 
 /**
- * The provider chosen in the page, with no MADISON_PROVIDER (ZERNIO-4956): an install signed in to Claude (.env's login, so step 2's
- * gate opens) where the person picks OpenAI or Gemini in step 2. New chats and jobs go to it after its check, and still after a
+ * The provider chosen in the page, with no MADISON_PROVIDER: an install signed in to Claude (.env's login)
+ * where the person picks OpenAI or Gemini in Settings. New chats and jobs go to it after its check, and still after a
  * restart of the agent service.
  */
 for (const provider of ['openai-key', 'gemini'] as const)
@@ -341,18 +332,18 @@ for (const provider of ['openai-key', 'gemini'] as const)
       waitHealthy();
     });
 
-    test(`step 1, then ${label} chosen in step 2 runs new work after its check`, async () => {
+    test(`the set-up, then ${label} chosen in Settings runs new work after its check`, async () => {
       test.setTimeout(8 * 60_000);
       const since = new Date().toISOString();
       await signedIn(page, KEY);
       await expect(page.getByRole('heading', { name: 'Set up Madison' })).toBeVisible({ timeout: 60_000 });
       await stepOne(page);
+      await finishSetup(page);
       await chooseInPage(page, provider);
       // New work goes to it once its runtime passed its check (up to 300 s).
       await expect.poll(() => agentLog(since), { timeout: 330_000, intervals: [3_000] }).toContain(runsLine(setting));
       await expect(providerPanel(page)).not.toContainText('Madison keeps Claude');
-      await shot(page, `${provider}-page-choice-step-2`, { only: 'desktop' });
-      await finishSetup(page);
+      await shot(page, `${provider}-page-choice`, { only: 'desktop' });
     });
 
     test(`a chat answers from ${label}`, async () => {
@@ -401,37 +392,34 @@ test.describe('gemini, chosen in the page, does not start', () => {
     compose('exec', '-T', 'agent', 'rm', '-f', GEMINI_FAILS);
   });
 
-  test('the choice is kept, Claude keeps running, and step 2 says so', async () => {
+  test('the choice is kept, Claude keeps running, and Settings says so', async () => {
     test.setTimeout(8 * 60_000);
     const since = new Date().toISOString();
     await signedIn(page, KEY);
     await expect(page.getByRole('heading', { name: 'Set up Madison' })).toBeVisible({ timeout: 60_000 });
     await stepOne(page);
+    await finishSetup(page);
     // Gemini does not start, so Claude runs on.
-    await chooseInPage(page, 'gemini', true);
+    await chooseInPage(page, 'gemini');
     await expect
       .poll(() => agentLog(since), { timeout: 330_000, intervals: [3_000] })
       .toContain('model choice: gemini did not start, claude runs');
     expect(agentLog(since)).not.toContain(runsLine('gemini'));
     // The page reads /health once per load, and /health may say Gemini runs while a retry of its check runs: the page is read
-    // again until step 2 says that Claude stands in (SetupStory.tsx modelStepText). While Gemini starts, it does not say so.
-    const panel = providerPanel(page);
-    const step = storyStep(page, 2);
+    // again until the panel says that Claude stands in. While Gemini starts, it does not say so.
     await expect
       .poll(
         async () => {
-          await page.reload();
-          await expect(panel.getByRole('radio', { name: /^Gemini/ })).toHaveAttribute('aria-checked', 'true', { timeout: 60_000 });
-          return (await step.textContent()) ?? '';
+          await openModel(page);
+          return (await providerPanel(page).textContent()) ?? '';
         },
         { timeout: 330_000, intervals: [5_000] },
       )
-      .toMatch(/Until it runs, log in to Claude/);
+      .toMatch(/Madison keeps Claude/);
     await shot(page, 'gemini-page-choice-failed', { only: 'desktop' });
   });
 
   test('a chat answers from Claude', async () => {
-    seedSetupDone();
     await sendChat(page, 'Hello, Madison, after a choice that did not start.');
     await expect(chatRegion(page)).toContainText(ANSWERS.claude, { timeout: 120_000 });
   });

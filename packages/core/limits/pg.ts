@@ -142,6 +142,17 @@ export async function stoppedByStaff(db: Pick<Database, 'execute'>): Promise<boo
   return rows[0]!.stopped;
 }
 
+/** What the last change of a workspace's limits left. From the audit log, which a delete keeps: it removes the limits' row. */
+export async function lastCapsSet(db: Pick<Database, 'select'>, workspaceId: string): Promise<CapOverrides> {
+  const [last] = await db
+    .select({ detail: madisonAudit.detail })
+    .from(madisonAudit)
+    .where(and(eq(madisonAudit.workspaceId, workspaceId), eq(madisonAudit.action, 'limits.caps_set')))
+    .orderBy(desc(madisonAudit.createdAt))
+    .limit(1);
+  return storedOverrides(last?.detail?.after);
+}
+
 /** The staff's rows of the stop of the whole service (service-stop.ts): give it the staff login. */
 export class PgServiceStopLog implements ServiceStopLog {
   constructor(private readonly db: Database) {}
@@ -207,9 +218,17 @@ export class PgLimitsRepository implements LimitsRepository {
         .where(eq(madisonWorkspaces.id, workspaceId))
         .for('update');
       if (!workspace) throw new LimitsActionError('no_workspace', 'No such workspace');
-      if (workspace.status === 'deleting') throw new LimitsActionError('deleting', 'The workspace is being deleted');
+      const deleting = workspace.status === 'deleting';
+      if (deleting && change.kind !== 'status') throw new LimitsActionError('deleting', 'The workspace is being deleted');
       let entry = audit;
-      if (change.kind === 'status') {
+      if (deleting) {
+        // It stays `deleting`: nothing may open it again. A limit of no spend is a suspension too (cloud/new-workspace.ts), so a resume ends it.
+        const before = await lastCapsSet(tx, workspaceId);
+        if (change.kind === 'status' && change.status === 'active' && before.infraUsdPerMonth === 0) {
+          const { infraUsdPerMonth: _none, ...after } = before;
+          await insertAudit(tx, { ...audit, action: 'limits.caps_set', detail: { ...audit.detail, before, after } });
+        }
+      } else if (change.kind === 'status') {
         await tx
           .update(madisonWorkspaces)
           .set({ status: change.status, updatedAt: new Date() })

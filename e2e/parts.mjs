@@ -17,6 +17,7 @@ export const PARTS = {
     '04-edge-session.spec.ts',
     '04-plain-addresses.spec.ts',
     '05-looks.spec.ts',
+    '05-update-notice.spec.ts',
     '06-old-volumes.spec.ts',
   ],
   // The connections, and the set-up in the browser and in the terminal.
@@ -48,6 +49,7 @@ export const PARTS = {
     '17-cloud-zernio-user.spec.ts',
     '18-cloud-adopted-owner.spec.ts',
     '19-cloud-zernio-login.spec.ts',
+    '20-cloud-zernio-billing.spec.ts',
   ],
   // The Zernio login of a self-hosted install, the whole onboarding for each model provider, and the walk through the errors.
   providers: ['09-zernio-login.spec.ts', '14-onboarding-providers.spec.ts', '19-errors.spec.ts'],
@@ -58,7 +60,17 @@ export const PARTS = {
  * @type {Record<string, string[]>}
  */
 export const CHAT_PARTS = {
-  chats: ['addresses.spec.ts', 'brain-step.spec.ts', 'cloud-chat.spec.ts', 'long-chat.spec.ts', 'paste.spec.ts', 'zernio-login.spec.ts'],
+  chats: [
+    'addresses.spec.ts',
+    'after-setup.spec.ts',
+    'brain-step.spec.ts',
+    'cloud-chat.spec.ts',
+    'first-check.spec.ts',
+    'long-chat.spec.ts',
+    'model-need.spec.ts',
+    'paste.spec.ts',
+    'zernio-login.spec.ts',
+  ],
   // The turns that work for minutes, or next to each other. They look for the containers of the whole computer: one part.
   turns: ['turns.spec.ts'],
 };

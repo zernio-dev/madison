@@ -7,6 +7,7 @@ import type { ZernioApi } from '@madison/core/zernio-api/client';
 import { sweep, type JobHandOff, type RunLogger, type SchedulerRuntime } from '../run-scheduled';
 import type { AccountSweepOutcome } from '../run-sweeps';
 import { countEndedSweeps, nextSweepPlace } from '@madison/core/madison/repositories/ended-sweeps';
+import { dropSweepOrders } from '@madison/core/madison/repositories/sweep-orders';
 import type { WorkspaceLimiter } from './limits';
 import { sweepMessageSchema, type QueueMessage, type SweepMessage } from './queue';
 
@@ -105,6 +106,14 @@ export async function consumeSweeps(
   return outcomes;
 }
 
+/** The page says that an ordered check runs until it ended: a message that is dropped must not leave it so (repositories/sweep-orders.ts). */
+const forgetOrders = (body: SweepMessage, deps: CloudSweepDeps, logger: RunLogger): Promise<void> =>
+  deps
+    .workspaceDb(body.workspaceId)((db) => dropSweepOrders(db, body))
+    .catch((error: unknown) =>
+      logger.warn('The order of a dropped sweep message was not removed', { workspaceId: body.workspaceId, error: errorText(error) }),
+    );
+
 const retryDelaySeconds = (attempts: number): number => Math.min(MAX_RETRY_DELAY_SECONDS, 60 * 2 ** Math.max(0, attempts - 1));
 
 const errorText = (error: unknown): string => (error instanceof Error ? error.message : String(error));
@@ -139,6 +148,7 @@ async function consumeOne(message: QueueMessage, deps: CloudSweepDeps): Promise<
         return 'retry';
       }
       if (started !== 'not-started') {
+        if (started === 'dropped') await forgetOrders(body, deps, logger);
         message.ack();
         return started === 'dropped' ? 'dropped' : 'done';
       }
@@ -152,6 +162,7 @@ async function consumeOne(message: QueueMessage, deps: CloudSweepDeps): Promise<
     }
     if (message.attempts >= MAX_ATTEMPTS) {
       logger.error('Sweep message dropped: its sweep could not start', { ...context, attempts: message.attempts });
+      await forgetOrders(body, deps, logger);
       message.ack();
       return 'dropped';
     }

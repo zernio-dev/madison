@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { cleanup, render, screen } from '@testing-library/react';
+import { act, cleanup, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
@@ -39,6 +39,54 @@ describe('Composer seed', () => {
     expect(draft()).toBe(`${second} And the bid too.`);
     rerender(show({ token: 'c', text: second }));
     expect(draft()).toBe(second);
+  });
+});
+
+describe('Composer told to send', () => {
+  const show = (sendNow: string | null, onSend: (draft: { text: string; images: File[] }) => Promise<boolean>) => (
+    <QueryClientProvider client={new QueryClient()}>
+      <Composer
+        busy={false}
+        planMode={false}
+        model={null}
+        mcpServers={[]}
+        customTools={[]}
+        sendNow={sendNow}
+        onSend={onSend}
+        onInterrupt={vi.fn()}
+      />
+    </QueryClientProvider>
+  );
+  const box = () => screen.getByRole('textbox');
+
+  it('sends the message that was refused, once for each time', async () => {
+    const onSend = vi.fn(async () => false);
+    const { rerender } = render(show(null, onSend));
+    await userEvent.setup().type(box(), 'Check spend{Enter}');
+    await waitFor(() => expect(readDraft(box()).text).toBe('Check spend'));
+    expect(onSend).toHaveBeenCalledOnce();
+    rerender(show('a', onSend));
+    await waitFor(() => expect(onSend).toHaveBeenCalledTimes(2));
+    expect(onSend).toHaveBeenLastCalledWith({ text: 'Check spend', images: [] });
+    // Refused again: the text is back in the box, and nothing goes by itself.
+    await waitFor(() => expect(readDraft(box()).text).toBe('Check spend'));
+    rerender(show('a', onSend));
+    expect(onSend).toHaveBeenCalledTimes(2);
+  });
+
+  it('keeps the refused message before the words that were typed since, and leaves the send to the person', async () => {
+    let refuse = (_: boolean) => {};
+    const onSend = vi.fn(() => new Promise<boolean>((done) => (refuse = done)));
+    const { rerender } = render(show(null, onSend));
+    const user = userEvent.setup();
+    await user.type(box(), 'Check spend{Enter}');
+    await waitFor(() => expect(onSend).toHaveBeenCalledOnce());
+    await user.type(box(), 'and cli');
+    await act(async () => refuse(false));
+    await waitFor(() => expect(readDraft(box()).text).toBe('Check spend and cli'));
+    rerender(show('a', onSend));
+    await act(() => new Promise((done) => setTimeout(done, 30)));
+    expect(onSend).toHaveBeenCalledOnce();
   });
 });
 

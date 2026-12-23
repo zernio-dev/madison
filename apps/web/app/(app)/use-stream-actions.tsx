@@ -3,6 +3,7 @@
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { toast } from '@/components/ui/sonner';
 import type { ReviewFeedback, StreamPage } from '@madison/core/madison';
+import { NoModelGiven, useModelNeed } from './model-provider/model-need';
 import { MADISON_QUERY_KEY, postJson } from './paged-list';
 
 const REVIEW_POLL_MS = 5000;
@@ -45,6 +46,7 @@ export function clearableIds(page: StreamPage | undefined): string[] {
 /** Rating, clearing and restoring, and asking for a review of, the items of the stream, wherever a tab lists them. */
 export function useStreamActions() {
   const queryClient = useQueryClient();
+  const { withModel } = useModelNeed();
   const refreshStream = () => queryClient.invalidateQueries({ queryKey: [...MADISON_QUERY_KEY, 'stream'] });
   const feedback = useMutation({
     mutationFn: postStreamFeedback,
@@ -71,12 +73,14 @@ export function useStreamActions() {
     onError: (err: Error) => toast.error(err.message, { duration: 6000 }),
   });
   const review = useMutation({
-    mutationFn: postReview,
+    mutationFn: (itemId: string) => withModel(() => postReview(itemId)),
     onSuccess: async () => {
       await refreshStream();
       toast.success('Madison is reviewing it');
     },
-    onError: (err: Error) => toast.error(err.message, { duration: 6000 }),
+    onError: (err: Error) => {
+      if (!(err instanceof NoModelGiven)) toast.error(err.message, { duration: 6000 });
+    },
   });
   return {
     /** The alert whose review is being requested. */

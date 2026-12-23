@@ -288,6 +288,10 @@ for (const [name, access] of [
         'in the agent paths, an edited default against the default',
       )
       assert.match(staged[0]!.diff, /\+more$/m)
+      for (const { path, diff } of staged) {
+        assert.ok(diff.startsWith('diff --git ') && diff.includes(path), path)
+        assert.equal(diff.match(/^diff --git /gm)!.length, 1, path)
+      }
 
       const result = await approveNow(ws, 's1', null)
       assert.equal(result.pushed, true, result.error ?? result.refused ?? 'no reason given')

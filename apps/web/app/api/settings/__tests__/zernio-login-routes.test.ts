@@ -47,6 +47,7 @@ vi.mock('@madison/core/madison/zernio-login/client', async (importOriginal) => (
 }));
 
 import { GET } from '../zernio-login/callback/route';
+import { MembersError } from '@madison/core/madison/members/members';
 import { DELETE, POST } from '../zernio-login/route';
 import { landingOf, startZernioConnect } from '@/libs/setup/zernio-connect';
 
@@ -81,7 +82,7 @@ const change = (method: 'POST' | 'DELETE', { body, origin = SITE as string | nul
   });
 
 /** The start: the address of Zernio's page, and the cookie of the browser. */
-async function begin(from: 'setup' | 'settings' = 'settings') {
+async function begin(from: 'setup' | 'settings' | 'monitoring' | 'rules' = 'settings') {
   const response = await POST(change('POST', { body: { from } }));
   expect(response.status).toBe(200);
   const url = new URL(((await response.json()) as { url: string }).url);
@@ -141,6 +142,13 @@ describe('the start', () => {
     expect(h.disconnect).not.toHaveBeenCalled();
   });
 
+  it('changes the workspace that the owner check was for, also when the session opens another one meanwhile', async () => {
+    h.requireStaffApi.mockReset();
+    h.requireStaffApi.mockResolvedValueOnce(OWNER).mockResolvedValue({ ...OWNER, workspaceId: 'b' });
+    expect((await DELETE(change('DELETE'))).status).toBe(200);
+    expect(h.disconnect).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ workspaceId: 'a' }));
+  });
+
   it('is there with Google only for a workspace that has a login already', async () => {
     vi.stubEnv('MADISON_SIGN_IN', 'google');
     expect((await POST(change('POST', { body: { from: 'setup' } }))).status).toBe(404);
@@ -157,10 +165,15 @@ describe('the start', () => {
 });
 
 describe('the way back', () => {
-  it.each(['setup', 'settings'] as const)('stores the login and lands on the page of the start: %s', async (from) => {
+  it.each([
+    ['setup', '/setup'],
+    ['settings', '/settings'],
+    ['monitoring', '/'],
+    ['rules', '/rules'],
+  ] as const)('stores the login and lands on the page of the start: %s', async (from, page) => {
     const { state, cookie } = await begin(from);
     const landed = await back({ code: 'code-1', state }, cookie);
-    expect(landed.to).toBe(`/${from}?zernio=stored`);
+    expect(landed.to).toBe(`${page}?zernio=stored`);
     expect(landed.cookie).toContain('Max-Age=0');
     expect(h.exchange).toHaveBeenCalledExactlyOnceWith(
       expect.objectContaining({ clientSecret: 'cloud-secret' }),
@@ -239,9 +252,14 @@ describe('the way back', () => {
     const { state, cookie } = await begin();
     h.role = 'member';
     expect((await back({ code: 'code-1', state }, cookie)).to).toBe('/settings?zernio=not-owner');
+    expect(h.exchange).not.toHaveBeenCalled();
+    // Between the check and the moment that the login is stored.
+    h.role = 'owner';
+    h.connect.mockRejectedValueOnce(new MembersError('not-owner'));
+    expect((await back({ code: 'code-1', state }, cookie)).to).toBe('/settings?zernio=not-owner');
     h.requireStaffApi.mockRejectedValue(new Error('logged out'));
     expect((await back({ code: 'code-1', state }, cookie)).to).toBe('/?error=signed_out&next=%2Fsettings');
-    expect(h.exchange).not.toHaveBeenCalled();
+    expect(h.exchange).toHaveBeenCalledOnce();
   });
 
   it('ends a login whose person Zernio does not name, and says failed after any error', async () => {

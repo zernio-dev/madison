@@ -1,4 +1,4 @@
-import { and, asc, count, desc, eq, gt, gte, inArray, isNotNull, isNull, lt, sql } from 'drizzle-orm';
+import { and, asc, count, desc, eq, gt, gte, inArray, isNotNull, isNull, lt, notInArray, sql } from 'drizzle-orm';
 import { madisonChatEvents, type MadisonChatEventRow } from '../../db/schema/madison-chat-events';
 import { madisonChatRoutines } from '../../db/schema/madison-chat-routines';
 import { madisonChatSessions, type MadisonChatSessionRow } from '../../db/schema/madison-chat-sessions';
@@ -16,6 +16,16 @@ export async function insertChatSession(
 ): Promise<MadisonChatSessionRow> {
   const [row] = await db.insert(madisonChatSessions).values(session).returning();
   return row;
+}
+
+/** How many chats of the workspace were made since `since`, the deleted ones too. */
+export async function countNewChatSessions(db: MadisonDb, { workspaceId, since }: { workspaceId: string; since: Date }): Promise<number> {
+  const s = madisonChatSessions;
+  const [row] = await db
+    .select({ found: count() })
+    .from(s)
+    .where(and(eq(s.workspaceId, workspaceId), gte(s.createdAt, since)));
+  return row?.found ?? 0;
 }
 
 export async function deleteChatSession(
@@ -229,15 +239,21 @@ export async function purgeChatSession(
   });
 }
 
-/** The chats staff deleted before `olderThan`, oldest first: the ones the daily purge removes for good. */
+/** The chats staff deleted before `olderThan`, oldest first, without those of `skip`: the ones the daily purge removes for good. */
 export async function listExpiredDeletedChatIds(
   db: MadisonDb,
-  { workspaceId, olderThan, limit }: { workspaceId: string; olderThan: Date; limit: number },
+  { workspaceId, olderThan, limit, skip = [] }: { workspaceId: string; olderThan: Date; limit: number; skip?: string[] },
 ): Promise<string[]> {
   const rows = await db
     .select({ id: madisonChatSessions.id })
     .from(madisonChatSessions)
-    .where(and(eq(madisonChatSessions.workspaceId, workspaceId), lt(madisonChatSessions.deletedAt, olderThan)))
+    .where(
+      and(
+        eq(madisonChatSessions.workspaceId, workspaceId),
+        lt(madisonChatSessions.deletedAt, olderThan),
+        skip.length > 0 ? notInArray(madisonChatSessions.id, skip) : undefined,
+      ),
+    )
     .orderBy(asc(madisonChatSessions.deletedAt))
     .limit(limit);
   return rows.map((row) => row.id);
@@ -328,7 +344,8 @@ export function contiguousAck({ from, seqs }: { from: number; seqs: number[] }):
 
 /**
  * Stores a callback batch and moves the session's ack in one transaction, so a batch that dies half way is resent whole.
- * A seq already stored is overwritten with the same event, which is what makes a resend harmless.
+ * A seq already stored is overwritten with the same event, which is what makes a resend harmless. Null, and nothing stored, when the chat is
+ * gone: its row is locked first, so a purge at the same time either waits for this batch and removes it too, or was before it.
  */
 export async function storeChatEvents(
   db: MadisonDb,
@@ -341,8 +358,14 @@ export async function storeChatEvents(
     events: AgentEvent[];
     state: ChatSessionState;
   },
-): Promise<number> {
+): Promise<number | null> {
   return db.transaction(async (tx) => {
+    const [chat] = await tx
+      .select({ id: madisonChatSessions.id })
+      .from(madisonChatSessions)
+      .where(and(eq(madisonChatSessions.workspaceId, session.workspaceId), eq(madisonChatSessions.id, session.id)))
+      .for('update');
+    if (!chat) return null;
     if (events.length > 0) {
       await tx
         .insert(madisonChatEvents)

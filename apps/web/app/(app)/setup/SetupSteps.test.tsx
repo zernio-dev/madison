@@ -2,8 +2,7 @@
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { AdsConnection, SetupAnswer, StoryStepId } from '@madison/core/madison';
-import { STORY_STEPS, storyOf } from '@madison/core/madison/setup/story';
+import type { AdsConnection, SetupAnswer } from '@madison/core/madison';
 import type { RulesStatus } from '@madison/core/madison/setup/rules-contract';
 
 import { ANTHROPIC_KEY_KEY } from '../claude-login/anthropic-key-api';
@@ -42,19 +41,6 @@ const setup = (over: Partial<SetupAnswer> = {}): SetupAnswer => ({
   nextRuns: null,
   ...over,
 });
-
-/** The same answer with the story stored at `step`: every step before it was continued. */
-const atStep = (answer: SetupAnswer, step: StoryStepId): SetupAnswer => {
-  const steps = STORY_STEPS;
-  const before = steps.slice(0, steps.indexOf(step)).filter((id) => id !== 'done');
-  return {
-    ...answer,
-    story: storyOf({
-      record: { outcomes: Object.fromEntries(before.map((id) => [id, 'done'])) as Partial<Record<StoryStepId, 'done'>>, brainRun: null },
-      live: answer,
-    }),
-  };
-};
 
 /** What the server says of Madison's rules, how often the page read it, and any other call to it (there must be none). */
 let rulesNow: RulesStatus[];
@@ -125,21 +111,24 @@ describe('the set-up steps', () => {
     // The card is gone: the top of the page has the name.
     await vi.waitFor(() => expect(screen.queryByRole('group', { name: 'Your company' })).toBeNull());
     // It is a card of the first step, above the key and the ad accounts, which have no "Step N" names of their own: the story has them.
-    expect(screen.getByRole('region', { name: 'Step 1 of 5: Connect your ads' })).toBeTruthy();
+    expect(screen.getByRole('region', { name: 'Step 1 of 4: Connect your ads' })).toBeTruthy();
     expect(screen.queryAllByRole('group', { name: /^Step \d/ })).toHaveLength(0);
     expect(screen.getByRole('group', { name: 'Choose your ad accounts' })).toBeTruthy();
   });
+  const showModel = () =>
+    render(
+      <QueryClientProvider client={new QueryClient()}>
+        <Connections setup={current} guided part="claude" />
+      </QueryClientProvider>,
+    );
   it('shows Claude as a done row once it is logged in: no line for a key typed here, or the kind of login', async () => {
     fetchMock.mockImplementation(async (input) =>
       String(input).endsWith('/claude-login/api-key')
         ? Response.json({ key: { source: 'stored', last4: 'k7q2', canStore: true, inSettings: false } })
         : Response.json(current),
     );
-    current = atStep(
-      setup({ claude: { state: 'ok', setup: 'docker', kind: 'api_key', setting: 'ANTHROPIC_API_KEY', loginSource: 'app' } }),
-      'claude',
-    );
-    open();
+    current = setup({ claude: { state: 'ok', setup: 'docker', kind: 'api_key', setting: 'ANTHROPIC_API_KEY', loginSource: 'app' } });
+    showModel();
     const row = await screen.findByRole('group', { name: 'Claude' });
     expect(within(row).getByText('Connected')).toBeTruthy();
     expect(row.textContent).toBe('ClaudeConnected');
@@ -147,14 +136,26 @@ describe('the set-up steps', () => {
     cleanup();
     // A login of .env: the same row, and no call for a typed key.
     fetchMock.mockClear();
-    current = atStep(
-      setup({ claude: { state: 'ok', setup: 'docker', kind: 'token', setting: 'CLAUDE_CODE_OAUTH_TOKEN', loginSource: 'settings' } }),
-      'claude',
-    );
-    open();
+    current = setup({
+      claude: { state: 'ok', setup: 'docker', kind: 'token', setting: 'CLAUDE_CODE_OAUTH_TOKEN', loginSource: 'settings' },
+    });
+    showModel();
     const envRow = await screen.findByRole('group', { name: 'Claude' });
     expect(envRow.textContent).toBe('ClaudeConnected');
     expect(fetchMock.mock.calls.some(([input]) => String(input).endsWith('/claude-login/api-key'))).toBe(false);
+  });
+  it('says that Claude Code does not run yet, and nothing once it is installed or when the agent service does not say', async () => {
+    for (const [claudeCode, says] of [
+      [{ installed: false, version: null }, true],
+      [{ installed: true, version: '2.1.346' }, false],
+      [null, false],
+    ] as const) {
+      current = setup({ claudeCode });
+      showModel();
+      await screen.findByRole('group', { name: 'Claude' });
+      expect(screen.queryByRole('group', { name: 'Claude Code' })?.textContent.includes('Not ready') ?? false).toBe(says);
+      cleanup();
+    }
   });
   it('does not ask for the name when it is set, or when the page cannot read it', async () => {
     for (const company of [{ name: 'Dani Bikes', asksName: false }, null]) {

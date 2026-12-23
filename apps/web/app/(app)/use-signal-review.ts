@@ -3,6 +3,7 @@
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { toast } from '@/components/ui/sonner';
 import type { AlertReview } from '@madison/core/madison';
+import { NoModelGiven, useModelNeed } from './model-provider/model-need';
 import { MADISON_QUERY_KEY, postJson } from './paged-list';
 
 /**
@@ -11,13 +12,16 @@ import { MADISON_QUERY_KEY, postJson } from './paged-list';
  */
 export function useSignalReview({ findingId, request }: { findingId: string; request: AlertReview | null }) {
   const queryClient = useQueryClient();
+  const { withModel } = useModelNeed();
   const ask = useMutation({
-    mutationFn: () => postJson(`/api/findings/${findingId}/review`, {}),
+    mutationFn: () => withModel(() => postJson(`/api/findings/${findingId}/review`, {})),
     onSuccess: async () => {
       toast.success('Madison is reviewing it');
       await queryClient.invalidateQueries({ queryKey: MADISON_QUERY_KEY });
     },
-    onError: (err: Error) => toast.error(err.message, { duration: 6000 }),
+    onError: (err: Error) => {
+      if (!(err instanceof NoModelGiven)) toast.error(err.message, { duration: 6000 });
+    },
   });
   return { ask: () => ask.mutate(), reviewing: ask.isPending || request?.status === 'running' };
 }

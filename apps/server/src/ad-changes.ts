@@ -8,6 +8,7 @@ import {
   type ReadPlatformIds,
   campaignsOfChange,
   fits,
+  v1DiffOf,
   partFailureOf,
   wireChangeOf,
   versionOf,
@@ -303,9 +304,11 @@ function v1Changes(call: ZernioCall): ChangesApi {
       // Decided between the two reads.
       if (read.status === 404 || (change?.status !== undefined && change.status !== 'staged')) return null
       if (read.status !== 200 || !change || !Array.isArray(change.diff)) return { ...summary, diff: [], unread: true }
-      const { diff, type, targetId, accountId, adAccountId } = change
+      const { diff: own, type, targetId, accountId, adAccountId, body, request } = change
+      const diff = v1DiffOf(change)
+      const version = versionOf([diff, type, targetId, accountId, adAccountId, own, body, request])
       // The list gives the summary; a read by the id alone takes it from the change.
-      return { ...('type' in summary ? {} : change), ...summary, diff, version: versionOf([diff, type, targetId, accountId, adAccountId]) }
+      return { ...('type' in summary ? {} : change), ...summary, diff, version }
     },
     // v1 does not say it without more reads: no change is named in another chat.
     campaigns: async () => [],

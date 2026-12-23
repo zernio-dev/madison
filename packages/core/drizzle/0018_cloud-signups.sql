@@ -1,4 +1,4 @@
--- ZERNIO-5007: the sign-ups of a hosted Madison's Google sign-in (schema/madison-signups.ts): one row per Google account. A new
+-- The sign-ups of a hosted Madison's Google sign-in (schema/madison-signups.ts): one row per Google account. A new
 -- empty table; its two foreign keys lock madison_auth_users and madison_workspaces for a moment: the lock_timeout makes the
 -- migration fail and roll back, instead of queueing sign-ins behind a long transaction; run it again later.
 SET LOCAL lock_timeout = '10s';--> statement-breakpoint

@@ -47,7 +47,7 @@ the URL and the headers: it hides the run token and the values of `authorization
 ids of a workspace, a person and a chat, the email of the person who changed a rule, the names of brain files, the host
 and path of each page that a chat reads, and the address of a request that the outbound hook refused.
 
-## Madison's own tools (ZERNIO-5043)
+## Madison's own tools
 
 A chat's CLI gets a `madison` MCP server at `http://tools.madison.internal/t/<run token>/mcp`. The hook answers it in the Worker
 (`worker/src/web-mcp.ts`). It serves the tools of one list, `CHAT_TOOLS` in `packages/chat-tools`; the names, descriptions, inputs
@@ -68,7 +68,7 @@ The workspace and the chat are those of the run that holds the address, never of
 a job gets no tool. A run shows at most 20 charts and cards (`MAX_SHOWN`; a turn that goes on after an Allow / Deny card is a new run), each of at most
 128 KB (`MAX_SHOWN_BYTES`); a report has the limit of a whole call, 256 KB. Only the fields of the tool are stored.
 
-## Web access (ZERNIO-5033)
+## Web access
 
 The sandbox has no Internet (`enableInternet: false`), so a cloud chat reads the web only through Madison. Two ways, both
 in the outbound hook (`worker/src/outbound.ts`), both for chats only (a job has neither, as a self-hosted job has no open
@@ -107,7 +107,7 @@ connects (`apps/server/src/job-fetch.ts` `checkedLookup`).
 What a page can do: its text reaches the model, which may then call tools. A chat's Zernio writes still need staff's
 Allow on a card, but the address the model fetches can carry chat text out in its path or query. In a chat a person
 watches it, as with Claude Code's own WebFetch in a self-hosted chat, and jobs get no web access. Nobody watches a scheduled
-routine: such a run opens only the sites that the text of the routine names, and the company's own website as a person typed
+routine: such a run opens only the sites that the text of the routine names (the whole site, also when the text names one page), and the company's own website as a person typed
 it in the set-up (`packages/chat-tools/src/routine-sites.ts`); a workspace that was set up before Madison kept that address names it
 in the routine. The scheduler writes the list in the last lines of the run's
 message, from the routine's own text and not from its scope (names of campaigns come from outside). The object checks each
@@ -131,8 +131,8 @@ page that finds no room in time is not opened and not counted; the model is told
 
 **Web search** (`worker/src/web-search.ts`). A model request may declare one provider-side tool: Anthropic's
 `web_search_20250305`, with its documented fields only (Claude Code's WebSearch sends it in a request of its own). It runs
-at Anthropic, on the workspace's own key, which pays its fee. Its queries leave Madison, so each run of a chat turn has a
-budget, `webSearchesPerTurn` (5 by default, `MADISON_CAP_WEB_SEARCHES_PER_TURN`): the hook holds at most 2 of what the
+at Anthropic, on the workspace's own key, which pays its fee. Its queries leave Madison, in a scheduled routine too: the list of
+sites does not hold a search. So each run of a chat turn has a budget, `webSearchesPerTurn` (5 by default, `MADISON_CAP_WEB_SEARCHES_PER_TURN`): the hook holds at most 2 of what the
 run has left for each request (so parallel searches share the budget), sets the tool's `max_uses` to that, and gives back
 what the answer's final usage (`server_tool_use.web_search_requests`) says was not used. A stream with no `message_stop`,
 a gateway failure, or an answer whose usage cannot be read keeps all it held; a request that the model check or the

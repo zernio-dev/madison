@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { DEFAULT_OWNER_NAME, lookupOwnerName, lookupOwnerProfile, readOwnerName, safeImageUrl } from '../setup/owner-name';
+import { DEFAULT_OWNER_NAME, lookupOwnerName, lookupOwnerProfile, readOwnerName, safeImageUrl, shortName } from '../setup/owner-name';
 
 const KEY = 'zk_typed_by_the_owner_0123456789';
 const fake = vi.fn<typeof fetch>();
@@ -97,6 +97,13 @@ describe('the profile picture of the owner', () => {
       image: 'https://pics.example.test/ana.png',
       answered: true,
     });
+  });
+
+  it('comes with a name of at most 80 characters, with no half of an emoji at its end', () => {
+    expect(shortName('Ana')).toBe('Ana');
+    expect(shortName('a'.repeat(500))).toBe('a'.repeat(80));
+    expect(shortName(`${'a'.repeat(79)}😀😀`)).toBe(`${'a'.repeat(79)}😀`);
+    expect(shortName('😀'.repeat(200))).toBe('😀'.repeat(80));
   });
 
   it('is a small inline raster picture too, as the made-up one of the fake Zernio', () => {

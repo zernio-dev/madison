@@ -58,7 +58,7 @@ export async function restoreDeletedChatRoutine({
   now?: Date;
 }): Promise<boolean> {
   const since = restorableSince(now);
-  return addWithinRoutineLimit({ workspaceId, add: (tx) => restoreChatRoutine(tx, { workspaceId, routineId, since }) });
+  return addWithinRoutineLimit({ workspaceId, fromDeleted: true, add: (tx) => restoreChatRoutine(tx, { workspaceId, routineId, since }) });
 }
 
 /**

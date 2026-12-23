@@ -6,7 +6,7 @@ The launcher `apps/cli` is published as `@zernio/madison` (`npx @zernio/madison`
 
 - **Patch** (`0.1.0` to `0.1.1`): fixes, and small changes of a page that is there.
 - **Minor** (`0.1.1` to `0.2.0`): something new that a person can do, or a new page.
-- An update that needs a step by hand is a minor release at least, and its notes say the step in bold under "How to update". A step by hand is anything after `npx @zernio/madison update` without which Madison does not work as before: a new required setting, a login again, a command for the data.
+- An update that needs a step by hand is a minor release at least, and its notes say the step in bold under "How to update". A step by hand is anything after `npx @zernio/madison@latest update` without which Madison does not work as before: a new required setting, a login again, a command for the data.
 
 ## Only releases go to the public repository
 
@@ -14,7 +14,7 @@ The launcher `apps/cli` is published as `@zernio/madison` (`npx @zernio/madison`
 
 ## One version
 
-The tag `vX.Y.Z`, `MADISON_VERSION` in `compose.yaml` and the published package version are the same number. The launcher downloads the tag of its own version, and compose starts the images of that version. These places name it too: `apps/server/package.json` (a backup names it, for the way back after an update), the client name in `apps/server/src/guard.ts` and in two tests, and the commands in `README.md` and `docs/user/self-hosting.md`. `publish-cli.yml` sets the package version (`npm pkg set version`), so `apps/cli/package.json` stays at `0.0.0` in git.
+The tag `vX.Y.Z`, `MADISON_VERSION` in `compose.yaml` and the published package version are the same number. The launcher downloads the tag of its own version, and compose starts the images of that version. These places name it too: `apps/server/package.json` (a backup names it, for the way back after an update), `packages/core/madison/version.ts` (the web app compares it with the newest release), the client name in `apps/server/src/guard.ts` and in two tests, and the commands in `README.md` and `docs/user/self-hosting.md`. `publish-cli.yml` sets the package version (`npm pkg set version`), so `apps/cli/package.json` stays at `0.0.0` in git.
 
 `node scripts/release/version-check.mjs` finds each place that differs, and checks the notes. `ci.yml` runs it on every push. `release.yml` and `publish-cli.yml` run it with the tag, and stop on a problem.
 
@@ -37,6 +37,8 @@ One text, `docs/releases/vX.Y.Z.md`, is also the text of the GitHub release. It 
 | A tag `v*` in `zernio-dev/madison`, with the repository variable `MADISON_PUBLISH_NPM` set to exactly `true` | The same checks first (job `check`), then the job `publish`: it reads the switch again, installs npm 11.6.0, and runs `npm publish --access public --provenance`. |
 
 A tag must be on `main`, or the run stops. The dry run adds `--provenance` only in `zernio-dev/madison`, the public repository.
+
+`prepack` (`apps/cli/release-files.mjs`) writes the SHA-256 of each file that an install takes from this commit into the package, as `src/release-files.json`. The launcher compares the archive of the tag with it before it changes anything. The dry run checks that the list is in the package.
 
 `prepublishOnly` stops a `npm publish` by hand that is a mistake: it needs `MADISON_PUBLISH=1`. The workflow sets it, and only a first publish by hand sets it on purpose.
 

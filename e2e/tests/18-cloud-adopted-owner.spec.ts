@@ -3,7 +3,7 @@ import { expect, test, type Page } from '@playwright/test';
 import { inTheApp } from '../lib/account-menu';
 import { CLOUD_URL, cloudSql, fakeTurnstile, type Person, signInWithGoogle, startCloud, stopCloud, workspaceOf } from '../lib/cloud';
 import { fake, KEY, usual } from '../lib/fake';
-import { ACCOUNTS_PAGE, adsRow, chooseAdAccount, finishSetup, storyStep } from '../lib/flow';
+import { ACCOUNTS_PAGE, adsRow, chooseAdAccount, finishSetup, saveModelKey, storyStep } from '../lib/flow';
 import { KEYS } from '../lib/onboarding';
 import { seedMonitoring } from '../lib/seed';
 import { shot } from '../lib/ui';
@@ -70,7 +70,7 @@ test('(e) the first login links to the older user and lands in the adopted works
   await inTheApp(page, '/setup');
 });
 
-test('(e) the owner sets it up: the Zernio key, an ad account and the model key; then the page first asked for opens', async () => {
+test('(e) the owner sets it up: the Zernio key and an ad account; then the page first asked for opens, and the model key comes in the app', async () => {
   const one = storyStep(page, 1);
   const zernio = one.getByRole('group', { name: 'Zernio API key' });
   await zernio.locator('input').fill(KEY);
@@ -79,13 +79,14 @@ test('(e) the owner sets it up: the Zernio key, an ad account and the model key;
   const goOn = (number: number) => storyStep(page, number).getByRole('button', { name: 'Continue', exact: true });
   await expect(goOn(1)).toBeEnabled({ timeout: 60_000 });
   await goOn(1).click();
-  // The steps after the first count as gone through in the older Madison: once the key of the model works, the set-up goes on by itself.
-  const model = storyStep(page, 2);
-  await model.getByLabel('Anthropic API key').fill(KEYS.anthropic);
-  await model.getByRole('button', { name: 'Save and continue' }).click();
-  await expect(storyStep(page, 3)).toBeVisible({ timeout: 60_000 });
+  // The first step saves before it goes, and the last one has no Continue.
+  await expect(storyStep(page, 1)).toHaveCount(0, { timeout: 60_000 });
+  // The steps after the first count as gone through in the older Madison.
   await finishSetup(page);
   await inTheApp(page, '/settings');
+  await page.goto('/');
+  await saveModelKey(page, KEYS.anthropic);
+  await page.goto('/settings');
   await page.waitForTimeout(3000);
   await shot(page, 'e-settings-keys-saved');
   // From Settings to Rules in the app, with no reload: the page knows that the key is there now.

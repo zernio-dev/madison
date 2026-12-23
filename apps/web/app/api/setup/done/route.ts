@@ -21,19 +21,19 @@ import { requireOnboardingChange } from '@/libs/setup/require-setup-api';
 
 /**
  * The person pressed "Open Madison" on the last step: from now on the app is open (libs/setup/setup-gate.ts). Refused while something
- * that Madison needs is missing: Zernio, the login of the model, and an ad account when the person has one to choose. The first press
+ * that Madison needs is missing: Zernio, and an ad account when the person has one to choose. A model comes later. The first press
  * starts the first hourly check, so that Monitoring is not empty until the next hour.
  */
 export const POST = withApiErrors('setup/done', async (request: Request) => {
   await requireOnboardingChange(request);
-  const [live, record] = await Promise.all([readSetup(), readStoryRecord()]);
+  const [live, record] = await Promise.all([readSetup(undefined, 'states'), readStoryRecord()]);
   const story = storyOf({ record, live });
   const works = hasWorkingAdAccount(live.ads);
   if (!mayFinish(story))
     throw new ApiError({
       code: ErrorCodes.INVALID_RESOURCE_STATE,
       status: 409,
-      message: 'The set-up is not finished: connect Zernio, choose an ad account and log in to the model first.',
+      message: 'The set-up is not finished: connect Zernio and choose an ad account first.',
     });
   // One came after the step that went on without: the page opens that step again.
   if (!works && (await hasAdAccountToChoose(live.ads)))

@@ -119,7 +119,10 @@ describe('the Anthropic API key that the owner pastes', () => {
   it('is null for the agent service when there is none, and the route does not exist on a hosted install', async () => {
     expect(await (await forAgent()).json()).toEqual({ key: null });
     vi.stubEnv('MADISON_AUTH', 'zernio');
-    expect((await forAgent()).status).toBe(404);
+    const none = await forAgent();
+    expect(none.status).toBe(404);
+    // The agent service reads these words: with any others it would ask again every 5 seconds.
+    expect(await none.text()).toContain('stores no key');
   });
 
   it('is replaced by a new one, and removed: the agent service learns both', async () => {

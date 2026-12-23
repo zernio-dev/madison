@@ -12,7 +12,7 @@ const MAX_OUTPUT = 6_000;
 const DEFAULT_MODEL: Record<Provider, { small: string; usual: string }> = {
   claude: { small: 'claude-haiku-5-5', usual: 'claude-sonnet-5-5' },
   codex: { small: 'gpt-5.2', usual: 'gpt-5.2' },
-  gemini: { small: 'gemini-3-flash', usual: 'gemini-3-pro' },
+  gemini: { small: 'gemini-3.5-flash-lite', usual: 'gemini-3.8-flash' },
 };
 
 /** The call at the provider: its path under the hook's address of a run, and its body. */

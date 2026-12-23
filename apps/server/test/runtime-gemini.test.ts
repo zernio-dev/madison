@@ -1213,3 +1213,38 @@ test('a turn of a resume that did not start points at the resumed conversation',
   for (const p of points) assert.equal(p, 'gemini:sess-old')
   proc.close()
 })
+
+test('Stop while a session starts: its message does not go out, the turn ends, and the next message does go out', async () => {
+  const agent = new FakeAcpAgent()
+  const proc = geminiProcess(host(agent), { mcp: fixedMcp([]), resumeId: null })
+  const it = proc[Symbol.asyncIterator]()
+  proc.send({ text: 'stopped', images: [] })
+  await proc.interrupt()
+  const events = await read(it, 1)
+  const result = events.find((e) => e.type === 'result') as { result: { ok: boolean } }
+  assert.equal(result.result.ok, false)
+  await new Promise((r) => setTimeout(r, 50))
+  assert.equal(agent.received.filter((m) => m.method === 'session/prompt').length, 0)
+  proc.send({ text: 'next', images: [] })
+  await read(it, 1)
+  const prompts = agent.received.filter((m) => m.method === 'session/prompt')
+  assert.equal(prompts.length, 1)
+  assert.match(JSON.stringify(prompts[0]!.params), /next/)
+  proc.close()
+})
+
+test('geminiOnce: a run that calls more tools than maxToolCalls fails; the free tools do not count', async () => {
+  const { geminiOnce } = await import('../src/runtime/gemini.ts')
+  for (const [paid, fails] of [
+    [5, false],
+    [6, true],
+  ] as const) {
+    const agent = new FakeAcpAgent()
+    const steps = (n: number, name: string) =>
+      Array.from({ length: n }, (_, i) => [toolCall(`${name}-${i}`, name), toolDone(`${name}-${i}`, 'ok')]).flat()
+    agent.prompts = [[...steps(20, 'free_read'), ...steps(paid, 'posts_list'), { end: { stopReason: 'end_turn' } }]]
+    const asked = geminiOnce(host(agent), { instructions: 'Name it.', text: 'hello', maxToolCalls: 5, freeTools: ['free_read'] })
+    if (fails) await assert.rejects(asked, /error_max_turns: the run made more than 5 tool calls/)
+    else await asked
+  }
+})

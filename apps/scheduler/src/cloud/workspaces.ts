@@ -54,17 +54,21 @@ export function poolWorkspaceReads(settings: Record<string, string | undefined>)
 }
 
 /**
- * The workspaces the hourly cron looks at: every `active` workspace whose settings (`madison_workspace_settings`, the shape
+ * Of these `active` workspaces, the ones the hourly cron looks at: whose settings (`madison_workspace_settings`, the shape
  * of madison.yaml, under the workspace's id) name an ad account. A workspace still in its set-up (no settings, no account)
  * is left out without a word, and one whose settings do not parse with a warning; the others still run. A read that fails
- * throws, so the dispatcher tries the whole read again and the cron's run shows the failure.
+ * throws, so the dispatcher tries these again and the cron's run shows the failure.
  */
-export async function readCloudWorkspaces(logger: WorkspaceReadLogger, reads: WorkspaceReads): Promise<CloudWorkspace[]> {
+export async function readCloudWorkspaces(
+  ids: readonly string[],
+  logger: WorkspaceReadLogger,
+  { readSettings }: Pick<WorkspaceReads, 'readSettings'>,
+): Promise<CloudWorkspace[]> {
   const workspaces: CloudWorkspace[] = [];
-  for (const id of await reads.listIds()) {
+  for (const id of ids) {
     let settings: unknown;
     try {
-      settings = await reads.readSettings(id);
+      settings = await readSettings(id);
     } catch (error) {
       // Its delete began after the list was read.
       if (isWorkspaceDeleted(error)) continue;

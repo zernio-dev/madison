@@ -67,6 +67,12 @@ describe('chat reports repository', () => {
       /where \("madison_chat_reports"\."workspace_id" = \$\d+ and "madison_chat_reports"\."session_id" = \$\d+ and "madison_chat_reports"\."id" = \$\d+\)/,
     );
   });
+  it('publishes no sign that the database refuses', async () => {
+    const content = { title: 'A\0B \ud83d', blocks: [{ type: 'markdown' as const, text: 'cut \ud83d' }] };
+    await publishChatReport(fakeDb([[['mia@example.com']], [[REPORT_ID, 1]]]), { workspaceId: 'zernio', sessionId: SESSION_ID, content });
+    expect(statements[1].values).toContain('A\ufffdB \ufffd');
+    expect(JSON.stringify(statements[1].values)).toContain('cut \ufffd');
+  });
   it('reads a report only while its conversation is not deleted', async () => {
     expect(await findChatReport(fakeDb(), { workspaceId: 'zernio', reportId: REPORT_ID })).toBeNull();
     expect(statements[0].text).toContain('inner join "madison_chat_sessions"');

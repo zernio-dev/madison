@@ -1,9 +1,10 @@
 import type { NodePgDatabase } from 'drizzle-orm/node-postgres';
-import { agentNeedsLogin } from '@madison/core/madison/agent-login';
+import type { AgentEndpoint } from '@madison/core/madison/agent-transport';
 import { zernioApiReads } from '@madison/core/ads/zernio-api-reads';
 import { setZernioReads } from '@madison/core/ads/zernio-reads';
 import type { MadisonConfig } from '@madison/core/madison/config';
 import { ROUTINE_CRON, sweepKindForCron } from '@madison/core/madison/schedule';
+import { type ModelState, readModelState } from '@madison/core/madison/setup/model-state';
 import type { SweepKind } from '@madison/core/madison/types';
 import { madisonWorkspaces } from '@madison/core/madison/workspaces';
 import { createZernioApi, zernioApiFromEnv, type ZernioApi } from '@madison/core/zernio-api/client';
@@ -133,8 +134,18 @@ export async function sweep({
   const logger = runtime.createLogger();
   const agent = handOff ? null : agentOf(env, logger);
   if (isShadow(env)) logger.info('Shadow mode: the sweep asks madison-agentd for no job', { kind });
-  // Asked once per sweep, and only when there is a job to ask for.
-  let needsLogin: Promise<boolean> | undefined;
+  // Asked once per workspace and sweep, and only when there is a job to ask for.
+  const models = new Map<string, Promise<ModelState>>();
+  const modelOf = (db: NodePgDatabase, workspaceId: string, from: { agent: AgentEndpoint }): Promise<ModelState> => {
+    const known = models.get(workspaceId);
+    if (known) return known;
+    const asked = readModelState(db, workspaceId, from).then((state) => {
+      if (state === 'none') logger.info('No review: Madison has no model yet. The checks go on without it', { kind, workspaceId });
+      return state;
+    });
+    models.set(workspaceId, asked);
+    return asked;
+  };
   try {
     return await runSweeps({
       kind,
@@ -148,10 +159,13 @@ export async function sweep({
             ? handedOff
             : agent
               ? async (request: JobRequest) => {
+                  const model = await modelOf(database, config.workspaceId, { agent });
+                  // No job row and nothing to repair: the first review after a model is there takes what is still live.
+                  if (model === 'none') return;
                   // No job row: a later sweep finds the same signals, or the same news, without an answer and asks again. The
                   // other jobs are asked for only once, so they go out: on Claude the agent service holds them until the sign-in; on
                   // Codex it runs them at once (docs/user/claude-login.md).
-                  if (askedAgain(request) && (await (needsLogin ??= agentNeedsLogin(agent))))
+                  if (askedAgain(request) && model === 'lost')
                     return logger.warn(
                       'Agent job skipped: the agent service needs its login: Claude, or Codex with MADISON_PROVIDER=codex (docs/user/claude-login.md)',
                       {
@@ -211,7 +225,7 @@ export async function runRoutines({ runtime, now }: { runtime: SchedulerRuntime;
         try {
           await runDueRoutines({
             db: database,
-            agent: agentdRoutines({ agent, workspaceId: workspace.id, logger }),
+            agent: agentdRoutines({ db: database, agent, workspaceId: workspace.id, logger }),
             workspaceId: workspace.id,
             now,
             logger,

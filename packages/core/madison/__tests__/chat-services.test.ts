@@ -4,10 +4,13 @@ const h = vi.hoisted(() => ({
   findChatSession: vi.fn(),
   storeChatEvents: vi.fn(),
   insertChatSession: vi.fn(),
+  countNewChatSessions: vi.fn(),
+  readLimits: vi.fn(),
   deleteChatSession: vi.fn(),
   updateChatSession: vi.fn(),
   createAgentSession: vi.fn(),
   sendAgentMessage: vi.fn(),
+  rewindAgentSession: vi.fn(),
   closeAgentSession: vi.fn(),
   markChatSessionDeleted: vi.fn(),
   reopenAgentSession: vi.fn(),
@@ -20,14 +23,21 @@ const h = vi.hoisted(() => ({
   updateChatRoutine: vi.fn(),
   insertChatRoutine: vi.fn(),
   upsertChatReport: vi.fn(),
+  requireModel: vi.fn(),
 }));
 vi.mock('@madison/core/db', () => ({ getDb: () => ({ fake: true }) }));
 vi.mock('../chat/write-title', () => ({ writeChatTitle: vi.fn() }));
+vi.mock('../../limits/pg', () => ({
+  PgLimitsRepository: class {
+    read = h.readLimits;
+  },
+}));
 vi.mock('../repositories/chat.repository', () => ({
   findChatSession: h.findChatSession,
   findChatSessionForCallback: h.findChatSession,
   storeChatEvents: h.storeChatEvents,
   insertChatSession: h.insertChatSession,
+  countNewChatSessions: h.countNewChatSessions,
   deleteChatSession: h.deleteChatSession,
   updateChatSession: h.updateChatSession,
   markChatSessionDeleted: h.markChatSessionDeleted,
@@ -43,9 +53,11 @@ vi.mock('../repositories/chat-routines.repository', () => ({
   updateChatRoutine: h.updateChatRoutine,
   insertChatRoutine: h.insertChatRoutine,
 }));
+vi.mock('../services/require-model', () => ({ requireModel: h.requireModel }));
 vi.mock('../services/agent-client', () => ({
   createAgentSession: h.createAgentSession,
   sendAgentMessage: h.sendAgentMessage,
+  rewindAgentSession: h.rewindAgentSession,
   closeAgentSession: h.closeAgentSession,
   reopenAgentSession: h.reopenAgentSession,
   purgeAgentSession: h.purgeAgentSession,
@@ -60,6 +72,7 @@ import { createChatFollowup } from '../chat/followups';
 import { runChatRoutine } from '../chat/run-routine';
 import { ingestAgentEvents } from '../chat/ingest-events';
 import { projectSessionState } from '../chat/project-session-state';
+import { rewindChatSession } from '../chat/rewind-session';
 import { sendChatMessage } from '../chat/send-message';
 import { writeChatTitle } from '../chat/write-title';
 import { sniffImageType } from '../chat/sniff-image-type';
@@ -121,6 +134,10 @@ describe('ingestAgentEvents', () => {
     expect(await ingestAgentEvents({ sessionId: SESSION_ID, events: [event(1, 'session.status', { status: 'running' })] })).toBeNull();
     expect(h.storeChatEvents).not.toHaveBeenCalled();
   });
+  it('answers null for a chat that is gone when its events are stored, so its backlog is dropped', async () => {
+    h.storeChatEvents.mockResolvedValue(null);
+    expect(await ingestAgentEvents({ sessionId: SESSION_ID, events: [event(3, 'session.status', { status: 'running' })] })).toBeNull();
+  });
   it('stores the whole batch but lets only events past the ack change the session, so a resend cannot rewind its status', async () => {
     h.storeChatEvents.mockResolvedValue(3);
     const events = [event(2, 'session.status', { status: 'running' }), event(3, 'session.status', { status: 'idle' })];
@@ -168,6 +185,38 @@ describe('ingestAgentEvents', () => {
   });
 });
 
+describe('with no model', () => {
+  const none = new ApiError({ code: ErrorCodes.INVALID_RESOURCE_STATE, status: 409, message: 'Madison needs a model first.' });
+  it('stores no chat, sends no message, takes no chat back, and leaves a routine as it was', async () => {
+    h.requireModel.mockRejectedValue(none);
+    h.findChatSession.mockResolvedValue(row());
+    h.findChatRoutine.mockResolvedValue({
+      id: 'r',
+      name: 'Weekly CPA',
+      prompt: 'Report CPA',
+      kind: 'routine',
+      scope: null,
+      schedule: null,
+    });
+    const by = { workspaceId: 'zernio', userEmail: 'mia@example.com' };
+    await expect(createChatSession({ ...by, permissionMode: 'default' })).rejects.toBe(none);
+    await expect(sendChatMessage({ ...by, sessionId: SESSION_ID, messageId: OTHER_ID, text: 'hi', images: [] })).rejects.toBe(none);
+    expect(h.requireModel).toHaveBeenLastCalledWith({ workspaceId: 'zernio', sessionId: SESSION_ID });
+    await expect(rewindChatSession({ workspaceId: 'zernio', sessionId: SESSION_ID, messageId: OTHER_ID })).rejects.toBe(none);
+    await expect(runChatRoutine({ ...by, routineId: 'r' })).rejects.toBe(none);
+    for (const write of [
+      h.insertChatSession,
+      h.createAgentSession,
+      h.sendAgentMessage,
+      h.rewindAgentSession,
+      h.updateChatSession,
+      h.updateChatRoutine,
+    ])
+      expect(write).not.toHaveBeenCalled();
+    h.requireModel.mockResolvedValue(undefined);
+  });
+});
+
 describe('createChatSession', () => {
   it('inserts the row before the service hears of the session and removes it when the service refuses', async () => {
     h.insertChatSession.mockResolvedValue(row());
@@ -197,6 +246,30 @@ describe('createChatSession', () => {
       'unreachable',
     );
     expect(h.deleteChatSession).toHaveBeenCalledWith(db, { workspaceId: 'zernio', sessionId: SESSION_ID });
+  });
+  it('starts at most 300 chats in a day in a hosted workspace, also of routines run by hand, or as many as its messages of a day', async () => {
+    const start = (routine?: { id: string; name: string }) =>
+      createChatSession({ workspaceId: 'acme', userEmail: 'mia@example.com', permissionMode: 'plan', routine });
+    h.insertChatSession.mockRejectedValue(new Error('it goes on'));
+    h.countNewChatSessions.mockResolvedValue(300);
+    await expect(start()).rejects.toThrow('it goes on');
+    vi.stubEnv('MADISON_MODE', 'cloud');
+    try {
+      await expect(start()).rejects.toMatchObject({ status: 429 });
+      await expect(start({ id: 'r', name: 'Weekly CPA' })).rejects.toMatchObject({ status: 429 });
+      h.readLimits.mockResolvedValue({ overrides: { turnsPerDay: 1000 } });
+      await expect(start()).rejects.toThrow('it goes on');
+      h.countNewChatSessions.mockResolvedValue(1000);
+      await expect(start()).rejects.toMatchObject({ status: 429, message: expect.stringContaining('1000 chats') });
+      h.readLimits.mockResolvedValue(null);
+      // The day of the messages: from 00:00 UTC.
+      const { since } = h.countNewChatSessions.mock.lastCall![1] as { since: Date };
+      expect(since.toISOString()).toMatch(/T00:00:00\.000Z$/);
+      h.countNewChatSessions.mockResolvedValue(299);
+      await expect(start()).rejects.toThrow('it goes on');
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
   it('stores the title it is given, so the first message does not name the chat', async () => {
     h.insertChatSession.mockResolvedValue(row({ title: 'Weekly CPA report' }));
@@ -579,13 +652,26 @@ describe('purgeExpiredChats', () => {
         throw new ApiError({ code: ErrorCodes.INTERNAL_ERROR, status: 502, message: 'madison-agentd is unreachable' });
     });
     expect(await purgeExpiredChats({ now })).toEqual({ purged: 1, kept: 0, failed: 1 });
-    expect(h.listExpiredDeletedChatIds).toHaveBeenCalledWith(db, { workspaceId: 'zernio', olderThan: cutOff, limit: 100 });
+    expect(h.listExpiredDeletedChatIds).toHaveBeenCalledWith(db, { workspaceId: 'zernio', olderThan: cutOff, limit: 100, skip: [] });
     expect(h.purgeAgentSession.mock.calls).toEqual([
       [{ sessionId: SESSION_ID, ifClosed: true }],
       [{ sessionId: OTHER_ID, ifClosed: true }],
     ]);
     expect(h.purgeChatSession).toHaveBeenCalledTimes(1);
     expect(h.purgeChatSession).toHaveBeenCalledWith(db, { workspaceId: 'zernio', sessionId: SESSION_ID, expiredBefore: cutOff });
+  });
+  it('goes on past a hundred chats that cannot be purged, to the newer ones', async () => {
+    const stuck = Array.from({ length: 100 }, (_, at) => `65f00000000000000000${String(at).padStart(4, '0')}`);
+    const all = [...stuck, SESSION_ID];
+    h.listExpiredDeletedChatIds.mockImplementation(async (_db: unknown, { skip, limit }: { skip: string[]; limit: number }) =>
+      all.filter((id) => !skip.includes(id)).slice(0, limit),
+    );
+    h.purgeAgentSession.mockImplementation(async ({ sessionId }: { sessionId: string }) => {
+      if (sessionId !== SESSION_ID)
+        throw new ApiError({ code: ErrorCodes.INTERNAL_ERROR, status: 502, message: 'madison-agentd is unreachable' });
+    });
+    expect(await purgeExpiredChats({ now })).toEqual({ purged: 1, kept: 0, failed: 100 });
+    expect(h.listExpiredDeletedChatIds).toHaveBeenCalledTimes(2);
   });
   it('keeps a chat restored while the purge runs: before the read, at the service, or at the delete', async () => {
     h.listExpiredDeletedChatIds.mockResolvedValue([SESSION_ID]);

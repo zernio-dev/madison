@@ -157,3 +157,63 @@ describe('sweep with a job hand-off', () => {
     expect(fetchAgent).not.toHaveBeenCalled();
   });
 });
+
+/** Self-hosted: what a sweep asks madison-agentd for, by the state of its model. */
+describe('sweep and the model of a self-hosted Madison', () => {
+  async function asked(state: string) {
+    vi.resetModules();
+    vi.stubEnv('MADISON_COMPANY_DIR', mkdtempSync(join(tmpdir(), 'madison-company-')));
+    vi.stubEnv('MADISON_COMPANY_CONFIG', JSON.stringify({ workspace: { id: 'acme' }, accounts: [] }));
+    const reasons = ['opened', 'moved', 'stale', 'scheduled'];
+    const runSweep = vi.fn(async ({ requestJob }: { requestJob?: (request: unknown) => Promise<void> }) => {
+      for (const reason of reasons)
+        await requestJob?.({
+          kind: reason === 'scheduled' ? 'daily-review' : 'hourly-triage',
+          params: {},
+          sweepId: 's1',
+          reason,
+          candidates: [],
+        });
+      return { sweepId: 's1', status: 'ok', counts: null };
+    });
+    const requestAgentJob = vi.fn(async (_input: { request: { reason: string } }) => undefined);
+    const readModelState = vi.fn(async () => state);
+    vi.doMock('./run-sweep', () => ({ runSweep }));
+    vi.doMock('./request-agent-job', async (original) => ({ ...(await original<object>()), requestAgentJob }));
+    vi.doMock('@madison/core/madison/setup/model-state', () => ({ readModelState }));
+    const { sweep } = await import('./run-scheduled');
+    const logger = { info: vi.fn(), warn: vi.fn(), error: vi.fn(), flush: vi.fn(async () => undefined) };
+    const env = { MADISON_SHADOW: 'off', MADISON_AGENT_URL: 'http://agent.invalid', MADISON_AGENT_TOKEN: 'x'.repeat(40) };
+    try {
+      await sweep({
+        runtime: { env, createLogger: () => logger, withDb: (run: (db: unknown) => unknown) => run('db'), waitUntil: vi.fn() } as never,
+        client: {} as never,
+        kind: 'hourly',
+        trigger: 'cron',
+        now: new Date('2026-12-21T06:08:00Z'),
+        accounts: ['1', '2'].map((customerId) => ({ customerId, platform: 'google', workspaceId: 'acme' }) as never),
+      });
+    } finally {
+      for (const path of ['./run-sweep', './request-agent-job', '@madison/core/madison/setup/model-state']) vi.doUnmock(path);
+    }
+    const said = (level: 'info' | 'warn', words: RegExp) => logger[level].mock.calls.filter(([line]) => words.test(String(line))).length;
+    return {
+      reasons: requestAgentJob.mock.calls.map(([{ request }]) => request.reason),
+      reads: readModelState.mock.calls.length,
+      quiet: said('info', /no model yet/),
+      warned: said('warn', /needs its login/),
+    };
+  }
+
+  it('asks for no job without a model, for all accounts with one read and one line, and warns of nothing', async () => {
+    expect(await asked('none')).toEqual({ reasons: [], reads: 1, quiet: 1, warned: 0 });
+  });
+
+  it('holds back only what a later sweep asks again when the login is lost, and nothing when the state is not known', async () => {
+    const all = ['opened', 'moved', 'stale', 'scheduled'];
+    const kept = ['opened', 'scheduled'];
+    expect(await asked('lost')).toEqual({ reasons: [...kept, ...kept], reads: 1, quiet: 0, warned: 4 });
+    for (const state of ['unknown', 'ready'])
+      expect(await asked(state)).toEqual({ reasons: [...all, ...all], reads: 1, quiet: 0, warned: 0 });
+  });
+});

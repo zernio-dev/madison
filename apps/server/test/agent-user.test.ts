@@ -117,7 +117,7 @@ test("the agent's env is an allowlist: no service secret, MCP token, Anthropic k
       LC_ALL: 'C.UTF-8',
       TZ: 'Europe/Madrid',
       CLAUDE_CODE_ENTRYPOINT: 'sdk-ts',
-      CLAUDE_AGENT_SDK_CLIENT_APP: 'madison-agentd/0.1.2',
+      CLAUDE_AGENT_SDK_CLIENT_APP: 'madison-agentd/0.1.3',
       CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS: '1',
       ENABLE_CLAUDEAI_MCP_SERVERS: 'false',
       CLAUDE_CONFIG_DIR: '/home/service/.claude',
@@ -137,7 +137,7 @@ test("the agent's env is an allowlist: no service secret, MCP token, Anthropic k
     LC_ALL: 'C.UTF-8',
     TZ: 'Europe/Madrid',
     CLAUDE_CODE_ENTRYPOINT: 'sdk-ts',
-    CLAUDE_AGENT_SDK_CLIENT_APP: 'madison-agentd/0.1.2',
+    CLAUDE_AGENT_SDK_CLIENT_APP: 'madison-agentd/0.1.3',
     CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS: '1',
     ENABLE_CLAUDEAI_MCP_SERVERS: 'false',
     HOME: '/home/claude-agent',
@@ -864,7 +864,7 @@ test("a missing login stops the service only when it is the agent user's own", a
   }
 })
 
-// ---- ZERNIO-4992: the jobs' folder
+// ---- The jobs' folder
 
 /** A script run here as the current user, as sudo -u <agent> would run it. */
 const localRun = async (script: string, args: string[]): Promise<Buffer> =>

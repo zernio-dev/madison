@@ -1,4 +1,4 @@
-// The madison MCP server of a cloud chat (ZERNIO-5033), served by the outbound hook on TOOLS_HOST: the tools of CHAT_TOOLS
+// The madison MCP server of a cloud chat, served by the outbound hook on TOOLS_HOST: the tools of CHAT_TOOLS
 // (@madison/chat-tools), the same that the agent service gives a self-hosted chat. They run in the Worker, never in the sandbox. Streamable HTTP with JSON answers and no session: initialize, ping, tools/list and tools/call, one
 // message per request (no batch). A job gets no tool: it lists none and every call is refused. The chat, the workspace and the
 // person of a call are the run's (`token`), never the arguments'.

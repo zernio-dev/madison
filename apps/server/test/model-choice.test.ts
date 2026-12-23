@@ -216,7 +216,7 @@ test('codex login status: only the kind of sign-in, never the line that Codex pr
   assert.equal(await codexLoginStatus('codex', '/tmp', env, slow), 'unknown')
 })
 
-test('a refused login of codex login: the watch says which one, its ChatGPT sign-in or the key that it saved (ZERNIO-4989)', async () => {
+test('a refused login of codex login: the watch says which one, its ChatGPT sign-in or the key that it saved', async () => {
   let look: 'chatgpt' | 'api_key' = 'api_key'
   const watch = new CodexLoginWatch(async () => look, 'cmd', {
     access: () => ({ kind: 'login', id: 'login' }),
@@ -468,7 +468,7 @@ test('the routes: /health reports the provider and the Codex sign-in, and the tw
   const refused = (await (await app.request('/health')).json()) as Record<string, unknown>
   assert.equal(refused.codexKeyRefused, true)
   assert.ok(!('codexKeyRefused' in ((await (await idle.request('/health')).json()) as Record<string, unknown>)))
-  // A refused login of codex login: which one (ZERNIO-4989). Missing while not refused.
+  // A refused login of codex login: which one. Missing while not refused.
   assert.ok(!('codexLoginRefused' in health))
   codexState = 'refused'
   const loginRefused = (await (await app.request('/health')).json()) as Record<string, unknown>

@@ -2,11 +2,10 @@ import { expect, type Page, test } from '@playwright/test';
 
 import { inTheApp } from '../lib/account-menu';
 import { fake, usual } from '../lib/fake';
-import { chooseAdAccount, readOnBrainMap, saveModelKey, storyStep } from '../lib/flow';
+import { readOnBrainMap, storyStep } from '../lib/flow';
 import { fakeTurnstile, type Person } from '../lib/google';
-import { KEYS } from '../lib/provider-keys';
 import { shot } from '../lib/ui';
-import { invite, openApp, skipSetup, sql, workspaceOf } from './people';
+import { invite, openApp, skipSetup, sql, walkToBrainStep, workspaceOf } from './people';
 
 // The Brain step of the set-up in the hosted Madison, "From a website", as its people meet it: a new owner walks to it, Madison reads the
 // site (the fake Internet's shop.example) with web_fetch in a sandbox, the files wait in the step, and one button publishes them.
@@ -24,7 +23,7 @@ const ON_THE_SITE = 'The autumn sale ends on Sunday';
 /** The run's chat, as the step links it. */
 let chat = '';
 
-const brainStep = (page: Page) => storyStep(page, 3);
+const brainStep = (page: Page) => storyStep(page, 2);
 /** Opens Madison's check of keywords that cost money and bring nothing: its limit is a share of the usual spend. */
 async function openMoneyCheck(page: Page) {
   await page.goto('/rules');
@@ -60,32 +59,6 @@ const postFrom = (page: Page, path: string, body: unknown, method = 'POST') =>
     },
     [path, JSON.stringify(body), method],
   );
-
-/** A new owner's way to the Brain step: the company's name, the Zernio key, an ad account, the model's key. */
-async function walkToBrainStep(page: Page, person: Person): Promise<void> {
-  await openApp(page, person);
-  await page.waitForURL((url) => url.pathname === '/setup', { timeout: 60_000 });
-  const one = storyStep(page, 1);
-  await expect(one).toBeVisible({ timeout: 60_000 });
-  const company = page.getByRole('group', { name: 'Your company' });
-  if (await company.isVisible()) {
-    await company.getByLabel('Company name').fill('Example Shop');
-    await company.getByRole('button').first().click();
-    await expect(page.getByText('Example Shop').first()).toBeVisible({ timeout: 30_000 });
-  }
-  // Zernio is connected here, or its key typed: the second way, folded.
-  await page.getByText('Use an API key instead').click({ timeout: 60_000 });
-  const field = page.locator('#workspace-key-zernio');
-  await field.fill(process.env.FAKE_ZERNIO_KEY!);
-  await field.locator('xpath=ancestor::form[1]').getByRole('button', { name: 'Save key' }).click();
-  // A key that works leaves only the ad accounts.
-  await expect(page.locator('#workspace-key-zernio')).toHaveCount(0, { timeout: 60_000 });
-  await expect(one.getByRole('group', { name: 'Zernio', exact: true })).toHaveCount(0);
-  await chooseAdAccount(page, 'Google Ads', /Example Shop/);
-  await one.getByRole('button', { name: 'Continue', exact: true }).click();
-  await saveModelKey(page, KEYS.anthropic);
-  await expect(brainStep(page)).toBeVisible({ timeout: 60_000 });
-}
 
 /** The brand and this address, and the button. */
 async function build(page: Page, website: string): Promise<void> {
@@ -233,8 +206,8 @@ test('the owner publishes the files inside the step, the step is done, and the B
   await shot(page, 'brain-8-publishing');
   publish();
   // The set-up goes on by itself.
-  await expect(storyStep(page, 4)).toBeVisible({ timeout: 60_000 });
-  await storyStep(page, 4).getByRole('button', { name: 'Back' }).click();
+  await expect(storyStep(page, 3)).toBeVisible({ timeout: 60_000 });
+  await storyStep(page, 3).getByRole('button', { name: 'Back' }).click();
   await expect(step).toContainText('Madison knows your company.', { timeout: 60_000 });
   await shot(page, 'brain-9-step-done');
 

@@ -20,8 +20,8 @@ interface WorkerContext {
  * in src/cloud/, which the tests run with fakes. Each call gets a database of its own on Hyperdrive
  * (packages/core/db/request-database.ts): a Worker must not share a connection between calls.
  *
- * - `scheduled`: the hourly cron puts one message per (workspace, ad account) with a sweep due on the sweeps queue, then
- *   checks the global kill switch (src/cloud/kill-switch.ts). The cron of each minute starts the routines that are due.
+ * - `scheduled`: the hourly cron checks the global kill switch (src/cloud/kill-switch.ts), then puts one message per (workspace,
+ *   ad account) with a sweep due on the sweeps queue. The cron of each minute starts the routines that are due.
  * - `queue`: the queue's consumer runs a message's sweeps in its workspace, one message at a time. A sweep that asks for
  *   an agent job starts one instance of the jobs' Workflow (`AgentJobWorkflow`, below).
  */

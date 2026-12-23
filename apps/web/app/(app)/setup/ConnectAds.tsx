@@ -5,7 +5,7 @@ import { useRouter } from 'next/navigation';
 import { useQueryClient } from '@tanstack/react-query';
 
 import type { AdsConnection, SetupStatus } from '@madison/core/madison';
-import type { ConnectReturn } from '@madison/core/madison/setup/connect-contract';
+import { type ConnectReturn, ZERNIO_PAGES } from '@madison/core/madison/setup/connect-contract';
 import type { RulesStatus } from '@madison/core/madison/setup/rules-contract';
 
 import { Button } from '@/components/ui/button';
@@ -34,9 +34,6 @@ import { SETUP_KEY } from './use-setup';
 
 const needsLogin = (state: AdsConnection['state']) => state === 'missing' || state === 'reconnect';
 
-/** Who the person signs in with: the login page that opens. */
-const LOGIN_OF: Record<AdsConnection['platform'], string> = { google: 'Google', meta: 'Meta' };
-
 /**
  * One ad platform, in one state at a time (never two equal buttons):
  * - no login of this platform in Zernio: one main button, "Connect" (the logo and the name of the platform are beside it);
@@ -45,6 +42,7 @@ const LOGIN_OF: Record<AdsConnection['platform'], string> = { google: 'Google', 
  * A login that ended has "Reconnect" as its one main button, and a chosen account that the key no longer reaches has "Choose ad account".
  * `from` is the page that Zernio sends the person back to. `canChoose` is false while the Zernio key does not work: the row then has no buttons.
  * Every wait and every failure of the row stays on the row: the login that opens, how it ended (`login`), a save.
+ * While Zernio has not answered yet (`checking`), the row says so and has no buttons.
  * `rules` is the state of Madison's own rules on the chosen ad account, which the server makes: one line under the row.
  * On the Ad accounts page (`from` is `accounts`) the state always shows, a member sees it too, and Change ad account is a button.
  */
@@ -72,7 +70,7 @@ export function ConnectAds({
   /** On the Ad accounts page: what Madison knows of the ad account, under the row. */
   facts?: ReactNode;
 }) {
-  const { platform, state, customerId } = connection;
+  const { platform, state, customerId, checking = false } = connection;
   const onPage = from === 'accounts';
   const router = useRouter();
   const queryClient = useQueryClient();
@@ -146,7 +144,7 @@ export function ConnectAds({
   const text = waits || returned?.kind === 'connected' || (onPage && state === 'reconnect') ? { ...stateText, help: null } : stateText;
   // "Not connected", "Not monitored" and "Login ended" say only what the main button beside them says: no pill then. The Ad accounts
   // page is read for the states, so there only a platform with no login has none.
-  const pill = onPage ? state !== 'missing' : !(state === 'reconnect' || state === 'missing' || state === 'not_chosen');
+  const pill = checking ? false : onPage ? state !== 'missing' : !(state === 'reconnect' || state === 'missing' || state === 'not_chosen');
   const name = connection.adAccountName ?? connection.name;
   const detail = connection.adAccountName
     ? [customerId, connection.name === connection.adAccountName ? null : connection.name].filter(Boolean).join(' · ')
@@ -162,7 +160,7 @@ export function ConnectAds({
 
   // The button that opens the login says so itself; a login from the small link or the menu says it under the row.
   const opensLogin = needsLogin(state);
-  const openingText = `Opening ${LOGIN_OF[platform]}…`;
+  const openingText = 'Connecting…';
 
   // What the small menu holds: the other things that a person can do with this row.
   const menu: { text: string; icon: ReactNode; run: () => void; danger?: boolean }[] = [];
@@ -178,7 +176,7 @@ export function ConnectAds({
   // With a login and nothing chosen, "Connect another account" is a small link under the text and not a second button. The Ad accounts
   // page has it in the menu.
   const link =
-    linked && !onPage ? (
+    linked && !onPage && !checking ? (
       <Button type="button" variant="link" size="inline" className="text-sm" disabled={busy} onClick={() => connect()}>
         <Plus />
         Connect another account
@@ -186,7 +184,7 @@ export function ConnectAds({
     ) : null;
 
   const actions =
-    canChoose && (main || changeButton || menu.length > 0 || remove) ? (
+    canChoose && !checking && (main || changeButton || menu.length > 0 || remove) ? (
       // The small menu stays beside its button where the row wraps.
       <div className="flex items-center gap-2">
         {main ? (
@@ -256,7 +254,12 @@ export function ConnectAds({
         {canChoose && link ? link : null}
         {opening ? <WaitStatus text={opensLogin ? undefined : openingText} /> : null}
         {step.kind === 'saving' ? <WaitStatus text="Saving…" /> : null}
-        {step.kind === 'idle' && problem ? <WaitProblem onRetry={canChoose ? problem.retry : undefined}>{problem.text}</WaitProblem> : null}
+        {checking && step.kind === 'idle' && !problem && !returned ? <WaitStatus text="Checking…" /> : null}
+        {step.kind === 'idle' && problem ? (
+          <WaitProblem onRetry={canChoose ? problem.retry : undefined} way={problem.page && ZERNIO_PAGES[problem.page]}>
+            {problem.text}
+          </WaitProblem>
+        ) : null}
         {/* With no answer of Zernio there is no list to load: the step says so, and the row has no buttons. */}
         {step.kind === 'idle' && !problem && returned && (returned.kind !== 'connected' || canChoose) ? (
           <LoginReturnStatus login={login} onConnect={canChoose ? retryLogin : undefined} />
@@ -273,6 +276,7 @@ export function ConnectAds({
         <AdAccountPicker
           accounts={picking.accounts}
           problem={picking.problem}
+          missing={picking.missing}
           platformLabel={label}
           currentId={customerId}
           onPick={(account) => (customerId === null || account.customerId === customerId ? void choose(account) : askChange(account))}

@@ -2,54 +2,41 @@
 
 import { useEffect, useRef, useState } from 'react';
 import type { SeenSeqs } from './conversation-attention';
+import { keepForViewer, readOfViewer } from './viewer-storage';
 
 const STORAGE_KEY = 'madison.chat.seen';
 const MARKED_KEY = 'madison.chat.unread';
 
-/** Per browser, not per staff member: the browser is the only place that knows what this viewer has looked at. */
-function readStored(): SeenSeqs | null {
+/** Per browser and person: the browser is the only place that knows what this viewer has looked at. */
+function readStored(userId: string): SeenSeqs | null {
   try {
-    const raw = window.localStorage.getItem(STORAGE_KEY);
+    const raw = readOfViewer(STORAGE_KEY, userId);
     return raw ? (JSON.parse(raw) as SeenSeqs) : null;
   } catch {
     return null;
   }
 }
 
-function store(seen: SeenSeqs): void {
+function readMarked(userId: string): string[] {
   try {
-    window.localStorage.setItem(STORAGE_KEY, JSON.stringify(seen));
-  } catch {
-    // A browser that refuses storage still shows the right marks for this visit.
-  }
-}
-
-function readMarked(): string[] {
-  try {
-    const parsed: unknown = JSON.parse(window.localStorage.getItem(MARKED_KEY) ?? '[]');
+    const parsed: unknown = JSON.parse(readOfViewer(MARKED_KEY, userId) ?? '[]');
     return Array.isArray(parsed) ? parsed.filter((id): id is string => typeof id === 'string') : [];
   } catch {
     return [];
   }
 }
 
-function storeMarked(marked: string[]): void {
-  try {
-    window.localStorage.setItem(MARKED_KEY, JSON.stringify(marked));
-  } catch {
-    // Kept for this visit.
-  }
-}
-
 /**
- * Which seq of each conversation this browser has seen. The open conversation counts as seen up to its live seq;
- * the first list this browser ever sees counts as seen whole, so dots mark only what happens from then on.
+ * Which seq of each conversation this person has seen in this browser. The open conversation counts as seen up to its live seq;
+ * the first list they ever see here counts as seen whole, so dots mark only what happens from then on.
  */
 export function useSeen({
+  userId,
   listed,
   openId,
   openSeq,
 }: {
+  userId: string;
   listed: Array<{ id: string; lastSeq: number }> | null;
   openId: string | null;
   openSeq: number;
@@ -57,12 +44,12 @@ export function useSeen({
   const [seen, setSeen] = useState<SeenSeqs | null>(null);
   /** Chats the viewer marked unread: they keep the dot until they are next opened. */
   const [marked, setMarked] = useState<string[]>([]);
-  useEffect(() => setMarked(readMarked()), []);
+  useEffect(() => setMarked(readMarked(userId)), [userId]);
   const changeMarked = (edit: (before: string[]) => string[]) =>
     setMarked((before) => {
       const next = edit(before);
       if (next === before) return before;
-      storeMarked(next);
+      keepForViewer(MARKED_KEY, userId, next);
       return next;
     });
   /** Opening a chat reads it; marking the chat that is already open waits until it is opened again. */
@@ -75,11 +62,11 @@ export function useSeen({
 
   useEffect(() => {
     if (seen !== null || listed === null) return;
-    const stored = readStored();
+    const stored = readStored(userId);
     const initial = stored ?? Object.fromEntries(listed.map((one) => [one.id, one.lastSeq]));
-    if (!stored) store(initial);
+    if (!stored) keepForViewer(STORAGE_KEY, userId, initial);
     setSeen(initial);
-  }, [seen, listed]);
+  }, [seen, listed, userId]);
 
   useEffect(() => {
     if (seen === null || openId === null) return;
@@ -87,9 +74,9 @@ export function useSeen({
     const upTo = Math.max(openSeq, listedSeq);
     if ((seen[openId] ?? 0) >= upTo) return;
     const next = { ...seen, [openId]: upTo };
-    store(next);
+    keepForViewer(STORAGE_KEY, userId, next);
     setSeen(next);
-  }, [seen, listed, openId, openSeq]);
+  }, [seen, listed, openId, openSeq, userId]);
 
   return {
     seen: seen ?? {},
@@ -102,7 +89,7 @@ export function useSeen({
       setSeen((before) => {
         if (!before || (before[id] ?? 0) >= lastSeq) return before;
         const next = { ...before, [id]: lastSeq };
-        store(next);
+        keepForViewer(STORAGE_KEY, userId, next);
         return next;
       });
     },

@@ -1,4 +1,4 @@
--- ZERNIO-4760: the internal id of the self-hosted owner was `owner@madison.local`, an address that reached the browser in answers.
+-- The internal id of the self-hosted owner was `owner@madison.local`, an address that reached the browser in answers.
 -- It is now `local-owner`, which is no email address. Every place that holds it as "who" changes in this one migration, which
 -- drizzle runs in one transaction. A hosted database has no such value: every statement then changes no row.
 UPDATE "madison_auth_users" SET "email" = 'local-owner' WHERE "email" = 'owner@madison.local';--> statement-breakpoint

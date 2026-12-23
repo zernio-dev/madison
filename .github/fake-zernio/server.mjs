@@ -14,6 +14,7 @@
  *   node .github/fake-zernio/server.mjs   # 127.0.0.1:4010, or HOST and PORT
  */
 import { createServer } from 'node:http';
+import { refusedReturn, refusedStart } from './billing.mjs';
 import { authorize, endLogins, loginOf, loginsNow, oauth, ownerOf, profileOf, resetOAuth } from './oauth.mjs';
 
 // The first sweep adopts the automation by this name, one per platform, and knows it by id after that (packages/core/madison/rules).
@@ -82,6 +83,10 @@ function write({ method, pathname, text }) {
  *   adAccounts   { "<connection id>": [{ id, name, businessName, currency, timezone }] }. Not set: one for each of the two.
  *   connectLogin 'connected' (the first value) | 'denied': how the fake's sign-in page (`/__login/<id>`, opened by the person's browser) ends. A
  *                connected one adds a new connection with one ad account, and sends the browser back to the `redirectUrl` that Madison gave.
+ *   nextConnects [{ delayMs?, status?, code?, message?, details? }]: the next answers of `POST /v2/connections`, each used once. One with a
+ *                `status` is a refusal in the error shape of v2; one without only waits `delayMs` and then opens the login. Not set: none.
+ *   noProfile    true: `GET /v2/profiles` lists none, as for a Zernio account that has no profile yet, and `POST /v2/profiles` makes the one
+ *                of the fake. 'refused': the same, and the call to make one answers 403. False: the one of the fake.
  *   userRules    [automation of Zernio's v2 API]. The rules of the store of `/v2/automations`: they replace what it holds now, as `GET /v2/automations`
  *                lists them. The store then takes the writes of the Rules page (create, change with `If-Match`, pause, activate, delete) and keeps them
  *                until `reset`. Not set: the store is empty. The rules that Madison makes with `/api/v1/ads/rules` (with `keep`) are in it too,
@@ -93,6 +98,7 @@ function write({ method, pathname, text }) {
  *   keep         true: the rules and automations that Madison makes are kept and read back. False (as in the compose check): none are.
  *   login        { person, workspace?, readOnly?, refuse?, accessSeconds? }: who is at Zernio's page of "Log in with Zernio", and what they say
  *                (oauth.mjs). Not set: "Example Person", who allows all. `POST /__control/end-logins` ends every login.
+ *   billing      { reason, mayChange, at, freeAccounts? }: Zernio refuses a login of an ad platform for its billing (billing.mjs). Not set: no.
  *   refuseRuleCreates  A number: the next that many `POST /api/v1/ads/rules` answer 400, as when Zernio refuses a rule. Not set: none.
  */
 const FIRST = () => ({
@@ -107,7 +113,10 @@ const FIRST = () => ({
   refuseNextWrite: null,
   refuseRuleCreates: 0,
   connectLogin: 'connected',
+  nextConnects: [],
+  noProfile: false,
   login: null,
+  billing: null,
 });
 let scenario = FIRST();
 /** A number of minutes as v2 writes a duration: `1d`, `2h`, `30m`. */
@@ -251,7 +260,7 @@ function readLogin(id) {
       status: login.status,
       accountIds: login.accountId ? [login.accountId] : [],
       options: null,
-      error: login.status === 'failed' ? LOGIN_DENIED : null,
+      error: login.status === 'failed' ? login.error : null,
       createdAt: new Date().toISOString(),
       expiresAt: new Date(Date.now() + 3600_000).toISOString(),
     },
@@ -266,8 +275,12 @@ function finishLogin(id) {
   const login = logins.get(id);
   if (!login) return [404, 'No such login'];
   const back = new URL(login.redirectUrl);
-  if (scenario.connectLogin === 'denied') {
-    login.status = 'failed';
+  const refused = refusedReturn(scenario.billing);
+  if (refused) {
+    Object.assign(login, { status: 'failed', error: refused.error });
+    for (const [name, value] of Object.entries({ ...refused.params, platform: login.platform })) back.searchParams.set(name, value);
+  } else if (scenario.connectLogin === 'denied') {
+    Object.assign(login, { status: 'failed', error: LOGIN_DENIED });
     back.searchParams.set('error', LOGIN_DENIED.code);
     back.searchParams.set('error_message', LOGIN_DENIED.message);
   } else {
@@ -525,15 +538,32 @@ function scenarioAnswer({ method, pathname, query, text, headers }) {
     return [200, pageOf(rows, query)];
   }
   if (method === 'GET' && pathname === '/v2/profiles')
-    return [200, pageOf([{ id: PROFILE_ID, name: 'Example profile', isDefault: true }], query)];
-  if (method === 'POST' && pathname === '/v2/connections') return startLogin(text);
+    return [200, pageOf(scenario.noProfile ? [] : [{ id: PROFILE_ID, name: 'Example profile', isDefault: true }], query)];
+  if (method === 'POST' && pathname === '/v2/profiles') {
+    if (!headers['idempotency-key'])
+      return v2Error(400, 'idempotency_key_required', 'Send an Idempotency-Key header with this request', { param: 'Idempotency-Key' });
+    if (scenario.noProfile === 'refused') return v2Error(403, 'insufficient_permissions', 'This login may not make profiles');
+    if (!scenario.noProfile)
+      return v2Error(409, 'profile_name_conflict', 'This name is in use', { details: { existingProfileId: PROFILE_ID } });
+    scenario.noProfile = false;
+    return [201, { id: PROFILE_ID, name: JSON.parse(text).name, isDefault: false }];
+  }
+  if (method === 'POST' && pathname === '/v2/connections') {
+    const refused = refusedStart(scenario.billing);
+    return refused ? v2Error(402, 'payment_required', refused.message, { details: refused.details }) : startLogin(text);
+  }
   const login = /^\/v2\/connections\/([0-9a-f]{24})$/.exec(pathname);
   if (method === 'GET' && login) return readLogin(login[1]);
   if (method === 'GET' && pathname === '/v2/auth/verify')
     return [
       200,
       {
-        access: { readOnly: false, readOnlyResourceGroups: [], disabledResourceGroups: [], restricted: false },
+        access: {
+          readOnly: false,
+          readOnlyResourceGroups: readsAdsOnly({ headers }) ? ['ads'] : [],
+          disabledResourceGroups: [],
+          restricted: false,
+        },
         ...ownerOf(personOf(headers)),
         // null for the token of a login, as Zernio answers it.
         key: loginOf(bearer({ headers }))
@@ -747,6 +777,9 @@ const personOf = (headers) => {
   return person ? { person } : {};
 };
 
+/** A login that the person let read ads, and not change them. */
+const readsAdsOnly = (request) => loginOf(bearer(request))?.scope.split(' ').includes('ads:write') === false;
+
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 createServer(async (request, response) => {
@@ -796,9 +829,21 @@ createServer(async (request, response) => {
     const person = scenario.keys[bearer(request)];
     return send(200, typeof person === 'string' ? { name: person } : (person ?? {}));
   }
+  if (
+    request.method !== 'GET' &&
+    /^\/(api\/v1\/ads\/rules|api\/v1\/automations|v2\/automations)(\/|$)/.test(pathname) &&
+    readsAdsOnly(request)
+  )
+    return send(403, { error: { message: 'This login may only read ads', code: 'insufficient_permissions', param: null } });
   if (request.method === 'POST' && pathname === '/api/v1/ads/rules' && scenario.refuseRuleCreates > 0) {
     scenario.refuseRuleCreates -= 1;
     return send(400, { error: 'The fake Zernio refuses this rule' });
+  }
+  if (request.method === 'POST' && pathname === '/v2/connections' && scenario.nextConnects.length > 0) {
+    const [{ delayMs = 0, status, code, message, details }, ...later] = scenario.nextConnects;
+    scenario.nextConnects = later;
+    await sleep(delayMs);
+    if (status) return send(...v2Error(status, code, message, details ? { details } : {}));
   }
   const answer = request.method === 'GET' ? ANSWERS[pathname] : undefined;
   const [status, body] =

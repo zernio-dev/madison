@@ -18,10 +18,13 @@ vi.mock('@madison/core/madison/active-workspace', () => ({
   }),
   activeWorkspaceId: () => h.workspace,
 }));
+vi.mock('@madison/core/madison/services/require-model', () => ({ requireModel: async () => {} }));
 vi.mock('@madison/core/madison/setup/read-setup', () => ({ readModelLogin: async () => ({ claude: { state: 'ok' } }) }));
 
 import { madisonSweeps } from '@madison/core/db/schema/madison-sweeps';
 import { nextSweepPlace } from '@madison/core/madison/repositories/ended-sweeps';
+import { dropSweepOrders, readFirstOrders, readSweepOrders } from '@madison/core/madison/repositories/sweep-orders';
+import { findFirstGoodSweeps } from '@madison/core/madison/repositories/sweeps.repository';
 import { queueSweep, setCloudSweepQueue } from '@madison/core/madison/services/sweep-queue';
 import type { MadisonDb } from '@madison/core/madison/types';
 
@@ -46,12 +49,13 @@ afterAll(() => setCloudSweepQueue(null));
 
 it('takes one order an hour for each kind and ad account of a workspace, whatever the number of presses', async () => {
   const presses = await Promise.allSettled([press(), press(), press()]);
-  expect(presses.filter(({ status }) => status === 'fulfilled')).toHaveLength(1);
+  expect(presses.map(({ status }) => status)).toEqual(['fulfilled', 'fulfilled', 'fulfilled']);
   expect([...sent].sort()).toEqual(['w1 hourly 1', 'w1 hourly 2']);
-  await expect(press({ platform: 'google' })).rejects.toMatchObject({ status: 409 });
+  expect(await press({ platform: 'google' })).toEqual({ since: { google: '2026-12-21T14:00:00.000Z' } });
+  expect(sent).toHaveLength(2);
   sent.length = 0;
   await press({ kind: 'daily', platform: 'google' });
-  await press({ now: new Date('2026-12-21T15:00:00Z') });
+  await press({ now: new Date('2026-12-21T15:15:00Z') });
   h.workspace = 'w2';
   await press({ platform: 'meta' });
   expect(sent).toEqual(['w1 daily 1', 'w1 hourly 1', 'w1 hourly 2', 'w2 hourly 2']);
@@ -105,7 +109,81 @@ it('starts a daily or weekly check by hand while fewer than two ran in the last 
   await pg.execute(sql`delete from madison_sweeps`);
   await ran(20 - 1 / 6);
   await ran(1 / 6);
-  await expect(daily()).rejects.toMatchObject(refused('2026-12-21 15:00'));
+  expect(await daily()).toEqual({ since: { google: '2026-12-21T14:10:00.000Z' } });
+  expect(sent).toHaveLength(3);
+});
+
+it('starts one more check after one that died in the hour, and only one', async () => {
+  await press({ platform: 'google', now: new Date('2026-12-21T14:01:00Z') });
+  const startedAt = new Date('2026-12-21T14:02:00Z');
+  await db.insert(madisonSweeps).values({
+    workspaceId: 'w1',
+    customerId: '1',
+    kind: 'hourly',
+    trigger: 'cron',
+    status: 'failed',
+    error: 'abandoned: closed after 20 minutes',
+    startedAt,
+  });
+  await Promise.all([press({ platform: 'google' }), press({ platform: 'google' })]);
+  await press({ platform: 'google' });
+  expect(sent).toEqual(['w1 hourly 1', 'w1 hourly 1']);
+});
+
+it('forgets the orders of a message that the queue dropped, of its hour, account and workspace only', async () => {
+  await press();
+  await press({ kind: 'daily', platform: 'google' });
+  h.workspace = 'w2';
+  await press({ platform: 'google' });
+  const drop = (hour: string) => dropSweepOrders(db, { workspaceId: 'w1', customerId: '1', kinds: ['hourly', 'weekly'], hour });
+  const left = async (workspace: string) => Object.keys(await readSweepOrders(db, workspace)).sort();
+  await drop('2026-12-21T13:00:00.000Z');
+  expect(await left('w1')).toEqual(['daily:1', 'hourly:1', 'hourly:2']);
+  await drop('2026-12-21T14:00:00.000Z');
+  expect(await left('w1')).toEqual(['daily:1', 'hourly:2']);
+  expect(await left('w2')).toEqual(['hourly:1']);
+  expect(await left('w3')).toEqual([]);
+});
+
+it('says for a minute after the set-up of a self-hosted install that its first checks start', async () => {
+  const at = (seconds: number) =>
+    readFirstOrders(db, { workspaceId: 'w1', customerIds: ['1', '2'], now: new Date(NOW.getTime() + seconds * 1000) });
+  expect(await at(0)).toEqual({});
+  const done = (workspace: string) =>
+    pg.execute(
+      sql`insert into madison_state (customer_id, workspace_id, created_at, updated_at) values ('install:setup-done', ${workspace}, ${NOW.toISOString()}, now())`,
+    );
+  await done('w2');
+  expect(await at(5)).toEqual({});
+  await done('w1');
+  expect(await at(59)).toEqual({ 'hourly:1': '2026-12-21T14:00:00.000Z', 'hourly:2': '2026-12-21T14:00:00.000Z' });
+  expect(await at(60)).toEqual({});
+});
+
+it('finds the first check of each ad account that ended well, however many failed since', async () => {
+  const at = (hours: number) => new Date(NOW.getTime() - hours * 3_600_000);
+  const ran = (hours: number, status: 'ok' | 'failed' | 'parked' | 'running', customerId = '1', workspaceId = 'w1') =>
+    db.insert(madisonSweeps).values({ workspaceId, customerId, kind: 'hourly', trigger: 'cron', status, startedAt: at(hours) });
+  const found = async () => Object.fromEntries(await findFirstGoodSweeps(db, { workspaceId: 'w1' }));
+  await ran(0, 'running');
+  await ran(1, 'failed');
+  await ran(2, 'parked');
+  await ran(5, 'ok', '1', 'w2');
+  expect(await found()).toEqual({});
+  await ran(300, 'ok');
+  await ran(301, 'ok');
+  await ran(3, 'ok', '2');
+  await db.insert(madisonSweeps).values(
+    Array.from({ length: 220 }, (_, index) => ({
+      workspaceId: 'w1',
+      customerId: '1',
+      kind: 'hourly' as const,
+      trigger: 'cron' as const,
+      status: 'failed' as const,
+      startedAt: at(4 + index),
+    })),
+  );
+  expect(await found()).toEqual({ 1: at(301), 2: at(3) });
 });
 
 it('gives back only the orders that the queue did not take', async () => {
@@ -118,7 +196,8 @@ it('gives back only the orders that the queue did not take', async () => {
   sent.length = 0;
   await press();
   expect(sent).toEqual(['1', '2']);
-  await expect(press({ kind: 'daily' })).rejects.toMatchObject({ status: 409 });
+  await press({ kind: 'daily' });
+  expect(sent).toEqual(['1', '2']);
 });
 
 it('gives the first order back when the second one could not be stored', async () => {

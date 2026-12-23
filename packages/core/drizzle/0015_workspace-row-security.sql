@@ -1,4 +1,4 @@
--- ZERNIO-4957: row-level security on every workspace table (db/README.md › Row-level security). It holds only members of
+-- Row-level security on every workspace table (db/README.md › Row-level security). It holds only members of
 -- madison_tenant, so no install without that role sees a change. The workspace settings move out of madison_workspaces, which
 -- every held login reads, into madison_workspace_settings, which is held. Each ALTER locks its table: the lock_timeout makes
 -- the migration fail and roll back, instead of queueing every query behind a long one; run it again later.

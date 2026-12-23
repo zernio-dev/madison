@@ -2,8 +2,9 @@
 
 import { useEffect, useState } from 'react';
 
+import { keepForViewer, readOfViewer } from './viewer-storage';
+
 const STORAGE_KEY = 'madison.chat.folders';
-const keyOf = (userId: string) => `${STORAGE_KEY}.${userId}`;
 
 export interface ChatFolder {
   id: string;
@@ -18,31 +19,14 @@ interface Folders {
 
 const EMPTY: Folders = { folders: [], placed: {} };
 
-/**
- * Per browser and person: folders are how one viewer sorts the shared chats, and the next person who logs in here does not see their names.
- * A list kept with no person becomes the list of the first person who opens the chat and has none.
- */
+/** Per browser and person: folders are how one viewer sorts the shared chats. */
 function readStored(userId: string): Folders {
   try {
-    let raw = window.localStorage.getItem(keyOf(userId));
-    const older = raw === null ? window.localStorage.getItem(STORAGE_KEY) : null;
-    if (older !== null) {
-      window.localStorage.setItem(keyOf(userId), older);
-      window.localStorage.removeItem(STORAGE_KEY);
-      raw = older;
-    }
+    const raw = readOfViewer(STORAGE_KEY, userId);
     const parsed = raw ? (JSON.parse(raw) as Partial<Folders>) : null;
     return { folders: Array.isArray(parsed?.folders) ? parsed.folders : [], placed: parsed?.placed ?? {} };
   } catch {
     return EMPTY;
-  }
-}
-
-function store(userId: string, value: Folders): void {
-  try {
-    window.localStorage.setItem(keyOf(userId), JSON.stringify(value));
-  } catch {
-    // A browser that refuses storage still keeps the folders for this visit.
   }
 }
 
@@ -55,7 +39,7 @@ export function useFolders(userId: string) {
   const change = (edit: (before: Folders) => Folders) =>
     setState((before) => {
       const next = edit(before);
-      store(userId, next);
+      keepForViewer(STORAGE_KEY, userId, next);
       return next;
     });
   const editFolder = (id: string, patch: Partial<ChatFolder>) =>

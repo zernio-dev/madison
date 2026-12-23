@@ -94,9 +94,10 @@ export function createPreviewOf({ change, fields }: { change: StagedAdChange; fi
       }
     }
   }
-  const named = fields.find(({ key, kind }) => key === 'name' && kind === 'value');
-  if (named) used.add(named.key);
-  const name = change.targetName ?? (named?.kind === 'value' ? named.after : null) ?? `New ${word}`;
+  const named = fields.filter((field) => field.kind === 'value').find(({ key }) => key === 'name');
+  const name = change.targetName ?? named?.after ?? `New ${word}`;
+  // A request can hold another name than the one that Zernio gives: then both show.
+  if (named?.after.trim() === name.trim()) used.add('name');
   const parent = change.level === 'ad' ? change.adGroup : change.level === 'ad_group' ? change.campaign : null;
   const where = parent?.name && parent.status !== 'new' ? `In ${parent.name}` : null;
   return { word: capitalize(word), name, where, rows, rest: fields.filter(({ key }) => !used.has(key)) };

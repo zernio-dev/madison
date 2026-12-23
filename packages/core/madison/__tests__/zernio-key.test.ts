@@ -1,16 +1,22 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-const h = vi.hoisted(() => ({ rows: new Map<string, { sealed: string; last4: string }>(), find: vi.fn() }));
+const h = vi.hoisted(() => ({ rows: new Map<string, { sealed: string; last4: string }>(), find: vi.fn(), steps: [] as string[] }));
 vi.mock('../repositories/secrets.repository', () => ({
   findSecret: h.find,
   putSecret: async (_db: unknown, { name, sealed, last4 }: { name: string; sealed: string; last4: string }) =>
     void h.rows.set(name, { sealed, last4 }),
+  deleteSecret: async (_db: unknown, { name, about }: { name: string; about: unknown }) => {
+    h.steps.push(`delete ${JSON.stringify(about)}`);
+    h.rows.delete(name);
+  },
 }));
+vi.mock('../zernio-login/lock', () => ({ takeLoginLock: async () => void h.steps.push('lock') }));
+vi.mock('../zernio-login/known-workspace', () => ({ readKnownWorkspace: async () => void h.steps.push('look') }));
 
 import { setZernioReads, zernioReads } from '../../ads/zernio-reads';
 import { setStoredZernioKey, zernioApiKey } from '../../zernio-api/client';
 import { seal, sealKeys, sealSecret, SealError, unseal } from '../secrets/seal';
-import { loadZernioKey, readStoredZernioKey, storeZernioKey } from '../secrets/zernio-key';
+import { loadZernioKey, readStoredZernioKey, removeZernioKey, storeZernioKey } from '../secrets/zernio-key';
 
 const SECRET = 'ab'.repeat(32);
 const OTHER = 'cd'.repeat(32);
@@ -27,6 +33,19 @@ afterEach(() => {
   setZernioReads(undefined);
   vi.unstubAllEnvs();
   vi.clearAllMocks();
+});
+
+it('looks at the key that goes and removes it under the lock of the login', async () => {
+  await storeZernioKey(db(), KEY, env);
+  const asked = { sealed: h.rows.get('zernio-api-key')!.sealed, zernioWorkspaceId: 'w-old' };
+  h.steps.length = 0;
+  await removeZernioKey(db(), env, asked);
+  expect(h.steps).toEqual(['lock', 'look', 'delete {"zernioWorkspaceId":"w-old"}']);
+  // Another key was saved after the question: what Zernio said was not about it.
+  await storeZernioKey(db(), `${KEY}2`, env);
+  h.steps.length = 0;
+  await removeZernioKey(db(), env, asked);
+  expect(h.steps).toEqual(['lock', 'look', 'delete {"zernioWorkspaceId":null}']);
 });
 
 describe('the seal', () => {

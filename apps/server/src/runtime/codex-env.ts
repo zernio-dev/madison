@@ -1,4 +1,4 @@
-// Which runtime the install's new chats use (ZERNIO-4956), from the service's env:
+// Which runtime the install's new chats use, from the service's env:
 // - MADISON_PROVIDER: `claude` (the default) or `codex`.
 // - CODEX_BIN: the codex executable (default `codex` on PATH). CODEX_MODEL: the model; empty keeps Codex's default.
 // - OPENAI_API_KEY: with it, Codex uses this key (a team's choice); without it, a key typed in the web app

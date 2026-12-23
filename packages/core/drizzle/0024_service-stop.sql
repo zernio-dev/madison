@@ -1,4 +1,4 @@
--- ZERNIO-5031: whether staff stopped the whole hosted service (limits/service-stop.ts). It only adds one function and changes no row.
+-- Whether staff stopped the whole hosted service (limits/service-stop.ts). It only adds one function and changes no row.
 -- The state is the newest of two audit rows under `_global`, a scope that no workspace of the app's logins has. Like the
 -- functions of 0020 it runs as the tables' owner, so it is narrow: it takes nothing and gives one yes or no, without who or why.
 -- Only madison_tenant may call it (db/roles.ts grants it again on each run).

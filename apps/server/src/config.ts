@@ -24,7 +24,7 @@ export type DefaultCallback = { callbackUrl: string | null; callbackToken: strin
 
 /**
  * The default app: what a session or job that names no app writes back to, and where the job prompts' reads go.
- * `DEFAULT_CALLBACK_APP` names one of `callbackApps` (since ZERNIO-4127, `madison`:
+ * `DEFAULT_CALLBACK_APP` names one of `callbackApps` (`madison`:
  * Madison's web app, with its own URL and token), so the default moves without copying a token. Unset, it is
  * `APP_CALLBACK_URL` with `MADISON_AGENT_CALLBACK_TOKEN`, as before. Set to an app that is not configured, it throws:
  * the service does not start, so a wrong setting shows at once instead of sending the work back to Zernio.

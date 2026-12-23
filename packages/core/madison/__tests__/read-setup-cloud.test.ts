@@ -3,17 +3,18 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 // The model's login of a workspace of the cloud: its chosen provider and whether that provider's API key is stored,
 // never the agent service of an install, which the cloud does not have.
 
-const h = vi.hoisted(() => ({ readAgentState: vi.fn(), readCloudKeys: vi.fn() }));
+const h = vi.hoisted(() => ({ readAgentState: vi.fn(), readCloudKeys: vi.fn(), readModelState: vi.fn() }));
 vi.mock('@madison/core/logger', () => ({ logger: { info: vi.fn(), warn: vi.fn() } }));
 vi.mock('../services/agent-client', () => ({ readAgentState: h.readAgentState }));
 vi.mock('../setup/cloud-keys', () => ({ readCloudKeys: h.readCloudKeys }));
+vi.mock('../setup/model-state', () => ({ readModelState: h.readModelState, loginState: vi.fn() }));
 vi.mock('../../db', () => ({ getDb: vi.fn() }));
 
-import { loginNeeded } from '../setup/contract';
+import { loginNeeded, settingsNeedAttention } from '../setup/contract';
 import { readModelLogin } from '../setup/read-setup';
 
 const CLOUD = { MADISON_MODE: 'cloud' };
-type KeyState = { state: 'none' | 'set'; last4: string | null };
+type KeyState = { state: 'none' | 'set' | 'unreadable'; last4: string | null };
 const none: KeyState = { state: 'none', last4: null };
 const set: KeyState = { state: 'set', last4: 'abcd' };
 const keysOf = (provider: 'claude' | 'codex' | 'gemini', keys: Record<string, KeyState>) => ({
@@ -25,6 +26,7 @@ const keysOf = (provider: 'claude' | 'codex' | 'gemini', keys: Record<string, Ke
 beforeEach(() => {
   h.readAgentState.mockReset();
   h.readCloudKeys.mockReset();
+  h.readModelState.mockReset().mockResolvedValue('none');
 });
 
 describe('readModelLogin in the cloud', () => {
@@ -53,6 +55,25 @@ describe('readModelLogin in the cloud', () => {
     const gemini = await readModelLogin(CLOUD);
     expect(gemini).toMatchObject({ model: { runtime: 'gemini', needed: false, signedIn: true, how: 'app_key' } });
     expect(loginNeeded(gemini)).toBe(false);
+  });
+
+  it('has no model, with nothing wrong, only while no key of the chosen provider is stored', async () => {
+    const read = async (provider: 'claude' | 'codex' | 'gemini', keys: Record<string, KeyState>) => {
+      h.readCloudKeys.mockResolvedValue(keysOf(provider, keys));
+      return readModelLogin(CLOUD);
+    };
+    expect((await read('claude', {})).modelNone).toBe(true);
+    expect((await read('codex', { anthropic: set })).modelNone).toBe(true);
+    expect(await read('claude', { anthropic: set })).not.toHaveProperty('modelNone');
+    // Stored, and Madison cannot open it: a fault, which stays as loud as it was.
+    const broken = await read('claude', { anthropic: { state: 'unreadable', last4: null } });
+    expect(broken).not.toHaveProperty('modelNone');
+    expect(loginNeeded(broken)).toBe(true);
+    expect(settingsNeedAttention({ ...broken, zernio: 'connected' })).toBe(true);
+    expect(settingsNeedAttention({ ...(await read('claude', {})), zernio: 'connected' })).toBe(false);
+    // The choice does not open, or Madison has no secret to open anything with: not known, so not quiet.
+    h.readModelState.mockResolvedValue('unknown');
+    expect(await read('claude', {})).not.toHaveProperty('modelNone');
   });
 
   it('says nothing when the keys are not read: no step is held back, and no agent is called down', async () => {

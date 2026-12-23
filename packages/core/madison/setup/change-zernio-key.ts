@@ -4,6 +4,7 @@ import { ErrorCodes } from '@madison/core/api/error-codes';
 import { logger } from '@madison/core/logger';
 import { envZernioKey, ZernioApiError, zernioV2 } from '../../zernio-api';
 import { activeCompanyConfig } from '../active-workspace';
+import { KNOWN_REFUSALS } from '../zernio-login/keep-workspace';
 import { tellAgentZernioKeyChanged } from '../services/agent-client';
 
 /** The Zernio key that a signed-in person types in the page. No error and no log of this file holds the key. */
@@ -30,16 +31,9 @@ function refuseEnvKey(env: Env): void {
     );
 }
 
-/**
- * The 403 codes that Zernio gives to a key that it knows, and that may not do this (Zernio docs: "insufficient_permissions",
- * "workspace_forbidden"). A 401 is a key that it does not know. Any other 403, such as one of a firewall, proves nothing.
- */
-const KNOWN_KEY_REFUSALS: ReadonlySet<string> = new Set(['insufficient_permissions', 'workspace_forbidden']);
 /** Whether Zernio knows the key, and does not let it read what was asked. */
 export const isLimitedKey = (error: unknown): boolean =>
-  error instanceof ZernioApiError &&
-  error.details.status === 403 &&
-  Boolean(error.details.code && KNOWN_KEY_REFUSALS.has(error.details.code));
+  error instanceof ZernioApiError && error.details.status === 403 && Boolean(error.details.code && KNOWN_REFUSALS.has(error.details.code));
 
 /** `details.reason` of the refusal of such a key: Zernio takes it, so it is no wrong key. */
 const NO_ACCOUNTS = 'no_accounts';

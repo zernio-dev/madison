@@ -55,7 +55,7 @@ const ROUTES_WITHOUT_WORKSPACE: Record<string, string> = {
   'app/api/join/route.ts': 'a person with no workspace yet joins one (withoutWorkspace): libs/join.ts checks the person and the page',
   'app/api/join/own/route.ts': 'the same person makes their own: the sign-up of the login, for the logged-in person',
   'app/api/settings/zernio-login/route.ts':
-    'the owner’s Zernio login, stored and removed in transactions of its own (withoutWorkspace): requireSettingsChange and requireStaffApi in each',
+    'the owner’s Zernio login, stored and removed in transactions of its own (withoutWorkspace): requireOwnerChange or requireStaffApi in each',
   'app/api/settings/zernio-login/callback/route.ts':
     'the way back from Zernio, the same: requireStaffApi, the signed cookie of the start, and the role of the person',
   'app/api/workspace/delete/route.ts': 'the delete (withoutWorkspace): deleteCaller checks the person, and it opens the workspace itself',

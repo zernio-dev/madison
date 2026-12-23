@@ -60,7 +60,7 @@ async function toStarterAlerts(): Promise<void> {
   for (let pass = 0; pass < 6; pass++) {
     const shown = storyStep(page);
     await expect(shown).toBeVisible({ timeout: 60_000 });
-    if (/^Step 4 of /.test((await shown.getAttribute('aria-label')) ?? '')) return;
+    if (/^Step 3 of /.test((await shown.getAttribute('aria-label')) ?? '')) return;
     const skip = shown.getByRole('button', { name: 'Skip', exact: true });
     const go = (await skip.isVisible()) ? skip : shown.getByRole('button', { name: 'Continue', exact: true });
     await expect(go).toBeEnabled({ timeout: 120_000 });
@@ -70,14 +70,14 @@ async function toStarterAlerts(): Promise<void> {
   throw new Error('The set-up did not reach the starter alerts');
 }
 
-test('set-up step 4: the starter alerts by ad account, and a rule in the words of the person, saved only on Create rule', async () => {
+test('set-up step 3: the starter alerts by ad account, and a rule in the words of the person, saved only on Create rule', async () => {
   await toStarterAlerts();
-  const at = storyStep(page, 4);
+  const at = storyStep(page, 3);
   // The suggestions come in a group titled with the ad account's name.
   await expect(at.getByRole('group', { name: /Example Shop/ })).toBeVisible({ timeout: 60_000 });
   await expect(at.getByRole('button', { name: 'New rule' })).toBeVisible();
   await page.waitForLoadState('networkidle');
-  await shot(page, 'setup-step-4');
+  await shot(page, 'setup-step-3');
 
   await openPanel(at);
   await expect(panel().getByRole('radio', { name: 'Describe it' })).toBeChecked();
@@ -106,7 +106,7 @@ test('set-up step 4: the starter alerts by ad account, and a rule in the words o
 
 test('words that make no rule say why in one line, keep the words, and save nothing', async () => {
   const before = (await fake.automations()).length;
-  await openPanel(storyStep(page, 4));
+  await openPanel(storyStep(page, 3));
   await writeRule('Tell me when the reach drops');
   await expect(panel().getByRole('alert')).toHaveText('Madison cannot watch reach in a rule on this platform.', { timeout: 120_000 });
   await expect(words()).toHaveValue('Tell me when the reach drops');

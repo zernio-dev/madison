@@ -1,4 +1,4 @@
-// What Madison gives Codex (ZERNIO-4956): the whole config.toml of a CODEX_HOME that Madison owns (the base instructions of
+// What Madison gives Codex: the whole config.toml of a CODEX_HOME that Madison owns (the base instructions of
 // a thread are in instructions.ts). Nothing of the machine's own Codex config is read. Each setting below was checked against a
 // real `codex app-server` (Codex 0.179.0).
 

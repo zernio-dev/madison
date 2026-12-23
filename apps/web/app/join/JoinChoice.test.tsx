@@ -1,7 +1,9 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import { hydrateRoot } from 'react-dom/client';
+import { renderToString } from 'react-dom/server';
 
 const h = vi.hoisted(() => ({ signOut: vi.fn(async () => {}) }));
 vi.mock('@/libs/auth/client', () => ({ authClient: { signOut: h.signOut } }));
@@ -45,6 +47,26 @@ describe('JoinChoice', () => {
     await press('Join Example Shop');
     expect(sent).toEqual([{ url: '/api/join', body: { inviteId: NINA.id, replaceOwn: false } }]);
     await waitFor(() => expect(went).toHaveBeenCalledWith('/'));
+  });
+
+  it('takes no click before the page runs, and takes it as soon as the page does', async () => {
+    const page = <JoinChoice email={EMAIL} invites={[NINA]} own={null} />;
+    const box = document.body.appendChild(document.createElement('div'));
+    box.innerHTML = renderToString(page);
+    const buttons = [...box.querySelectorAll('button')];
+    expect(buttons.map((button) => [button.textContent, button.disabled, button.getAttribute('aria-busy')])).toEqual([
+      ['Join Example Shop', true, 'true'],
+      ['Make my own workspace', true, 'true'],
+      ['Use another account', true, 'true'],
+    ]);
+    const root = await act(async () => hydrateRoot(box, page));
+    expect(buttons.map((button) => [button.isConnected, button.disabled, button.getAttribute('aria-busy')])).toEqual(
+      buttons.map(() => [true, false, null]),
+    );
+    await press('Join Example Shop');
+    expect(sent).toHaveLength(1);
+    await act(async () => root.unmount());
+    box.remove();
   });
 
   it('opens the app for a person who made their choice and pressed Back at Zernio, and does nothing before a choice', async () => {
@@ -92,15 +114,11 @@ describe('JoinChoice', () => {
     await waitFor(() => expect(went).toHaveBeenCalledWith('/setup'));
   });
 
-  it('asks before an empty workspace of their own goes, and sends nothing until then', async () => {
+  it('joins with one click, also when an empty workspace of their own goes with it', async () => {
     render(<JoinChoice email={EMAIL} invites={[NINA]} own={{ state: 'empty' }} />);
     expect(screen.queryByRole('button', { name: 'Make my own workspace' })).toBeNull();
+    expect(screen.getByRole('button', { name: 'Open my workspace' })).toBeTruthy();
     await press('Join Example Shop');
-    expect(sent).toEqual([]);
-    expect(screen.getByText(/It goes for good when you join/)).toBeTruthy();
-    await press('Back');
-    await press('Join Example Shop');
-    await press('Join, and remove my empty workspace');
     expect(sent).toEqual([{ url: '/api/join', body: { inviteId: NINA.id, replaceOwn: true } }]);
   });
 
@@ -146,7 +164,7 @@ describe('JoinChoice', () => {
   });
 
   it('is no dead end when the invite is gone, or for the wrong account', async () => {
-    render(<JoinChoice email={EMAIL} invites={[]} own={null} />);
+    render(<JoinChoice email={EMAIL} invites={[]} own={null} link={{ id: NINA.id, token: 'T'.repeat(43) }} />);
     expect(screen.getByRole('heading', { name: 'No invite waits for you' })).toBeTruthy();
     expect(screen.getByRole('button', { name: 'Make my own workspace' })).toBeTruthy();
     // An unsent message of the chat is not for the next person of this browser.
@@ -155,6 +173,13 @@ describe('JoinChoice', () => {
     expect(h.signOut).toHaveBeenCalled();
     await waitFor(() => expect(went).toHaveBeenCalledWith('/'));
     expect(sessionStorage.getItem('madison-draft')).toBeNull();
+  });
+
+  it('does not say that the invite is gone to a person who came back without its link: it can be open', () => {
+    render(<JoinChoice email={EMAIL} invites={[]} own={null} />);
+    expect(screen.getByRole('heading', { name: 'Open the link of your invite' })).toBeTruthy();
+    expect(screen.queryByText(/canceled|expired/)).toBeNull();
+    expect(screen.getByRole('button', { name: 'Make my own workspace' })).toBeTruthy();
   });
 
   it('says that the logout for another account failed, and stays: the session may still be open', async () => {

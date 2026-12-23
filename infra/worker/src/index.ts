@@ -380,7 +380,7 @@ export class WorkspaceObject extends DurableObject<Env> implements WorkspaceLimi
           withWorkspace(workspaceId, async (db) => (await roleOf(db, workspaceId, userId)) !== null, settings),
         );
       },
-      // A chat's brain edits (ZERNIO-5033): the brain's versions for its writable copy, and what it staged, in the brain
+      // A chat's brain edits: the brain's versions for its writable copy, and what it staged, in the brain
       // bucket outside the brain (chat-staged.ts).
       brainEdits: {
         base: (workspaceId) => brainBase(env.BRAIN, workspaceId),

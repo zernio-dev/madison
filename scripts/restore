@@ -43,7 +43,9 @@ undo_database() {
 lock
 # With a container that can still write, nothing else may use the data.
 stay_off() {
-  echo "It can still write, so Madison stays off and no other restore starts. When it is gone, delete $root/backups/.running" >&2
+  # For the next command: a closed terminal shows nothing of this.
+  echo "$writer" > backups/.running/container
+  echo 'It can still write, so Madison stays off, and no other backup or restore starts until it is gone.' >&2
   # Before the swap, and after one that was undone, nothing of the old data is gone.
   if [ "$step" = load ] && [ -z "$half_way" ]; then
     echo 'Madison has its old data. Then start it (docker compose up -d --wait), or run the restore again with the same file.' >&2
@@ -82,7 +84,7 @@ finish() {
     fi
   fi
   [ -z "$made_company" ] || [ "$step" = 'done' ] || rmdir "$company" 2> /dev/null
-  start_again || code=1
+  start_again || [ "$code" != 0 ] || code=1
   unlock
   exit "$code"
 }
@@ -144,7 +146,8 @@ in_postgres env PGAPPNAME=madison-swap psql -q -U madison -d postgres -v ON_ERRO
 step=swap
 writing=1
 in_agent_image CHOWN,DAC_OVERRIDE,FOWNER,FSETID --name "$writer" --mount "type=volume,source=$volume,target=/data" -- sh -ec '
-  folder() { [ -d "$3" ] || install -d -o "$1" -g "$2" -m "$4" "$3"; }
+  # It gets its name when it has its owner and its mode: a stop in between is then not a folder that is there.
+  folder() { [ -d "$3" ] || { rm -rf "$3.new"; install -d -o "$1" -g "$2" -m "$4" "$3.new"; mv "$3.new" "$3"; }; }
   place() { rm -rf "/data/$1"; if [ -e "/data/.restore/$1" ]; then mv "/data/.restore/$1" "/data/$1"; fi; }
   store=service/.local/share/madison-agentd
   folder node node /data/service/.local 0700

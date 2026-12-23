@@ -1,4 +1,4 @@
-import { and, asc, count, desc, eq, gt, gte, inArray, isNotNull, lt, or, sum } from 'drizzle-orm';
+import { and, asc, count, desc, eq, gt, gte, inArray, isNotNull, lt, ne, or, sum } from 'drizzle-orm';
 import { inCustomers, type CustomerScope } from './customer-scope';
 import {
   madisonAgentJobs,
@@ -111,6 +111,27 @@ export async function listRecentJobs(
     .orderBy(desc(t.requestedAt), desc(t.id))
     .limit(limit)
     .offset(offset);
+}
+
+/** Whether a sweep ever got an hourly review of this account: one that a person asked for does not count, nor one that never started. */
+export async function hadHourlyReview(
+  db: MadisonDb,
+  { workspaceId, customerId }: { workspaceId: string; customerId: string },
+): Promise<boolean> {
+  const rows = await db
+    .select({ id: t.id })
+    .from(t)
+    .where(
+      and(
+        eq(t.workspaceId, workspaceId),
+        eq(t.customerId, customerId),
+        eq(t.kind, 'hourly-triage'),
+        ne(t.reason, 'requested'),
+        ne(t.status, 'not-accepted'),
+      ),
+    )
+    .limit(1);
+  return rows.length > 0;
 }
 
 export async function countRecentJobs(

@@ -53,10 +53,10 @@ describe('POST /api/setup/done', () => {
   });
   it('refuses the end while something that Madison needs is missing, whatever is stored for the steps', async () => {
     h.readStoryRecord.mockResolvedValue({
-      outcomes: { connect: 'skipped', claude: 'skipped', brain: 'done', rules: 'done' },
+      outcomes: { connect: 'skipped', brain: 'done', rules: 'done' },
       brainRun: null,
     });
-    for (const missing of [{ ads: [] }, { zernio: 'wrong_key' }, { zernio: 'no_key' }, { claude: { state: 'needed' } }]) {
+    for (const missing of [{ ads: [] }, { zernio: 'wrong_key' }, { zernio: 'no_key' }]) {
       h.readSetup.mockResolvedValue({ ...READY, ...missing });
       const refused = await POST(request());
       expect(refused.status).toBe(409);
@@ -64,6 +64,19 @@ describe('POST /api/setup/done', () => {
     }
     expect(h.markSetupDone).not.toHaveBeenCalled();
     expect(h.requestSweep).not.toHaveBeenCalled();
+  });
+  it('ends without a model, and starts the first check: Madison asks for one later', async () => {
+    h.readSetup.mockResolvedValue({ ...READY, claude: { state: 'needed', kind: null }, modelNone: true });
+    expect((await POST(request())).status).toBe(200);
+    expect(h.markSetupDone).toHaveBeenCalledOnce();
+    expect(h.requestSweep).toHaveBeenCalledOnce();
+  });
+  it('asks Zernio itself, so a person who stored every step without the first one does not end the set-up', async () => {
+    h.readStoryRecord.mockResolvedValue({ outcomes: { brain: 'done', rules: 'done' }, brainRun: null });
+    h.readSetup.mockResolvedValue({ ...READY, ads: [{ ...READY.ads[0], customerId: null, state: 'not_chosen' }] });
+    expect((await POST(request())).status).toBe(409);
+    expect(h.readSetup.mock.calls.map(([, how]) => how)).toEqual(['states']);
+    expect(h.markSetupDone).not.toHaveBeenCalled();
   });
   it('ends without an ad account for a person who has none, and starts no check', async () => {
     const none = [{ ...READY.ads[0], customerId: null, state: 'missing' }];
@@ -73,10 +86,8 @@ describe('POST /api/setup/done', () => {
     h.hasAdAccountToChoose.mockResolvedValueOnce(true);
     const refused = await POST(request());
     expect([refused.status, await refused.json()]).toMatchObject([409, { details: { reason: 'choose_ad_account' } }]);
-    for (const missing of [{ zernio: 'no_key' }, { claude: { state: 'needed' } }]) {
-      h.readSetup.mockResolvedValueOnce({ ...READY, ads: none, ...missing });
-      expect((await POST(request())).status).toBe(409);
-    }
+    h.readSetup.mockResolvedValueOnce({ ...READY, ads: none, zernio: 'no_key' });
+    expect((await POST(request())).status).toBe(409);
     expect(h.markSetupDone).not.toHaveBeenCalled();
     expect((await POST(request())).status).toBe(200);
     expect(h.markSetupDone).toHaveBeenCalledOnce();

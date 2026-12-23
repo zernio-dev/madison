@@ -1,0 +1,48 @@
+'use client';
+
+import { useCallback, useState } from 'react';
+
+import { hasZernioAccess } from '@madison/core/madison/setup/cloud-keys-contract';
+
+import { NoticeBar } from '@/components/shell/NoticeBar';
+import { Button } from '@/components/ui/button';
+
+import { useCloudKeys } from '../settings/cloud-keys-api';
+import { WhoDoes } from '../settings/CloudKeysNotice';
+import { useSetup } from '../setup/use-setup';
+import { ModelPanel } from './ModelPanel';
+
+/**
+ * Over Monitoring while Madison has no model: the checks run, and its reviews wait. A member of a hosted workspace learns who adds one.
+ * A hosted workspace that cannot reach Zernio hears of that first (CloudKeysNotice), so there is one bar at a time.
+ */
+export function ModelNotice() {
+  const { data: setup } = useSetup();
+  const none = setup?.modelNone === true;
+  const { data: keys } = useCloudKeys({ enabled: none && setup.cloud === true });
+  const [open, setOpen] = useState(false);
+  const close = useCallback(() => setOpen(false), []);
+  const shown = none && (!setup.cloud || (keys !== undefined && hasZernioAccess(keys)));
+  const adds = !setup?.cloud || keys?.canChange === true;
+  // The panel stays while it is open, also when one look at the agent service fails: a key that is half typed must not go away.
+  return (
+    <>
+      {shown ? (
+        <NoticeBar
+          tone="neutral"
+          title="Madison’s reviews need a model."
+          action={
+            adds ? (
+              <Button type="button" size="sm" variant="outline" onClick={() => setOpen(true)}>
+                Choose a model
+              </Button>
+            ) : undefined
+          }
+        >
+          {adds ? null : <WhoDoes what="adds it" />}
+        </NoticeBar>
+      ) : null}
+      <ModelPanel open={open} onClose={close} onReady={close} />
+    </>
+  );
+}

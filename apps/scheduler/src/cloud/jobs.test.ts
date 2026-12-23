@@ -1,7 +1,14 @@
 import { forModel, JOB_KINDS } from '@madison/jobs';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-const h = vi.hoisted(() => ({ insertJob: vi.fn(), markJobNotAccepted: vi.fn(), claimJob: vi.fn(), finishJob: vi.fn() }));
+const h = vi.hoisted(() => ({
+  insertJob: vi.fn(),
+  markJobNotAccepted: vi.fn(),
+  claimJob: vi.fn(),
+  finishJob: vi.fn(),
+  readModelState: vi.fn(),
+}));
+vi.mock('@madison/core/madison/setup/model-state', () => ({ readModelState: h.readModelState }));
 vi.mock('@madison/core/madison/repositories/agent-jobs.repository', () => ({
   insertJob: h.insertJob,
   markJobNotAccepted: h.markJobNotAccepted,
@@ -574,9 +581,39 @@ describe('workflowJobHandOff', () => {
   const logger = { info: vi.fn(), warn: vi.fn(), error: vi.fn(), flush: vi.fn() };
   const now = new Date('2026-12-21T06:08:00Z');
 
+  const settings = { MADISON_SECRET_KEY: 'made-up' };
+  beforeEach(() => {
+    h.readModelState.mockResolvedValue('ready');
+  });
+
+  it('writes no row and starts nothing without a model key, with one line and no warning', async () => {
+    const workflow = { create: vi.fn(async () => ({})) };
+    const handOver = () =>
+      workflowJobHandOff({ workflow, settings })({ db: 'db' as never, request: request as never, config: config as never, now, logger });
+    logger.info.mockClear();
+    logger.warn.mockClear();
+    h.readModelState.mockResolvedValue('none');
+    await handOver();
+    expect(h.readModelState).toHaveBeenCalledWith('db', 'acme', { settings });
+    expect(h.insertJob).not.toHaveBeenCalled();
+    expect(workflow.create).not.toHaveBeenCalled();
+    expect([logger.info.mock.calls.length, logger.warn.mock.calls.length]).toEqual([1, 0]);
+    for (const state of ['lost', 'unknown', 'ready']) {
+      h.readModelState.mockResolvedValue(state);
+      await handOver();
+    }
+    expect(workflow.create).toHaveBeenCalledTimes(3);
+  });
+
   it("stores the job's row, then starts one Workflow with the row's id", async () => {
     const workflow = { create: vi.fn(async () => ({})) };
-    await workflowJobHandOff({ workflow })({ db: 'db' as never, request: request as never, config: config as never, now, logger });
+    await workflowJobHandOff({ workflow, settings })({
+      db: 'db' as never,
+      request: request as never,
+      config: config as never,
+      now,
+      logger,
+    });
     const [, row] = h.insertJob.mock.calls[0];
     expect(row).toMatchObject({ workspaceId: 'acme', customerId: '111', kind: 'daily-review', sweepId: 's1', requestedAt: now });
     expect(workflow.create).toHaveBeenCalledWith({
@@ -591,7 +628,13 @@ describe('workflowJobHandOff', () => {
 
   it('closes the row as not accepted when the Workflow does not start', async () => {
     const workflow = { create: vi.fn(async () => Promise.reject(new Error('instance limit'))) };
-    await workflowJobHandOff({ workflow })({ db: 'db' as never, request: request as never, config: config as never, now, logger });
+    await workflowJobHandOff({ workflow, settings })({
+      db: 'db' as never,
+      request: request as never,
+      config: config as never,
+      now,
+      logger,
+    });
     const [, row] = h.insertJob.mock.calls[0];
     expect(h.markJobNotAccepted).toHaveBeenCalledWith('db', {
       workspaceId: 'acme',

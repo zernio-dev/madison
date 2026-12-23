@@ -2,10 +2,18 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ErrorCodes } from '@madison/core/api/error-codes';
 import { ApiError } from '@madison/core/api/errors';
 
-const h = vi.hoisted(() => ({ requireStaffApi: vi.fn(), readAgentState: vi.fn(), create: vi.fn(), send: vi.fn(), saveBrainRun: vi.fn() }));
+const h = vi.hoisted(() => ({
+  requireStaffApi: vi.fn(),
+  readAgentState: vi.fn(),
+  create: vi.fn(),
+  send: vi.fn(),
+  saveBrainRun: vi.fn(),
+  requireModel: vi.fn(),
+}));
 vi.mock('@madison/core/logger', () => ({ logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() } }));
 vi.mock('@/libs/auth', () => ({ requireStaffApi: h.requireStaffApi }));
 vi.mock('@madison/core/madison/services/agent-client', () => ({ readAgentState: h.readAgentState }));
+vi.mock('@madison/core/madison/services/require-model', () => ({ requireModel: h.requireModel }));
 vi.mock('@madison/core/madison', () => ({ createChatSession: h.create, sendChatMessage: h.send, saveBrainRun: h.saveBrainRun }));
 
 import { POST } from '../brain/route';
@@ -47,6 +55,16 @@ describe('POST /api/setup/brain', () => {
     expect(text).toContain('follow "From the set-up" in the skill');
   });
 
+  it('asks for the model when Madison never had one, and starts nothing', async () => {
+    h.requireModel.mockRejectedValue(
+      new ApiError({ code: ErrorCodes.INVALID_RESOURCE_STATE, status: 409, message: 'No model', details: { reason: 'model_needed' } }),
+    );
+    const response = await POST(request({ brand: 'Dani', website: 'danibikes.com' }));
+    expect(response.status).toBe(409);
+    expect(JSON.stringify(await response.json())).toContain('model_needed');
+    expect(h.create).not.toHaveBeenCalled();
+  });
+
   it('refuses a web address that website-url.ts does not take, and starts nothing', async () => {
     for (const website of [
       '',
@@ -84,7 +102,7 @@ describe('POST /api/setup/brain', () => {
       h.readAgentState.mockReturnValueOnce(state);
       const response = await POST(request({ brand: 'Dani', website: 'danibikes.com' }));
       expect(response.status).toBe(409);
-      expect(JSON.stringify(await response.json())).toContain('not logged in to Claude yet');
+      expect(JSON.stringify(await response.json())).toContain('not logged in to Claude now');
     }
     expect(h.create).not.toHaveBeenCalled();
   });
@@ -100,7 +118,7 @@ describe('POST /api/setup/brain', () => {
       h.readAgentState.mockResolvedValueOnce({ ...signedIn, model: { ...model, needed: true, signedIn: false, how: null } });
       const response = await POST(request({ brand: 'Dani', website: 'danibikes.com' }));
       expect(response.status).toBe(409);
-      expect(JSON.stringify(await response.json())).toContain(`not logged in to ${name} yet`);
+      expect(JSON.stringify(await response.json())).toContain(`not logged in to ${name} now`);
     }
     expect(h.create).toHaveBeenCalledTimes(2);
   });

@@ -1,4 +1,4 @@
--- ZERNIO-4957: row-level security holds the members and the invites like every workspace table. The two reads before a
+-- Row-level security holds the members and the invites like every workspace table. The two reads before a
 -- workspace is known go through two narrow functions. They run as the tables' owner, whom the policies do not hold (no
 -- FORCE), and give only what their argument names: the workspaces of one person (no address), and the one invite of a link
 -- (its id is the SHA-256 of the link's token). Only madison_tenant may call them (db/roles.ts grants it again on each run).

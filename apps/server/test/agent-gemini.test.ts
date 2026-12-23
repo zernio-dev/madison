@@ -1,4 +1,4 @@
-// Gemini chats in the session manager (ZERNIO-4972): a new chat runs on the install's Gemini CLI, its id stored as
+// Gemini chats in the session manager: a new chat runs on the install's Gemini CLI, its id stored as
 // gemini:<session>; its tool calls reach the MCP proxy under the session's key and thread, and a write that needs staff's
 // Allow waits for the chat's own card: Allow runs it once, Deny refuses it.
 

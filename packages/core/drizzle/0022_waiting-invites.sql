@@ -1,4 +1,4 @@
--- ZERNIO-5045: the invites that wait for a person who signs in without the link. It only adds one function and changes no row.
+-- The invites that wait for a person who signs in without the link. It only adds one function and changes no row.
 -- Like the two functions of 0020 it runs as the tables' owner, before a workspace is known, so it is narrow: its argument is
 -- a user, never an address, and it gives the open invites of that user's own verified address, whatever login proved it, and only what the
 -- offer shows. Nobody can ask it whether another address has an invite. Only the web app's login may call it (db/roles.ts

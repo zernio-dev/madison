@@ -243,7 +243,7 @@ describe('the model provider of the first-run page and of Settings', () => {
     expect(screen.getByRole('button', { name: 'Log in with ChatGPT' })).toBeTruthy();
   });
 
-  it('a refused key of codex login: the key way, with a line that says the key was refused (ZERNIO-4989)', async () => {
+  it('a refused key of codex login: the key way, with a line that says the key was refused', async () => {
     status = statusOf({
       choice: { provider: 'codex', model: null, endpointUrl: null },
       codexLogin: 'refused',
@@ -303,7 +303,7 @@ describe('the model provider of the first-run page and of Settings', () => {
     }
   });
 
-  it('says when Codex refused the key in use: OpenAI, or the endpoint (ZERNIO-4989)', async () => {
+  it('says when Codex refused the key in use: OpenAI, or the endpoint', async () => {
     const stored = { source: 'stored', last4: 'wxyz', canStore: true };
     status = statusOf({
       choice: { provider: 'codex', model: null, endpointUrl: null },
@@ -405,7 +405,7 @@ describe('the model provider of the first-run page and of Settings', () => {
     expect(screen.queryByText(/has no key: set OPENAI_API_KEY/)).toBeNull();
   });
 
-  it('the provider choices are radios with aria-checked only (ZERNIO-4989)', async () => {
+  it('the provider choices are radios with aria-checked only', async () => {
     status = statusOf();
     show();
     const claude = await screen.findByRole('radio', { name: /Claude/ });

@@ -6,10 +6,10 @@ import { WaitStatus } from '@/components/ui/wait-status';
 import { useStop, useStopsRules, WhatIsLeft } from '../rules/StopAutomatic';
 import { useRulesOn } from './cloud-keys-api';
 
-const GO_ON = 'Rules that are on go on in Zernio after you disconnect.';
+const GO_ON = 'Rules that are on go on in Zernio.';
 
 /**
- * In the question before Zernio is disconnected: how many rules go on in Zernio, and the way to stop the ones that change ads without
+ * In the question before Zernio is disconnected, or its key is removed: how many rules go on in Zernio, and the way to stop the ones that change ads without
  * asking, which Madison cannot do any more after that. `ended`: the login ended already, so Madison cannot stop a rule now. `problemClass`: the colour of
  * what went wrong, which Settings shows in black and white.
  */

@@ -7,7 +7,7 @@ import { ErrorCodes } from '@madison/core/api/error-codes';
 import { CHAT_IMAGES_MAX_TOTAL_BYTES, CHAT_IMAGES_PER_MESSAGE, CHAT_MESSAGE_MAX_LENGTH, sendChatMessage } from '@madison/core/madison';
 
 import { afterAnswer } from '@/libs/api/after-answer';
-import { BODY_LIMITS } from '@/libs/api/body';
+import { BODY_LIMITS, IMAGES_TOO_LARGE } from '@/libs/api/body';
 import { NO_STORE, readFormData, withApiErrors, zodToApiError } from '@/libs/api/route';
 import { requireStaffApi } from '@/libs/auth';
 import { type IdSegment, parseSessionId, sessionNotFound } from '@/libs/chat/params';
@@ -37,7 +37,7 @@ export const POST = withApiErrors('chat/messages', async (req: NextRequest, segm
     throw new ApiError({
       code: ErrorCodes.PAYLOAD_TOO_LARGE,
       status: 413,
-      message: 'The images of one message can total at most 4 MB',
+      message: IMAGES_TOO_LARGE,
       param: 'images',
     });
   }

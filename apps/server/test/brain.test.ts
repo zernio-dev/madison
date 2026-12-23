@@ -197,3 +197,11 @@ test('repo: every job reads its skill, every skill and the master prompt are on 
   }
   for (const e of brain.edges) if (!e.broken) assert.ok(ids.has(e.to), `${e.from} → ${e.to} is not a node`)
 })
+
+test('a skill named in words is found, and a long text of dashes takes little time', () => {
+  assert.deepEqual(mentions('Use the keyword-research skill.', new Set(['keyword-research'])), ['.claude/skills/keyword-research/SKILL.md'])
+  const begin = process.cpuUsage()
+  mentions('a-'.repeat(200_000), new Set(['keyword-research']))
+  const { user, system } = process.cpuUsage(begin)
+  assert.ok((user + system) / 1000 < 2000)
+})

@@ -98,7 +98,7 @@ export function FocusList({
   severity,
   total,
   now,
-  nothing,
+  empty,
   onOpenProblem,
   onOpenReport,
   onClearSeverity,
@@ -111,8 +111,8 @@ export function FocusList({
   /** How many there are of the severity picked, past the ones loaded. */
   total: number;
   now: string;
-  /** What the card says with nothing to do. */
-  nothing: string;
+  /** What it means that there are no rows. */
+  empty: { checked: boolean; only: string | null };
   onOpenProblem: (problem: Problem) => void;
   onOpenReport: (item: FeedItem) => void;
   onClearSeverity: () => void;
@@ -152,8 +152,8 @@ export function FocusList({
         <FocusSkeleton />
       ) : shown.length === 0 ? (
         <div className="flex flex-1 flex-col items-center justify-center gap-2 border-t border-border p-8 text-center text-sm text-muted-foreground">
-          <CheckCircle2 className="size-6 text-success" aria-hidden />
-          {nothing}
+          {empty.checked ? <CheckCircle2 className="size-6 text-success" aria-hidden /> : null}
+          {empty.checked ? 'Nothing to fix right now.' : empty.only ? `Nothing to fix on ${empty.only} right now.` : 'No results yet.'}
         </div>
       ) : (
         <ul className="divide-y divide-border border-t border-border">

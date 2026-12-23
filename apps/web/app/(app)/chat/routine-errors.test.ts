@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest';
 import { NoAnswerError } from '@/libs/timed-fetch';
 import { ChatApiError } from './chat-api';
 import { ROUTINE_ISSUES } from '@madison/core/madison/chat/routine-issues';
+import { NoModelGiven } from '../model-provider/model-need';
 import { saveOrExplain } from './routine-errors';
 
 const save = (error: Error) => saveOrExplain({ save: () => Promise.reject(error), values: { name: '' }, gone: 'It is gone.' });
@@ -22,6 +23,9 @@ describe('what a routine dialog says of a save that did not end well', () => {
     ] as const)
       await expect(save(refused(status, words))).rejects.toThrow(words);
     await expect(save(refused(400, 'Expected string, received null'))).rejects.toThrow('Check the fields and try again.');
+  });
+  it('says nothing, and keeps the form, when the person gave no model', async () => {
+    expect(await save(new NoModelGiven('Madison needs a model first.'))).toEqual({ fieldErrors: {} });
   });
   it('says in its own words that nothing answered, or that the routine is gone', async () => {
     await expect(save(new TypeError('Failed to fetch'))).rejects.toThrow("Madison couldn't be reached. Try again.");

@@ -151,6 +151,12 @@ describe('the gate, without a session', () => {
     expect(gated(path) ? sentTo(path) : null).toBeNull();
   });
 
+  it('keeps the invite of /join, which is no page to come back to', () => {
+    const invite = 'i'.repeat(43);
+    expect(sentTo(`/join?invite=${invite}&next=%2Frules`)).toBe(`${LOGIN}&invite=${invite}&next=%2Frules`);
+    expect(sentTo('/join?next=%2F%2Fother.site')).toBe(LOGIN);
+  });
+
   it('is never in front of /api: Next keeps only the first 10 MB of a body that passes a proxy', () => {
     for (const file of listed('app').filter((name) => /^\/api\/.*\/route\.[jt]sx?$/.test(name)))
       expect([file, gated(file.replace(/\/route\.[jt]sx?$/, ''))]).toEqual([file, false]);

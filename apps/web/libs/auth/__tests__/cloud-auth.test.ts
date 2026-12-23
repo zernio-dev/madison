@@ -15,14 +15,17 @@ import {
   madisonMembers,
   madisonSignups,
   madisonUsage,
+  madisonWorkspaceLimits,
   madisonWorkspaces,
 } from '@madison/core/db';
+import { resumeWorkspace } from '@madison/core/limits/admin';
+import { PgLimitsRepository } from '@madison/core/limits/pg';
 import { readCaps } from '@madison/core/limits/policy';
 import { recordAudit } from '@madison/core/madison/audit-log';
 import { admitCloudPerson, isMemberOf, unfinishedDeleteOf } from '@madison/core/madison/cloud/sign-up';
 import { deleteWorkspace } from '@madison/core/madison/workspace-exit/delete';
 import type { MadisonDb } from '@madison/core/madison/types';
-import { acceptInviteById, createInvite, type MembersDb } from '@madison/core/madison/members/members';
+import { acceptInviteById, checkInvite, createInvite, inviteIdOf, type MembersDb } from '@madison/core/madison/members/members';
 
 import { createCloudAuth } from '../cloud-auth';
 import { isCloudStaff } from '../cloud-staff';
@@ -159,10 +162,9 @@ const inWorkspace = <T>(workspaceId: string, run: (tx: MembersDb) => Promise<T>)
     await tx.execute(sql`select set_config('app.workspace_id', ${workspaceId}, true)`);
     return run(tx as unknown as MembersDb);
   });
-/** The login's join (members/join.ts) on the test database. */
-const JOIN = {
-  join: (inviteId: string, person: { id: string; email: string; emailVerified: boolean }) =>
-    acceptInviteById(db, { inviteId, person }, inWorkspace),
+/** The login's look at an invite (members/join.ts) on the test database. */
+const INVITES = {
+  checkInvite: (inviteId: string, person: { id: string; email: string; emailVerified: boolean }) => checkInvite(db, { inviteId, person }),
 };
 
 it('keeps what the rule of the staff page reads: the address that Google gave at the last login', async () => {
@@ -190,10 +192,11 @@ describe('a login with an invite link (/?invite=<token>)', () => {
       .values({ id: 'm-owner', organizationId: 'team', userId: OWNER, role: 'owner', createdAt: now, updatedAt: now });
     return (await inWorkspace('team', (tx) => createInvite(tx, { workspaceId: 'team', inviterId: OWNER, email }, now))).token;
   }
-  // As the button sends it (CloudSignIn.tsx): a person who joins opens the workspace, not a set-up.
+  // As the button sends it (CloudSignIn.tsx): the page /join asks before the person joins.
   const withInvite = (invite: unknown) => ({
     ...PAGE_BODY,
-    newUserCallbackURL: '/',
+    callbackURL: `/join?invite=${String(invite)}`,
+    newUserCallbackURL: `/join?invite=${String(invite)}`,
     errorCallbackURL: `/?invite=${String(invite)}`,
     additionalData: { invite },
   });
@@ -201,28 +204,41 @@ describe('a login with an invite link (/?invite=<token>)', () => {
     (await db.select().from(madisonMembers).where(eq(madisonMembers.organizationId, 'team'))).map((row) => row.role).sort();
 
   beforeEach(() => {
-    auth = createCloudAuth(config, db, { ...SWITCH_OFF, ...JOIN });
+    auth = createCloudAuth(config, db, { ...SWITCH_OFF, ...INVITES });
   });
 
-  it("joins the invite's workspace as a member: no free workspace, no sign-up, past a cap of 0", async () => {
-    auth = createCloudAuth(withCap(0), db, { ...SWITCH_OFF, ...JOIN });
+  it('joins nobody by itself: the person lands on /join, in no workspace, past a cap of 0', async () => {
+    auth = createCloudAuth(withCap(0), db, { ...SWITCH_OFF, ...INVITES });
     const token = await invited(BEN.email);
-    const { path, error } = await signIn(auth, BEN, withInvite(token));
-    expect({ path, error }).toEqual({ path: '/', error: null });
-    expect((await sessions()).map((session) => session.activeOrganizationId)).toEqual(['team']);
-    expect(await membersOfTeam()).toEqual(['member', 'owner']);
+    const { path, error, invite } = await signIn(auth, BEN, withInvite(token));
+    expect({ path, error, invite }).toEqual({ path: '/join', error: null, invite: token });
+    expect((await sessions()).map((session) => session.activeOrganizationId)).toEqual([null]);
+    expect(await membersOfTeam()).toEqual(['owner']);
     expect(await workspaces()).toHaveLength(1);
     expect(await signups()).toEqual([]);
-    // The link is used: a second login with it is refused, and the member logs in as any member, with no invite.
+    expect((await db.select().from(madisonInvites)).map((invite) => invite.status)).toEqual(['pending']);
+    // They said yes on /join. The link is used then: a login with it is refused, and the member logs in as any member.
+    const [ben] = await db.select().from(madisonAuthUsers).where(eq(madisonAuthUsers.email, BEN.email));
+    const person = { id: ben!.id, email: BEN.email, emailVerified: true };
+    await acceptInviteById(db, { inviteId: inviteIdOf(token), person, link: true }, inWorkspace);
+    expect(await membersOfTeam()).toEqual(['member', 'owner']);
     expect((await signIn(auth, BEN, withInvite(token))).error).toBe('invite_not_valid');
     expect((await signIn(auth, BEN)).error).toBeNull();
-    expect(await membersOfTeam()).toEqual(['member', 'owner']);
+    expect((await sessions()).map((session) => session.activeOrganizationId)).toContain('team');
+  });
+
+  it('asks a person whom only the link names: the inviter has no verified address, so no invite waits', async () => {
+    const token = await invited(BEN.email);
+    await db.update(madisonAuthUsers).set({ emailVerified: false }).where(eq(madisonAuthUsers.id, OWNER));
+    expect((await signIn(auth, BEN, withInvite(token))).path).toBe('/join');
+    expect((await sessions()).map((session) => session.activeOrganizationId)).toEqual([null]);
+    expect(await workspaces()).toHaveLength(1);
   });
 
   it('refuses an invite for another address, and an unknown one, with no session', async () => {
     const token = await invited('someone.else@example.org');
     const other = await signIn(auth, BEN, withInvite(token));
-    // The page keeps the invite: a second try with the right Google account still joins.
+    // The page keeps the invite for a second try with the right Google account.
     expect({ path: other.path, error: other.error, invite: other.invite }).toEqual({
       path: '/',
       error: 'invite_other_email',
@@ -256,7 +272,7 @@ describe('a login with an invite link (/?invite=<token>)', () => {
     expect(await signups()).toEqual([]);
     expect((await sessions()).map((session) => session.activeOrganizationId)).toEqual([null]);
     // Asked before the caps, also on a day with no room: the person needs no new workspace to join.
-    auth = createCloudAuth(withCap(0), db, { ...SWITCH_OFF, ...JOIN });
+    auth = createCloudAuth(withCap(0), db, { ...SWITCH_OFF, ...INVITES });
     expect((await signIn(auth, BEN)).error).toBeNull();
     // They chose their own: the ordinary sign-up, with its limits.
     const [ben] = await db.select().from(madisonAuthUsers).where(eq(madisonAuthUsers.email, BEN.email));
@@ -276,7 +292,7 @@ describe('a login with an invite link (/?invite=<token>)', () => {
     expect(await workspaces()).toHaveLength(3);
   });
 
-  it('keeps the invite in the stored login state by its hash; the token only in the page to go back to on a refusal', async () => {
+  it('keeps the invite in the stored login state by its hash; the token only in the addresses of the pages after it', async () => {
     const token = await invited(BEN.email);
     fakeServices(BEN);
     await db.delete(madisonAuthVerifications);
@@ -288,15 +304,16 @@ describe('a login with an invite link (/?invite=<token>)', () => {
     expect(state.serverContext).toEqual({ inviteId: createHash('sha256').update(token).digest('hex') });
     expect(state).not.toHaveProperty('invite');
     expect(state.errorURL).toBe(`/?invite=${token}`);
-    const { errorURL, ...rest } = state;
+    expect([state.callbackURL, state.newUserURL]).toEqual([`/join?invite=${token}`, `/join?invite=${token}`]);
+    const { errorURL, callbackURL, newUserURL, ...rest } = state;
     expect(JSON.stringify(rest)).not.toContain(token);
   });
 
-  it('lets a person join a suspended workspace, whose members still log in', async () => {
+  it('leads to /join for a suspended workspace too, whose members still log in', async () => {
     const token = await invited(BEN.email);
     await db.update(madisonWorkspaces).set({ status: 'suspended' }).where(eq(madisonWorkspaces.id, 'team'));
-    expect((await signIn(auth, BEN, withInvite(token))).error).toBeNull();
-    expect(await membersOfTeam()).toEqual(['member', 'owner']);
+    const { path, error } = await signIn(auth, BEN, withInvite(token));
+    expect({ path, error }).toEqual({ path: '/join', error: null });
   });
 
   it('lets no one join a workspace that is being deleted', async () => {
@@ -599,14 +616,38 @@ describe('after the owner deletes the workspace (madison/workspace-exit)', () =>
     expect((await signIn(auth, ANA)).error).toBe('workspace_used_month');
   });
 
+  it('keeps the lower limits of staff for the next workspaces, and no higher one nor one of its people', async () => {
+    await signIn(auth, ANA);
+    const [first] = await workspaces();
+    const cap = config.caps.infraUsdPerMonth;
+    const after = { infraUsdPerMonth: cap / 4, turnsPerHour: 3, turnsPerDay: config.caps.turnsPerDay * 2, modelTokensPerDay: 5 };
+    await recordAudit(db, { workspaceId: first!.id, action: 'limits.caps_set', actorUserId: 'staff-1', detail: { before: {}, after } });
+    const seen = new Set([first!.id]);
+    for (let round = 0; round < 2; round += 1) {
+      await deleteOwn();
+      await madeYesterday();
+      expect((await signIn(auth, ANA)).error).toBeNull();
+      const next = (await workspaces()).find((workspace) => !seen.has(workspace.id))!.id;
+      seen.add(next);
+      const [row] = await db.select().from(madisonWorkspaceLimits).where(eq(madisonWorkspaceLimits.workspaceId, next));
+      expect(row!.caps).toEqual({ infraUsdPerMonth: cap / 4, turnsPerHour: 3 });
+    }
+  });
+
   it('promises no next month to a workspace that staff allowed no spend', async () => {
     await signIn(auth, ANA);
     const [workspace] = await workspaces();
-    const detail = { before: {}, after: { infraUsdPerMonth: 0 } };
+    const detail = { before: {}, after: { infraUsdPerMonth: 0, turnsPerHour: 3 } };
     await recordAudit(db, { workspaceId: workspace!.id, action: 'limits.caps_set', actorUserId: 'staff-1', detail });
     await deleteOwn();
     await madeYesterday();
     expect((await signIn(auth, ANA)).error).toBe('workspace_suspended');
+    // Staff resume it: that ends the limit of no spend too, and the other limits stay.
+    await resumeWorkspace(new PgLimitsRepository(db), { workspaceId: workspace!.id, actorUserId: 'staff-1' });
+    expect((await signIn(auth, ANA)).error).toBeNull();
+    const next = (await workspaces()).find((one) => one.id !== workspace!.id)!;
+    const [row] = await db.select().from(madisonWorkspaceLimits).where(eq(madisonWorkspaceLimits.workspaceId, next.id));
+    expect(row!.caps).toEqual({ turnsPerHour: 3 });
   });
 });
 
@@ -788,6 +829,16 @@ describe('the name and the picture', () => {
     expect((await nameOf())?.name).toBe('b'.repeat(80));
     expect((await signIn(auth, { ...BEN, name: 'Ben' })).error).toBeNull();
     expect((await nameOf())?.name).toBe('Ben');
+  });
+
+  it('keep a picture that is a plain https address, and no other one', async () => {
+    const picture = 'https://img.example/ben.png';
+    expect((await signIn(auth, { ...BEN, picture })).error).toBeNull();
+    expect((await nameOf())?.image).toBe(picture);
+    for (const bad of ['http://img.example/ben.png', `https://img.example/${'a'.repeat(5_000)}`]) {
+      expect((await signIn(auth, { ...BEN, picture: bad })).error).toBeNull();
+      expect((await nameOf())?.image).toBeNull();
+    }
   });
 });
 

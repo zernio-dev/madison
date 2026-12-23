@@ -79,9 +79,11 @@ beforeEach(() => {
     items: [],
     own: [],
     elsewhere: [],
+    unchecked: [],
     canWrite: true,
     canPause: true,
     readOnlyBecause: null,
+    notReached: null,
     notShown: null,
     newRuleUrl: 'https://zernio.test/dashboard/automations/new?kind=ad_rule',
   };
@@ -232,6 +234,14 @@ describe('a rule that Madison proposes in the chat', () => {
     expect(screen.queryByRole('dialog')).toBeNull();
     await userEvent.click(screen.getByRole('button', { name: 'Open the form' }));
     expect(await screen.findByRole('dialog')).toBeTruthy();
+  });
+
+  it('says it too while Madison has not found its own rules on the ad account: the first save can be among them', async () => {
+    page.unchecked = [{ platform: 'google', state: 'finding', rules: 1, asks: false }];
+    show(alert);
+    await userEvent.click(screen.getByRole('button', { name: 'Open in the form' }));
+    expect((await screen.findByRole('alert')).textContent).toContain('so some rules are in no list yet. One of them can be this rule.');
+    expect(screen.queryByRole('dialog')).toBeNull();
   });
 
   it('opens the form only at a click: not when the window gets focus after an error or a warning', async () => {

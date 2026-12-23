@@ -4,10 +4,15 @@ import {
   type AdAccountChoice,
   type ConnectOutcome,
   type ConnectReturn,
+  type MissingAdAccounts,
+  type PaymentWords,
+  type ZernioPage,
+  zernioPageOf,
 } from '@madison/core/madison/setup/connect-contract';
 import type { SetupStory, StoryOutcome, StoryStepId } from '@madison/core/madison/setup/story';
 
 import { leaveWhenSignedOut } from '@/libs/auth/signed-out';
+import { failedRequest } from '@/libs/failed-request';
 import { timedFetch } from '@/libs/timed-fetch';
 
 import { deleteJson, getJson, postJson, readError } from '../paged-list';
@@ -26,19 +31,50 @@ async function putJson<T>(url: string, body: unknown, problem: string): Promise<
 /** `agentKnows` is false when a person must change the agent's own list of ad accounts. */
 type Saved = { agentKnows: boolean };
 
-export const listAdAccounts = async (platform: MadisonPlatform) =>
-  (await getJson<{ adAccounts: AdAccountChoice[] }>(`${API}/ad-accounts?platform=${platform}`)).adAccounts;
+export const listAdAccounts = (platform: MadisonPlatform) =>
+  getJson<{ adAccounts: AdAccountChoice[]; missing?: MissingAdAccounts }>(`${API}/ad-accounts?platform=${platform}`);
 export const forgetAdAccount = (platform: MadisonPlatform) => deleteJson<Saved>(`${API}/ad-accounts?platform=${platform}`);
 
 export const chooseAdAccount = (platform: MadisonPlatform, { connectionId, customerId }: AdAccountChoice) =>
   putJson<Saved>(`${API}/ad-accounts`, { platform, connectionId, customerId }, 'The ad account is not saved. Try again.');
 
+/** The person has something to do in Zernio first, on this page of it. */
+export class DoInZernioFirst extends Error {
+  constructor(
+    message: string,
+    readonly page: ZernioPage,
+  ) {
+    super(message);
+  }
+}
+
 /** Zernio's own page for the login of an ad platform; it sends the person back to this page of Madison. */
-export const startConnect = (platform: MadisonPlatform, from: ConnectReturn) =>
-  postJson<{ url: string; state: string }>(`${API}/connect`, { platform, from }, { limitMs: CONNECT_LIMIT_MS, next: 'Try again.' });
-/** How a login that this page started has ended; null for a state that this Madison does not know. */
-export async function readConnect(state: string): Promise<(ConnectOutcome & { platform: MadisonPlatform }) | null> {
-  const response = await timedFetch(`${API}/connect?state=${encodeURIComponent(state)}`, { cache: 'no-store', limitMs: CONNECT_LIMIT_MS });
+export async function startConnect(platform: MadisonPlatform, from: ConnectReturn): Promise<{ url: string; state: string }> {
+  const response = await timedFetch(`${API}/connect`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ platform, from }),
+    limitMs: CONNECT_LIMIT_MS,
+    next: 'Try again.',
+  });
+  leaveWhenSignedOut(response);
+  if (response.ok) return (await response.json()) as { url: string; state: string };
+  const { message, details } = await failedRequest(response, { writes: true });
+  const page = zernioPageOf((details as { zernioPage?: unknown } | null | undefined)?.zernioPage);
+  throw page ? new DoInZernioFirst(message, page) : new Error(message);
+}
+
+/** How a login that this page started has ended; null for a state that this Madison does not know. `words`: what the way back said of a refusal. */
+export async function readConnect(
+  state: string,
+  { reason, canAddCard }: PaymentWords = {},
+): Promise<(ConnectOutcome & { platform: MadisonPlatform }) | null> {
+  const query = new URLSearchParams({
+    state,
+    ...(reason ? { reason } : {}),
+    ...(canAddCard === undefined ? {} : { can_add_card: String(canAddCard) }),
+  });
+  const response = await timedFetch(`${API}/connect?${query}`, { cache: 'no-store', limitMs: CONNECT_LIMIT_MS });
   leaveWhenSignedOut(response);
   if (response.status === 404) return null;
   if (!response.ok) throw new Error(await readError(response, 'Try again.'));
@@ -65,6 +101,6 @@ export async function finishSetup(): Promise<void> {
   throw body?.details?.reason === CHOOSE_AD_ACCOUNT ? new AdAccountToChoose(problem) : new Error(problem);
 }
 
-/** Continue or Skip on a step of the first-run page, or `{ brainRun: null }` to forget a brain build. Answers the story. */
-export const saveStory = (body: { step: Exclude<StoryStepId, 'done'>; outcome: StoryOutcome } | { brainRun: null }) =>
+/** Continue or Skip on a step of the first-run page, or `{ brainRun: null, was }` to forget the brain build `was`. Answers the story. */
+export const saveStory = (body: { step: Exclude<StoryStepId, 'done'>; outcome: StoryOutcome } | { brainRun: null; was?: string }) =>
   postJson<{ story: SetupStory }>(`${API}/story`, body);

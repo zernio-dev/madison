@@ -24,7 +24,10 @@ vi.mock('@madison/core/madison/workspaces', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@madison/core/madison/workspaces')>()),
   withMadisonRequest: (_workspaceId: string, run: () => Promise<unknown>) => run(),
 }));
-vi.mock('@madison/core/madison', () => ({ startAdsLogin: h.startAdsLogin, readAdsLogin: h.readAdsLogin }));
+vi.mock('@madison/core/madison', () => ({
+  startAdsLogin: h.startAdsLogin,
+  readAdsLogin: h.readAdsLogin,
+}));
 
 import { CLOUD_CONNECT_COOKIE, sealCloudConnect } from '@/libs/setup/pending-connects';
 import { GET, POST } from '../connect/route';
@@ -113,7 +116,7 @@ describe('GET /api/setup/connect in the cloud', () => {
     const response = await GET(read(STATE, sealed()));
     expect(response.status).toBe(200);
     expect(await response.json()).toEqual({ platform: 'google', status: 'connected', message: null });
-    expect(h.readAdsLogin).toHaveBeenCalledWith(ID);
+    expect(h.readAdsLogin).toHaveBeenCalledWith(ID, {});
     const cleared = setCookie(response);
     expect(cleared).toContain(`${CLOUD_CONNECT_COOKIE}=;`);
     expect(cleared).toContain('Max-Age=0');
@@ -158,14 +161,15 @@ describe('GET /api/setup/connect in the cloud', () => {
       headers: { host: 'app.example.org', cookie: `${CLOUD_CONNECT_COOKIE}=forged.value; ${CLOUD_CONNECT_COOKIE}=${sealed()}` },
     });
     expect((await GET(request)).status).toBe(200);
-    expect(h.readAdsLogin).toHaveBeenCalledWith(ID);
+    expect(h.readAdsLogin).toHaveBeenCalledWith(ID, {});
   });
 
-  it('takes nothing but the state from the address: what Zernio adds is not read', async () => {
-    const request = new Request(`${APP}/api/setup/connect?state=${STATE}&connectionId=${OTHER_ID}&connected=googleads`, {
+  it('takes the state and two words of a fixed list from the address: what else Zernio adds is not read', async () => {
+    const said = `connectionId=${OTHER_ID}&connected=googleads&dashboard_url=https://evil.example&reason=enterprise_required&can_add_card=x`;
+    const request = new Request(`${APP}/api/setup/connect?state=${STATE}&${said}`, {
       headers: { host: 'app.example.org', cookie: `${CLOUD_CONNECT_COOKIE}=${sealed()}` },
     });
     expect((await GET(request)).status).toBe(200);
-    expect(h.readAdsLogin).toHaveBeenCalledWith(ID);
+    expect(h.readAdsLogin).toHaveBeenCalledWith(ID, { reason: 'enterprise_required' });
   });
 });

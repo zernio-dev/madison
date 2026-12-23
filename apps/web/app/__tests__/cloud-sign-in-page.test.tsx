@@ -22,7 +22,7 @@ vi.mock('next/navigation', () => ({
   },
 }));
 
-import { cloudSignInErrorMessage } from '@/libs/auth/sign-in-errors';
+import * as signInErrors from '@/libs/auth/sign-in-errors';
 
 import LandingPage from '../login/page';
 import WaitlistPage from '../waitlist/page';
@@ -124,7 +124,7 @@ describe('the login page of a hosted Madison', () => {
 
   it('says nothing of a failed login on the way back from an ad platform, and goes on to that page after the login', async () => {
     h.social.mockResolvedValue({ error: null });
-    const message = cloudSignInErrorMessage('access_denied', { zernio: false })!;
+    const message = signInErrors.cloudSignInErrorMessage('access_denied', { zernio: false })!;
     const { unmount } = await open('access_denied');
     expect(screen.getByText(message)).toBeTruthy();
     unmount();
@@ -231,7 +231,7 @@ describe('the login page of a hosted Madison', () => {
       await act(async () => fireEvent.click(button));
     };
 
-    it('sends the invite, opens the workspace, and comes back to the invite on a refusal', async () => {
+    it('sends the invite, opens the page that asks, and comes back to the invite on a refusal', async () => {
       await openInvite({ invite: TOKEN });
       expect(screen.getByText(INVITED)).toBeTruthy();
       expect(screen.queryByRole('link', { name: 'Log in without the invite' })).toBeNull();
@@ -239,7 +239,7 @@ describe('the login page of a hosted Madison', () => {
       expect(h.social).toHaveBeenCalledWith({
         provider: 'google',
         callbackURL: `/join?invite=${TOKEN}`,
-        newUserCallbackURL: '/',
+        newUserCallbackURL: `/join?invite=${TOKEN}`,
         errorCallbackURL: `/?invite=${TOKEN}`,
         additionalData: { invite: TOKEN },
         fetchOptions: { headers: { 'x-captcha-response': 'token-1' } },
@@ -340,6 +340,48 @@ describe('the login page of a hosted Madison', () => {
       await open();
       await waitFor(() => expect(turnstile.render).toHaveBeenCalledTimes(2));
       expect(h.social).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('the address of a login that ended already, opened again (state_mismatch)', () => {
+    const TOOK_TOO_LONG = /^This login took too long, or it began in another tab or browser\./;
+    const openAgain = async (search: Record<string, string> = {}) =>
+      render(await LandingPage({ searchParams: Promise.resolve({ error: 'state_mismatch', ...search }) }));
+
+    it('opens the app for a person who is logged in, at the page that they asked for', async () => {
+      h.workspace = 'w1';
+      await expect(openAgain()).rejects.toThrow(/^redirect \/$/);
+      await expect(openAgain({ next: '/rules' })).rejects.toThrow(/^redirect \/rules$/);
+      await expect(openAgain({ next: 'https://evil.example/' })).rejects.toThrow(/^redirect \/$/);
+    });
+
+    it('says why to a person with no session, or with one that has no workspace', async () => {
+      await openAgain();
+      expect(screen.getByText(TOOK_TOO_LONG)).toBeTruthy();
+    });
+
+    it('says why to a person with an invite', async () => {
+      h.workspace = 'w1';
+      for (const invite of ['c'.repeat(43), 'no-token']) {
+        await openAgain({ invite });
+        expect(screen.getByText(TOOK_TOO_LONG)).toBeTruthy();
+        cleanup();
+      }
+    });
+
+    it('is the only refusal that a session goes past: the others stay on the page, so that no page sends the person in a circle', async () => {
+      h.workspace = 'w1';
+      const codes = Object.values(signInErrors).filter(
+        (value) => typeof value === 'string' && /^[a-z]+(_[a-z]+)*$/.test(value),
+      ) as string[];
+      expect(codes).toEqual(expect.arrayContaining(['no_workspace', 'signed_out', 'access_denied', 'sign_in_failed', 'state_mismatch']));
+      for (const code of [...codes, 'internal_server_error', 'account_not_linked', 'made_up']) {
+        // The waitlist has a page of its own.
+        if (code === 'state_mismatch' || code === 'waitlisted') continue;
+        await open(code);
+        expect(screen.getByRole('heading', { level: 1, name: 'Log in to Madison' })).toBeTruthy();
+        cleanup();
+      }
     });
   });
 

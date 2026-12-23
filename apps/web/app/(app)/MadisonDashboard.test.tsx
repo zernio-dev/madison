@@ -1,12 +1,14 @@
 // @vitest-environment jsdom
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
-import { cleanup, render, screen, waitFor, within } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import type { FeedResponse, LiveCount, Problem, StreamEntry } from '@madison/core/madison';
 
 vi.mock('next/navigation', () => ({ useRouter: () => ({ push: vi.fn() }) }));
+vi.mock('@/components/ui/sonner', () => ({ toast: { success: vi.fn(), error: vi.fn() } }));
 
+import { toast } from '@/components/ui/sonner';
 import { MadisonDashboard } from './MadisonDashboard';
 import { AccountsProvider } from './platform';
 
@@ -30,6 +32,9 @@ const FINE: FeedResponse = {
     campaignsWatched: 3,
     checks: [{ key: 'spend-pace', label: 'Spend pace', kind: 'hourly', state: 'ok', reason: null, lastRunAt: '2026-10-13T07:07:00.000Z' }],
     failedSources: [],
+    firstCheck: 'done',
+    hadResults: true,
+    unwatched: null,
     kinds: {
       hourly: { ...kind, last: {} as NonNullable<FeedResponse['status']['kinds']['hourly']['last']> },
       daily: kind,
@@ -82,7 +87,7 @@ const reviewed = (stands: boolean) =>
 const down = () => new Response('{}', { status: 502 });
 type Answer = (url: URL) => Response | undefined;
 
-function show(answer: Answer, platforms: ('google' | 'meta')[] = ['google', 'meta']) {
+function show(answer: Answer, platforms: ('google' | 'meta')[] = ['google', 'meta'], cloud = false) {
   vi.stubGlobal(
     'fetch',
     vi.fn(async (input: string) => {
@@ -96,7 +101,7 @@ function show(answer: Answer, platforms: ('google' | 'meta')[] = ['google', 'met
   render(
     <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
       <AccountsProvider value={platforms.map((platform) => ({ customerId: platform, platform }))}>
-        <MadisonDashboard />
+        <MadisonDashboard cloud={cloud} />
       </AccountsProvider>
     </QueryClientProvider>,
   );
@@ -220,6 +225,153 @@ describe('the reads of the page', () => {
   });
 });
 
+describe('a check by hand', () => {
+  const RUN = {
+    id: 's',
+    platform: 'google' as const,
+    kind: 'hourly' as const,
+    trigger: 'cron' as const,
+    startedAt: '2026-10-13T08:00:10.000Z',
+    report: null,
+    error: null,
+  };
+  const ENDED = {
+    ...RUN,
+    status: 'ok' as const,
+    finishedAt: '2026-10-13T08:01:00.000Z',
+    counts: { opened: 2, escalated: 0, resolved: 0, refreshed: 0 },
+  };
+  const feedOf = (
+    last: typeof ENDED | null,
+    running: boolean,
+    firstCheck: FeedResponse['status']['firstCheck'] = 'done',
+  ): FeedResponse => ({
+    ...FINE,
+    status: {
+      ...FINE.status,
+      firstCheck,
+      hadResults: firstCheck === 'done',
+      kinds: { ...FINE.status.kinds, hourly: { ...kind, last, running } },
+    },
+  });
+  const openRuns = async () => userEvent.click(await screen.findByRole('tab', { name: 'Runs' }));
+  const runHourly = { name: 'Run the hourly checks now' };
+
+  it('shows the check that ended just before the press, with its time and what it found, and no error', async () => {
+    const pressed: string[] = [];
+    show((url) => {
+      if (url.pathname === '/api/feed') return Response.json(feedOf(ENDED, false));
+      if (url.pathname !== '/api/sweep') return undefined;
+      pressed.push(url.pathname);
+      return Response.json({ since: { google: ENDED.startedAt } });
+    });
+    await openRuns();
+    await userEvent.click(await screen.findByRole('button', runHourly));
+    await waitFor(() => expect(toast.success).toHaveBeenCalledTimes(1));
+    expect(vi.mocked(toast.success).mock.calls[0]).toEqual([
+      expect.stringMatching(/^The hourly check ended .*\d\d:01.*\.$/),
+      { description: '2 new problems' },
+    ]);
+    expect(pressed).toHaveLength(1);
+    expect(screen.queryByRole('alert')).toBeNull();
+    expect(await screen.findByRole('button', runHourly)).toBeTruthy();
+  });
+
+  it.each([
+    ['by itself', false],
+    ['while the daily check still runs', true],
+  ])('says to a new person that the first check runs, at the top and in Runs, and brings the result %s', async (_when, daily) => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      const withDaily = (feed: FeedResponse) => {
+        feed.status.kinds.daily = { ...kind, running: daily };
+        return feed;
+      };
+      let feed = withDaily(feedOf(null, true, 'running'));
+      let found: unknown = NOTHING;
+      show((url) =>
+        url.pathname === '/api/feed' ? Response.json(feed) : url.pathname === '/api/problems' ? Response.json(found) : undefined,
+      );
+      const seen: string[] = [];
+      expect(await heading('Your first check is running')).toBeTruthy();
+      expect(screen.queryByTestId('ring-middle')).toBeNull();
+      const watch = new MutationObserver(() => seen.push(screen.queryByRole('heading', { level: 1 })?.textContent ?? ''));
+      watch.observe(document.body, { subtree: true, childList: true, characterData: true });
+      // Nobody has looked yet: nothing says that all is well.
+      for (const text of ['Nothing to fix right now.', 'No results yet.']) expect(screen.queryByText(text)).toBeNull();
+      fireEvent.click(screen.getByRole('tab', { name: 'Runs' }));
+      expect(await screen.findAllByText('Your first check is running')).toHaveLength(daily ? 3 : 2);
+      expect(screen.queryByRole('button', runHourly)).toBeNull();
+      fireEvent.click(screen.getByRole('tab', { name: 'Signals' }));
+      expect(await screen.findByText('No results yet.')).toBeTruthy();
+
+      const matching: LiveCount[] = [{ checkKey: 'spend-pace', severity: 'critical', state: 'open', count: 1 }];
+      found = { items: [critical({})], total: 1, live: matching, matching };
+      feed = withDaily(feedOf(ENDED, false));
+      await vi.advanceTimersByTimeAsync(6_000);
+      expect(await heading('You have 1 open problem')).toBeTruthy();
+      expect(await screen.findByTestId('ring-middle')).toBeTruthy();
+      watch.disconnect();
+      // Not even for a moment.
+      expect(seen).not.toContain('No open problems');
+      fireEvent.click(screen.getByRole('tab', { name: 'Runs' }));
+      expect(await screen.findByRole('button', runHourly)).toBeTruthy();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it.each([
+    ['failed', 'Your first check did not finish'],
+    ['none', 'Madison has not checked your ads yet'],
+  ] as const)('with the first check %s, says so with the next time, and not that nothing is to fix', async (state, title) => {
+    const feed = feedOf(null, false, state);
+    feed.status.kinds.hourly.nextAt = '2026-10-13T09:00:00.000Z';
+    show((url) => (url.pathname === '/api/feed' ? Response.json(feed) : undefined));
+    expect(await heading(title)).toBeTruthy();
+    expect(screen.getByText(/^The next check is at \d\d:00\.$/)).toBeTruthy();
+    expect(await screen.findByText('No results yet.')).toBeTruthy();
+    expect(screen.queryByTestId('ring-middle')).toBeNull();
+    expect(screen.queryByText('Nothing to fix right now.')).toBeNull();
+  });
+
+  it.each([
+    ['running', 'The check is running'],
+    ['failed', 'The last check did not finish'],
+    ['none', 'Madison has not checked this ad account yet'],
+  ] as const)('calls no check the first one after a change of the ad account: %s', async (state, title) => {
+    const feed = feedOf(null, state === 'running', state);
+    feed.status.hadResults = true;
+    show((url) => (url.pathname === '/api/feed' ? Response.json(feed) : undefined));
+    expect(await heading(title)).toBeTruthy();
+    expect(screen.queryByTestId('ring-middle')).toBeNull();
+    await openRuns();
+    expect(screen.queryByText(/first check/)).toBeNull();
+    expect(screen.queryByText('No open problems')).toBeNull();
+  });
+
+  it('shows the error of a check that failed, and says nothing new when an account was left out', async () => {
+    const answers = [
+      { accounts: [{ status: 'parked', counts: null }] },
+      {
+        accounts: [
+          { status: 'skipped', counts: null },
+          { status: 'ok', counts: { opened: 1 } },
+        ],
+      },
+    ];
+    vi.mocked(toast.success).mockClear();
+    show((url) => (url.pathname === '/api/sweep' ? Response.json(answers.shift()) : undefined));
+    await openRuns();
+    await userEvent.click(await screen.findByRole('button', runHourly));
+    expect(await screen.findByText('The hourly check could not read any data. The next one runs by itself.')).toBeTruthy();
+    expect(toast.success).not.toHaveBeenCalled();
+    await userEvent.click(await screen.findByRole('button', runHourly));
+    await waitFor(() => expect(toast.success).toHaveBeenCalledTimes(1));
+    expect(vi.mocked(toast.success).mock.calls[0]![1]).toEqual({ description: undefined });
+  });
+});
+
 describe('the platforms', () => {
   it('says the platform of each problem to a screen reader, in the actions at the top and in Signals', async () => {
     const matching: LiveCount[] = [{ checkKey: 'spend-pace', severity: 'critical', state: 'open', count: 2 }];
@@ -282,5 +434,138 @@ describe('a report that a person cleared', () => {
     });
     expect(await screen.findByText('Nothing to fix right now.')).toBeTruthy();
     expect(screen.queryByText('Do what yesterday says')).toBeNull();
+  });
+});
+
+describe('ad accounts that no check watches', () => {
+  const ALLOW = 'Allow changes';
+  const SENTENCE = 'Madison makes its alerts in Zernio. It changes your ads only when you approve, or by a rule that you set to automatic.';
+  type Unwatched = NonNullable<FeedResponse['status']['unwatched']>;
+  const none = (over: Partial<Unwatched> = {}): Unwatched => ({
+    state: 'missing',
+    platforms: ['google', 'meta'],
+    checked: [],
+    problem: 'Madison may not change ad rules in Zernio.',
+    ...over,
+  });
+  const keysOf = ({ mayWrite = false, canChange = true } = {}) => ({
+    keys: {},
+    canChange,
+    zernioLogin: { state: 'connected', workspaceName: 'Acme', mayWrite, connectedBy: 'u1' },
+  });
+  const see = (
+    unwatched: Unwatched,
+    { keys = keysOf(), cloud = true, running = false, more }: { keys?: object; cloud?: boolean; running?: boolean; more?: Answer } = {},
+  ) => {
+    const hourly = { ...FINE.status.kinds.hourly, running, nextAt: '2026-10-13T09:00:00.000Z' };
+    const status = { ...FINE.status, unwatched, kinds: { ...FINE.status.kinds, hourly } };
+    show(
+      (url) => more?.(url) ?? at('/api/feed', { ...FINE, status })(url) ?? at('/api/settings/keys', keys)(url),
+      ['google', 'meta'],
+      cloud,
+    );
+  };
+  const saysAllIsFine = () =>
+    [/^No open problems/, 'Nothing to fix right now.', 'Your ads look fine.'].flatMap((text) => screen.queryAllByText(text));
+
+  it('is the title, with the way to Zernio for an owner whose login may only read, and nothing says that all is fine', async () => {
+    see(none());
+    expect(await heading('Madison does not watch your ads yet')).toBeTruthy();
+    expect(await screen.findByRole('button', { name: ALLOW })).toBeTruthy();
+    expect(screen.getByText(SENTENCE)).toBeTruthy();
+    expect(await screen.findByText('No results yet.')).toBeTruthy();
+    expect(saysAllIsFine()).toEqual([]);
+    expect(screen.queryByTestId('ring-middle')).toBeNull();
+    // The button says why, so the server's own sentence is not there too.
+    expect(screen.queryByText('Madison may not change ad rules in Zernio.')).toBeNull();
+    expect(screen.getByRole('button', { name: 'Checks' }).querySelector('.bg-success')).toBeNull();
+    await userEvent.click(screen.getByRole('tab', { name: 'Signals' }));
+    await waitFor(() => expect(screen.getAllByText('No results yet.')).toHaveLength(2));
+    expect(saysAllIsFine()).toEqual([]);
+  });
+
+  it('starts at Monitoring, to come back to it', async () => {
+    const assign = vi.fn();
+    vi.stubGlobal('location', { ...window.location, assign });
+    see(none(), { more: at('/api/settings/zernio-login', { url: 'https://zernio.example/oauth' }) });
+    await userEvent.click(await screen.findByRole('button', { name: ALLOW }));
+    await waitFor(() => expect(assign).toHaveBeenCalledWith('https://zernio.example/oauth'));
+    const [, init] = (vi.mocked(fetch).mock.calls as unknown as [string, RequestInit?][]).find(([url]) => url.endsWith('/zernio-login'))!;
+    expect(JSON.parse(String(init?.body))).toEqual({ from: 'monitoring' });
+  });
+
+  it('says to a member who acts, with no button', async () => {
+    see(none(), { keys: keysOf({ canChange: false }) });
+    expect(await screen.findByText('An owner allows it in Settings.')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: ALLOW })).toBeNull();
+    expect(screen.queryByText(SENTENCE)).toBeNull();
+  });
+
+  it('keeps an open problem first, and the button is still there', async () => {
+    const matching: LiveCount[] = [{ checkKey: 'user-rule', severity: 'critical', state: 'open', count: 1 }];
+    see(none(), { more: at('/api/problems', { items: [critical({})], total: 1, live: matching, matching }) });
+    expect(await heading('You have 1 open problem')).toBeTruthy();
+    expect(screen.getByText('Madison does not watch your ads yet')).toBeTruthy();
+    expect((await screen.findByTestId('ring-middle')).textContent).toBe('Fix now 1 critical');
+    expect(await screen.findByRole('button', { name: ALLOW })).toBeTruthy();
+  });
+
+  it('names the one platform of two, and what is empty is said of the other one only', async () => {
+    see(none({ platforms: ['meta'], checked: ['google'] }));
+    expect(await heading('Madison does not watch your Meta Ads yet')).toBeTruthy();
+    // Google Ads was checked, so its 0 is an answer.
+    expect((await screen.findByTestId('ring-middle')).textContent).toBe('Open 0 problems');
+    const empty = await screen.findByText('Nothing to fix on Google Ads right now.');
+    expect(empty.querySelector('svg')).toBeNull();
+    await userEvent.click(screen.getByRole('tab', { name: 'Signals' }));
+    expect(await screen.findByText('No open problems on Google Ads.')).toBeTruthy();
+  });
+
+  it.each([
+    ['the login may change ads', { keys: keysOf({ mayWrite: true }) }],
+    ['a self-hosted Madison, which has no such login', { cloud: false }],
+  ])('says why it did not work, with no button: %s', async (_name, options) => {
+    see(none({ problem: 'Zernio is busy.' }), options);
+    expect(await heading('Madison does not watch your ads yet')).toBeTruthy();
+    expect(await screen.findByText('Zernio is busy.')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: ALLOW })).toBeNull();
+    const asked = vi.mocked(fetch).mock.calls.map(([url]) => String(url));
+    expect(asked.includes('/api/settings/keys')).toBe('keys' in options);
+  });
+
+  it.each([
+    [
+      'the alerts are gone in Zernio',
+      { problem: null, gone: true as const },
+      keysOf({ mayWrite: true }),
+      'Madison does not watch your ads',
+      "Madison's alerts in Zernio are missing or turned off.",
+    ],
+    [
+      'the server does not say what the login may do',
+      { problem: 'Zernio is busy.' },
+      null,
+      'Madison does not watch your ads yet',
+      'Zernio is busy.',
+    ],
+  ])('is never a title alone: %s', async (_name, over, keys, title, text) => {
+    const broken: Answer = (url) => (url.pathname === '/api/settings/keys' ? down() : undefined);
+    see(none(over), keys ? { keys } : { more: broken });
+    expect(await heading(title)).toBeTruthy();
+    expect(await screen.findByText(text)).toBeTruthy();
+    expect(screen.queryByRole('button', { name: ALLOW })).toBeNull();
+  });
+
+  it.each([
+    ['making', false, 'Madison is setting up its checks', null],
+    ['made', false, "Madison's checks are set up", /^The next check is at/],
+    ['made', true, 'The check is running', null],
+  ] as const)('after the person allowed it: %s, with a check that runs: %s', async (state, running, title, text) => {
+    see(none({ state, problem: null }), { running });
+    expect(await heading(title)).toBeTruthy();
+    if (text) expect(screen.getByText(text)).toBeTruthy();
+    expect(screen.queryByTestId('ring-middle')).toBeNull();
+    expect(screen.queryByRole('button', { name: ALLOW })).toBeNull();
+    expect(saysAllIsFine()).toEqual([]);
   });
 });

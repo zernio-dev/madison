@@ -27,6 +27,7 @@ const good = {
     'image: ghcr.io/zernio-dev/madison-web:${MADISON_VERSION:-1.2.3}\nimage: ghcr.io/zernio-dev/madison-agent:${MADISON_VERSION:-1.2.3}\n',
   'apps/server/package.json': '{\n  "name": "x",\n  "version": "1.2.3",\n  "dependencies": { "y": "9.9.9" }\n}\n',
   'apps/server/src/guard.ts': "app = 'madison-agentd/1.2.3'\n",
+  'packages/core/madison/version.ts': "export const MADISON_VERSION = '1.2.3';\n",
   'apps/server/test/agent-user.test.ts': "'madison-agentd/1.2.3'\n",
   'apps/server/test/shell-folders.test.ts': "'madison-agentd/1.2.3'\n",
   'README.md': 'git clone --branch v1.2.3 https://github.com/zernio-dev/madison\nDocker 28\n',
@@ -103,7 +104,7 @@ test('no notes, or notes with a part missing or in another order, stop the relea
   ])
     one(inNotes(from, to), /the parts must be, in this order/);
   assert.ok(inNotes('- **Pause.** What', 'What').length > 0);
-  one(inNotes('npx @zernio/madison update', 'npm update'), /must have the command/);
+  one(inNotes('npx @zernio/madison@latest update', 'npm update'), /must have the command/);
 });
 
 test('the numbers are the counted ones: the first line, the highlights and "Plus N more"', () => {
@@ -119,7 +120,7 @@ test('the numbers are the counted ones: the first line, the highlights and "Plus
 test('one more change, no more change, and too many highlights', () => {
   const build = (highlights, changes, plus) =>
     problems({
-      'docs/releases/v1.2.3.md': `**v1.2.3** · ${changes} ${changes === 1 ? 'change' : 'changes'}\n\n${Array.from({ length: highlights }, (_, i) => `- **Name ${i}.** Text.`).join('\n')}\n\n${plus ? `${plus}\n\n` : ''}## How to update\n\nnpx @zernio/madison update\n\n<details>\n<summary>Full changelog</summary>\n\n${Array.from({ length: changes }, (_, i) => `- Fix ${i}.`).join('\n')}\n\n</details>\n`,
+      'docs/releases/v1.2.3.md': `**v1.2.3** · ${changes} ${changes === 1 ? 'change' : 'changes'}\n\n${Array.from({ length: highlights }, (_, i) => `- **Name ${i}.** Text.`).join('\n')}\n\n${plus ? `${plus}\n\n` : ''}## How to update\n\nnpx @zernio/madison@latest update\n\n<details>\n<summary>Full changelog</summary>\n\n${Array.from({ length: changes }, (_, i) => `- Fix ${i}.`).join('\n')}\n\n</details>\n`,
     });
   assert.deepEqual(build(1, 1), []);
   assert.deepEqual(build(1, 2, 'Plus 1 more fix or improvement.'), []);
@@ -139,8 +140,21 @@ test('a picture is in the repository, small, with a text and the full address of
 
 test('a link to another version, and words that are not for the public, are found', () => {
   one(inNotes('blob/v1.2.3/docs/user', 'blob/v1.2.2/docs/user'), /is a link to another version/);
-  for (const word of ['ZERNIO-12', 'CVE-2026-1', '@somebody', 'madison-dev', '<!-- a note -->'])
+  for (const word of ['ZERNIO-12', 'CVE-2026-1', '@somebody', '<!-- a note -->'])
     one(inNotes('- Fix 9.', `- Fix 9 (${word}).`), /does not go in public notes/);
+});
+
+test('of zernio-dev, the notes name only the public repository and its images', () => {
+  for (const name of ['other', 'madison-other', 'madison-web-other', 'madison2', 'madison.other', 'madison_other', 'other.git'])
+    for (const text of [`zernio-dev/${name}`, `https://github.com/zernio-dev/${name}/pull/1`, `git@github.com:zernio-dev/${name}`])
+      assert.ok(
+        inNotes('- Fix 9.', `- Fix 9 (${text}).`).some((problem) => problem.includes(`"zernio-dev/${name}" does not go in public notes`)),
+        text,
+      );
+  for (const name of ['madison', 'madison.git', 'madison-web:1.2.3', 'madison-agent']) {
+    const text = `https://example.com/zernio-dev/${name}`;
+    assert.deepEqual(inNotes('- Fix 9.', `- Fix 9: ${text}.`), [], text);
+  }
 });
 
 test('as a program: the version on one line, or exit 1 with each problem', () => {

@@ -115,6 +115,15 @@ describe('chat routines repository', () => {
       'where ("madison_chat_routines"."workspace_id" = $3 and "madison_chat_routines"."id" = $4 and "madison_chat_routines"."enabled" = $5 and "madison_chat_routines"."next_run_at" = $6 and "madison_chat_routines"."deleted_at" is null)',
     );
   });
+  it('writes the end of a run only while the routine runs in the name of the same person', async () => {
+    const mine = { workspaceId: 'w', routineId: ROUTINE_ID, userEmail: 'mia@example.com' };
+    expect(await claimChatRoutine(fakeDb(), { ...mine, dueAt: NOW, nextRunAt: NOW })).toBeNull();
+    expect(await updateChatRoutine(fakeDb(), { ...mine, change: { lastError: null } })).toBeNull();
+    for (const { text, values } of statements) {
+      expect(text).toMatch(/where .*"madison_chat_routines"\."user_email" = \$\d+/);
+      expect(values).toContain('mia@example.com');
+    }
+  });
   it('inserts a routine under whoever wrote it and reads the row back', async () => {
     answers = [[row]];
     const inserted = await insertChatRoutine(fakeDb(), {

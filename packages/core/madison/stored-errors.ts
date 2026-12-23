@@ -81,6 +81,7 @@ export const ROUTINE_WAITS = {
   makerGone: 'the person who made this routine is no longer in the workspace; make a new one to go on',
   makerLeft: 'the person who made this routine has left; change its prompt or schedule and turn it on, and it runs in your name',
   limit: 'the workspace reached a limit of its use; Madison tries again in an hour',
+  noModel: 'the model of this routine is not connected; connect it in Settings',
 } as const;
 /** Why a follow-up that never ran was turned off: its chat still shows it, so that a person can run or delete it. */
 export const FOLLOWUP_MISSED: readonly string[] = [ROUTINE_WAITS.missed, ROUTINE_WAITS.makerGone];

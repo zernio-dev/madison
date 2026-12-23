@@ -115,7 +115,7 @@ describe('the model choice', () => {
     });
   });
 
-  it('says which access Codex refused: its login, and the key it uses (ZERNIO-4989)', async () => {
+  it('says which access Codex refused: its login, and the key it uses', async () => {
     h.readCodex.mockResolvedValue({ codexLogin: 'refused', signInCommand: 'CODEX_HOME=/d/codex codex login --device-auth' });
     h.readAgentProvider.mockResolvedValue({
       ...agent(),
@@ -195,7 +195,10 @@ describe('a provider key that the owner pastes', () => {
     for (const wrong of ['', 'another', `${CALLBACK}x`]) expect((await keyFor('openai', wrong)).status).toBe(401);
     expect((await keyFor('anthropic')).status).toBe(400);
     vi.stubEnv('MADISON_AUTH', 'zernio');
-    expect((await keyFor('openai')).status).toBe(404);
+    const none = await keyFor('openai');
+    expect(none.status).toBe(404);
+    // The agent service reads these words.
+    expect(await none.text()).toContain('stores no key');
   });
 
   it('is refused when the provider refuses it, or when the agent has one in .env, and nothing is stored', async () => {

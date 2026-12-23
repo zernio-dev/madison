@@ -11,6 +11,7 @@ import type { MadisonQueries } from './types';
  * - `key.changed`, `key.removed`: a key of the workspace was saved or removed (secrets.repository.ts). The self-hosted key code
  *   names no person (its install has one); in a hosted Madison the row names the person of the request (`withMadisonRequest`)
  *   unless the caller passes another `actorUserId`.
+ * - `key.checked` (hosted only): Madison asked a provider about a key that a person gave (setup/cloud-keys.ts, which counts them).
  * - `member.*`: who joins, leaves or changes role (the members of a hosted workspace).
  * - `ad_change.decided`: a person confirmed or rejected an ad change that a chat staged, in both kinds of install (the change id, the chat id,
  *   the decision and Zernio's status; app/api/ad-changes). A confirm that was sent also has its `outcome`, and the name, the ids and the
@@ -26,6 +27,7 @@ export const AUDIT_ACTIONS = [
   'workspace.adopted',
   'key.changed',
   'key.removed',
+  'key.checked',
   'settings.changed',
   'member.invited',
   'member.joined',

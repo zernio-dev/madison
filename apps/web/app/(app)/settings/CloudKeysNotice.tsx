@@ -51,16 +51,15 @@ export function WhoDoes({ what }: { what: string }) {
 }
 
 /**
- * Over Monitoring and Settings of a hosted workspace, the first-run step that is still open: a key that Madison needs is missing.
- * Those are Zernio's and the one of the model that the owner chose (Claude by default). Without it a chat or a job is refused with
- * "Add your … API key in Settings". The owner's button opens the set-up while it is not done, else that key's field. A member
- * learns who adds it.
+ * Over Monitoring and Settings of a hosted workspace: Zernio is not there, or the key of the model that the owner chose (Claude by
+ * default) is stored and does not open any more, so a chat or a job is refused. No key of a model at all is no fault: Monitoring says it
+ * in its own bar (ModelNotice). The owner's button opens the set-up while it is not done, else that key's field. A member learns who adds it.
  */
 export function CloudKeysNotice() {
   const { data: keys } = useCloudKeys();
   if (!keys) return null;
   const needed: CloudKeyName[] = ['zernio', CLOUD_PROVIDER_KEYS[keys.model.provider]];
-  const missing = needed.filter((name) => (name === 'zernio' ? !hasZernioAccess(keys) : keys.keys[name].state !== 'set'));
+  const missing = needed.filter((name) => (name === 'zernio' ? !hasZernioAccess(keys) : keys.keys[name].state === 'unreadable'));
   const [first] = missing;
   if (!first) return null;
   // Where Zernio is a connection and not a key, it goes first: the model's key is asked for after it.

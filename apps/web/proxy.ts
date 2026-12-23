@@ -46,7 +46,10 @@ export function proxy(request: NextRequest): NextResponse {
   if (opensWithoutSession(pathname)) return NextResponse.next();
   // The page's own check does not know its address: the header says it.
   if (signedIn) return noStore(NextResponse.next({ request: { headers } }));
-  const login = new URL(loginAddress({ error: SIGNED_OUT, next: `${pathname}${search}` }), request.nextUrl);
+  // The choice about an invite is no page to come back to: every login leads there, with the invite of the link.
+  const back =
+    pathname === '/join' ? { invite: searchParams.get('invite'), next: searchParams.get('next') } : { next: `${pathname}${search}` };
+  const login = new URL(loginAddress({ error: SIGNED_OUT, ...back }), request.nextUrl);
   // A form of a page that is open since before the logout: the browser opens the login page, and does not send the form to it.
   const reads = request.method === 'GET' || request.method === 'HEAD';
   return noStore(NextResponse.redirect(login, reads ? 307 : 303));

@@ -24,7 +24,7 @@ import {
   withoutSecrets,
 } from './agent.mjs'
 import { HELP, parseArgs } from './args.mjs'
-import { ArchiveError, MARKER, VERSION_IN_COMPOSE, archiveUrl, download, extract, inspect, latestVersion } from './archive.mjs'
+import { ArchiveError, MARKER, VERSION_IN_COMPOSE, archiveUrl, check, download, extract, inspect, latestVersion } from './archive.mjs'
 import { COMMAND, quoted } from './command.mjs'
 import { compare, dockerCheck, oldDocker } from './docker.mjs'
 import { openCommand, webUrl } from './open.mjs'
@@ -71,10 +71,13 @@ export const real = {
   },
   fetch: (...args) => fetch(...args),
   wait: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+  /** The release of this program, and the hashes of its files: release-files.mjs writes them in the npm package. A copy of the repository has none. */
+  own: () => {
+    const { version } = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'))
+    const list = new URL('release-files.json', import.meta.url)
+    return { version, files: existsSync(list) ? JSON.parse(readFileSync(list, 'utf8')).files : null }
+  },
 }
-
-const here = new URL('../package.json', import.meta.url)
-const own = () => JSON.parse(readFileSync(here, 'utf8'))
 
 /** The version that a folder's `compose.yaml` starts: `${MADISON_VERSION:-0.1.0}`. */
 function installedVersion(dir) {
@@ -105,7 +108,7 @@ const folderOf = (opts, ctx) => resolve(opts.dir ?? ctx.env.MADISON_DIR ?? DEFAU
 
 /** The command that a text names, for the Madison in `dir`: without the folder it would look in the default one. */
 const again = (ctx, dir, verb = '') =>
-  `${COMMAND}${verb && ` ${verb}`}${dir === DEFAULT_FOLDER && !ctx.env.MADISON_DIR ? '' : ` --dir ${quoted(dir)}`}`
+  `${COMMAND}${verb === 'update' && COMMAND.startsWith('npx ') ? '@latest' : ''}${verb && ` ${verb}`}${dir === DEFAULT_FOLDER && !ctx.env.MADISON_DIR ? '' : ` --dir ${quoted(dir)}`}`
 
 /** `ctx.run` with an environment that holds none of the secrets of this run. */
 const quiet =
@@ -150,7 +153,11 @@ function needInstallTools(ctx, opts) {
 /** The bytes of the release archive: downloaded, or read from `--from` (the tests). Nothing is written yet. */
 async function getArchive(ctx, opts, version) {
   ctx.out(opts.from ? 'Reading the archive ...' : `Getting Madison ${version} ...`)
-  return opts.from ? readFileSync(opts.from) : await download(archiveUrl(version), { fetch: ctx.fetch })
+  if (opts.from) return readFileSync(opts.from)
+  const buffer = await download(archiveUrl(version), { fetch: ctx.fetch })
+  const own = ctx.own()
+  check(buffer, version, own.version === version ? own.files : null)
+  return buffer
 }
 
 /** Puts the files of a checked archive in `dir`. Returns the version of the files. */
@@ -323,7 +330,7 @@ async function install(ctx, opts) {
         // --terminal: setup takes the model provider and its key, as it takes them with --yes.
         ...(opts.terminal ? readProviderSecrets(opts, ctx.env) : {}),
       }
-  const version = own().version
+  const { version } = ctx.own()
   // The brain's input is checked before anything is installed: a typo does not cost a whole install.
   if (opts.brainWebsite && !(opts.brand ?? secrets.company))
     throw new Stop('--brain-website needs the brand: give --brand <name>, or --company <name>.')
@@ -381,6 +388,12 @@ async function update(ctx, opts) {
     start()
     return
   }
+  // Only the program of a release has the hashes of its files, and npx can keep an older program.
+  const { version } = ctx.own()
+  if (!opts.from && version !== '0.0.0' && compare(parts(version), parts(latest)) < 0)
+    throw new Stop(
+      `Madison ${latest} is there. To get it, run \`${again(ctx, dir, 'update')}\`. If you did, npm does not have it yet: try later.`,
+    )
   // The archive is downloaded and its list is checked first: a backup stops Madison for a while, and a download that fails must not cost that.
   const archive = await getArchive(ctx, opts, latest)
   inspect(archive)
@@ -421,6 +434,11 @@ function compose(ctx, dir, args) {
 /** All of Madison, or all but the Claude login of the page: a port that another program has must not keep Madison down. */
 function startAll(ctx, dir) {
   // As data_is_whole of scripts/setup, which has the same words.
+  const writer = join(dir, 'backups', '.running', 'container')
+  if (existsSync(writer))
+    throw new Stop(
+      `A container of a restore that was stopped can still write, so Madison was not started. Run docker rm -f ${quoted(readFileSync(writer, 'utf8').trim())}, then rm -r ${quoted(join(dir, 'backups', '.running'))}, and try again.`,
+    )
   if (has(dir, join('backups', '.running')))
     throw new Stop(
       `A backup or restore runs, so Madison was not started. Wait until it ends. If this computer was restarted since, none runs: then run rmdir ${quoted(join(dir, 'backups', '.running'))} and try again.`,
@@ -491,7 +509,7 @@ export async function main(argv, ctx = real) {
     return 0
   }
   if (opts.version) {
-    ctx.out(own().version)
+    ctx.out(ctx.own().version)
     return 0
   }
   try {

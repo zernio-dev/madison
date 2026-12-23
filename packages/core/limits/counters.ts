@@ -12,7 +12,7 @@ export const METRICS = [
   'jobs',
   'sweeps',
   'emails',
-  /** Web pages the workspace's chats read with web_fetch (ZERNIO-5033). */
+  /** Web pages the workspace's chats read with web_fetch. */
   'webFetches',
   'tokens',
   /** Seconds the sandbox was awake. */

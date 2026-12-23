@@ -1,14 +1,17 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-const h = vi.hoisted(() => ({ readAgentState: vi.fn(), company: { accounts: undefined as unknown } }));
+const h = vi.hoisted(() => ({ readAgentState: vi.fn(), hadModel: vi.fn(), company: { accounts: undefined as unknown } }));
 vi.mock('@madison/core/logger', () => ({ logger: { info: vi.fn(), warn: vi.fn() } }));
 vi.mock('../services/agent-client', () => ({ readAgentState: h.readAgentState }));
+vi.mock('../setup/had-model', async (original) => ({ ...(await original<object>()), hadModel: h.hadModel }));
+vi.mock('../../db', () => ({ getDb: vi.fn() }));
 vi.mock('../company-config', async (original) => ({
   ...(await original<typeof import('../company-config')>()),
   companyConfig: () => ({ workspace: { id: 'zernio' }, schedules: {}, accounts: h.company.accounts }),
 }));
 
 import { isSetupProven } from '../setup/contract';
+import { logger } from '@madison/core/logger';
 import { storyOf } from '../setup/story';
 import { forgetAdAccountNames } from '../setup/ad-account-list';
 import { readSetup } from '../setup/read-setup';
@@ -104,11 +107,10 @@ describe('readSetup', () => {
       expect(setup.ads[0]).toMatchObject({ state: 'connected', adAccountName: null });
       expect(setup).toMatchObject({ zernio: 'connected', complete: true });
     });
-    it('is not looked up for a login that ended', async () => {
+    it('is not shown for a login that ended', async () => {
       zernio([health('conn-google', { needsReconnect: true })]);
       withAdAccounts([{ platformAdAccountId: '123-456-7890', name: 'Example Shop' }]);
       expect((await readSetup({ ZERNIO_API_KEY: KEY })).ads[0]).toMatchObject({ state: 'reconnect', adAccountName: null });
-      expect(adAccountCalls()).toBe(0);
     });
     it('asks the list of the connection in the settings, for the ad accounts of Google', async () => {
       zernio([health('conn-google')]);
@@ -141,6 +143,33 @@ describe('readSetup', () => {
     zernio([health('conn-google')]);
     h.readAgentState.mockResolvedValue({ login, zernioKey: null });
     expect((await readSetup({ ZERNIO_API_KEY: KEY })).complete).toBe(false);
+  });
+  it('asks for no attention while nobody gave it a model yet, and asks for it when a login was lost, refused or cannot be made', async () => {
+    zernio([health('conn-google')]);
+    const read = async (login: object, model?: object) => {
+      h.readAgentState.mockResolvedValue({ login, model, claudeCode: null, zernioKey: true });
+      const { modelNone, attention } = await readSetup({ ZERNIO_API_KEY: KEY });
+      return { none: modelNone === true, attention };
+    };
+    const out = { ...claude, state: 'needed', kind: null };
+    const codex = { runtime: 'codex', needed: true, signedIn: false, how: null };
+    const quiet = { none: true, attention: false };
+    const loud = { none: false, attention: true };
+    h.hadModel.mockResolvedValue(false);
+    expect(await read(out)).toEqual(quiet);
+    expect(await read(out, codex)).toEqual(quiet);
+    expect(await read(out, { runtime: 'gemini', needed: true, signedIn: false, how: null })).toEqual(quiet);
+    // A login that is refused, an endpoint with no key, no Codex program.
+    expect(await read({ ...out, kind: 'api_key' })).toEqual(loud);
+    expect(await read(out, { ...codex, refused: 'login' })).toEqual(loud);
+    expect(await read(out, { ...codex, endpoint: true, endpointKeyMissing: true })).toEqual(loud);
+    expect(await read(out, { ...codex, programMissing: true })).toEqual(loud);
+    h.hadModel.mockResolvedValue(true);
+    expect(await read(out)).toEqual(loud);
+    // It is asked only when there is no login.
+    h.hadModel.mockClear();
+    expect(await read(claude)).toEqual({ none: false, attention: false });
+    expect(h.hadModel).not.toHaveBeenCalled();
   });
   it('asks Zernio nothing without a key', async () => {
     const setup = await readSetup({});
@@ -256,5 +285,107 @@ describe('readSetup', () => {
     zernio([]);
     await readSetup({ ZERNIO_STAFF_API_KEY: KEY, ZERNIO_URL: 'http://127.0.0.1:4010' });
     expect(String(fetchMock.mock.calls[0][0])).toMatch(/^http:\/\/127\.0\.0\.1:4010\/v2\/accounts\/conn-google\/health$/);
+  });
+
+  describe('with a Zernio that is slow', () => {
+    /** Each answer comes after its time, or never within the limit of the call. */
+    const slowly = (msOf: (path: string) => number) => {
+      const base = fetchMock.getMockImplementation()!;
+      fetchMock.mockImplementation(
+        (url, init) =>
+          new Promise((resolve, reject) => {
+            const timer = setTimeout(() => resolve(base(url, init)), msOf(new URL(String(url)).pathname));
+            init?.signal?.addEventListener('abort', () => {
+              clearTimeout(timer);
+              reject(init.signal!.reason);
+            });
+          }),
+      );
+    };
+    const isHealth = (path: string) => path.endsWith('/health');
+    const read = async (look: Parameters<typeof readSetup>[1]) => {
+      const from = Date.now();
+      const answer = readSetup({ ZERNIO_API_KEY: KEY }, look).then((setup) => ({ setup, ms: Date.now() - from }));
+      await vi.advanceTimersByTimeAsync(15_000);
+      return answer;
+    };
+    beforeEach(() => {
+      vi.useFakeTimers();
+      // The limit of a call, on the clock of the test.
+      vi.spyOn(AbortSignal, 'timeout').mockImplementation((ms) => {
+        const stop = new AbortController();
+        setTimeout(() => stop.abort(new DOMException('late', 'TimeoutError')), ms);
+        return stop.signal;
+      });
+      zernio([health('conn-google')]);
+      withAdAccounts([{ platformAdAccountId: '123-456-7890', name: 'Example Shop' }]);
+    });
+    afterEach(() => {
+      vi.useRealTimers();
+      vi.restoreAllMocks();
+    });
+
+    it('opens the page after 3 seconds, says which platform is not checked yet, and never that it works', async () => {
+      slowly((path) => (isHealth(path) ? 9_000 : 10));
+      const quick = await read('quick');
+      expect(quick.ms).toBe(3_000);
+      expect(quick.setup).toMatchObject({
+        later: true,
+        zernio: 'connected',
+        ads: [{ state: 'unknown', checking: true }, { state: 'missing' }],
+      });
+      expect(quick.setup.ads[1].checking).toBeUndefined();
+      const full = await read('all');
+      expect(full.ms).toBe(9_000);
+      expect(full.setup.ads[0]).toMatchObject({ state: 'connected', adAccountName: 'Example Shop' });
+      expect(full.setup.later).toBeUndefined();
+    });
+    it('waits for nobody after a full read with no answer', async () => {
+      slowly(() => 60_000);
+      const { setup, ms } = await read('all');
+      expect(ms).toBe(10_000);
+      expect(setup).toMatchObject({ zernio: 'unknown', ads: [{ state: 'unknown' }, { state: 'unknown' }] });
+      expect(JSON.stringify(setup)).not.toMatch(/checking|later/);
+    });
+    it('says at once that a login ended or that the key is refused', async () => {
+      zernio([health('conn-google', { needsReconnect: true })]);
+      const ended = (await read('quick')).setup;
+      expect(states(ended)).toEqual(['reconnect', 'missing']);
+      expect(ended.later).toBeUndefined();
+      zernio([], () => 401);
+      const refusedKey = (await read('quick')).setup;
+      expect(refusedKey.zernio).toBe('wrong_key');
+      expect(refusedKey.later).toBeUndefined();
+    });
+    it('asks for the name next to the state, and leaves it out of a quick look that does not know it', async () => {
+      slowly(() => 2_000);
+      const quick = await read('quick');
+      expect(quick.setup).toMatchObject({ later: true, ads: [{ state: 'connected', name: 'Acme Ads', adAccountName: null }, {}] });
+      expect(adAccountCalls()).toBe(0);
+      expect((await read('all')).ms).toBe(2_000);
+      const known = (await read('quick')).setup;
+      expect(known.ads[0].adAccountName).toBe('Example Shop');
+      expect(known.later).toBeUndefined();
+    });
+    it('reads the states with no names for a press, and asks nothing for one that needs nothing', async () => {
+      expect(states((await read('states')).setup)).toEqual(['connected', 'missing']);
+      expect(adAccountCalls()).toBe(0);
+      fetchMock.mockClear();
+      const { setup, ms } = await read('nothing');
+      expect([ms, setup.zernio, states(setup)]).toEqual([0, 'unknown', ['unknown', 'unknown']]);
+      expect(fetchMock).not.toHaveBeenCalled();
+      expect((await readSetup({}, 'nothing')).zernio).toBe('no_key');
+    });
+    it('logs the time of each call once, with no id and no name', async () => {
+      slowly((path) => (isHealth(path) ? 60_000 : 20));
+      vi.mocked(logger.info).mockClear();
+      await read('all');
+      expect(vi.mocked(logger.info).mock.calls).toEqual([
+        [
+          '[madison/setup] the calls to Zernio',
+          { look: 'all', calls: ['/accounts/:id/health 10000 ms, timeout', '/ad-accounts 20 ms', '/account-health 20 ms'] },
+        ],
+      ]);
+    });
   });
 });

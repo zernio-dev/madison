@@ -67,7 +67,7 @@ describe('chat turns', () => {
     expect((await limits({ caps: { turnsPerHour: 61 } }).canStartTurn()).ok).toBe(true);
   });
 
-  it('a suspended or deleting workspace starts no turn, job, sweep, email, model call or upload', async () => {
+  it('a suspended or deleting workspace starts no turn, job, sweep, email or model call', async () => {
     for (const status of ['suspended', 'deleting'] as const) {
       const workspace = limits({ status });
       for (const verdict of [
@@ -78,7 +78,6 @@ describe('chat turns', () => {
         await workspace.fetchWeb(),
         await workspace.canCallModel(),
         await workspace.canWakeSandbox(0),
-        workspace.canStore({ fileBytes: 1, usedBytes: 0 }),
       ])
         expect(refused(verdict)?.reason).toBe('suspended');
     }
@@ -109,7 +108,7 @@ describe('the monthly infra spend ($2)', () => {
     expect(await workspace.takeSpendWarning()).toBe(true);
   });
 
-  it('just under 100%: chat and jobs run; at 100%: they pause until next month, and sweeps, uploads and email stay', async () => {
+  it('just under 100%: chat and jobs run; at 100%: they pause until next month, and sweeps and email stay', async () => {
     await fill('infraUsd', 1.999);
     const workspace = limits();
     expect((await workspace.canStartTurn()).ok).toBe(true);
@@ -122,7 +121,6 @@ describe('the monthly infra spend ($2)', () => {
     expect(refused(await workspace.startJob())?.reason).toBe('infraUsdPerMonth');
     expect(refused(await workspace.canWakeSandbox(0))?.reason).toBe('infraUsdPerMonth');
     expect((await workspace.startSweep()).ok).toBe(true);
-    expect(workspace.canStore({ fileBytes: 10, usedBytes: 0 }).ok).toBe(true);
     expect((await workspace.sendEmail()).ok).toBe(true);
     expect(await workspace.takeSpendWarning()).toBe(true);
   });
@@ -220,28 +218,6 @@ describe('jobs and sweeps', () => {
   });
 });
 
-describe('storage', () => {
-  const MB = 1024 * 1024;
-
-  it('25 MB per file: exactly 25 MB passes, one byte more is refused', () => {
-    const workspace = limits();
-    expect(workspace.canStore({ fileBytes: 25 * MB, usedBytes: 0 }).ok).toBe(true);
-    expect(refused(workspace.canStore({ fileBytes: 25 * MB + 1, usedBytes: 0 }))).toMatchObject({
-      reason: 'fileMb',
-      message: 'Upload refused: the file is larger than 25 MB per file.',
-    });
-  });
-
-  it('500 MB of brain and images: filling it exactly passes, one byte over is refused', () => {
-    const workspace = limits();
-    expect(workspace.canStore({ fileBytes: MB, usedBytes: 499 * MB }).ok).toBe(true);
-    expect(refused(workspace.canStore({ fileBytes: MB + 1, usedBytes: 499 * MB }))).toMatchObject({
-      reason: 'storageMb',
-      message: 'Upload refused: the brain and images would pass 500 MB.',
-    });
-  });
-});
-
 describe('email', () => {
   it('20 per day: the 20th goes and costs, the 21st is dropped with a message', async () => {
     const workspace = limits();
@@ -273,7 +249,8 @@ describe('model tokens', () => {
     await workspace.recordTokens(1);
     expect(refused(await workspace.canCallModel())).toMatchObject({
       reason: 'modelTokensPerDay',
-      message: 'Limit reached (2,000,000 model tokens per day), try again at 2026-12-22 00:00 UTC.',
+      message:
+        "Madison's daily limit is reached (2,000,000 model tokens per day), try again at 2026-12-22 00:00 UTC. This is not a problem with your key.",
     });
   });
 
@@ -342,16 +319,8 @@ describe('the mirrors', () => {
 });
 
 describe('inputs that are not numbers', () => {
-  it('refuse an upload of unknown or negative size, and a wake with an unknown count', async () => {
+  it('refuse a wake with an unknown count', async () => {
     const workspace = limits();
-    for (const size of [
-      { fileBytes: Number.NaN, usedBytes: 0 },
-      { fileBytes: 10, usedBytes: Number.NaN },
-      { fileBytes: -1, usedBytes: 0 },
-      { fileBytes: 10, usedBytes: -500 },
-      { fileBytes: Number.POSITIVE_INFINITY, usedBytes: 0 },
-    ])
-      expect(refused(workspace.canStore(size))?.message).toBe('Upload refused: the size of the file is unknown.');
     expect(refused(await workspace.canWakeSandbox(Number.NaN))?.reason).toBe('sandboxes');
     expect(refused(await workspace.canWakeSandbox(-1))?.reason).toBe('sandboxes');
   });

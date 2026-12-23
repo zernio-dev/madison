@@ -6,8 +6,10 @@ import { useMutation } from '@tanstack/react-query';
 import { newDatabaseId } from '@madison/core/api/database-id';
 import type { StagedConflict } from '@madison/core/madison/brain/store/chat-staged';
 import type { ChatResolution, ChatRoutine, ChatRoutineDates, ChatSession } from '@madison/core/madison';
+import { modelNeededOf } from '@madison/core/madison/setup/model-needed';
 import { ClaudeLoginCard } from '../claude-login/ClaudeLoginCard';
 import { type OnSignedIn, useClaudeLogin } from '../claude-login/claude-login-api';
+import { NoModelGiven, useModelNeed } from '../model-provider/model-need';
 import { ErrorBanner } from '../paged-list';
 import {
   ChatApiError,
@@ -39,6 +41,7 @@ import { forgetSentImages, rememberSentImages, sentImageFiles } from './sent-ima
 import { isBusy, loginFailure, openChatState, type StagedFile, waitingPlan } from './transcript';
 import { useChatSession } from './use-chat-session';
 import { useConversations } from './use-conversations';
+import { useSetup } from '../setup/use-setup';
 import { Button } from '@/components/ui/button';
 import { ArrowLeft } from '@/components/ui/icons';
 import { useLasting } from '@/hooks/use-lasting';
@@ -92,6 +95,18 @@ export function MadisonChat({
   /** The mode picked before any conversation exists; it is applied to the one the first message starts. */
   const [planFirst, setPlanFirst] = useState(false);
   const [addingFollowUp, setAddingFollowUp] = useState(false);
+  const { needModel, withModel, dropNeed } = useModelNeed();
+  /** Changed once a model came for a message that waits in the box: the composer then sends it. */
+  const [sendNow, setSendNow] = useState<string | null>(null);
+  /** The chat whose message was refused for want of a model: its queue waits until one went out, or the person presses Send again. */
+  const [noModelIn, setNoModelIn] = useState<{ sessionId: string | null } | null>(null);
+  const queueHeld = noModelIn !== null && noModelIn.sessionId === sessionId;
+  const openChat = useRef(sessionId);
+  // Another chat opened: a model that comes now sends nothing by itself.
+  useEffect(() => {
+    openChat.current = sessionId;
+    return dropNeed;
+  }, [sessionId, dropNeed]);
   /** That conversation reads as planned until its first event, `mode.changed`, arrives on the stream. */
   const [startedInPlan, setStartedInPlan] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
@@ -196,9 +211,14 @@ export function MadisonChat({
       return error as Error;
     }
   };
-  const send = async (draft: MessageDraft): Promise<boolean> => {
+  /** Whether the refusal opened the panel of the model; `onReady` runs once a model came, while the same chat is still open. */
+  const asksModel = (error: Error, onReady: () => void) => openChat.current === sessionId && needModel(error, { onReady });
+  const send = async (draft: MessageDraft, { fromBox = false } = {}): Promise<boolean> => {
     const error = await deliver(draft);
-    if (error) fail(error);
+    // Refused for want of a model: the message goes back in the box, and out from there once a model came, before the ones that wait.
+    const asks = error !== null && fromBox && asksModel(error, () => setSendNow(newDatabaseId()));
+    setNoModelIn(asks ? { sessionId } : null);
+    if (error && !asks) fail(error);
     return error === null;
   };
 
@@ -214,10 +234,10 @@ export function MadisonChat({
   const runRoutine = async (routine: ChatRoutine, dates?: ChatRoutineDates) => {
     setActionError(null);
     try {
-      chat.adopt(await startRoutineRun({ routineId: routine.id, dates }));
+      chat.adopt(await withModel(() => startRoutineRun({ routineId: routine.id, dates })));
       void routines.refresh();
     } catch (error) {
-      fail(error as Error);
+      if (!(error instanceof NoModelGiven)) fail(error as Error);
       throw error;
     }
   };
@@ -230,7 +250,7 @@ export function MadisonChat({
     chat.draft();
     setAskTitle(ask.title);
   });
-  const seen = useSeen({ listed: chat.listed, openId: sessionId, openSeq: transcript.lastSeq });
+  const seen = useSeen({ userId, listed: chat.listed, openId: sessionId, openSeq: transcript.lastSeq });
   const pending = outgoing && outgoing.sessionId === sessionId && !delivered ? outgoing : null;
   /** The thread and the row of this chat show this one value. A chat that cannot be read any more does not work for this page. */
   const state = connection === 'failed' && !pending ? null : openChatState({ transcript, sending: pending !== null, liveSince });
@@ -256,15 +276,19 @@ export function MadisonChat({
   const failedLogin = sessionId ? loginFailure(transcript) : null;
   /**
    * Madison is answering, a message is on its way, or others wait already: a new message joins the queue. After a login
-   * failure the queue stands still, so a message that someone sends then goes out at once.
+   * failure, or with no model, the queue stands still, so a message that someone sends then goes out at once. A new chat starts with its
+   * first message, so nothing waits behind the ones that are for after it.
    */
   const mustQueue =
     pending !== null ||
-    (waiting.length > 0 && !failedLogin) ||
+    (waiting.length > 0 && sessionId !== null && !failedLogin && !queueHeld) ||
     (sessionId !== null && (connection !== 'live' || turnOpen({ transcript, liveSince })));
   const submit = async (draft: MessageDraft): Promise<boolean> => {
-    if (!mustQueue) return send(draft);
-    setQueue((current) => [...current, { id: newDatabaseId(), sessionId, draft }]);
+    if (!mustQueue) return send(draft, { fromBox: true });
+    const message = { id: newDatabaseId(), sessionId, draft };
+    // What the box holds while the queue stands still is the refused message, typed before the ones that wait: it goes first.
+    setQueue((current) => (queueHeld ? [message, ...current] : [...current, message]));
+    setNoModelIn(null);
     return true;
   };
   /**
@@ -277,16 +301,20 @@ export function MadisonChat({
       if (!sessionId) return false;
       setActionError(null);
       try {
-        await rewindToMessage({ sessionId, messageId });
+        await withModel(() => rewindToMessage({ sessionId, messageId }));
       } catch (error) {
-        fail(error as Error);
+        if (!(error instanceof NoModelGiven)) fail(error as Error);
         return false;
       }
       setQueue((current) => [{ id: newDatabaseId(), sessionId, draft: { text, images: [] } }, ...current]);
+      // The chat went back, so a model is there: an older refusal must not hold the edited text.
+      setNoModelIn(null);
       return true;
     },
   };
   const claudeLogin = useClaudeLogin().data;
+  // With no model yet nothing is broken: the first message asks for one.
+  const { data: setup, isPending: setupLoads } = useSetup();
   /** The failed message as of the last render: the check takes a while, and the chat can move on meanwhile. */
   const openFailure = useRef<string | null>(null);
   const resentByItself = useRef<string | null>(null);
@@ -327,13 +355,21 @@ export function MadisonChat({
       return;
     }
     setQueue((current) => [{ id: newDatabaseId(), sessionId, draft }, ...current]);
+    setNoModelIn(null);
   };
   const removeQueued = (id: string) => setQueue((current) => current.filter((message) => message.id !== id));
   const head = waiting[0] ?? null;
   const held = head !== null && refused?.id === head.id && (refused.atSeq === null || refused.atSeq === transcript.lastSeq);
   // After a login failure nothing goes by itself: the next message would fail too. "Send again" removes the failure first.
   const next =
-    sessionId !== null && head && !held && !failedLogin && pending === null && connection === 'live' && !turnOpen({ transcript, liveSince })
+    sessionId !== null &&
+    head &&
+    !held &&
+    !queueHeld &&
+    !failedLogin &&
+    pending === null &&
+    connection === 'live' &&
+    !turnOpen({ transcript, liveSince })
       ? head
       : null;
   // When the open conversation's turn has ended, its first queued message goes. A refused one goes back to the front.
@@ -346,7 +382,8 @@ export function MadisonChat({
       draining.current = false;
       if (!error) return setRefused(null);
       setQueue((current) => requeue(current, next));
-      const conflict = error instanceof ChatApiError && error.status === 409;
+      if (asksModel(error, () => setRefused(null))) return setRefused({ id: next.id, atSeq: null });
+      const conflict = error instanceof ChatApiError && error.status === 409 && !modelNeededOf(error.details);
       setRefused({ id: next.id, atSeq: conflict ? atSeq : null });
       if (!conflict) return fail(error);
       setTimeout(() => setRefused((current) => (current?.id === next.id ? null : current)), CONFLICT_RETRY_MS);
@@ -457,7 +494,9 @@ export function MadisonChat({
               />
             ) : null}
             {error ? <ErrorBanner message={error} /> : null}
-            {claudeLogin?.state === 'needed' && !failedLogin && !pending ? <ClaudeLoginCard login={claudeLogin} /> : null}
+            {claudeLogin?.state === 'needed' && !setupLoads && setup?.modelNone !== true && !failedLogin && !pending ? (
+              <ClaudeLoginCard login={claudeLogin} />
+            ) : null}
             {sessionId && !ofSetup ? (
               <ChatContextBar
                 key={sessionId}
@@ -474,10 +513,11 @@ export function MadisonChat({
             ) : null}
             <QueuedMessages
               messages={waiting}
-              refusedId={refused?.atSeq === null ? refused.id : null}
+              refusedId={refused?.atSeq === null ? refused.id : queueHeld && sessionId ? (head?.id ?? null) : null}
               onRetry={() => {
                 setActionError(null);
                 setRefused(null);
+                setNoModelIn(null);
               }}
               onRemove={removeQueued}
             />
@@ -489,6 +529,7 @@ export function MadisonChat({
               customTools={sessionId ? transcript.customTools : []}
               seed={changeAsk ?? ask}
               onSend={submit}
+              sendNow={sendNow}
               onPlanMode={changePlanMode}
               onInterrupt={() => {
                 if (sessionId) {

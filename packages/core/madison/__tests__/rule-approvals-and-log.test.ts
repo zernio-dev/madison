@@ -1,9 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { madisonAccounts } from '../config';
 
-const h = vi.hoisted(() => ({ findOwnRuleIds: vi.fn() }));
+const h = vi.hoisted(() => ({ findOwnRuleIds: vi.fn(), findRulesSetup: vi.fn() }));
 vi.mock('@madison/core/db', () => ({ getDb: () => ({}) }));
-vi.mock('../repositories/own-rules.repository', () => ({ findOwnRuleIds: h.findOwnRuleIds }));
+vi.mock('../repositories/rules-setup.repository', () => ({ findRulesSetup: h.findRulesSetup }));
+vi.mock('../repositories/own-rules.repository', () => ({ findOwnRuleIds: h.findOwnRuleIds, isMissingTable: () => false }));
 
 import { fakeProviderError, leaksIn } from '@madison/errors/leaks';
 import { logger } from '../../logger';
@@ -110,6 +111,7 @@ function zernio(answers: Record<string, unknown>) {
 beforeEach(() => {
   sent.length = 0;
   h.findOwnRuleIds.mockResolvedValue({ [OWN]: 'own' });
+  h.findRulesSetup.mockResolvedValue(null);
   vi.stubEnv('ZERNIO_URL', 'https://zernio.test');
   vi.stubEnv('ZERNIO_API_KEY', 'read-key');
   vi.stubEnv('ZERNIO_RULES_API_KEY', 'write-key');
@@ -140,7 +142,8 @@ describe('listRuleApprovals', () => {
           canDecide: true,
           emailed: true,
           expiresAt: '2026-12-15T09:00:00.000Z',
-          changes: [{ id: CHANGE, type: 'ads.set_budget', name: 'Brand', from: 50, to: 40, money: true }],
+          version: expect.any(String),
+          changes: [{ id: CHANGE, type: 'ads.set_budget', name: 'Brand', from: 50, to: 40, money: true, others: [] }],
         },
       ],
       unread: [],
@@ -150,10 +153,94 @@ describe('listRuleApprovals', () => {
     expect(sent[1].query.get('status')).toBe('pending');
   });
 
+  it('gives every value that a change holds, also one that Madison does not know', async () => {
+    const [change] = approval().changes;
+    const previous = { dailyBudget: 50, bidAmount: 1 };
+    const target = { bidAmount: 2, dailyBudget: 40, status: 'ACTIVE', schedule: { from: 8 }, note: null, label: '' };
+    zernio({ ...answers, [`GET /automations/${RULE}/approvals`]: list(approval({ changes: [{ ...change, previous, target }] })) });
+    const [item] = (await listRuleApprovals({ caller })).items;
+    expect(item!.changes[0]).toMatchObject({ from: 50, to: 40, money: true });
+    expect(item!.changes[0]!.others).toEqual([
+      { name: 'bidAmount', from: 1, to: 2, money: true },
+      { name: 'status', from: null, to: 'ACTIVE', money: false },
+      { name: 'schedule', from: null, to: '{"from":8}', money: false },
+      { name: 'note', from: null, to: 'none', money: false },
+      { name: 'label', from: null, to: '""', money: false },
+    ]);
+  });
+
+  it.each([
+    [
+      'a new value that is empty',
+      'ads.set_budget',
+      { dailyBudget: 50 },
+      { dailyBudget: null },
+      { from: 50, to: null },
+      [['dailyBudget', 50, 'none']],
+    ],
+    [
+      'a new value that is no plain one',
+      'ads.set_budget',
+      { dailyBudget: 50 },
+      { dailyBudget: { amount: 4000 } },
+      { from: 50, to: null },
+      [['dailyBudget', 50, '{"amount":4000}']],
+    ],
+    [
+      'a bid next to a budget that stays',
+      'ads.set_bid',
+      { dailyBudget: 50, bidAmount: 1 },
+      { bidAmount: 2 },
+      { from: 1, to: 2 },
+      [['dailyBudget', 50, null]],
+    ],
+    [
+      'a budget in a change of the bid',
+      'ads.set_bid',
+      { dailyBudget: 50 },
+      { dailyBudget: 40 },
+      { from: null, to: null },
+      [['dailyBudget', 50, 40]],
+    ],
+    [
+      'a budget that a resumed campaign gets',
+      'ads.activate',
+      { dailyBudget: 50 },
+      { dailyBudget: 80 },
+      { from: null, to: null },
+      [['dailyBudget', 50, 80]],
+    ],
+    ['a name that goes away', 'ads.edit_name', { name: 'Brand' }, { name: '' }, { from: 'Brand', to: '' }, [['name', 'Brand', '""']]],
+    [
+      'a type that Madison does not know',
+      'ads.set_pace',
+      { dailyBudget: 50 },
+      { dailyBudget: 40 },
+      { from: 50, to: 40 },
+      [['dailyBudget', 50, 40]],
+    ],
+  ])('gives each value under its own name: %s', async (_, type, previous, target, main, others) => {
+    const [change] = approval().changes;
+    zernio({ ...answers, [`GET /automations/${RULE}/approvals`]: list(approval({ changes: [{ ...change, type, previous, target }] })) });
+    const [item] = (await listRuleApprovals({ caller })).items;
+    expect(item!.changes[0]).toMatchObject(main);
+    expect(item!.changes[0]!.others.map(({ name, from, to }) => [name, from, to])).toEqual(others);
+  });
+
   it('says when Zernio did not give all rules, because a change can wait on the others', async () => {
     const first = { data: [rule()], pagination: { nextCursor: 'two' } };
     zernio({ ...answers, 'GET /automations': [first, Response.json({}, { status: 503 })] });
     expect(await listRuleApprovals({ caller })).toMatchObject({ items: [{ id: APPROVAL }], unread: [], complete: false });
+  });
+
+  it('reads no request of an ad account where Madison has not found its own rules, and lets nobody decide one', async () => {
+    h.findOwnRuleIds.mockResolvedValue(null);
+    zernio({ 'GET /automations': list(rule()), [`GET /automations/${RULE}`]: rule() });
+    // Its rule asks first, so a request can wait there: the answer is not the whole one.
+    expect(await listRuleApprovals({ caller })).toEqual({ items: [], unread: [], complete: false });
+    const input = { customerId: google.customerId, decision: 'approve' as const, requestId: REQUEST_ID, version: 'v' };
+    await expect(decideApproval({ caller, ruleId: RULE, approvalId: APPROVAL, input })).rejects.toMatchObject({ status: 409 });
+    expect(writes()).toEqual([]);
   });
 
   it('names a rule that it cannot read, unless it does not ask', async () => {
@@ -235,12 +322,18 @@ describe('listRuleApprovals', () => {
 
 describe('decideApproval', () => {
   const path = `/automations/${RULE}/approvals/${APPROVAL}`;
-  const decide = (decision: 'approve' | 'reject', by = caller) =>
+  let version: string;
+  beforeEach(async () => {
+    zernio({ 'GET /automations': list(rule()), [`GET /automations/${RULE}/approvals`]: list(approval()) });
+    version = (await listRuleApprovals({ caller })).items[0]!.version;
+    sent.length = 0;
+  });
+  const decide = (decision: 'approve' | 'reject', by = caller, seen: string | undefined = version) =>
     decideApproval({
       caller: by,
       ruleId: RULE,
       approvalId: APPROVAL,
-      input: { customerId: google.customerId, decision, requestId: REQUEST_ID },
+      input: { customerId: google.customerId, decision, requestId: REQUEST_ID, version: seen },
     });
   const job = (overrides: Record<string, unknown> = {}) => ({ id: 'job_1', status: 'queued', result: null, errors: [], ...overrides });
   const [held] = approval().changes;
@@ -287,6 +380,31 @@ describe('decideApproval', () => {
     });
     expect(log).toHaveBeenCalledWith(expect.any(String), expect.objectContaining({ approvalId: APPROVAL, by: caller.email }));
     log.mockRestore();
+  });
+
+  it('approves only the changes that the person saw, and rejects any', async () => {
+    const [change] = approval().changes;
+    const answers = { [`GET /automations/${RULE}`]: rule(), [`POST ${path}/approve`]: job(), [`POST ${path}/reject`]: approval() };
+    for (const changes of [
+      [{ ...change, target: { dailyBudget: 400 } }],
+      [{ ...change, target: { dailyBudget: 40, bidAmount: 9 } }],
+      [{ ...change, subject: { id: '2', name: 'Brand' } }],
+      [change, { ...change, actionId: 'other' }],
+      [{ ...change, target: { dailyBudget: 40, endDate: null } }],
+      [{ ...change, previous: { bidAmount: 50 }, target: { bidAmount: 40 } }],
+    ]) {
+      zernio({ ...answers, [`GET ${path}`]: approval({ changes }) });
+      await expect(decide('approve')).rejects.toMatchObject({ status: 409, message: expect.stringContaining('not the ones that you saw') });
+    }
+    zernio({ ...answers, [`GET ${path}`]: approval() });
+    const input = { customerId: google.customerId, decision: 'approve' as const, requestId: REQUEST_ID };
+    await expect(decideApproval({ caller, ruleId: RULE, approvalId: APPROVAL, input })).rejects.toMatchObject({
+      status: 409,
+      message: expect.stringContaining('Reload it'),
+    });
+    expect(writes()).toEqual([]);
+    zernio({ ...answers, [`GET ${path}`]: approval({ changes: [{ ...change, target: { dailyBudget: 400 } }] }) });
+    expect(await decide('reject')).toEqual({ done: true, results: [] });
   });
 
   it('rejects without a job', async () => {

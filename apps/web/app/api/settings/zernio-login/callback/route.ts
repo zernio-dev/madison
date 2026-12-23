@@ -2,7 +2,7 @@ import { errorForLog } from '@madison/errors';
 
 import { withWorkspace } from '@madison/core/db/client';
 import { tryFailedRulesAgain } from '@madison/core/madison';
-import { type MembersDb, roleOf } from '@madison/core/madison/members/members';
+import { type MembersDb, MembersError, roleOf } from '@madison/core/madison/members/members';
 import { ZERNIO_CONNECT_PATHS, type ZernioConnectFrom, type ZernioConnectResult } from '@madison/core/madison/setup/cloud-keys-contract';
 import { exchangeZernioCode } from '@madison/core/madison/zernio-login/client';
 import { connectHostedLogin, endZernioTokens } from '@madison/core/madison/zernio-login/hosted-login';
@@ -99,6 +99,7 @@ export async function GET(request: Request): Promise<Response> {
     const secure = new URL(config.baseUrl).protocol === 'https:';
     return go(login.to, [endZernioConnect(config.baseUrl), knownBrowserCookie(true, { secure })]);
   } catch (error) {
+    if (error instanceof MembersError && error.problem === 'not-owner') return back('not-owner', from, isNew);
     console.error('[settings/zernio-login] the login was not stored:', errorForLog(error));
     return back('failed', from, isNew);
   }

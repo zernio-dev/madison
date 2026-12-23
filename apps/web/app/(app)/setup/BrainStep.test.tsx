@@ -166,6 +166,17 @@ describe('the Brain step of the set-up', () => {
     );
   });
 
+  it('opens the text of a file before the person publishes it', async () => {
+    runStatus = 'idle';
+    const diff = '--- /dev/null\n+++ b/CLAUDE.md\n@@ -0,0 +1 @@\n+Acme sells bikes\n';
+    staged = [{ path: 'CLAUDE.md', status: 'added', additions: 1, deletions: 0, diff }];
+    open(withRun());
+    const list = within(await screen.findByRole('list', { name: 'Brain files to publish' }));
+    expect(list.queryByText('Acme sells bikes')).toBeNull();
+    fireEvent.click(list.getByRole('button', { name: /CLAUDE\.md/ }));
+    expect(list.getByText('Acme sells bikes')).toBeTruthy();
+  });
+
   it('shows the files the run wrote, and publishes them here in one click: the step is then done', async () => {
     runStatus = 'idle';
     staged = [
@@ -260,13 +271,13 @@ describe('the Brain step of the set-up', () => {
     // A run that staged nothing, or whose files were rejected, can be left: the choices come back, and the chat stays.
     fireEvent.click(screen.getByRole('button', { name: 'Start over' }));
     expect(await screen.findByRole('radio', { name: 'Import' })).toBeTruthy();
-    expect(stories).toEqual([{ brainRun: null }]);
+    expect(stories).toEqual([{ brainRun: null, was: SESSION }]);
     cleanup();
     stories = [];
     runStatus = 'closed';
     open(withRun());
     expect(await screen.findByRole('radio', { name: 'Import' })).toBeTruthy();
-    expect(stories).toEqual([{ brainRun: null }]);
+    expect(stories).toEqual([{ brainRun: null, was: SESSION }]);
   });
 
   it('stops a build that still runs before it forgets its chat, and forgets nothing when it does not stop', async () => {

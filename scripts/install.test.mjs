@@ -287,7 +287,7 @@ test('the key and the token can come from the environment, and a key that Madiso
   assert.match(c.log(), new RegExp(`token:${TOKEN}\napi-key:\nzernio-key-in-env:\n`));
 });
 
-test('--provider goes to setup as MADISON_PROVIDER with --yes; it is not for the browser, and only claude, codex or gemini (ZERNIO-4989)', async (t) => {
+test('--provider goes to setup as MADISON_PROVIDER with --yes; it is not for the browser, and only claude, codex or gemini', async (t) => {
   const w = await world(t, { files: release(tarGz(releaseEntries())) });
   const c = computer(t, w);
   c.secrets();
@@ -305,7 +305,7 @@ test('--provider goes to setup as MADISON_PROVIDER with --yes; it is not for the
   untouched(other);
 });
 
-test('on codex or gemini, a Claude value of the terminal that is not one word is left out, not a stop; on claude it stops (ZERNIO-4989)', async (t) => {
+test('on codex or gemini, a Claude value of the terminal that is not one word is left out, not a stop; on claude it stops', async (t) => {
   const w = await world(t, { files: release(tarGz(releaseEntries())) });
   const c = computer(t, w);
   c.secrets();
@@ -324,7 +324,7 @@ test('on codex or gemini, a Claude value of the terminal that is not one word is
   assert.match(stopped.said, /must be one word of 8 to 400 characters/);
 });
 
-test('on a second run the provider of .env counts, read as setup reads it: it wins over --provider (ZERNIO-4989)', async (t) => {
+test('on a second run the provider of .env counts, read as setup reads it: it wins over --provider', async (t) => {
   const w = await world(t, { files: release(tarGz(releaseEntries())) });
   const c = computer(t, w);
   c.secrets();
@@ -347,7 +347,7 @@ test('on a second run the provider of .env counts, read as setup reads it: it wi
   assert.ok(!good.out.includes('Model provider: codex'), good.out);
 });
 
-test('the .env that counts is the one of the install folder (--dir, MADISON_DIR, a relative --dir), never a DIR of the caller (ZERNIO-4989)', async (t) => {
+test('the .env that counts is the one of the install folder (--dir, MADISON_DIR, a relative --dir), never a DIR of the caller', async (t) => {
   const w = await world(t, { files: release(tarGz(releaseEntries())) });
   const c = computer(t, w);
   c.secrets();
@@ -587,7 +587,7 @@ exit 0
 `,
     0o755,
   );
-  // The provider keys of the terminal go to setup (it decides which one counts), and to no other program (ZERNIO-4989).
+  // The provider keys of the terminal go to setup (it decides which one counts), and to no other program.
   const OPENAI = ['sk', 'proj', 'install-test-openai-key-0123456789'].join('-');
   const GEMINI = ['AI', 'za', 'InstallTestGeminiKey0123456789ab'].join('');
   const r = await c.run(['--yes'], {

@@ -107,10 +107,12 @@ test('cloud-deploy.yml: the last step of a red run says that the new version is 
   assert.ok(last.includes("if: ${{ (failure() || cancelled()) && steps.app.outcome == 'success' }}\n"));
   assert.match(STEPS[at('- name: Deploy the app Worker')], /\n {8}id: app\n/);
   const script = last.slice(last.indexOf('run: |\n') + 'run: |\n'.length).replaceAll(/^ {10}/gm, '');
-  const say = (REPOSITORY) =>
-    spawnSync('bash', ['-c', script], { env: { PATH: process.env.PATH, REPOSITORY, GITHUB_SHA: 'a'.repeat(40) }, encoding: 'utf8' }).stdout;
-  assert.match(say('zernio-dev/madison-dev'), /^::error::The new version of the app IS live, .* To go back: push a revert to main\n$/);
-  assert.ok(say('zernio-dev/madison').endsWith(`--ref <older tag> -f replaces=${'a'.repeat(40)}\n`));
+  const say = (REPOSITORY, IS_DEV) => {
+    const env = { PATH: process.env.PATH, REPOSITORY, IS_DEV, GITHUB_SHA: 'a'.repeat(40) };
+    return spawnSync('bash', ['-c', script], { env, encoding: 'utf8' }).stdout;
+  };
+  assert.match(say('zernio-dev/private', 'true'), /^::error::The new version of the app IS live, .* To go back: push a revert to main\n$/);
+  assert.ok(say('zernio-dev/madison', 'false').endsWith(`--ref <older tag> -f replaces=${'a'.repeat(40)}\n`));
 });
 
 test('cloud-deploy.yml: the job that deletes the built app has that right alone, no secret and no code of the repository', () => {

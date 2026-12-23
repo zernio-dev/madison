@@ -19,7 +19,9 @@ import { SavedMark } from '@/components/ui/saved-mark';
 import { WaitStatus } from '@/components/ui/wait-status';
 import { useWait } from '@/hooks/use-wait';
 
+import { useStopsRules } from '../rules/StopAutomatic';
 import { CLOUD_KEYS_KEY, removeCloudKey, saveCloudKey } from './cloud-keys-api';
+import { RulesStayOn } from './RulesStayOn';
 
 export const CLOUD_KEY_PLACEHOLDERS: Record<CloudKeyName, string> = {
   zernio: 'Your Zernio API key',
@@ -50,8 +52,9 @@ export function GetKeyLink({ name }: { name: ModelKeyName }) {
   );
 }
 
-/** What the removal of the Zernio key does not stop. */
-export const ZERNIO_GOES_ON = 'Rules that are on and automations that boost posts go on in Zernio.';
+/** Whether Madison reaches Zernio with this key alone. Beside a login the key is not in use, and its removal changes nothing. */
+export const isLastWayToZernio = (name: CloudKeyName, keys: CloudKeys) =>
+  name === 'zernio' && (keys.zernioLogin?.state ?? 'none') === 'none';
 
 /** Shown as text. The other messages are for a screen reader: the check mark, or the empty field, shows the rest. */
 const UNCHECKED = 'Saved. The check got no answer, so Madison tries the key at its first use.';
@@ -129,6 +132,8 @@ export function CloudKeyField({
   const id = `workspace-key-${name}`;
   const { state } = keys.keys[name];
   const stored = state === 'set';
+  const lastWay = isLastWayToZernio(name, keys);
+  const stopsRules = useStopsRules();
 
   const form = keys.canChange && (typing || !stored);
   const heading = (
@@ -197,8 +202,15 @@ export function CloudKeyField({
           {asksRemove ? (
             <div className="flex flex-wrap items-center gap-2">
               <p className="text-sm text-foreground">Remove the key?</p>
-              <p className="text-sm text-foreground">{ZERNIO_GOES_ON}</p>
-              <Button type="button" size="sm" variant="destructive" loading={busy} onClick={() => void remove()}>
+              {lastWay ? <RulesStayOn ended={false} /> : null}
+              <Button
+                type="button"
+                size="sm"
+                variant="destructive"
+                loading={busy}
+                disabled={lastWay && stopsRules}
+                onClick={() => void remove()}
+              >
                 {busy ? 'Removing…' : 'Remove'}
               </Button>
               <Button type="button" size="sm" variant="ghost" disabled={busy} onClick={() => setAsksRemove(false)}>

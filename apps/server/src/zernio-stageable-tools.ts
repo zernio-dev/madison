@@ -1,8 +1,8 @@
 // The Zernio MCP tools whose schema declares `stage`, read from the server's generated tools on 2026-11-27
-// (zernio-dev/zernio-python, src/late/mcp/generated_tools.py: every tool function with a `stage` argument, less
-// the CRM tools, where `stage` is a deal stage). A tool belongs here only if the server sends its `stage`
-// argument to the API: a tool that dropped it would write to the ad network at once. Add a name when the API
-// learns to stage that write and the live tool shows `stage` (search_tools prints its parameters).
+// (every tool function with a `stage` argument, less the CRM tools, where `stage` is a deal stage). A tool belongs
+// here only if the server sends its `stage` argument to the API: a tool that dropped it would write to the ad network
+// at once. Add a name when the API learns to stage that write and the live tool shows `stage` (search_tools prints its
+// parameters).
 export const ZERNIO_STAGEABLE_WRITES: readonly string[] = [
   'ad_accounts_add_account_callouts',
   'ad_accounts_add_account_sitelinks',

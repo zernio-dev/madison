@@ -20,6 +20,16 @@ const KEYS = {
 const NAMES = ['anthropic', 'openai', 'gemini'] as const;
 const env = { MADISON_MODE: 'cloud', MADISON_SECRET_KEY: 'ab'.repeat(32) };
 
+/** The workspace's database for a key change: no key was checked in the last hour. */
+const noChecksYet = () => {
+  const tx = {
+    execute: async () => ({ rows: [] }),
+    select: () => ({ from: () => ({ where: async () => [{ found: 0 }] }) }),
+    insert: () => ({ values: async () => undefined }),
+  };
+  return { ...tx, transaction: (run: (db: unknown) => Promise<unknown>) => run(tx) } as never;
+};
+
 const USER_KEY = `${['sk', 'ant'].join('-')}-usr-made-up-key-0123456789-a1b2`;
 
 /** `fetch` as a Cloudflare Worker has it: it throws on `redirect: 'error'` before it asks anything, and follows a redirect by default. */
@@ -44,22 +54,23 @@ describe.each(NAMES)('the check of a typed %s key in a Cloudflare Worker', (name
 
   it.each([301, 302, 303, 307, 308])('takes a %i for no clear answer, never for a key that works', async (status) => {
     expect(await check(name, workerFetch(status))).toBe('unclear');
-    expect(await changeCloudKey(() => ({}) as never, name, { key: KEYS[name] }, { env, fetchImpl: workerFetch(status) })).toEqual({
+    expect(await changeCloudKey(noChecksYet, name, { key: KEYS[name] }, { env, fetchImpl: workerFetch(status) })).toEqual({
       checked: false,
     });
   });
 
   it('saves no key that the provider refuses', async () => {
-    await expect(
-      changeCloudKey(() => ({}) as never, name, { key: KEYS[name] }, { env, fetchImpl: workerFetch(401) }),
-    ).rejects.toMatchObject({ status: 400, message: expect.stringContaining('does not accept this key') });
+    await expect(changeCloudKey(noChecksYet, name, { key: KEYS[name] }, { env, fetchImpl: workerFetch(401) })).rejects.toMatchObject({
+      status: 400,
+      message: expect.stringContaining('does not accept this key'),
+    });
     expect(h.put).not.toHaveBeenCalled();
   });
 });
 
 describe('an Anthropic key of any kind in the cloud', () => {
   const change = (key: string, status: number) =>
-    changeCloudKey(() => ({}) as never, 'anthropic', { key }, { env, fetchImpl: workerFetch(status) });
+    changeCloudKey(noChecksYet, 'anthropic', { key }, { env, fetchImpl: workerFetch(status) });
 
   it('goes to Anthropic, which decides, and is saved when Anthropic takes it', async () => {
     expect(await change(USER_KEY, 200)).toEqual({ checked: true });
@@ -88,7 +99,7 @@ describe('an Anthropic key of any kind in the cloud', () => {
   ])('refuses sk-ant-%s before it asks anything', async (kind, said) => {
     const fetchImpl = workerFetch(200);
     const key = `${['sk', 'ant'].join('-')}-${kind}-made-up-0123456789`;
-    await expect(changeCloudKey(() => ({}) as never, 'anthropic', { key }, { env, fetchImpl })).rejects.toThrow(said);
+    await expect(changeCloudKey(noChecksYet, 'anthropic', { key }, { env, fetchImpl })).rejects.toThrow(said);
     expect(fetchImpl).not.toHaveBeenCalled();
   });
 });
@@ -96,7 +107,7 @@ describe('an Anthropic key of any kind in the cloud', () => {
 it('says nothing about the settings of the hosted Madison when it cannot store a key or a choice', async () => {
   const log = vi.spyOn(logger, 'error').mockImplementation(() => {});
   const noSecret = { ...env, MADISON_SECRET_KEY: '' };
-  const db = () => ({}) as never;
+  const db = noChecksYet;
   for (const change of [changeCloudKey(db, 'openai', { key: KEYS.openai }, { env: noSecret }), changeCloudModel(db, {}, noSecret)]) {
     const error = await change.then(
       () => new Error('no error'),

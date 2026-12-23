@@ -737,6 +737,19 @@ describe('readHourlyTriageInput', () => {
     expect(input?.findings[0]).not.toHaveProperty('review');
     expect(input?.findings[0]).not.toHaveProperty('prescore');
     expect(input?.findings[0]).not.toHaveProperty('scorecard');
+
+    // A problem that the job only stands for is not shown: it is counted.
+    h.findJob.mockResolvedValue(
+      jobRow({
+        candidates: [
+          { findingId: FINDING_ID, severity: 'warn', evidence: { ratio: 1.8 }, why: 'opened' },
+          { findingId: OTHER_FINDING_ID, severity: 'warn', evidence: {}, why: 'stale', leftOut: true },
+        ],
+      }),
+    );
+    const first = await readHourlyTriageInput({ jobId: JOB_ID, sweepId: SWEEP_ID, now: NOW });
+    expect(first?.findings.map((finding) => finding.id)).toEqual([FINDING_ID]);
+    expect(first?.omitted.count).toBe(2);
   });
   it("leaves out an alert older than the finding, and reads the verdict as real when the alert's job left no review", async () => {
     h.listAlertsForFindings.mockResolvedValue([

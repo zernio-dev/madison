@@ -2,6 +2,8 @@ import { isWorkspaceDeleted } from '@madison/core/db/workspace-deleted';
 import type { ChatAnswer, WorkspaceChatRpc } from '@madison/core/madison/workspace-chat-rpc';
 import { isMemberEmail } from '@madison/core/madison/members/members';
 import { type DueChatRoutineCursor, hasDueChatRoutine } from '@madison/core/madison/repositories/chat-routines.repository';
+import type { CloudProvider } from '@madison/core/madison/setup/cloud-keys-contract';
+import type { ModelState } from '@madison/core/madison/setup/model-state';
 import { ROUTINE_WAITS } from '@madison/core/madison/stored-errors';
 import type { MadisonDb } from '@madison/core/madison/types';
 import { errorForLog } from '@madison/errors';
@@ -9,7 +11,7 @@ import { type RoutineAgent, runDueRoutines } from '../run-routines';
 import type { RunLogger } from '../run-scheduled';
 
 /** What a routine needs of the workspace's object: what its chat does now, and the send that every chat of the cloud uses. */
-export type RoutineObject = Pick<WorkspaceChatRpc, 'brainRun' | 'sendMessage'>;
+export type RoutineObject = Pick<WorkspaceChatRpc, 'brainRun' | 'chatRuntime' | 'sendMessage'>;
 
 const MINUTE_MS = 60_000;
 /** The object answers a send at once (the turn runs on after it); without an answer the routine says that it is not known. */
@@ -35,11 +37,14 @@ export function objectRoutines({
   object,
   workspaceId,
   isMember,
+  modelOf,
   clock = Date.now,
 }: {
   object: RoutineObject;
   workspaceId: string;
   isMember: (userEmail: string) => Promise<boolean>;
+  /** The model of this provider, or of the one that the workspace chose for new chats. */
+  modelOf: (provider?: CloudProvider) => Promise<ModelState>;
   clock?: () => number;
 }): RoutineAgent & { silent(): boolean } {
   const until = clock() + TURN_MS;
@@ -60,6 +65,12 @@ export function objectRoutines({
   };
   return {
     ready: async () => true,
+    // A chat keeps the provider that it started with.
+    hasNoModel: async (chat) => {
+      const chatId = await chat();
+      const provider = chatId ? (await inTime(object.chatRuntime(workspaceId, chatId))).runtime : null;
+      return (await modelOf(provider ?? undefined)) === 'none';
+    },
     mayGoOn: () => !silent && clock() < until,
     silent: () => silent,
     isMember,
@@ -109,6 +120,7 @@ export async function runCloudRoutines({
   withDb,
   inWorkspace,
   objectOf,
+  modelOf,
   startJobs,
   now,
   logger,
@@ -119,6 +131,7 @@ export async function runCloudRoutines({
   /** Runs in the workspace's context: the message of a run names the ad accounts of its settings. */
   inWorkspace: (workspaceId: string, run: () => Promise<void>) => Promise<void>;
   objectOf: (workspaceId: string) => RoutineObject;
+  modelOf: (db: MadisonDb, workspaceId: string, provider?: CloudProvider) => Promise<ModelState>;
   /** The jobs that people of the workspace asked for (asked-jobs.ts). */
   startJobs: (db: MadisonDb, workspaceId: string) => Promise<void>;
   now: Date;
@@ -138,6 +151,7 @@ export async function runCloudRoutines({
           if (!after) {
             // A job that does not start holds back no routine.
             await startJobs(db, workspaceId).catch((error: unknown) => {
+              if (isWorkspaceDeleted(error)) throw error;
               logger.error('Asked jobs failed', { workspaceId, error: errorForLog(error) });
               failed.push(workspaceId);
             });
@@ -145,7 +159,13 @@ export async function runCloudRoutines({
             if (!(await hasDueChatRoutine(db, { workspaceId, now }))) return;
           }
           const isMember = (userEmail: string) => isMemberEmail(db, workspaceId, userEmail);
-          const agent = objectRoutines({ object: objectOf(workspaceId), workspaceId, isMember, clock });
+          const agent = objectRoutines({
+            object: objectOf(workspaceId),
+            workspaceId,
+            isMember,
+            modelOf: (provider) => modelOf(db, workspaceId, provider),
+            clock,
+          });
           await inWorkspace(workspaceId, async () => {
             const next = await runDueRoutines({ db, agent, workspaceId, now, logger, after, onePage: true });
             const usedMs = turn.usedMs + clock() - began;

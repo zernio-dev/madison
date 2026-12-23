@@ -37,6 +37,9 @@ export const VERSION_IN_COMPOSE = /MADISON_VERSION:-(\d+\.\d+\.\d+)\}/
 
 export class ArchiveError extends Error {}
 
+/** The files of an install, as paths for `git archive` (release-files.mjs). */
+export const INSTALL_PATHS = [...FILES, ...FOLDERS]
+
 const wanted = (path) => FILES.has(path) || FOLDERS.some((folder) => path.startsWith(folder))
 
 /**
@@ -165,8 +168,36 @@ const noAnswer = (url) =>
     `I could not get ${url}. Check your internet connection, and run this again. Behind a company proxy, set NODE_USE_ENV_PROXY=1 first (it needs Node.js 24).`,
   )
 
-/** The bytes of `url`, after the redirects, only from GitHub, and not more than a limit. `sha256`: the hash that they must have. */
-export async function download(url, { fetch: get = fetch, sha256 = null } = {}) {
+/** The release that an archive holds, and the SHA-256 of each file that an install takes: `{ version, files: { path: hash } }`. */
+export function contents(buffer) {
+  const stage = mkdtempSync(join(tmpdir(), 'madison-stage-'))
+  try {
+    const { version, names } = extract(buffer, stage)
+    const hash = (name) =>
+      createHash('sha256')
+        .update(readFileSync(join(stage, name)))
+        .digest('hex')
+    return { version, files: Object.fromEntries(names.sort().map((name) => [name, hash(name)])) }
+  } finally {
+    dropStage(stage)
+  }
+}
+
+/**
+ * Throws unless the archive is the release `version`. `files`: the hashes that the npm package has for its own release
+ * (release-files.mjs); null when it has none for this one.
+ */
+export function check(buffer, version, files = null) {
+  const got = contents(buffer)
+  if (got.version !== version)
+    throw new ArchiveError(`The download is Madison ${got.version}, and this needs ${version}. Nothing was changed.`)
+  if (!files) return
+  const wrong = [...new Set([...Object.keys(files), ...Object.keys(got.files)])].find((name) => files[name] !== got.files[name])
+  if (wrong) throw new ArchiveError(`The download is not the release ${version}: ${wrong} is different. Nothing was changed.`)
+}
+
+/** The bytes of `url`, after the redirects, only from GitHub, and not more than a limit. */
+export async function download(url, { fetch: get = fetch } = {}) {
   const res = await ask(get, url, { redirect: 'follow', signal: AbortSignal.timeout(5 * 60 * 1000) })
   if (!res.ok) throw new ArchiveError(`GitHub answered ${res.status} for ${url}`)
   if (res.url && !HOSTS.has(new URL(res.url).hostname)) throw new ArchiveError('The download came from a place that is not GitHub.')
@@ -184,10 +215,7 @@ export async function download(url, { fetch: get = fetch, sha256 = null } = {}) 
     // The connection ended in the middle.
     throw error instanceof ArchiveError ? error : noAnswer(url)
   }
-  const buffer = Buffer.concat(chunks)
-  if (sha256 && createHash('sha256').update(buffer).digest('hex') !== sha256)
-    throw new ArchiveError('The download does not have the checksum of this release. Nothing was changed.')
-  return buffer
+  return Buffer.concat(chunks)
 }
 
 export const archiveUrl = (version) => `https://github.com/${REPO}/archive/refs/tags/v${version}.tar.gz`

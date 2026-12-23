@@ -6,7 +6,7 @@ export type Platform = 'Google Ads' | 'Meta Ads';
 const CARDS: Record<number, RegExp> = { 1: /^Zernio( key)?$/, 2: /^Choose your ad accounts$/ };
 export const step = (page: Page, number: number) => page.getByRole('group', { name: CARDS[number] });
 
-/** The step of the set-up story that the page shows, whose name is "Step <n> of <m>: <title>": five steps, four for a person with no ad account. */
+/** The step of the set-up story that the page shows, whose name is "Step <n> of <m>: <title>": four steps. A person with no ad account has no starter alerts, and one with no model has no brain. */
 export const storyStep = (page: Page, number?: number) =>
   page.getByRole('region', { name: new RegExp(`^Step ${number ?? '\\d'} of \\d: `) });
 
@@ -43,15 +43,24 @@ export async function finishSetup(page: Page): Promise<void> {
   await expect(page.getByRole('heading', { name: 'Set up Madison' })).toHaveCount(0, { timeout: 30_000 });
 }
 
-/** The model step of a hosted Madison (step 2): the key of Anthropic, the model that is chosen first. The set-up then goes on by itself. */
+/** The side panel that takes the model, wherever a person first needs one. Over another panel it is a step of that one, with its title. */
+export const modelPanel = (page: Page) => page.getByRole('dialog').filter({ hasText: 'Choose your model' });
+
+/** The model's API key in a hosted Madison, in the open panel of the model: Anthropic's, the model that is chosen first. */
+export async function typeModelKey(page: Page, key: string): Promise<void> {
+  const panel = modelPanel(page);
+  await panel.getByLabel('Anthropic API key').fill(key);
+  await panel.getByRole('button', { name: 'Save', exact: true }).click();
+  await expect(panel).toHaveCount(0, { timeout: 60_000 });
+}
+
+/** The bar over Monitoring of a Madison with no model: its button opens the panel. */
+export const modelBar = (page: Page) => page.getByText('Madison’s reviews need a model.');
 export async function saveModelKey(page: Page, key: string): Promise<void> {
-  const shown = storyStep(page, 2);
-  await expect(shown.getByRole('heading', { name: 'Choose your model' })).toBeVisible({ timeout: 60_000 });
-  // One main button: it saves the key and goes on.
-  await expect(shown.getByRole('button', { name: 'Continue', exact: true })).toHaveCount(0);
-  await shown.getByLabel('Anthropic API key').fill(key);
-  await shown.getByRole('button', { name: 'Save and continue' }).click();
-  await expect(shown).toHaveCount(0, { timeout: 60_000 });
+  await expect(modelBar(page)).toBeVisible({ timeout: 60_000 });
+  await page.getByRole('button', { name: 'Choose a model' }).click();
+  await typeModelKey(page, key);
+  await expect(modelBar(page)).toHaveCount(0, { timeout: 60_000 });
 }
 
 /** The page with the connected ad accounts, a tab of the main navigation. */

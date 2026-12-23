@@ -93,6 +93,16 @@ export function ListSkeleton({ shape }: { shape: 'cards' | 'rows' }) {
 export const readError = async (response: Response, fallback: string): Promise<string> =>
   (await failedRequest(response, { fallback })).message;
 
+/** A request that a route refused, with what the refusal gives to act on. */
+class RefusedError extends Error {
+  constructor(
+    message: string,
+    readonly details: unknown,
+  ) {
+    super(message);
+  }
+}
+
 /** `limitMs` and `next`: a time limit of its own, and what the person does when it passes (libs/timed-fetch.ts). */
 export async function postJson<T = void>(url: string, body: unknown, limit: { limitMs?: number; next?: string } = {}): Promise<T> {
   const response = await timedFetch(url, {
@@ -102,7 +112,10 @@ export async function postJson<T = void>(url: string, body: unknown, limit: { li
     ...limit,
   });
   leaveWhenSignedOut(response);
-  if (!response.ok) throw new Error((await failedRequest(response, { writes: true })).message);
+  if (!response.ok) {
+    const { message, details } = await failedRequest(response, { writes: true });
+    throw new RefusedError(message, details);
+  }
   return response.json().catch(() => undefined) as Promise<T>;
 }
 

@@ -33,6 +33,7 @@ import { FilterButton, FilterField } from './filters';
 import { ScopeFields } from './ScopeFilters';
 import { Markdown } from './Markdown';
 import { LIST_TABLE } from './list-table';
+import { NoModelGiven, useModelNeed } from './model-provider/model-need';
 import { ALL, EmptyState, ErrorBanner, getJson, ListPager, MADISON_QUERY_KEY, POLLING, postJson, usePagedList } from './paged-list';
 import { useMoment } from './use-moment';
 
@@ -435,9 +436,10 @@ export function KeywordsTab({
   onOpenCampaign: (campaignId: string) => void;
 }) {
   const askMadison = useAskMadison();
+  const { withModel } = useModelNeed();
   const queryClient = useQueryClient();
   const review = useMutation({
-    mutationFn: (auditId: string) => postJson(`/api/keyword-audits/${auditId}/review`, {}),
+    mutationFn: (auditId: string) => withModel(() => postJson(`/api/keyword-audits/${auditId}/review`, {})),
     onSuccess: () => queryClient.invalidateQueries({ queryKey: AUDITS_KEY }),
   });
   const audits = useQuery({
@@ -464,7 +466,7 @@ export function KeywordsTab({
     (value) => value !== ALL,
   );
   const checkLabels = new Map(data.status.checks.map((check) => [check.key, check.label]));
-  const error = audits.error ?? items.error ?? review.error;
+  const error = audits.error ?? items.error ?? (review.error instanceof NoModelGiven ? null : review.error);
 
   if (audits.isPending) return <Skeleton className="h-64 w-full rounded-sm" />;
   if (!audit) {

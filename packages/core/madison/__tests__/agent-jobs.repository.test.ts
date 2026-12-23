@@ -5,6 +5,7 @@ import {
   findLastFailedJob,
   findLatestSweepJob,
   finishJob,
+  hadHourlyReview,
   insertJob,
   listAskedJobs,
   listJobCosts,
@@ -40,6 +41,13 @@ describe('agent jobs', () => {
     });
     expect(sqlOf()).toContain('insert into "madison_agent_jobs"');
     expect(statements[0].values).toEqual(expect.arrayContaining(['w', JOB_ID, 'hourly-triage', 'opened', 'requested', NOW.toISOString()]));
+  });
+  it('hadHourlyReview looks at all time for one review that a sweep asked for and that started', async () => {
+    expect(await hadHourlyReview(fakeDb({ statements }), { workspaceId: 'w', customerId: 'c' })).toBe(false);
+    expect(sqlOf()).not.toContain('requested_at');
+    expect(sqlOf()).toContain('"madison_agent_jobs"."reason" <> $4 and "madison_agent_jobs"."status" <> $5) limit $6');
+    expect(statements[0].values).toEqual(['w', 'c', 'hourly-triage', 'requested', 'not-accepted', 1]);
+    expect(await hadHourlyReview(fakeDb({ statements, rows: [[[JOB_ID]]] }), { workspaceId: 'w', customerId: 'c' })).toBe(true);
   });
   it('listAskedJobs reads a page of the open jobs that people asked for, and the next one after the last', async () => {
     const after = { id: JOB_ID, customerId: 'c', kind: 'hourly-triage' as const, params: {}, requestedAt: NOW };

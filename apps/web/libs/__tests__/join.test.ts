@@ -192,7 +192,7 @@ describe('a session that names no workspace, of a person who joined in another b
 describe('a session of days ago', () => {
   it('is offered nothing, and joins nothing', async () => {
     h.person = { ...PAM, recent: false };
-    expect(await joinOffer()).toMatchObject({ invites: [], own: null });
+    expect(await joinOffer()).toMatchObject({ invites: [], own: null, oldLogin: true });
     expect((await join(request({ inviteId: INVITE }))).status).toBe(401);
     expect((await joinOwn(request({}))).status).toBe(401);
     expect(h.joined).not.toHaveBeenCalled();

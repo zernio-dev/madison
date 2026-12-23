@@ -12,7 +12,7 @@ import type { MadisonDb } from '../types';
 import { seal, sealKeys, SealError, type SealKeys, unseal } from './seal';
 
 /**
- * The model provider of a self-hosted Madison and the keys for it, typed in the page (ZERNIO-4971). Each key is sealed with
+ * The model provider of a self-hosted Madison and the keys for it, typed in the page. Each key is sealed with
  * MADISON_SECRET_KEY in its own row, like the Zernio key (`zernio-key.ts`) and the Anthropic API key (`anthropic-key.ts`). Only the
  * agent service reads a key back, over the callback route (`api/internal/madison/provider-key/[name]`). No page, answer or log
  * holds one: the page gets the last 4 characters at most. A key in the agent's settings (`.env`) wins over a typed one.

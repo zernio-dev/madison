@@ -79,7 +79,7 @@ export interface WorkspaceChatRpc {
     workspaceId: string,
     decision: { chatId: string; changeId: string; decision: 'approve' | 'reject'; owner: boolean; seen?: string | null },
   ) => Promise<ZernioReply & { asked: boolean; change?: unknown }>;
-  /** The set-up's Brain step (ZERNIO-5033): whether the chat's turn runs or waits on a card, and the brain files it staged. */
+  /** The set-up's Brain step: whether the chat's turn runs or waits on a card, and the brain files it staged. */
   brainRun: (
     workspaceId: string,
     chatId: string,

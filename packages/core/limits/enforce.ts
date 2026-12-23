@@ -152,7 +152,12 @@ export class WorkspaceLimits {
   private windowRefusal(cap: CapName, window: Window, queue = false): Refusal {
     const now = this.now();
     const retryAt = windowEnd(window, now);
-    const message = `Limit reached (${capLabel(cap, this.caps[cap])}), try again at ${momentText(retryAt)}.`;
+    const again = `(${capLabel(cap, this.caps[cap])}), try again at ${momentText(retryAt)}.`;
+    // The provider has limits too, on the workspace's own key: this one is of Madison.
+    const message =
+      cap === 'modelTokensPerDay'
+        ? `Madison's daily limit is reached ${again} This is not a problem with your key.`
+        : `Limit reached ${again}`;
     return this.refusal(cap, message, retryAt, queue);
   }
 
@@ -309,25 +314,7 @@ export class WorkspaceLimits {
     await this.add('infraUsd', infraCostUsd(usage), at);
   }
 
-  // ----- Storage, email, model tokens -----
-
-  /** Before an upload to the brain: `usedBytes` is what the brain and images hold now. */
-  canStore({ fileBytes, usedBytes }: { fileBytes: number; usedBytes: number }): Verdict {
-    const blocked = this.statusRefusal();
-    if (blocked) return blocked;
-    const mb = 1024 * 1024;
-    // A size that is not a number 0 or more (a missing Content-Length) is refused, never let through.
-    if (!(Number.isFinite(fileBytes) && fileBytes >= 0 && Number.isFinite(usedBytes) && usedBytes >= 0))
-      return this.refusal('fileMb', 'Upload refused: the size of the file is unknown.');
-    if (fileBytes > this.caps.fileMb * mb)
-      return this.refusal('fileMb', `Upload refused: the file is larger than ${capLabel('fileMb', this.caps.fileMb)}.`);
-    if (usedBytes + fileBytes > this.caps.storageMb * mb)
-      return this.refusal(
-        'storageMb',
-        `Upload refused: the brain and images would pass ${this.caps.storageMb.toLocaleString('en-US')} MB.`,
-      );
-    return OK;
-  }
+  // ----- Email, model tokens -----
 
   async canEmail(): Promise<Verdict> {
     const blocked = this.statusRefusal();

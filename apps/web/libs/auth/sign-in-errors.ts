@@ -15,6 +15,8 @@ export const NO_KEY_ON_FILE = 'no_key_on_file';
 /** The database is of an earlier Madison with another company folder (another workspace.id in madison.yaml). */
 export const OTHER_COMPANY_FOLDER = 'other_company_folder';
 export const KEY_NOT_CHECKED = 'key_not_checked';
+/** The key on file, which Zernio does not take any more: a new key does not log in either, the owner's Zernio login does. */
+export const KEY_ENDED = 'key_ended';
 export const NOT_OWNER = 'not_owner';
 export const LOCAL_SIGN_IN_FAILED = 'local_sign_in_failed';
 // "Log in with Zernio" of a self-hosted Madison (`local-zernio-login.ts`).
@@ -36,6 +38,8 @@ export const ZERNIO_CANCELLED = 'access_denied';
 export const SIGN_IN_FAILED = 'sign_in_failed';
 /** Madison itself failed after Google or Zernio sent the person back (app/api/auth): an invite is not in the address any more. */
 export const SIGN_IN_BROKE = 'sign_in_broke';
+/** better-auth's own code: this browser has no open login for the address that Google or Zernio sent it to. */
+export const STATE_MISMATCH = 'state_mismatch';
 /** An address that is already another Google account's user (cloud-auth.ts), better-auth's own code for it. */
 export const ACCOUNT_NOT_LINKED = 'account_not_linked';
 export const GOOGLE_EMAIL_NOT_VERIFIED = 'google_email_not_verified';
@@ -90,6 +94,7 @@ const MESSAGES: Record<string, string> = {
     'Other machines may reach Madison’s port, so local login is off. Start Madison with -H 127.0.0.1. The terminal it runs in names the address.',
   [TOO_MANY_TRIES]: 'Too many tries. Wait a minute and try again.',
   [WRONG_KEY]: 'This key was not accepted. Check it, or make a new one.',
+  [KEY_ENDED]: 'Zernio no longer accepts this key. Go back and log in with Zernio. Then change the key in Settings.',
   [NOT_THE_KEY_IN_ENV]: `This key was not accepted: Madison uses the one in .env. If you do not have that key any more, put a new one in .env in its place, and ${READ_ENV}.`,
   [NOT_THE_KEY_ON_FILE]: 'This key was not accepted: Madison uses another one. Go back and log in with Zernio.',
   [NO_KEY_ON_FILE]: `Madison has no key on file to compare this with. Set ZERNIO_API_KEY in .env, and ${READ_ENV}.`,
@@ -116,7 +121,7 @@ const MESSAGES: Record<string, string> = {
   [SIGN_IN_FAILED]: 'Login failed. Try again.',
   [SIGN_IN_BROKE]: BROKE,
   internal_server_error: BROKE,
-  state_mismatch: BROKE,
+  [STATE_MISMATCH]: BROKE,
   [GOOGLE_EMAIL_NOT_VERIFIED]: 'Google has not verified the email of this account. Verify it in Google, then log in again.',
   [DISPOSABLE_EMAIL]: 'Madison does not take disposable email addresses. Log in with your work or personal Google account.',
   [WAITLISTED]: 'Madison has no free workspace now. You are on the waitlist.',
@@ -139,7 +144,7 @@ const CLOUD_MESSAGES: Record<string, string> = {
   [SIGN_IN_BROKE]: CLOUD_BROKE,
   internal_server_error: CLOUD_BROKE,
   // This browser has no start for the login: it took too long, a later press on the button replaced it, or it began in another browser.
-  state_mismatch:
+  [STATE_MISMATCH]:
     'This login took too long, or it began in another tab or browser. Log in again here. If you have an invite link, open it again first.',
   // better-auth: the address is a user's already, through another Google account. Account linking is off.
   account_not_linked: 'This email belongs to another Google account in Madison. Log in with that account.',

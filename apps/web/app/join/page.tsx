@@ -17,7 +17,7 @@ export const metadata = { title: 'Join' };
  * Where every sign-in of a hosted Madison lands (CloudSignIn). It opens the app at once (the page of `?next=`, if one was asked for),
  * unless the person has to choose:
  * - An invite waits for them, or they opened its link, and they have no workspace: join it, or make their own. No workspace was made yet.
- * - An invite waits, and nobody ever used the workspace of their own: join, and it goes, after a yes.
+ * - An invite waits, and nobody ever used the workspace of their own: join, and it goes.
  * - They opened the link of an invite (`?invite=<token>`) and cannot join: what stands in the way, and what they can do.
  */
 export default async function JoinPage({
@@ -31,16 +31,20 @@ export default async function JoinPage({
   const link = typeof invite === 'string' && INVITE_TOKEN_PATTERN.test(invite) ? { id: inviteIdOf(invite), token: invite } : null;
   const opened = link?.id ?? null;
   const offer = await joinOffer(opened);
-  if (!offer) redirect(loginAddress({ error: SIGNED_OUT, next }));
-  const { person, invites, own, hasWorkspace } = offer;
+  // The link goes with them: for many people it is the only way to their invite.
+  const loginAgain = loginAddress({ error: SIGNED_OUT, invite: link?.token, next });
+  if (!offer) redirect(loginAgain);
+  const { person, invites, own, hasWorkspace, oldLogin } = offer;
   // The login itself sends a new person to the set-up (CloudSignIn), and it is of a workspace of their own: not where one who joins goes.
   const afterChoice = next?.split('?')[0] === '/setup' ? null : next;
   // The delete of their workspace stopped halfway: first they finish it.
   if (!hasWorkspace && (await unfinishedDeleteOfRequest())) redirect('/delete-workspace');
+  // The invite of their link is open, and the offer asks for a newer login: it is not dropped for the app.
+  if (opened && oldLogin) redirect(loginAgain);
   // Somebody with a workspace chooses only when they can join, or came by the link of this invite.
   if (hasWorkspace && (!own || (own.state !== 'empty' && !opened))) redirect(next ?? '/');
   // An offer asks for a sign-in of the last 24 hours.
-  if (!person.recent) redirect(loginAddress({ error: SIGNED_OUT, next }));
+  if (!person.recent) redirect(loginAgain);
   return (
     <SignInFrame page="join">
       <JoinChoice

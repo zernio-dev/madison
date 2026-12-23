@@ -75,7 +75,7 @@ const job = (overrides: Record<string, unknown> = {}) => ({
   sweepId: 's1',
   params: { sweepId: 's1' },
   reason: 'opened',
-  candidates: [{ findingId: 'f1' }, { findingId: 'f2' }],
+  candidates: [{ findingId: 'f1' }, { findingId: 'f2' }, { findingId: 'f3', leftOut: true }],
   status: 'succeeded',
   costUsd: 0.04,
   requestedAt: NOW,

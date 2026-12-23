@@ -3,14 +3,14 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 
 import type { MadisonPlatform } from '@madison/core/madison/config';
-import type { AdAccountChoice, ConnectReturn } from '@madison/core/madison/setup/connect-contract';
+import type { AdAccountChoice, ConnectReturn, MissingAdAccounts, ZernioPage } from '@madison/core/madison/setup/connect-contract';
 
 import { toast } from '@/components/ui/sonner';
 import { NoAnswerError } from '@/libs/timed-fetch';
 
 import { MADISON_PLATFORM_LABELS } from '../platform';
 
-import { chooseAdAccount, forgetAdAccount, listAdAccounts, startConnect } from './connect-api';
+import { chooseAdAccount, DoInZernioFirst, forgetAdAccount, listAdAccounts, startConnect } from './connect-api';
 import { rememberLogin } from './started-login';
 
 /** What the person does or waits for on the row. */
@@ -23,7 +23,7 @@ export type ConnectStep =
   /** Another ad account is picked, and takes the place of the one of now once the person confirms it. */
   | { kind: 'change'; to: AdAccountChoice }
   /** The picker is open. `accounts` is null while Zernio is asked, and when that failed (`problem`). */
-  | { kind: 'accounts'; accounts: AdAccountChoice[] | null; problem: string | null };
+  | { kind: 'accounts'; accounts: AdAccountChoice[] | null; problem: string | null; missing: MissingAdAccounts };
 
 /** A step that failed: why, and what Try again does. It stays on the row until the person does something. */
 export interface RowProblem {
@@ -31,6 +31,8 @@ export interface RowProblem {
   retry: () => void;
   /** What shows that it is over: a login of the platform, or another ad account (a save with no answer that was done). */
   overWith: 'login' | 'account' | null;
+  /** The page of Zernio where the person does what is missing. The row's own button starts the login again. */
+  page?: ZernioPage;
 }
 
 /** A toast that holds a sentence of advice is on the screen long enough to read it. */
@@ -91,7 +93,8 @@ export function useConnectAds({
       window.location.assign(url);
     } catch (error) {
       setStep({ kind: 'idle' });
-      setProblem({ text: reasonOf(error), retry: () => void connect(again), overWith: 'login' });
+      const page = error instanceof DoInZernioFirst ? error.page : undefined;
+      setProblem({ text: reasonOf(error), retry: () => void connect(again), overWith: 'login', page });
       return;
     }
     setLeaving({ again });
@@ -155,12 +158,14 @@ export function useConnectAds({
       // Only the last look counts: a slow answer of an earlier look, after the person cancelled and opened the picker again, is dropped.
       const look = ++looks.current;
       setProblem(null);
-      setStep({ kind: 'accounts', accounts: null, problem: null });
-      const show = (accounts: AdAccountChoice[] | null, failed: string | null) => {
-        if (look === looks.current) setStep((now) => (now.kind === 'accounts' ? { kind: 'accounts', accounts, problem: failed } : now));
+      setStep({ kind: 'accounts', accounts: null, problem: null, missing: null });
+      const show = (accounts: AdAccountChoice[] | null, failed: string | null, missing: MissingAdAccounts = null) => {
+        if (look === looks.current)
+          setStep((now) => (now.kind === 'accounts' ? { kind: 'accounts', accounts, problem: failed, missing } : now));
       };
       try {
-        show(await listAdAccounts(platform), null);
+        const { adAccounts, missing } = await listAdAccounts(platform);
+        show(adAccounts, null, missing);
       } catch (error) {
         show(null, reasonOf(error));
       }

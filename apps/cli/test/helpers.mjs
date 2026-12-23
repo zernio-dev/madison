@@ -6,6 +6,8 @@ import { dirname, join } from 'node:path'
 export const REPO = join(import.meta.dirname, '..', '..', '..')
 /** The release that the compose.yaml of this repository starts. */
 export const VERSION = /MADISON_VERSION:-([\d.]+)\}/.exec(readFileSync(join(REPO, 'compose.yaml'), 'utf8'))[1]
+/** A release after it. */
+export const NEWER = VERSION.replace(/^(\d+)\.(\d+)\..*$/, (_, major, minor) => `${major}.${Number(minor) + 1}.0`)
 
 /** A folder that the test removes at its end. */
 export function scratch(t) {

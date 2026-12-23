@@ -1,5 +1,5 @@
 // One Gemini CLI process in ACP mode (`gemini --acp`, the Agent Client Protocol: JSON-RPC 2.0, one message per line
-// on stdio) for many sessions (ZERNIO-4972). Madison is the ACP client: it offers no file system and no terminal, and
+// on stdio) for many sessions. Madison is the ACP client: it offers no file system and no terminal, and
 // refuses every permission request (with Madison's settings the CLI sends none: the MCP proxy is the guard).
 
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process'

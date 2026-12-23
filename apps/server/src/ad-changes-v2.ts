@@ -173,6 +173,27 @@ function isValue(shown: unknown, sent: unknown): boolean {
   return String(named) === String(sent) || (/^urn:/.test(String(sent)) && String(sent).endsWith(`:${named}`))
 }
 
+/** `isValue` against any one of `held`, with one look at each: a list can have thousands of entries. */
+function holds(held: unknown[]): (sent: unknown) => boolean {
+  const exact = new Set(held.map(canonical))
+  const names = new Set<string>()
+  for (const one of held) {
+    const named = isRecord(one) ? (one.id ?? one.key) : one
+    if (typeof named === 'string' || typeof named === 'number') names.add(String(named))
+  }
+  return (sent) => {
+    if (exact.has(canonical(sent))) return true
+    if (sent === null || typeof sent === 'object' || sent === '') return false
+    if (typeof sent === 'boolean') return exact.has(String(Number(sent)))
+    const text = String(sent)
+    if (names.has(text)) return true
+    // The last parts of an URN: `urn:li:campaign:1` is `1` and `campaign:1`.
+    if (/^urn:/.test(text))
+      for (let at = text.indexOf(':'); at >= 0; at = text.indexOf(':', at + 1)) if (names.has(text.slice(at + 1))) return true
+    return false
+  }
+}
+
 /**
  * What Zernio's lines do not show of a value of the request; null when they show all of it. Zernio's line has what the write leaves, so a
  * list there can have another order, be longer (a link adds to what is linked) or name the value as removed (an unlink). A null empties the
@@ -184,14 +205,14 @@ function notShown(zernios: DiffEntry[], sent: DiffEntry, targetingIds: Json): Di
   if (sent.after === null || lines.some(({ after }) => isValue(after, sent.after))) return null
   if (!Array.isArray(sent.after) || sent.after.length === 0) return sent
   const held = lines.flatMap(({ after, removed }) => (Array.isArray(after) ? [...after, ...(removed ?? [])] : []))
+  const isHeld = holds(held)
   const list = LABELLED[sent.field]
   const ids = list && isRecord(targetingIds[list]) ? targetingIds[list] : {}
-  const isLabelOf = (label: unknown, value: unknown) =>
-    list !== undefined &&
-    typeof label === 'string' &&
-    typeof value === 'string' &&
-    (label.toLowerCase() === value.toLowerCase() || ids[label] === value)
-  const left = sent.after.filter((value) => !held.some((one) => isValue(one, value) || isLabelOf(one, value)))
+  const labels = list ? held.filter((one) => typeof one === 'string') : []
+  const names = new Set(labels.map((label) => label.toLowerCase()))
+  const labelIds = new Set(labels.map((label) => ids[label]))
+  const isLabelled = (value: unknown) => typeof value === 'string' && (names.has(value.toLowerCase()) || labelIds.has(value))
+  const left = sent.after.filter((value) => !isHeld(value) && !isLabelled(value))
   return left.length > 0 ? { ...sent, after: left } : null
 }
 
@@ -224,7 +245,7 @@ function bodyLines(key: string, value: unknown, preview: Json): DiffEntry[] {
  *   network, the write can change a value that Zernio calls unchanged.
  * They are added from the stored request with no "before", so staff never publish a value they did not see. A line of Zernio's stands for a
  * value of the request only when it has that value. The path and the query are values too, as on v1, so a delete names its object. Left out
- * are the ids that the change shows apart: its target at a level of the account, its ad account and its account.
+ * are the values that the change shows apart: its target at a level of the account, its ad account and its account.
  * `bids` are the bid lines of a write that replaces a Google strategy, in place of Zernio's.
  */
 function diffOf({ change, body, typed, bids }: { change: Json; body: Json; typed: boolean; bids: DiffEntry[] | null }): DiffEntry[] {
@@ -265,6 +286,23 @@ function diffOf({ change, body, typed, bids }: { change: Json; body: Json; typed
     lines.push(isTaken ? { ...left, field: `${part}.${line.field}` } : left)
   }
   return lines
+}
+
+/**
+ * The lines of a change of v1, whose answer has the request next to Zernio's own lines: `body` for a typed change, and also
+ * `request.params` and `request.query` for a write that is staged as its request.
+ */
+export function v1DiffOf(change: Json): DiffEntry[] {
+  const { params, query } = isRecord(change.request) ? change.request : ({} as Json)
+  // What says how to stage and where, not what changes.
+  const isControl = (key: string, value: unknown) => QUERY_FLAGS.has(key) || (key === 'platform' && value === change.platform)
+  const body = Object.entries(isRecord(change.body) ? change.body : {}).filter(([key, value]) => !isControl(key, value))
+  return diffOf({
+    change: { ...change, input: { params, query }, target: { id: change.targetId } },
+    body: Object.fromEntries(body),
+    typed: change.type !== 'operation',
+    bids: null,
+  })
 }
 
 /**

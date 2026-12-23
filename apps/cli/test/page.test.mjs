@@ -19,7 +19,7 @@ test('each link and picture of the npm page has its whole address', () => {
 })
 
 test('the launcher knows each command of the npm page', () => {
-  const commands = [...page.matchAll(/npx @zernio\/madison([^`\n]*)/g)].map((m) => m[1].trim().split(' ').filter(Boolean))
+  const commands = [...page.matchAll(/npx @zernio\/madison(?:@latest)?([^`\n]*)/g)].map((m) => m[1].trim().split(' ').filter(Boolean))
   assert.ok(commands.length > 6)
   for (const words of commands) assert.equal(parseArgs(words).error, undefined, words.join(' '))
 })

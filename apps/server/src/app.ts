@@ -85,6 +85,8 @@ export type Deps = {
 }
 
 const EVENTS_PAGE = 500
+/** The events that one stream may hold for a reader that is slow. */
+const STREAM_WAITING_MAX = 10_000
 
 const sha = (s: string) => createHash('sha256').update(s).digest()
 
@@ -326,9 +328,22 @@ export function createApp({
   })
 
   app.delete('/company/ad-accounts/:platform', async (c) => {
-    // `undo`: the web app takes back the choice that it made just now, also when it is the only ad account.
+    // `undo`: the web app takes back a choice when the route below does not know what was there before, also the only ad account.
     const undo = c.req.query('undo') === '1'
     return c.json(await changeAccounts(c.req.param('platform'), (company, platform) => company.remove(platform, undo)))
+  })
+
+  // The web app takes back the choice of this ad account over this connection, which it made just now. `undone` is false when the service does not know what was there before.
+  app.delete('/company/ad-accounts/:platform/:customerId', async (c) => {
+    const socialAccountId = c.req.query('socialAccountId') ?? ''
+    if (!socialAccountId) throw invalid('socialAccountId is missing')
+    let undone = false
+    const saved = await changeAccounts(c.req.param('platform'), async (company, platform) => {
+      const answer = await company.undo(platform, { customerId: c.req.param('customerId'), socialAccountId })
+      undone = answer.undone
+      return answer.agentKnows
+    })
+    return c.json({ ...saved, undone })
   })
 
   // ---- the company's name: a person gave it on the set-up page. Only a self-hosted install: the hosted company folder is never changed here.
@@ -596,7 +611,12 @@ export function createApp({
       let closed = false
       // Subscribe before replaying so nothing falls between the replay and the live tail.
       const unsubscribe = store.subscribe(id, (event) => {
-        pending.push(event)
+        if (closed) return
+        // A reader that does not keep up: the stream ends, and the page reads on from its last event.
+        if (pending.length >= STREAM_WAITING_MAX) {
+          closed = true
+          pending.length = 0
+        } else pending.push(event)
         wake?.()
       })
       const ping = setInterval(() => {

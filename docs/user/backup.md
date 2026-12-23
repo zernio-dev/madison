@@ -76,7 +76,7 @@ Then it asks. When you type `yes`:
 
 Madison starts again if it was running. `scripts/restore --yes <file>` does not ask.
 
-When a restore does not work, Madison gets its old data back. Only the last step, the files of the chats, cannot be undone. If that one fails, Madison stays off and the command says so: run it again with the same file. When a restore that you stopped says that a container can still write, Madison stays off too: do what the command says.
+When a restore does not work, Madison gets its old data back. Only the last step, the files of the chats, cannot be undone. If that one fails, Madison stays off and the command says so: run it again with the same file. When a restore that was stopped, by you or because Docker went down, says that a container can still write, Madison stays off too: do what the command says. If the terminal was closed, the next `scripts/backup` or `scripts/restore` says it again.
 
 The company folder comes back with its git hooks and git settings, which can start programs. So restore only a file that you made yourself.
 

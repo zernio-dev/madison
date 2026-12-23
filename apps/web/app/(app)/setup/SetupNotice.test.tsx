@@ -77,6 +77,19 @@ describe('the notice over the open app', () => {
     h.peopleFailed = true;
     expect(show({ cloud: true, zernio: 'wrong_key' })).toEqual(['Open the set-up', '/setup']);
   });
+  it('is quiet while there is no model yet, and says it when a model was lost or its stored key does not open', () => {
+    const needed = { claude: { state: 'needed', kind: null }, model: { runtime: 'claude', needed: true } };
+    expect(show({ ...needed, modelNone: true })).toBeNull();
+    expect(document.body.textContent).toBe('');
+    cleanup();
+    expect(show(needed)).toEqual(['Open Settings', '/settings']);
+    cleanup();
+    expect(show({ ...needed, modelNone: true, ads: [{ ...google, state: 'reconnect' }] })).toEqual(['Open Ad accounts', '/ad-accounts']);
+    cleanup();
+    // The key that does not open has the notice of the keys.
+    h.people = as('owner');
+    expect(show({ cloud: true, ...needed })).toBeNull();
+  });
   it('is quiet when nothing needs a person, and for a missing key in the cloud, which has its own notice', () => {
     expect(show({ attention: false })).toBeNull();
     cleanup();

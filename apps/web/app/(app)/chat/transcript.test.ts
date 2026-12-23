@@ -1,5 +1,6 @@
 import { fakeProviderError, fakeSecretsIn } from '@madison/errors/leaks';
 import { describe, expect, it } from 'vitest';
+import { localMoment } from '@madison/core/limits/retry-time';
 import type { ChatEvent } from '@madison/core/madison';
 import { clockText } from './chat-state';
 import {
@@ -42,6 +43,14 @@ describe('chat transcript', () => {
     ]);
     expect(old.items.map((item) => item.kind)).toEqual(['error', 'turn', 'assistant']);
     expect(fakeSecretsIn(JSON.stringify(old))).toEqual([]);
+  });
+
+  it("says a limit of the day that ended a turn in Madison's words, with the time in the person's own zone", () => {
+    const at = new Date('2026-12-22T00:00:00Z');
+    const limit = (moment: string) =>
+      `Madison's daily limit is reached (2,000,000 model tokens per day), try again ${moment}. This is not a problem with your key.`;
+    const told = play([stored(1, 'error', { code: 'cloud_notice', message: limit('at 2026-12-22 00:00 UTC') })]);
+    expect(told.items).toEqual([{ kind: 'error', seq: 1, message: limit(localMoment(at)) }]);
   });
 
   it('builds a turn from its stored events and follows the session status and mode', () => {

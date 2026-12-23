@@ -17,7 +17,7 @@ import { asMembersAnswer, originOfChange } from '@/libs/members';
 
 /**
  * The workspace that a person has already, as the offer of an invite sees it:
- * - `empty`: the free workspace that their sign-up made, and nobody used it. Joining another replaces it, after a yes.
+ * - `empty`: the free workspace that their sign-up made, and nobody used it. Joining another replaces it.
  * - `used`: theirs, with `uses` in it. Nothing of it changes. `free`: their sign-up made it, so they may delete it in Settings.
  * - `suspended`: theirs, and staff stopped it. Nothing of it changes.
  * - `unknown`: theirs, and Madison could not read whether it is empty. Treated as used.
@@ -69,12 +69,12 @@ async function lookInto({ workspaceId: id, role, suspended }: PersonsWorkspace, 
 
 /**
  * What waits for the signed-in person of this request, and what they have already. Null when nobody is signed in. `only`: the
- * invite of the link they opened, which is always offered. With nothing waiting, their own workspace is not looked into: every sign-in comes by here.
+ * invite of the link they opened, which is always offered. `oldLogin`: something waits, and they must log in again to see it. With nothing waiting, their own workspace is not looked into: every sign-in comes by here.
  *
  * A session that names no workspace, of a person who has one by now (they joined in another browser), gets that one here: the
  * app sends such a session to /join, and /join would send it back for ever.
  */
-export async function joinOffer(only: string | null = null): Promise<(JoinOffer & { hasWorkspace: boolean }) | null> {
+export async function joinOffer(only: string | null = null): Promise<(JoinOffer & { hasWorkspace: boolean; oldLogin: boolean }) | null> {
   const person = await personOfRequest();
   if (!person) return null;
   const [waiting, [own, ...more]] = await Promise.all([waitingInvites(getDb(), person.id), workspacesOfPerson(getDb(), person.id)]);
@@ -89,9 +89,10 @@ export async function joinOffer(only: string | null = null): Promise<(JoinOffer 
   const all = opened ? [opened, ...waiting] : waiting;
   const invites = own && only ? all.filter(({ id }) => id === only) : all;
   // An invite asks for a sign-in of the last 24 hours (`recent`).
+  const oldLogin = invites.length > 0 && !person.recent;
   if (!own || invites.length === 0 || !person.recent)
-    return { person, invites: person.recent ? invites : [], own: null, hasWorkspace: Boolean(own) };
-  return { person, invites, own: await lookInto(own, more.length, person.id), hasWorkspace: true };
+    return { person, invites: person.recent ? invites : [], own: null, hasWorkspace: Boolean(own), oldLogin };
+  return { person, invites, own: await lookInto(own, more.length, person.id), hasWorkspace: true, oldLogin };
 }
 
 /** The signed-in person of a change on the page /join: only in a hosted Madison, and only from that page. */
@@ -106,7 +107,7 @@ export async function joiningPerson(request: Request): Promise<SignedInPerson> {
 }
 
 /**
- * The person joins the workspace of an invite that waits for them, or of the `link` that they opened. `replaceOwn` is their yes to the page's question: their own,
+ * The person joins the workspace of an invite that waits for them, or of the `link` that they opened. `replaceOwn`: their own,
  * empty workspace goes with it. The server finds that workspace itself, and the step that removes it looks again whether it is
  * empty, its brain too (members/unused-workspace.ts): what the page showed decides nothing.
  */

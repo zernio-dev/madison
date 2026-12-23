@@ -1,4 +1,4 @@
-// The Gemini runtime (ZERNIO-4972): the Gemini CLI in ACP mode, behind the AgentProcess interface of types.ts. One
+// The Gemini runtime: the Gemini CLI in ACP mode, behind the AgentProcess interface of types.ts. One
 // `gemini --acp` process (GeminiHost) serves every chat; each chat is one ACP session with its own MCP servers, so each
 // gets its own proxy key (geminiMcp): a key of an agent process, whose calls take the rules of the session's chat or job
 // from a header that the session's config sets and the model cannot change. A call that needs staff's Allow waits in the
@@ -440,7 +440,7 @@ export class GeminiTurn {
     this.start(events)
     const title = typeof u.title === 'string' ? u.title : ''
     const info = this.lookup(id) ?? {
-      name: title.split('(')[0]?.trim() || 'tool',
+      name: madisonToolName(title.split('(')[0]?.trim() || 'tool', title),
       input: {},
     }
     events.push(...this.flush([{ type: 'tool_use', id, name: info.name, input: info.input }]))
@@ -958,6 +958,8 @@ export function geminiProcess(
     interrupt: async () => {
       opts.mcp.unbind()
       if (sessionId && turn) conn.notify('session/cancel', { sessionId })
+      // The session still starts: its message does not go out, and the turn ends here.
+      else if (queue.splice(0).length > 0) emit(new GeminiTurn(null, () => null, nextId).end({ stopReason: 'cancelled' }))
     },
     setPermissionMode: async (mode) => {
       if (mode !== 'default' && mode !== 'bypassPermissions') throw new Error(`${mode} mode is not available with Gemini`)
@@ -1001,7 +1003,15 @@ export class GeminiOnceError extends Error {
  */
 export async function geminiOnce(
   host: GeminiHost,
-  opts: { instructions: string; text: string; signal?: AbortSignal; mcp?: GeminiMcp },
+  opts: {
+    instructions: string
+    text: string
+    signal?: AbortSignal
+    mcp?: GeminiMcp
+    /** As in codexOnce: one tool call more ends the turn, and it fails. Calls of `freeTools` do not count. */
+    maxToolCalls?: number
+    freeTools?: readonly string[]
+  },
 ): Promise<string> {
   // A job's servers and thread (geminiMcp); none for a title or a draft. Released when the session ends.
   const mcp = opts.mcp ?? noTools()
@@ -1012,10 +1022,15 @@ export async function geminiOnce(
   const proc = geminiProcess(host, { mcp, resumeId: null, ephemeral: true })
   const onAbort = () => proc.close()
   opts.signal?.addEventListener('abort', onAbort, { once: true })
+  let toolCalls = 0
   try {
     proc.send({ text: `${opts.instructions}\n\n${opts.text}`, images: [] })
     for await (const batch of proc)
       for (const e of batch) {
+        if (e.type === 'assistant' && opts.maxToolCalls !== undefined) {
+          toolCalls += e.content.filter((block) => block.type === 'tool_use' && !opts.freeTools?.includes(block.name)).length
+          if (toolCalls > opts.maxToolCalls) throw new Error(`error_max_turns: the run made more than ${opts.maxToolCalls} tool calls`)
+        }
         if (e.type !== 'result') continue
         if (e.result.ok) return e.result.text ?? ''
         throw new GeminiOnceError(e.result.error ?? 'the Gemini turn failed')

@@ -662,6 +662,95 @@ test('a hook in the company folder does not run', () =>
     assert.equal(git(dir, 'status', '--porcelain'), '')
   }))
 
+test('an undo puts the whole entry of before back, and leaves another choice alone', () =>
+  inCompany(async (dir) => {
+    const accountsNow = () => parse(readFileSync(join(dir, 'madison.yaml'), 'utf8')).accounts
+    const before = accountsNow()
+    const accounts = new CompanyAccounts(dir, () => {})
+    const next = { ...google, customerId: '555' }
+    await accounts.save(next)
+    assert.deepEqual(accountsNow(), [next])
+    assert.equal((await accounts.undo('google', next)).undone, true)
+    assert.deepEqual(accountsNow(), before)
+    assert.match(readFileSync(join(dir, 'madison.yaml'), 'utf8'), /# the main one/)
+    assert.equal(git(dir, 'status', '--porcelain'), '')
+    // A person chose another one since: it stays.
+    await accounts.save(next)
+    await accounts.save({ ...google, customerId: '777' })
+    assert.equal((await accounts.undo('google', next)).undone, true)
+    assert.equal(accountsNow()[0].customerId, '777')
+    // The first ad account of a platform goes away again.
+    await accounts.save(meta)
+    assert.equal((await accounts.undo('meta', meta)).undone, true)
+    assert.deepEqual(
+      accountsNow().map((one: AdAccount) => one.platform),
+      ['google'],
+    )
+    // After a restart nobody knows what was there before: nothing changes.
+    await accounts.save(meta)
+    assert.equal((await new CompanyAccounts(dir, () => {}).undo('meta', meta)).undone, false)
+    assert.equal(accountsNow().length, 2)
+  }))
+
+test('an undo knows a choice by its connection too, and a second try keeps what was there before the first', () =>
+  inCompany(async (dir) => {
+    const accountsNow = () => parse(readFileSync(join(dir, 'madison.yaml'), 'utf8')).accounts
+    const before = accountsNow()
+    const accounts = new CompanyAccounts(dir, () => {})
+    const mine = { ...google, customerId: '555', socialAccountId: 'a'.repeat(24) }
+    const theirs = { ...mine, socialAccountId: 'e'.repeat(24) }
+    // Another person chose the same ad account over another connection since: it stays.
+    await accounts.save(mine)
+    await accounts.save(theirs)
+    assert.equal((await accounts.undo('google', mine)).undone, true)
+    assert.equal(accountsNow()[0].socialAccountId, theirs.socialAccountId)
+    assert.equal((await accounts.undo('google', theirs)).undone, true)
+    assert.equal(accountsNow()[0].socialAccountId, mine.socialAccountId)
+    // One undo for one choice.
+    assert.equal((await accounts.undo('google', mine)).undone, false)
+    writeFileSync(join(dir, 'madison.yaml'), SETTINGS)
+    git(dir, 'commit', '-qam', 'the first settings')
+    await accounts.save(mine)
+    await accounts.save(mine)
+    assert.equal((await accounts.undo('google', mine)).undone, true)
+    assert.deepEqual(accountsNow(), before)
+  }))
+
+test('an undo brings the row of an id with no quotes back, and never uses the note of an older choice', () =>
+  inCompany(async (dir) => {
+    const file = join(dir, 'madison.yaml')
+    writeFileSync(file, SETTINGS.replace(/customerId: ['"](\d+)['"]/, 'customerId: $1'))
+    assert.notEqual(readFileSync(file, 'utf8'), SETTINGS)
+    writeFileSync(join(dir, 'CLAUDE.md'), TABLE)
+    git(dir, 'add', '-A')
+    git(dir, 'commit', '-qm', 'an id with no quotes')
+    const accounts = new CompanyAccounts(dir, () => {})
+    const next = { ...google, customerId: '555' }
+    await accounts.save(next)
+    assert.deepEqual(await accounts.undo('google', next), { undone: true, agentKnows: true })
+    assert.match(readFileSync(join(dir, 'CLAUDE.md'), 'utf8'), new RegExp(google.customerId))
+    // The save of now fails before it reaches the file: the choice in the file is an older one, and stays.
+    await accounts.save(next)
+    git(dir, 'checkout', '-qb', 'other')
+    await assert.rejects(accounts.save(next), AccountsError)
+    git(dir, 'checkout', '-q', 'main')
+    assert.equal((await accounts.undo('google', next)).undone, false)
+    assert.equal(parse(readFileSync(file, 'utf8')).accounts[0].customerId, '555')
+  }))
+
+test('an undo waits for the choice that runs, and one that git refuses says so', () =>
+  inCompany(async (dir) => {
+    const accounts = new CompanyAccounts(dir, () => {})
+    const next = { ...google, customerId: '555' }
+    const [, answer] = await Promise.all([accounts.save({ ...google, customerId: '555' }), accounts.undo('google', next)])
+    assert.equal(answer.undone, true)
+    assert.equal(readFileSync(join(dir, 'madison.yaml'), 'utf8'), SETTINGS)
+    await accounts.save({ ...google, customerId: '555' })
+    git(dir, 'remote', 'set-url', '--push', 'origin', join(dir, 'nowhere'))
+    await assert.rejects(accounts.undo('google', next), AccountsError)
+    assert.equal(parse(readFileSync(join(dir, 'madison.yaml'), 'utf8')).accounts[0].customerId, '555')
+  }))
+
 test('there is no writer without a company folder', () => {
   assert.equal(
     companyAccounts(null, () => {}),
@@ -703,6 +792,14 @@ test('the routes need the token, a company folder and a platform', () =>
     assert.equal((await call(app, 'PUT', 'meta', meta)).status, 200)
     assert.equal((await call(app, 'DELETE', 'google')).status, 200)
     assert.equal((await call(app, 'DELETE', 'meta')).status, 409)
+    assert.equal((await call(app, 'PUT', 'google', google)).status, 200)
+    assert.deepEqual(await (await call(app, 'DELETE', `google/${google.customerId}?socialAccountId=${google.socialAccountId}`)).json(), {
+      ok: true,
+      agentKnows: false,
+      undone: true,
+    })
+    assert.equal((await call(app, 'DELETE', `google/${google.customerId}`)).status, 400)
+    assert.equal((await call(app, 'DELETE', 'tiktok/1?socialAccountId=x')).status, 404)
     // The web app takes back a choice that it made just now.
     assert.equal((await call(app, 'DELETE', 'meta?undo=1')).status, 200)
     assert.deepEqual(parse(readFileSync(join(dir, 'madison.yaml'), 'utf8')).accounts, [])

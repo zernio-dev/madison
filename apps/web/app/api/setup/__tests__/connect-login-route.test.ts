@@ -110,7 +110,7 @@ describe('GET /api/setup/connect', () => {
     h.readAdsLogin.mockResolvedValue({ status: 'failed', message: 'You did not allow it' });
     const response = await GET(read(state));
     expect(await response.json()).toEqual({ platform: 'meta', status: 'failed', message: 'You did not allow it' });
-    expect(h.readAdsLogin).toHaveBeenCalledWith(ID);
+    expect(h.readAdsLogin).toHaveBeenCalledWith(ID, {});
   });
   it('knows nothing of a state that Madison did not make, and does not ask Zernio', async () => {
     expect((await GET(read('0'.repeat(32)))).status).toBe(404);

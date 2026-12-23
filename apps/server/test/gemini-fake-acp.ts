@@ -1,4 +1,4 @@
-// A fake `gemini --acp` for tests (ZERNIO-4972): it speaks ACP on in-memory stdio, given to GeminiHost as its spawn.
+// A fake `gemini --acp` for tests: it speaks ACP on in-memory stdio, given to GeminiHost as its spawn.
 // Each prompt runs the script the test set for it; what the client sent is kept for the checks.
 
 import type { ChildProcessWithoutNullStreams } from 'node:child_process'

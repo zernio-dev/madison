@@ -8,6 +8,8 @@ import { storyOf } from '@madison/core/madison/setup/story';
 import { SetupPage } from './SetupPage';
 
 const router = vi.hoisted(() => ({ push: vi.fn(), replace: vi.fn(), refresh: vi.fn() }));
+/** `window.location.replace`: a full load. */
+const load = vi.hoisted(() => vi.fn());
 vi.mock('next/navigation', () => ({
   usePathname: () => '/setup',
   useRouter: () => router,
@@ -75,9 +77,9 @@ const suggestion = {
   },
 };
 let suggestions: (typeof suggestion)[];
+/** What a look at the set-up answers. */
+let setupAnswer: (url: string) => Response | Promise<Response>;
 let zernioDown: boolean;
-/** The model provider's answer, or null for none (the step then says Claude, as before). */
-let modelAnswer: Record<string, unknown> | null;
 /** The Zernio connection of a hosted workspace, or null where it works with an API key. */
 let zernioLogin: Record<string, unknown> | null;
 let keysRead = 0;
@@ -85,45 +87,28 @@ let keysRead = 0;
 let cloudKeys: Record<string, unknown> | null;
 /** What Zernio lists for a platform that is connected. */
 let adAccounts: unknown[];
-/** What the save of a model key answers. */
-let saveKey: () => Response | Promise<Response>;
-const modelOf = (provider: string, running: string, chosenFrom: string | null = null) => ({
-  choice: { provider, model: null, endpointUrl: null },
-  stored: true,
-  canStore: true,
-  keys: {
-    openai: { source: 'none', last4: null, canStore: true },
-    gemini: { source: 'none', last4: null, canStore: true },
-    endpoint: { source: 'none', last4: null, canStore: true },
-  },
-  agent: {
-    chosen: chosenFrom ? provider : 'claude',
-    chosenFrom,
-    running,
-    available: ['claude'],
-    model: null,
-    modelFrom: null,
-    keysInSettings: { openai: false, gemini: false, endpoint: false },
-  },
-  codexLogin: 'none',
-  codexSignIn: null,
-  setup: 'computer',
-});
-
+/** What the save of a step waits for. */
+let storySave: () => Promise<void>;
+let letStorySave: () => void;
 beforeEach(() => {
   window.history.replaceState(null, '', '/setup');
   outcomes = {};
   base = live();
   posts = [];
   suggestions = [suggestion];
+  setupAnswer = () => Response.json(answer());
   zernioDown = false;
-  modelAnswer = null;
   zernioLogin = null;
   keysRead = 0;
   cloudKeys = null;
   adAccounts = [];
+  storySave = async () => {};
   window.sessionStorage.clear();
-  router.replace.mockClear();
+  load.mockClear();
+  // jsdom loads no page. The rest of the address stays the real one.
+  const { location } = window;
+  const read = (_: object, key: string) => (key === 'replace' ? load : location[key as keyof Location]);
+  vi.stubGlobal('location', new Proxy({}, { get: read }));
   vi.stubGlobal(
     'fetch',
     vi.fn(async (input: string, init?: RequestInit) => {
@@ -131,6 +116,7 @@ beforeEach(() => {
       const body = init?.body ? (JSON.parse(String(init.body)) as Record<string, unknown>) : null;
       if (init?.method === 'POST') posts.push({ url, body });
       if (url === '/api/setup/story') {
+        await storySave();
         outcomes = { ...outcomes, [body!.step as StoryStepId]: body!.outcome as StoryOutcome } as typeof outcomes;
         return Response.json({ story: answer().story });
       }
@@ -151,7 +137,7 @@ beforeEach(() => {
           accounts: [{ customerId: '123', platform: 'google', options: { every: ['1h'], filterOps: [], levels: [] } }],
         });
       if (url.startsWith('/api/setup/ad-accounts')) return Response.json({ adAccounts });
-      if (url === '/api/setup') return Response.json(answer());
+      if (url.replace('?look=quick', '') === '/api/setup') return setupAnswer(url);
       if (url === '/api/settings/keys' && zernioLogin) {
         keysRead += 1;
         const none = { state: 'none' };
@@ -164,9 +150,10 @@ beforeEach(() => {
         });
       }
       if (url === '/api/settings/keys' && cloudKeys) return Response.json(cloudKeys);
-      if (url === '/api/settings/model' && cloudKeys) return Response.json(cloudKeys);
-      if (url === '/api/settings/keys/anthropic' && init?.method === 'PUT') return saveKey();
-      if (url === '/api/setup/model' && modelAnswer) return Response.json({ model: modelAnswer });
+      if (url === '/api/settings/keys/anthropic' && init?.method === 'PUT') {
+        base = { ...base, claude: { ...base.claude!, state: 'ok' }, modelNone: undefined };
+        return Response.json({ ...cloudKeys, checked: true });
+      }
       return Response.json({ error: `no ${url}` }, { status: 404 });
     }),
   );
@@ -183,225 +170,97 @@ const open = ({ asked }: { asked?: string } = {}) =>
       <SetupPage firstRun asked={asked} />
     </QueryClientProvider>,
   );
-const at = (number: number, title: string) => screen.findByRole('region', { name: `Step ${number} of 5: ${title}` });
+/** A person with a model has four steps, and one without it three: the brain needs the model. */
+const at = (number: number, title: string, of = 4) => screen.findByRole('region', { name: `Step ${number} of ${of}: ${title}` });
 const press = (name: string) => fireEvent.click(screen.getByRole('button', { name }));
 const stored = () => posts.filter(({ url }) => url === '/api/setup/story').map(({ body }) => body);
 
-describe('the set-up as a story', () => {
-  it('on a Codex install, step 2 asks for the Codex login in place of Claude and Claude Code', async () => {
-    outcomes = { connect: 'done' };
-    modelAnswer = modelOf('codex', 'codex', 'settings');
-    // No Claude login at all: a Codex install needs none.
-    base = live({
-      claude: { state: 'needed', setup: 'docker', kind: null, setting: null },
-      claudeCode: { installed: false, version: null },
-      model: { runtime: 'codex', needed: true, signedIn: false, how: null },
-    });
+describe('while Zernio has not answered yet', () => {
+  const NOT_YET = { state: 'unknown' as const, name: null, checking: true as const };
+  const waiting = (over: Partial<SetupAnswer> = {}) =>
+    live({ zernio: 'unknown', later: true, ads: [ads('google', NOT_YET), ads('meta', { ...NOT_YET, customerId: null })], ...over });
+  let answerFull: (response: Response) => void;
+  const openSlow = () => {
+    base = waiting();
+    setupAnswer = (url) => (url.includes('look=quick') ? Response.json(answer()) : new Promise((resolve) => (answerFull = resolve)));
     open();
-    const step = await at(2, 'Set up OpenAI');
-    // The panel has the key field and the ChatGPT sign-in: no row says again that a sign-in is needed.
-    expect(await within(step).findByLabelText('OpenAI API key', { selector: 'input' })).toBeTruthy();
-    expect(within(step).queryByText('Login needed')).toBeNull();
-    expect(within(step).queryByText('Claude Code')).toBeNull();
-    expect(within(step).queryByRole('group', { name: /^Claude$/ })).toBeNull();
-    // The save of the key is the one main button.
-    expect(within(step).getByRole('button', { name: 'Save and continue' })).toBeTruthy();
-    expect(within(step).queryByRole('button', { name: 'Continue' })).toBeNull();
-    cleanup();
-    // Signed in with OPENAI_API_KEY of .env: step 2 goes on, with no Claude login.
-    base = live({
-      claude: { state: 'needed', setup: 'docker', kind: null, setting: null },
-      model: { runtime: 'codex', needed: false, signedIn: true, how: 'settings_key' },
-    });
-    open();
-    const ready = await at(2, 'Set up OpenAI');
-    // The panel has the key: no row says it again.
-    expect(within(ready).queryByText('Logged in')).toBeNull();
-    expect(ready.textContent).not.toMatch(/OPENAI_API_KEY|typed in this page/);
-    expect((within(ready).getByRole('button', { name: 'Continue' }) as HTMLButtonElement).disabled).toBe(false);
-    cleanup();
+  };
+  /** Zernio answers, and so does each later look. */
+  const zernioSays = async (now: SetupAnswer) => {
+    base = now;
+    setupAnswer = () => Response.json(answer());
+    await vi.waitFor(() => expect(answerFull).toBeDefined());
+    answerFull(Response.json(answer()));
+  };
+  beforeEach(() => {
+    answerFull = undefined as never;
   });
 
-  it('names a provider chosen only in the page in step 2, and keeps Claude while it does not run', async () => {
-    outcomes = { connect: 'done' };
-    modelAnswer = modelOf('gemini', 'claude');
-    open();
-    // The panel says why, and the step says what to do: each one time.
-    const off = await at(2, 'Set up Gemini');
-    expect(within(off).getByText('Until it runs, log in to Claude.')).toBeTruthy();
-    expect(await within(off).findAllByText(/does not run in this Madison now/)).toHaveLength(1);
-    cleanup();
-    // Just chosen in the panel: the agent names Gemini while it checks it, and the set-up answer still has Claude.
-    const switched = modelOf('gemini', 'gemini');
-    modelAnswer = {
-      ...switched,
-      agent: { ...switched.agent, chosen: 'gemini', chosenFrom: 'app', available: ['claude', 'codex', 'gemini'], canSwitch: true },
-    };
-    open();
-    const starting = await at(2, 'Set up Gemini');
-    expect(
-      within(starting).getByText('Gemini is starting: Madison checks it first. Until it runs, the provider before it keeps running.'),
-    ).toBeTruthy();
-    cleanup();
-    // An agent that reports its start check: `starting` while it checks, what ran before runs; then its line if the check failed.
-    modelAnswer = {
-      ...switched,
-      agent: {
-        ...switched.agent,
-        chosen: 'gemini',
-        chosenFrom: 'app',
-        running: 'claude',
-        canSwitch: true,
-        starting: 'gemini',
-        startFailed: null,
-      },
-    };
-    open();
-    // One time: in the panel.
-    const starts = within(await at(2, 'Set up Gemini'));
-    expect(await starts.findAllByText(/Gemini is starting/)).toHaveLength(1);
-    expect(starts.getByText('Gemini is starting: Madison checks it first. Until then, Claude runs.')).toBeTruthy();
-    cleanup();
-    const failed =
-      'Gemini did not pass its start check, so Madison keeps Claude. Madison tries it again by itself; the service log says why.';
-    modelAnswer = {
-      ...switched,
-      agent: {
-        ...switched.agent,
-        chosen: 'gemini',
-        chosenFrom: 'app',
-        running: 'claude',
-        canSwitch: true,
-        starting: null,
-        startFailed: failed,
-      },
-    };
-    open();
-    const notStarted = within(await at(2, 'Set up Gemini'));
-    expect(await notStarted.findAllByText(failed)).toHaveLength(1);
-    expect(notStarted.getByText('Until it runs, log in to Claude.')).toBeTruthy();
-    cleanup();
-    // The agent tries it again: it is starting, with the last failure too.
-    modelAnswer = {
-      ...switched,
-      agent: {
-        ...switched.agent,
-        chosen: 'gemini',
-        chosenFrom: 'app',
-        running: 'claude',
-        canSwitch: true,
-        starting: 'gemini',
-        startFailed: failed,
-      },
-    };
-    open();
-    const again = within(await at(2, 'Set up Gemini'));
-    expect(await again.findAllByText(/Gemini is starting/)).toHaveLength(1);
-    expect(again.getAllByText(failed)).toHaveLength(1);
-    cleanup();
-    // From OpenAI to Gemini: OpenAI keeps the new work while Gemini starts, and the panel says so.
-    modelAnswer = {
-      ...switched,
-      agent: {
-        ...switched.agent,
-        chosen: 'gemini',
-        chosenFrom: 'app',
-        running: 'codex',
-        canSwitch: true,
-        starting: 'gemini',
-        startFailed: null,
-      },
-    };
-    base = live({ model: { runtime: 'codex', needed: false, signedIn: true, how: 'chatgpt' } });
-    open();
-    const fromOpenAi = within(await at(2, 'Set up Gemini'));
-    expect(await fromOpenAi.findAllByText(/Gemini is starting/)).toHaveLength(1);
-    expect(fromOpenAi.getByText('Gemini is starting: Madison checks it first. Until then, OpenAI runs.')).toBeTruthy();
-    cleanup();
-    base = live();
-    // No answer of the agent: step 2 claims nothing of the page's choice.
-    modelAnswer = { ...modelOf('gemini', 'claude'), agent: null };
-    open();
-    expect(await at(2, 'Log in to Claude')).toBeTruthy();
-    expect(screen.queryByText(/does not run in this Madison now/)).toBeNull();
-    cleanup();
-    // A Gemini install (MADISON_PROVIDER=gemini): everything on Gemini; its key decides, with no Claude login and no Claude rows.
-    modelAnswer = modelOf('gemini', 'gemini', 'settings');
-    const noClaude = { claude: { state: 'needed', setup: 'docker', kind: null, setting: null } } as const;
-    base = live({ ...noClaude, model: { runtime: 'gemini', needed: true, signedIn: false, how: null } });
-    open();
-    const held = await at(2, 'Set up Gemini');
-    // The panel has the key field: no row says again that a key is needed.
-    expect(await within(held).findByLabelText('Gemini API key', { selector: 'input' })).toBeTruthy();
-    expect(within(held).queryByText('Key needed')).toBeNull();
-    expect(within(held).queryByText('Claude Code')).toBeNull();
-    expect(within(held).queryByRole('group', { name: /^Claude$/ })).toBeNull();
-    expect(within(held).getByRole('button', { name: 'Save and continue' })).toBeTruthy();
-    expect(within(held).queryByRole('button', { name: 'Continue' })).toBeNull();
-    cleanup();
-    base = live({ ...noClaude, model: { runtime: 'gemini', needed: false, signedIn: true, how: 'app_key' } });
-    open();
-    const ready = await at(2, 'Set up Gemini');
-    expect(within(ready).queryByText('Key set')).toBeNull();
-    expect(ready.textContent).not.toMatch(/typed in this page/);
-    expect((within(ready).getByRole('button', { name: 'Continue' }) as HTMLButtonElement).disabled).toBe(false);
-    cleanup();
-    base = live();
-    modelAnswer = modelOf('claude', 'claude');
-    open();
-    expect(await at(2, 'Log in to Claude')).toBeTruthy();
+  it('shows the step with "Checking…" on each row, and no state, no button and no error', async () => {
+    openSlow();
+    const step = within(await at(1, 'Connect your ads'));
+    expect(step.getAllByText('Checking…')).toHaveLength(2);
+    for (const text of ['Connected', 'Not known', 'No answer', /does not answer/, 'Choose an ad account first.'])
+      expect(step.queryByText(text)).toBeNull();
+    expect(step.getAllByRole('button').map(({ textContent }) => textContent)).toEqual(['Continue']);
+    await zernioSays(live());
+    expect(await step.findByText('Connected')).toBeTruthy();
+    expect(step.queryByText('Checking…')).toBeNull();
   });
 
-  it('saves the key with its main button, waits until the agent has it, and then goes on by itself', async () => {
-    outcomes = { connect: 'done' };
-    modelAnswer = modelOf('gemini', 'gemini', 'settings');
-    const claude = { state: 'needed', setup: 'docker', kind: null, setting: null } as const;
-    base = live({ claude, model: { runtime: 'gemini', needed: true, signedIn: false, how: null } });
-    const fetchNow = vi.mocked(fetch).getMockImplementation()!;
-    vi.mocked(fetch).mockImplementation(async (input, init) => {
-      if (String(input) !== '/api/setup/model/keys/gemini') return fetchNow(input, init);
-      const saved = modelOf('gemini', 'gemini', 'settings');
-      modelAnswer = { ...saved, keys: { ...saved.keys, gemini: { source: 'stored', last4: 'e-up', canStore: true } } };
-      return Response.json({ model: modelAnswer, checked: true });
-    });
-    const client = new QueryClient();
-    render(
-      <QueryClientProvider client={client}>
-        <SetupPage firstRun />
-      </QueryClientProvider>,
-    );
-    const step = await at(2, 'Set up Gemini');
-    fireEvent.change(await within(step).findByLabelText('Gemini API key', { selector: 'input' }), {
-      target: { value: `AIza${'x'.repeat(35)}` },
-    });
-    press('Save and continue');
-    // Saved, and the agent does not have it yet: the step stays, and says what it waits for.
-    expect(await within(step).findByText('Madison is checking the key…')).toBeTruthy();
-    expect((within(step).getByRole('button', { name: 'Continue' }) as HTMLButtonElement).disabled).toBe(true);
+  it('keeps a press on Continue until the answer is there, and then goes on', async () => {
+    openSlow();
+    await at(1, 'Connect your ads');
+    press('Continue');
+    expect((screen.getByRole('button', { name: 'Continue' }) as HTMLButtonElement).disabled).toBe(true);
     expect(stored()).toEqual([]);
-    base = live({ claude, model: { runtime: 'gemini', needed: false, signedIn: true, how: 'app_key' } });
-    await client.invalidateQueries();
-    await at(3, 'Teach Madison your company');
-    expect(stored()).toEqual([{ step: 'claude', outcome: 'done' }]);
+    await zernioSays(live());
+    await at(2, 'Teach Madison your company');
+    expect(stored()).toEqual([{ step: 'connect', outcome: 'done' }]);
   });
 
-  it('walks the five steps in order, with one way on in each, and the last one opens the app', async () => {
+  it('does not go on after a press when the login has ended, and shows it', async () => {
+    openSlow();
+    const step = within(await at(1, 'Connect your ads'));
+    press('Continue');
+    await zernioSays(live({ ads: [ads('google', { state: 'reconnect' }), ads('meta', { state: 'missing', customerId: null })] }));
+    expect(await step.findByRole('button', { name: 'Reconnect Google Ads' })).toBeTruthy();
+    expect(stored()).toEqual([]);
+  });
+
+  it.each([
+    [
+      'ends with no answer of Zernio',
+      () =>
+        Response.json({ ...answer(), ...live({ zernio: 'unknown', ads: [ads('google', { state: 'unknown' })] }), story: answer().story }),
+    ],
+    ['fails', () => Response.json({ error: 'down' }, { status: 502 })],
+  ])('says what it says today when the full look %s', async (_how, full) => {
+    openSlow();
+    const step = within(await at(1, 'Connect your ads'));
+    await vi.waitFor(() => expect(answerFull).toBeDefined());
+    answerFull(full());
+    expect(await step.findByText('Zernio does not answer. Madison tries again.')).toBeTruthy();
+    expect(step.queryByText('Checking…')).toBeNull();
+  });
+});
+
+describe('the set-up as a story', () => {
+  it('walks the four steps in order, with one way on in each, and the last one opens the app', async () => {
     open();
     await at(1, 'Connect your ads');
     expect(screen.queryByRole('button', { name: 'Skip' })).toBeNull();
     press('Continue');
-    await at(2, 'Log in to Claude');
-    press('Continue');
-    const brain = await at(3, 'Teach Madison your company');
+    const brain = await at(2, 'Teach Madison your company');
     // Nothing in the brain yet: Build is the main button, and Skip the way past it.
     expect(within(brain).queryByRole('button', { name: 'Continue' })).toBeNull();
     press('Skip');
-    const rules = await at(4, 'Choose your starter alerts');
+    const rules = await at(3, 'Choose your starter alerts');
     expect(await screen.findByText('Cost per conversion too high')).toBeTruthy();
     expect(within(rules).queryByRole('button', { name: 'Skip' })).toBeNull();
     // Nothing is accepted: the button says what is left.
     press('Continue without these alerts');
-    const last = await at(5, 'Madison is ready');
+    const last = await at(4, 'Madison is ready');
     const rows = within(last)
       .getAllByRole('listitem')
       .map((row) => row.textContent);
@@ -410,10 +269,9 @@ describe('the set-up as a story', () => {
     // A report that is off in the schedules says so.
     expect(rows[2]).toBe('Weekly reportOff');
     press('Open Madison');
-    await vi.waitFor(() => expect(router.replace).toHaveBeenCalledWith('/'));
+    await vi.waitFor(() => expect(load).toHaveBeenCalledWith('/'));
     expect(stored()).toEqual([
       { step: 'connect', outcome: 'done' },
-      { step: 'claude', outcome: 'done' },
       { step: 'brain', outcome: 'skipped' },
       { step: 'rules', outcome: 'done' },
     ]);
@@ -422,10 +280,10 @@ describe('the set-up as a story', () => {
   });
 
   it('says once that Zernio did not answer for the suggestions and the new rule, and reads both again on Try again', async () => {
-    outcomes = { connect: 'done', claude: 'done', brain: 'skipped' };
+    outcomes = { connect: 'done', brain: 'skipped' };
     zernioDown = true;
     open();
-    const step = await at(4, 'Choose your starter alerts');
+    const step = await at(3, 'Choose your starter alerts');
     expect(await within(step).findByText('Zernio did not answer. Try again.')).toBeTruthy();
     fireEvent.click(within(step).getByRole('button', { name: 'New rule' }));
     await vi.waitFor(() => expect(within(step).getByRole('button', { name: 'New rule' }).getAttribute('aria-busy')).not.toBe('true'));
@@ -443,24 +301,24 @@ describe('the set-up as a story', () => {
     await at(1, 'Connect your ads');
     expect(toasts.dismiss).not.toHaveBeenCalled();
     press('Continue');
-    await at(2, 'Log in to Claude');
+    await at(2, 'Teach Madison your company');
     expect(toasts.dismiss).toHaveBeenCalledExactlyOnceWith('chosen');
     toasts.open = [];
   });
 
   it('makes a rule at the starter alerts in the panel of the Rules page', async () => {
-    outcomes = { connect: 'done', claude: 'done', brain: 'skipped' };
+    outcomes = { connect: 'done', brain: 'skipped' };
     open();
-    const step = await at(4, 'Choose your starter alerts');
+    const step = await at(3, 'Choose your starter alerts');
     fireEvent.click(within(step).getByRole('button', { name: 'New rule' }));
     const panel = within(await screen.findByRole('dialog', { name: 'New rule' }));
     expect(panel.getByRole('textbox', { name: /^The rule, in your words/ })).toBeTruthy();
   });
 
   it('saves a starter rule only on the click of Accept', async () => {
-    outcomes = { connect: 'done', claude: 'done', brain: 'skipped' };
+    outcomes = { connect: 'done', brain: 'skipped' };
     open();
-    await at(4, 'Choose your starter alerts');
+    await at(3, 'Choose your starter alerts');
     await screen.findByText('Cost per conversion too high');
     expect(posts).toEqual([]);
     fireEvent.click(screen.getByRole('button', { name: 'Accept' }));
@@ -468,62 +326,52 @@ describe('the set-up as a story', () => {
     expect(posts[0]!.body).toMatchObject({ customerId: '123', key: 'cpa-high', decision: 'accept' });
     expect(await screen.findByText(/No suggestions right now/)).toBeTruthy();
     press('Continue');
-    await at(5, 'Madison is ready');
+    await at(4, 'Madison is ready');
     expect(stored()).toEqual([{ step: 'rules', outcome: 'done' }]);
   });
 
   it('resumes at the stored step after a reload, and Back shows an earlier step without storing anything', async () => {
-    outcomes = { connect: 'done', claude: 'done' };
+    outcomes = { connect: 'done' };
     open();
-    await at(3, 'Teach Madison your company');
+    await at(2, 'Teach Madison your company');
     cleanup();
     open();
-    await at(3, 'Teach Madison your company');
-    press('Back');
-    await at(2, 'Log in to Claude');
+    await at(2, 'Teach Madison your company');
     press('Back');
     await at(1, 'Connect your ads');
     expect(screen.queryByRole('button', { name: 'Back' })).toBeNull();
     expect(posts).toEqual([]);
     // Continue there stores that step again, and the story goes on at the first step that is not finished.
     press('Continue');
-    await at(3, 'Teach Madison your company');
+    await at(2, 'Teach Madison your company');
   });
 
   it("opens the first step on the way back from Zernio's login, where the ad account is chosen", async () => {
-    // At the brain, and at Claude's step, whose connections clean the address at once.
-    for (const before of [{ connect: 'done', claude: 'done' }, { connect: 'done' }] as const) {
-      outcomes = { ...before };
-      window.history.replaceState(null, '', '/?connect=state-of-the-login');
-      try {
-        open();
-        await at(1, 'Connect your ads');
-        expect(posts).toEqual([]);
-      } finally {
-        cleanup();
-        window.history.replaceState(null, '', '/');
-      }
-    }
+    outcomes = { connect: 'done' };
+    window.history.replaceState(null, '', '/?connect=state-of-the-login');
+    open();
+    await at(1, 'Connect your ads');
+    expect(posts).toEqual([]);
   });
 
   it("the browser's Back shows the step before, and Forward the next one: neither leaves the set-up", async () => {
-    outcomes = { connect: 'done', claude: 'done' };
+    outcomes = { connect: 'done' };
     open();
-    await at(3, 'Teach Madison your company');
+    await at(2, 'Teach Madison your company');
     press('Skip');
-    await at(4, 'Choose your starter alerts');
+    await at(3, 'Choose your starter alerts');
     expect(window.location.search).toBe('?step=rules');
     window.history.back();
-    await at(3, 'Teach Madison your company');
+    await at(2, 'Teach Madison your company');
     window.history.forward();
-    await at(4, 'Choose your starter alerts');
+    await at(3, 'Choose your starter alerts');
     expect(stored()).toEqual([{ step: 'brain', outcome: 'skipped' }]);
     // An address of a step that is not reached yet, or of none, shows the stored one.
     for (const step of ['done', 'nope']) {
       cleanup();
       window.history.replaceState(null, '', `/setup?step=${step}`);
       open();
-      await at(4, 'Choose your starter alerts');
+      await at(3, 'Choose your starter alerts');
     }
   });
 
@@ -541,11 +389,9 @@ describe('the set-up as a story', () => {
       expect(within(first).getByRole('button', { name: 'Connect Google Ads' })).toBeTruthy();
       expect(within(first).queryByText('Choose an ad account first.')).toBeNull();
       press('Continue without an ad account');
-      await screen.findByRole('region', { name: 'Step 2 of 4: Log in to Claude' });
-      press('Continue');
-      await screen.findByRole('region', { name: 'Step 3 of 4: Teach Madison your company' });
+      await screen.findByRole('region', { name: 'Step 2 of 3: Teach Madison your company' });
       press('Skip');
-      const last = await screen.findByRole('region', { name: 'Step 4 of 4: Madison is ready' });
+      const last = await screen.findByRole('region', { name: 'Step 3 of 3: Madison is ready' });
       expect(within(last).queryByText('First check')).toBeNull();
       // Meanwhile there is an ad account to choose: only the server knows it, and the first step has it.
       const fetchNow = vi.mocked(fetch).getMockImplementation()!;
@@ -555,33 +401,32 @@ describe('the set-up as a story', () => {
           : fetchNow(input, init),
       );
       press('Open Madison');
-      await screen.findByRole('region', { name: 'Step 1 of 4: Connect your ads' });
+      await screen.findByRole('region', { name: 'Step 1 of 3: Connect your ads' });
       expect(screen.getByText('Choose an ad account.')).toBeTruthy();
       vi.mocked(fetch).mockImplementation(fetchNow);
       await vi.waitFor(() => expect(goOn()).toBeTruthy());
       press('Continue without an ad account');
-      await screen.findByRole('region', { name: 'Step 4 of 4: Madison is ready' });
+      await screen.findByRole('region', { name: 'Step 3 of 3: Madison is ready' });
       expect(screen.queryByText('Choose an ad account.')).toBeNull();
       press('Open Madison');
-      await vi.waitFor(() => expect(router.replace).toHaveBeenCalledWith('/'));
+      await vi.waitFor(() => expect(load).toHaveBeenCalledWith('/'));
       expect(stored()).toEqual([
         { step: 'connect', outcome: 'no_ad_account' },
-        { step: 'claude', outcome: 'done' },
         { step: 'brain', outcome: 'skipped' },
         { step: 'connect', outcome: 'no_ad_account' },
       ]);
     });
 
     it('connects one from the last step after all, and is asked for no step again', async () => {
-      outcomes = { connect: 'no_ad_account', claude: 'done', brain: 'skipped' };
+      outcomes = { connect: 'no_ad_account', brain: 'skipped' };
       base = live({ complete: false, ads: [none('google'), none('meta')] });
       open();
-      const last = await screen.findByRole('region', { name: 'Step 4 of 4: Madison is ready' });
+      const last = await screen.findByRole('region', { name: 'Step 3 of 3: Madison is ready' });
       expect(within(last).getByText('Ad account')).toBeTruthy();
       expect(within(last).getByRole('button', { name: 'Connect an ad account' }).textContent).toBe('Connect');
       expect(within(last).getByRole('button', { name: 'Open Madison' })).toBeTruthy();
       press('Connect an ad account');
-      await screen.findByRole('region', { name: 'Step 1 of 4: Connect your ads' });
+      await screen.findByRole('region', { name: 'Step 1 of 3: Connect your ads' });
       expect(window.location.search).toBe('?step=connect');
       cleanup();
       // Back from the login, with the new ad account chosen: the first step again, and no way on without one.
@@ -592,9 +437,9 @@ describe('the set-up as a story', () => {
       expect(goOn()).toBeNull();
       press('Continue');
       // The rules are the one step that a person with no ad account did not have.
-      await at(4, 'Choose your starter alerts');
+      await at(3, 'Choose your starter alerts');
       fireEvent.click(await screen.findByRole('button', { name: 'Continue without these alerts' }));
-      const end = await at(5, 'Madison is ready');
+      const end = await at(4, 'Madison is ready');
       expect(within(end).getByText('First check')).toBeTruthy();
       expect(within(end).queryByRole('button', { name: 'Connect an ad account' })).toBeNull();
       expect(stored()).toEqual([
@@ -603,12 +448,43 @@ describe('the set-up as a story', () => {
       ]);
     });
 
+    it('goes back to the last step from Connect while Zernio gives no answer', async () => {
+      outcomes = { connect: 'no_ad_account', brain: 'skipped' };
+      base = live({ complete: false, zernio: 'unknown', ads: [none('google', 'unknown'), none('meta', 'unknown')] });
+      open();
+      await screen.findByRole('region', { name: 'Step 3 of 3: Madison is ready' });
+      press('Connect an ad account');
+      const first = await screen.findByRole('region', { name: 'Step 1 of 3: Connect your ads' });
+      expect(within(first).queryByText('Choose an ad account first.')).toBeNull();
+      press('Continue');
+      await screen.findByRole('region', { name: 'Step 3 of 3: Madison is ready' });
+      expect(stored()).toEqual([]);
+    });
+
+    it('asks no more for an ad account once one is chosen', async () => {
+      outcomes = { connect: 'no_ad_account', brain: 'skipped' };
+      base = live({ complete: false, ads: [none('google', 'not_chosen'), none('meta')] });
+      open();
+      const fetchNow = vi.mocked(fetch).getMockImplementation()!;
+      vi.mocked(fetch).mockImplementation(async (input, init) =>
+        String(input) === '/api/setup/done'
+          ? Response.json({ error: 'Choose an ad account.', details: { reason: 'choose_ad_account' } }, { status: 409 })
+          : fetchNow(input, init),
+      );
+      await screen.findByRole('region', { name: 'Step 3 of 3: Madison is ready' });
+      press('Open Madison');
+      expect(await screen.findByText('Choose an ad account.')).toBeTruthy();
+      base = live({ ads: [ads('google', { state: 'connected' }), none('meta')] });
+      window.dispatchEvent(new Event('focus'));
+      await vi.waitFor(() => expect(screen.queryByText('Choose an ad account.')).toBeNull());
+    });
+
     it('comes back from the login to the first step, also when the address has no step', async () => {
-      outcomes = { connect: 'no_ad_account', claude: 'done', brain: 'skipped' };
+      outcomes = { connect: 'no_ad_account', brain: 'skipped' };
       base = live({ complete: false, ads: [none('google', 'not_chosen'), none('meta')] });
       window.history.replaceState(null, '', `/setup?connect=${'a'.repeat(32)}`);
       open();
-      await screen.findByRole('region', { name: 'Step 1 of 4: Connect your ads' });
+      await screen.findByRole('region', { name: 'Step 1 of 3: Connect your ads' });
     });
 
     it('is one whose connected platform has no ad account in it, and not one who has an ad account to choose', async () => {
@@ -664,29 +540,29 @@ describe('the set-up as a story', () => {
   });
 
   it('opens the page that the person asked for before the set-up, and only a page of the app', async () => {
-    outcomes = { connect: 'done', claude: 'done', brain: 'done', rules: 'done' };
+    outcomes = { connect: 'done', brain: 'done', rules: 'done' };
     for (const [asked, to] of [
       ['/chat?conversation=abc', '/chat?conversation=abc'],
       ['https://evil.example/', '/'],
       ['//evil.example', '/'],
       ['/setup', '/'],
     ] as const) {
-      router.replace.mockClear();
+      load.mockClear();
       open({ asked });
-      await at(5, 'Madison is ready');
+      await at(4, 'Madison is ready');
       press('Open Madison');
-      await vi.waitFor(() => expect(router.replace).toHaveBeenCalledWith(to));
+      await vi.waitFor(() => expect(load).toHaveBeenCalledWith(to));
       cleanup();
     }
     // The way back from Zernio's login has no `next`: this tab still knows the page.
     open({ asked: '/rules' });
-    await at(5, 'Madison is ready');
+    await at(4, 'Madison is ready');
     cleanup();
-    router.replace.mockClear();
+    load.mockClear();
     open();
-    await at(5, 'Madison is ready');
+    await at(4, 'Madison is ready');
     press('Open Madison');
-    await vi.waitFor(() => expect(router.replace).toHaveBeenCalledWith('/rules'));
+    await vi.waitFor(() => expect(load).toHaveBeenCalledWith('/rules'));
   });
 
   it('speaks of the Zernio connection where the workspace has one to make, and never of a key', async () => {
@@ -695,7 +571,7 @@ describe('the set-up as a story', () => {
     zernioLogin = connection;
     base = live({ cloud: true, complete: false, zernio: 'no_key', ads: [none('google'), none('meta')] });
     open();
-    const first = await screen.findByRole('region', { name: 'Step 1 of 5: Connect your ads' });
+    const first = await screen.findByRole('region', { name: 'Step 1 of 4: Connect your ads' });
     expect((await within(first).findAllByText('Connect Zernio first.')).length).toBeGreaterThan(0);
     expect(within(first).getByRole('group', { name: 'Zernio connection' })).toBeTruthy();
     expect(within(first).queryByText(/Zernio key first/)).toBeNull();
@@ -704,11 +580,11 @@ describe('the set-up as a story', () => {
   it('comes back from "Connect Zernio" to the first step; a later step in the address wins', async () => {
     const none = (platform: 'google' | 'meta') => ads(platform, { state: 'missing', customerId: null, name: null });
     zernioLogin = { state: 'connected', workspaceName: 'Acme', mayWrite: true, connectedBy: 'u1' };
-    outcomes = { connect: 'no_ad_account', claude: 'done' };
+    outcomes = { connect: 'no_ad_account' };
     base = live({ cloud: true, complete: false, ads: [none('google'), none('meta')] });
     window.history.replaceState(null, '', '/setup?zernio=stored');
     open();
-    const first = await screen.findByRole('region', { name: 'Step 1 of 4: Connect your ads' });
+    const first = await screen.findByRole('region', { name: 'Step 1 of 3: Connect your ads' });
     // The login did it: there is no Zernio part to look at, and the ad accounts are the first one.
     expect(within(first).queryByRole('group', { name: /^Zernio( key)?$/ })).toBeNull();
     expect(within(first).getByRole('group', { name: 'Choose your ad accounts' })).toBeTruthy();
@@ -729,26 +605,47 @@ describe('the set-up as a story', () => {
     expect(within(chosen).queryByRole('button', { name: 'Change the Zernio workspace' })).toBeNull();
     expect(within(chosen).queryByRole('button', { name: 'Allow changes' })).toBeNull();
     cleanup();
-    // The same with a login that may only read: the way to give the right stays.
+    // The same with a login that may only read: the way to give the right is the main button, with one line for what, and going on
+    // without it is the second one.
     zernioLogin = { state: 'connected', workspaceName: 'Acme', mayWrite: false, connectedBy: 'u1' };
     window.history.replaceState(null, '', '/setup?step=connect');
     open();
-    expect(await screen.findByRole('button', { name: 'Allow changes' })).toBeTruthy();
-    expect(screen.queryByRole('button', { name: 'Change the Zernio workspace' })).toBeNull();
+    const [allow, ...others] = await screen.findAllByRole('button', { name: 'Allow changes' });
+    expect(others).toEqual([]);
+    expect(allow!.className).toContain('bg-primary');
+    expect(screen.getByText(/^Madison makes its alerts in Zernio\. It changes your ads only when you approve/)).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Continue' })).toBeNull();
+    expect(screen.queryByRole('group', { name: 'Zernio workspace' })).toBeNull();
+    const saved = new Promise<void>((resolve) => (letStorySave = resolve));
+    storySave = () => saved;
+    press('Continue without alerts');
+    // While the step is saved, the way to Zernio is closed: the two would leave the page for two places.
+    await vi.waitFor(() => expect((screen.getByRole('button', { name: 'Allow changes' }) as HTMLButtonElement).disabled).toBe(true));
+    letStorySave();
+    await vi.waitFor(() => expect(stored().at(-1)).toEqual({ step: 'connect', outcome: 'done' }));
+    cleanup();
+    // No ad account yet: choosing one comes first, and the right is beside the workspace.
+    outcomes = { connect: 'no_ad_account' };
+    base = live({ cloud: true, complete: false, ads: [none('google'), none('meta')] });
+    window.history.replaceState(null, '', '/setup?step=connect');
+    open();
+    const beside = await screen.findByRole('group', { name: 'Zernio workspace' });
+    expect(within(beside).getByRole('button', { name: 'Allow changes' })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Continue without alerts' })).toBeNull();
     cleanup();
     // Zernio works by an API key, and nobody logged in: nothing says it.
     zernioLogin = { state: 'none' };
     base = live({ cloud: true, complete: false, ads: [none('google'), none('meta')] });
     window.history.replaceState(null, '', '/setup?step=connect');
     open();
-    const withKey = await screen.findByRole('region', { name: 'Step 1 of 4: Connect your ads' });
+    const withKey = await screen.findByRole('region', { name: 'Step 1 of 3: Connect your ads' });
     await within(withKey).findByRole('group', { name: 'Choose your ad accounts' });
     expect(within(withKey).queryByRole('group', { name: /^Zernio( key)?$/ })).toBeNull();
     cleanup();
     zernioLogin = { state: 'connected', workspaceName: 'Acme', mayWrite: true, connectedBy: 'u1' };
     window.history.replaceState(null, '', '/setup?zernio=stored&step=brain');
     open();
-    await screen.findByRole('region', { name: 'Step 3 of 4: Teach Madison your company' });
+    await screen.findByRole('region', { name: 'Step 2 of 3: Teach Madison your company' });
   });
 
   it('self-hosted, shows on the first step what came of the way to Zernio, and opens there when it was skipped before', async () => {
@@ -756,23 +653,16 @@ describe('the set-up as a story', () => {
     base = live({ complete: false, zernio: 'no_key', zernioKey: { source: 'reconnect', last4: null, canStore: true } });
     window.history.replaceState(null, '', '/setup?zernio=denied');
     open();
-    const first = await screen.findByRole('region', { name: 'Step 1 of 5: Connect your ads' });
+    const first = await screen.findByRole('region', { name: 'Step 1 of 4: Connect your ads' });
     expect(within(first).getByRole('group', { name: 'Zernio' })).toBeTruthy();
     await vi.waitFor(() => expect(window.location.search).toBe('?step=connect'));
   });
 
   it('offers no skip on a step that Madison needs, also when it was skipped before', async () => {
-    const claude = { state: 'needed', setup: 'computer', kind: null, setting: null } as const;
-    outcomes = { connect: 'skipped', claude: 'skipped', brain: 'skipped', rules: 'done' };
-    base = live({ complete: false, zernio: 'no_key', claude });
+    outcomes = { connect: 'skipped', brain: 'skipped', rules: 'done' };
+    base = live({ complete: false, zernio: 'no_key' });
     open();
     await at(1, 'Connect your ads');
-    expect(screen.queryByRole('button', { name: /Skip|without/ })).toBeNull();
-    cleanup();
-    base = live({ complete: false, claude });
-    window.history.replaceState(null, '', '/setup');
-    open();
-    await at(2, 'Log in to Claude');
     expect(screen.queryByRole('button', { name: /Skip|without/ })).toBeNull();
   });
 
@@ -797,11 +687,11 @@ describe('the set-up as a story', () => {
       refresh();
       expect(window.location.search).toBe('?step=connect');
       press('Continue');
-      await at(2, 'Log in to Claude');
+      await at(2, 'Teach Madison your company');
       window.history.back();
       await at(1, 'Connect your ads');
       window.history.forward();
-      await at(2, 'Log in to Claude');
+      await at(2, 'Teach Madison your company');
       refresh();
       expect(window.location.search).not.toContain('connect=used');
     } finally {
@@ -811,137 +701,101 @@ describe('the set-up as a story', () => {
   });
 
   it("the browser's Back out of the set-up leaves the address of the other page alone", async () => {
-    outcomes = { connect: 'done', claude: 'done' };
+    outcomes = { connect: 'done' };
     window.history.replaceState(null, '', '/chat?conversation=c1');
     window.history.pushState(null, '', '/setup');
     open();
-    await at(3, 'Teach Madison your company');
+    await at(2, 'Teach Madison your company');
     press('Back');
-    await at(2, 'Log in to Claude');
+    await at(1, 'Connect your ads');
     window.history.go(-2);
     await vi.waitFor(() => expect(window.location.pathname).toBe('/chat'));
     await new Promise((resolve) => setTimeout(resolve, 50));
     expect(window.location.search).toBe('?conversation=c1');
   });
 
-  describe('the model of a hosted workspace', () => {
-    const none = { state: 'none' };
-    const keysOf = (anthropic: object = none) => ({
-      keys: { zernio: none, anthropic, openai: none, gemini: none },
-      model: { provider: 'claude', model: null },
-      canStore: true,
-      canChange: true,
-    });
-    const noKey = { state: 'needed', setup: 'computer', kind: 'api_key', setting: null } as const;
-    beforeEach(() => {
-      outcomes = { connect: 'done' };
-      base = live({ cloud: true, complete: false, claude: noKey });
-      cloudKeys = keysOf();
-    });
+  describe('without a model', () => {
+    const NO_MODEL = {
+      claude: { state: 'needed', setup: 'docker', kind: null, setting: null },
+      modelNone: true,
+      complete: false,
+    } as const satisfies Partial<SetupAnswer>;
 
-    it('is a step with its key, which the later steps do not ask for again', async () => {
-      let refuse = true;
-      saveKey = () => {
-        if (refuse) return Response.json({ error: 'Anthropic does not accept this key.' }, { status: 400 });
-        base = { ...base, claude: { ...noKey, state: 'ok' } };
-        cloudKeys = keysOf({ state: 'set', last4: 'e-up' });
-        return Response.json({ ...cloudKeys, checked: true });
-      };
+    it('goes from the ad accounts to the starter alerts and to the app: nothing asks for a login or a key', async () => {
+      base = live(NO_MODEL);
       open();
-      const step = await at(2, 'Choose your model');
-      // One main button: it saves the key, and the set-up goes on by itself.
-      const goOn = () => within(step).queryByRole('button', { name: 'Continue' }) as HTMLButtonElement | null;
-      expect(goOn()).toBeNull();
-      expect(within(step).queryByRole('button', { name: /Skip/ })).toBeNull();
-      // The step cannot be skipped: it leads to a key of the provider that is picked.
-      const keyPage = () =>
-        within(step)
-          .getByRole('link', { name: /^Get a key/ })
-          .getAttribute('href');
-      expect(keyPage()).toBe('https://platform.claude.com/settings/keys');
-      fireEvent.click(within(step).getByRole('radio', { name: 'OpenAI' }));
-      expect(keyPage()).toBe('https://platform.openai.com/api-keys');
-      fireEvent.click(within(step).getByRole('radio', { name: 'Claude' }));
-      const type = () => {
-        fireEvent.change(within(step).getByLabelText('Anthropic API key'), { target: { value: 'made-up-key' } });
-        press('Save and continue');
-      };
-      type();
-      expect(await within(step).findByText('Anthropic does not accept this key.')).toBeTruthy();
-      expect((within(step).getByLabelText('Anthropic API key') as HTMLInputElement).value).toBe('');
-      expect(goOn()).toBeNull();
-      refuse = false;
-      type();
-      const brain = await at(3, 'Teach Madison your company');
-      expect(await within(brain).findByRole('button', { name: 'Build my brain' })).toBeTruthy();
-      expect(within(brain).queryByLabelText('Anthropic API key')).toBeNull();
-      press('Skip');
-      await at(4, 'Choose your starter alerts');
+      await at(1, 'Connect your ads', 3);
+      press('Continue');
+      await at(2, 'Choose your starter alerts', 3);
       fireEvent.click(await screen.findByRole('button', { name: 'Continue without these alerts' }));
-      await at(5, 'Madison is ready');
-      expect(screen.queryByText(/key/i)).toBeNull();
-      expect((screen.getByRole('button', { name: 'Open Madison' }) as HTMLButtonElement).disabled).toBe(false);
+      const last = await at(3, 'Madison is ready', 3);
+      // No report comes without a model, so none is promised.
+      expect(
+        within(last)
+          .getAllByRole('listitem')
+          .map((row) => row.textContent),
+      ).toEqual(['First checkNow']);
+      expect(document.body.textContent).not.toMatch(/log in|key/i);
+      press('Open Madison');
+      await vi.waitFor(() => expect(load).toHaveBeenCalledWith('/'));
     });
 
-    it('can be changed when its key is there', async () => {
-      base = live({ cloud: true, claude: { ...noKey, state: 'ok' } });
-      cloudKeys = keysOf({ state: 'set', last4: 'e-up' });
+    it('takes a person who stopped at the step of the model to the alerts, also from its old address', async () => {
+      base = live(NO_MODEL);
+      outcomes = { connect: 'done' };
+      window.history.replaceState(null, '', '/setup?step=claude');
       open();
-      const step = await at(2, 'Choose your model');
-      fireEvent.click(await within(step).findByRole('button', { name: 'Change' }));
-      expect(within(step).getByLabelText('Anthropic API key')).toBeTruthy();
-      fireEvent.click(within(step).getByRole('button', { name: 'Cancel' }));
-      expect(within(step).getByText('Key set')).toBeTruthy();
-      // Another model that was picked and not saved: the line is still the one of the saved model.
-      fireEvent.click(within(step).getByRole('button', { name: 'Change' }));
-      fireEvent.click(within(step).getByRole('radio', { name: /Gemini/ }));
-      fireEvent.click(within(step).getByRole('button', { name: 'Cancel' }));
-      expect(within(step).queryByText(/Gemini/)).toBeNull();
-      expect(within(step).getByText(/Claude/)).toBeTruthy();
+      await at(2, 'Choose your starter alerts', 3);
+      expect(stored()).toEqual([]);
     });
 
-    it('keeps the model that works when the key of another one is refused', async () => {
-      base = live({ cloud: true, claude: { ...noKey, state: 'ok' } });
-      cloudKeys = keysOf({ state: 'set', last4: 'e-up' });
-      const fetchNow = vi.mocked(fetch).getMockImplementation()!;
-      vi.mocked(fetch).mockImplementation(async (input, init) =>
-        String(input) === '/api/settings/keys/gemini'
-          ? Response.json({ error: 'Google does not accept this key.' }, { status: 400 })
-          : fetchNow(input, init),
-      );
+    it('takes the model in a panel of the new rule, and then writes the rule: the person stays on the alerts', async () => {
+      const none = { state: 'none' };
+      cloudKeys = {
+        keys: { zernio: none, anthropic: none, openai: none, gemini: none },
+        model: { provider: 'claude', model: null },
+        canStore: true,
+        canChange: true,
+      };
+      outcomes = { connect: 'done' };
+      base = live({ ...NO_MODEL, cloud: true });
       open();
-      const step = await at(2, 'Choose your model');
-      fireEvent.click(await within(step).findByRole('button', { name: 'Change' }));
-      fireEvent.click(within(step).getByRole('radio', { name: /Gemini/ }));
-      fireEvent.change(within(step).getByLabelText(/Gemini.*API key/), { target: { value: 'made-up-key' } });
-      press('Save and continue');
-      expect(await within(step).findByText('Google does not accept this key.')).toBeTruthy();
-      expect(vi.mocked(fetch).mock.calls.filter(([url]) => String(url) === '/api/settings/model')).toEqual([]);
+      const step = await at(2, 'Choose your starter alerts', 3);
+      fireEvent.click(within(step).getByRole('button', { name: 'New rule' }));
+      fireEvent.click(await screen.findByRole('button', { name: 'Add the key' }));
+      fireEvent.change(await screen.findByLabelText('Anthropic API key'), { target: { value: 'made-up-key' } });
+      press('Save');
+      expect(await screen.findByRole('textbox', { name: /^The rule, in your words/ })).toBeTruthy();
+      expect(screen.queryByLabelText('Anthropic API key')).toBeNull();
+      expect(document.querySelector('[aria-label="Step 2 of 3: Choose your starter alerts"]')).toBeTruthy();
+      expect(posts).toEqual([]);
     });
   });
 
   it('goes back to the step that broke when the end is refused', async () => {
-    outcomes = { connect: 'done', claude: 'done', brain: 'done', rules: 'done' };
+    outcomes = { connect: 'done', brain: 'done', rules: 'done' };
     open();
-    await at(5, 'Madison is ready');
+    await at(4, 'Madison is ready');
     const fetchNow = vi.mocked(fetch).getMockImplementation()!;
     vi.mocked(fetch).mockImplementation(async (input, init) => {
       if (String(input) !== '/api/setup/done') return fetchNow(input, init);
-      base = live({ complete: false, claude: { state: 'needed', setup: 'computer', kind: null, setting: null } });
-      return Response.json({ error: 'Sign Madison in to its model first.' }, { status: 409 });
+      base = live({ complete: false, zernio: 'wrong_key' });
+      return Response.json({ error: 'Connect Zernio first.' }, { status: 409 });
     });
     press('Open Madison');
-    await at(2, 'Log in to Claude');
-    expect(router.replace).not.toHaveBeenCalled();
+    await at(1, 'Connect your ads');
+    expect(load).not.toHaveBeenCalled();
   });
 
   it('goes back to a required step that stopped working, and says why Continue is off', async () => {
-    outcomes = { connect: 'done', claude: 'done', brain: 'done', rules: 'done' };
-    base = live({ complete: false, claude: { state: 'needed', setup: 'computer', kind: null, setting: null } });
+    outcomes = { connect: 'done', brain: 'done', rules: 'done' };
+    base = live({
+      complete: false,
+      ads: [ads('google', { state: 'not_chosen', customerId: null }), ads('meta', { state: 'missing', customerId: null })],
+    });
     open();
-    await at(2, 'Log in to Claude');
+    await at(1, 'Connect your ads');
     expect((screen.getByRole('button', { name: 'Continue' }) as HTMLButtonElement).disabled).toBe(true);
-    expect(screen.getByText('Log in to Claude first.')).toBeTruthy();
   });
 
   it('says the reason when a step is not stored, and stays on it', async () => {
@@ -955,6 +809,6 @@ describe('the set-up as a story', () => {
     await at(1, 'Connect your ads');
     press('Continue');
     expect(await screen.findByText('Connect Zernio and choose an ad account first.')).toBeTruthy();
-    expect(screen.getByRole('region', { name: 'Step 1 of 5: Connect your ads' })).toBeTruthy();
+    expect(screen.getByRole('region', { name: 'Step 1 of 4: Connect your ads' })).toBeTruthy();
   });
 });

@@ -147,7 +147,7 @@ export function childEnv(base: NodeJS.ProcessEnv = process.env): Record<string, 
   const key = anthropicKeyFor(base)
   if (key) env.ANTHROPIC_API_KEY = key
   env.ENABLE_CLAUDEAI_MCP_SERVERS = 'false'
-  env.CLAUDE_AGENT_SDK_CLIENT_APP = 'madison-agentd/0.1.2'
+  env.CLAUDE_AGENT_SDK_CLIENT_APP = 'madison-agentd/0.1.3'
   return env
 }
 
@@ -293,7 +293,7 @@ export function jobHookDecision(toolName: string, input: Record<string, unknown>
   return JOB_CLI_TOOLS.includes(toolName) ? { behavior: 'allow' } : jobToolDecision(toolName, input)
 }
 
-/** The CLI's file tools and the fields of their input that name a path (ZERNIO-4992). */
+/** The CLI's file tools and the fields of their input that name a path. */
 const FILE_TOOL_FIELDS: Record<string, readonly string[]> = {
   Read: ['file_path'],
   Write: ['file_path'],
@@ -392,7 +392,7 @@ const SCREENSHOT_NAME = /^(.+)([ \u202f])(AM|PM)(\.png)$/
 const inside = (path: string, dir: string): boolean => dir === '/' || path === dir || path.startsWith(`${dir}/`)
 
 /**
- * A check that catches a chat's file tools on their way into the jobs' folder (ZERNIO-4992): a mistake, such as a job's
+ * A check that catches a chat's file tools on their way into the jobs' folder: a mistake, such as a job's
  * file named by accident. It is NOT a boundary. A chat's CLI runs as the agent user, the same user that owns the jobs'
  * folders, so a chat that sets out to reach them can (docs/user/agent-user.md, "What stays open"); only a user of its own for
  * jobs closes that. The deny rules of chatSessionOptions are a second such check. It walks each path of the call as the OS does (walk: links, `..` after a link), and refuses one that ends in the

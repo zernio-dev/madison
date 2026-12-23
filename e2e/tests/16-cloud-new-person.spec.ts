@@ -1,6 +1,6 @@
 import { expect, test } from '@playwright/test';
 
-import { inTheApp } from '../lib/account-menu';
+import { inTheApp, inTheAppWithItsMenu } from '../lib/account-menu';
 import {
   CLOUD_URL,
   cloudSql,
@@ -12,7 +12,7 @@ import {
   stopCloud,
   workspaceOf,
 } from '../lib/cloud';
-import { CONTINUE, openedPicker, pickAdAccount, saveModelKey, storyStep } from '../lib/flow';
+import { CONTINUE, modelBar, modelPanel, openedPicker, pickAdAccount, saveModelKey, storyStep } from '../lib/flow';
 import { fake, KEY, usual } from '../lib/fake';
 import { KEYS } from '../lib/provider-keys';
 import { seedSetupDone } from '../lib/seed';
@@ -131,6 +131,9 @@ test('(d) the invited person joins by the link, reads who the owner is, and sees
   // While the owner has not finished the set-up, a member reads who must, and has nothing to press. The app opens by itself after it.
   ninaFinished(false);
   await signInWithGoogle(page, OMAR, invite);
+  await expect(page.getByText(`${NINA.name} (${NINA.email}) invited ${OMAR.email} to`)).toBeVisible({ timeout: 60_000 });
+  await shot(page, 'invite-choice');
+  await page.getByRole('button', { name: /^Join / }).click();
   await inTheApp(page, '/setup');
   expect(workspaceOf(OMAR.email)).toBe(workspaceOf(NINA.email));
   await expect(page.getByRole('heading', { name: 'Madison is not ready yet' })).toBeVisible({ timeout: 30_000 });
@@ -313,6 +316,14 @@ test('(a) a new person walks the set-up: Zernio key, ad accounts, model key, bra
   await fake.scenario({ ...usual(), connections: [], adAccounts: {} });
   await expect(metaRow.getByRole('button', { name: 'Connect Meta Ads' })).toBeVisible({ timeout: 60_000 });
 
+  // A Zernio account with no profile yet, where Madison may not make one: the row says what to do and where, and its button connects after it.
+  await fake.scenario({ noProfile: 'refused' });
+  await google.getByRole('button', { name: 'Connect Google Ads' }).click();
+  await expect(google.getByRole('alert')).toContainText('Your Zernio workspace has no profile.', { timeout: 60_000 });
+  await expect(google.getByRole('alert').getByRole('link', { name: 'Open Zernio profiles' })).toBeVisible();
+  // Madison may make the profile now, and Zernio is busy for a moment: one press is enough.
+  await fake.scenario({ noProfile: true, nextConnects: [{ status: 429, code: 'rate_limited', message: 'Too many requests.' }] });
+
   // Zernio's login page (the fake's) ends at once and sends the browser back to the set-up page of this app, with the state only.
   await google.getByRole('button', { name: 'Connect Google Ads' }).click();
   // The choice of the ad account opens by itself.
@@ -341,50 +352,38 @@ test('(a) a new person walks the set-up: Zernio key, ad accounts, model key, bra
   await expect(page).toHaveURL(/\/setup\?step=connect$/);
   await one.getByRole('button', { name: 'Continue', exact: true }).click();
 
-  // Step 2: the model and its key, which Madison needs. A key that the provider refuses is not saved.
-  const model = storyStep(page, 2);
-  await expect(model.getByRole('heading', { name: 'Choose your model' })).toBeVisible({ timeout: 60_000 });
-  await expect(model.getByRole('button', { name: /^Skip/ })).toHaveCount(0);
-  await shot(page, 'setup-2-model');
-  await saveModelKey(page, KEYS.anthropic);
-
-  // Step 3: the brain. It is optional, so it is skipped (the suite of cloud chats walks a build).
-  const brain = storyStep(page, 3);
-  await expect(brain).toBeVisible({ timeout: 60_000 });
-  await page.waitForTimeout(3000);
-  await shot(page, 'setup-3-brain');
+  // Step 2: the starter alerts. Madison has no model yet: the set-up asks for none, and has no step for the brain, which needs one.
+  const rules = storyStep(page, 2);
+  await expect(rules).toContainText('Choose your starter alerts', { timeout: 60_000 });
+  await expect(rules).toContainText('Step 2 of 3');
   // The browser's Back goes one step back, not out of the set-up.
   await page.goBack();
-  await expect(model).toBeVisible({ timeout: 30_000 });
+  await expect(one).toBeVisible({ timeout: 30_000 });
   await page.goForward();
-  await expect(brain).toBeVisible({ timeout: 30_000 });
+  await expect(rules).toBeVisible({ timeout: 30_000 });
   // A reload stays on the step.
   await page.reload();
-  await expect(brain).toBeVisible({ timeout: 60_000 });
-  await brain.getByRole('button', { name: 'Skip', exact: true }).click();
-
-  // Step 4: the starter rules. One is accepted and one denied when Madison suggests any.
-  const rules = storyStep(page, 4);
   await expect(rules).toBeVisible({ timeout: 60_000 });
   await page.waitForTimeout(3000);
-  await shot(page, 'setup-4-rules');
+  await shot(page, 'setup-2-rules');
   const accept = rules.getByRole('button', { name: 'Accept', exact: true });
   if ((await accept.count()) > 1) {
     await rules.getByRole('button', { name: 'Deny', exact: true }).first().click();
     await accept.first().click();
     await page.waitForTimeout(2000);
-    await shot(page, 'setup-4-rules-decided');
+    await shot(page, 'setup-2-rules-decided');
   }
   await rules.getByRole('button', { name: CONTINUE }).click();
 
-  // Step 5: what comes now and when, and the way into the app.
-  const last = storyStep(page, 5);
+  // Step 3: what comes now and when, and the way into the app.
+  const last = storyStep(page, 3);
   await expect(last.getByRole('listitem').filter({ hasText: 'First check' })).toContainText('Now', { timeout: 60_000 });
-  await expect(last.getByRole('listitem').filter({ hasText: 'Daily report' })).toContainText(/\d\d:\d\d/);
+  // No model yet, so no report is promised.
+  await expect(last.getByRole('listitem')).toHaveCount(1);
   await expect(last.getByLabel(/API key/)).toHaveCount(0);
-  await shot(page, 'setup-5-ready');
+  await shot(page, 'setup-3-ready');
   await last.getByRole('button', { name: 'Open Madison' }).click();
-  await inTheApp(page, '/');
+  await inTheAppWithItsMenu(page);
 });
 
 test('(a) the first look at the app: Monitoring, Rules, Brain and the first chat', async ({ page }) => {
@@ -392,7 +391,17 @@ test('(a) the first look at the app: Monitoring, Rules, Brain and the first chat
   await inTheApp(page, '/');
   // The set-up is done: no Set up tab any more.
   await expect(page.getByRole('link', { name: 'Set up' })).toHaveCount(0);
+  // The checks run with no model. One grey bar says what waits for it, and nothing says that something broke.
+  await expect(modelBar(page)).toBeVisible({ timeout: 60_000 });
+  await expect(page.getByLabel('Needs attention')).toHaveCount(0);
+  await expect(page.getByText(/needs your attention|needs your Anthropic API key/)).toHaveCount(0);
   await page.waitForTimeout(3000);
+  await shot(page, 'app-monitoring-no-model');
+  await page.getByRole('button', { name: 'Choose a model' }).click();
+  await expect(modelPanel(page).getByLabel('Anthropic API key')).toBeVisible({ timeout: 60_000 });
+  await shot(page, 'app-model-panel');
+  await page.keyboard.press('Escape');
+  await saveModelKey(page, KEYS.anthropic);
   await shot(page, 'app-monitoring');
   for (const [path, name] of [
     ['/rules', 'app-rules'],

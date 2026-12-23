@@ -5,6 +5,7 @@
 # - The public repository: only when its variable CLOUD_DEPLOY is `on`. Then a published release (not a pre-release) whose tag is
 #   on main; or a manual run there on such a tag (`gh workflow run cloud-deploy.yml --ref vX.Y.Z`): a release that release.yml makes with
 #   the run's own token starts no workflow.
+# The private repository is one of zernio-dev that is not the public one and has the variable CLOUD_DEV_REPOSITORY with the value `true`.
 # Anywhere else (a fork, a push to the public repository, a manual run on another branch) it only builds: .github/ci/deploy-target.sh.
 #
 # The real guard is the GitHub environment `production` of each repository: in the dev repository it allows only the
@@ -71,6 +72,7 @@ jobs:
           REF: ${{ github.ref }}
           PRERELEASE: ${{ github.event.release.prerelease || false }}
           SWITCH: ${{ vars.CLOUD_DEPLOY }}
+          DEV_REPOSITORY: ${{ vars.CLOUD_DEV_REPOSITORY }}
         run: .github/ci/deploy-target.sh
       - uses: ./.github/actions/setup
       # No secret here: the build output may be read by anyone who can read the run.
@@ -239,7 +241,7 @@ jobs:
         id: room
         env:
           MADISON_MIGRATIONS_URL: ${{ secrets.MADISON_MIGRATIONS_URL }}
-          PRINT_ERRORS: ${{ github.repository == 'zernio-dev/madison-dev' }}
+          PRINT_ERRORS: ${{ github.repository_owner == 'zernio-dev' && github.repository != 'zernio-dev/madison' && vars.CLOUD_DEV_REPOSITORY == 'true' }}
         run: |
           set -euo pipefail
           errors="$RUNNER_TEMP/room-errors.log"
@@ -275,7 +277,7 @@ jobs:
           CLOUD_SETUP_ID: production
           # The message of a failed connection can name the database's host and login, and the guard's lists the rows of
           # each table: only the private dev repository prints them. The public repository's log is public.
-          PRINT_ERRORS: ${{ github.repository == 'zernio-dev/madison-dev' }}
+          PRINT_ERRORS: ${{ github.repository_owner == 'zernio-dev' && github.repository != 'zernio-dev/madison' && vars.CLOUD_DEV_REPOSITORY == 'true' }}
         run: |
           set -euo pipefail
           guard_log="$RUNNER_TEMP/cloud-setup.log"
@@ -393,7 +395,7 @@ jobs:
           # What is live after this deploy, for the next one (.github/ci/live-version.mjs). The app does not read it.
           VAR_MADISON_DEPLOYED_FROM: ${{ github.repository }}@${{ github.sha }}
           # How many people are staff is not for a public log.
-          PRINT_COUNTS: ${{ github.repository == 'zernio-dev/madison-dev' }}
+          PRINT_COUNTS: ${{ github.repository_owner == 'zernio-dev' && github.repository != 'zernio-dev/madison' && vars.CLOUD_DEV_REPOSITORY == 'true' }}
         run: |
           set -euo pipefail
           umask 077
@@ -573,8 +575,7 @@ jobs:
         run: .github/ci/no-root.sh
       # apps/web/scripts/cloud-smoke-session.ts makes the test person and workspace if missing and opens one session of 15
       # minutes: a row of the sessions table, as a Google sign-in makes one, with better-auth's signed cookie. No sign-in
-      # path is added. The deploy's migration guard has passed, and it refuses while the check of an adopted workspace is
-      # still due.
+      # path is added.
       - name: Open the smoke test's session
         id: smoke-session
         if: ${{ !cancelled() && steps.no-root.outcome == 'success' }}
@@ -583,7 +584,7 @@ jobs:
           BETTER_AUTH_SECRET: ${{ secrets.BETTER_AUTH_SECRET }}
           # The app's address names the cookie (better-auth's __Secure- prefix on https).
           CLOUD_URL: ${{ vars.CLOUD_URL }}
-          PRINT_ERRORS: ${{ github.repository == 'zernio-dev/madison-dev' }}
+          PRINT_ERRORS: ${{ github.repository_owner == 'zernio-dev' && github.repository != 'zernio-dev/madison' && vars.CLOUD_DEV_REPOSITORY == 'true' }}
         run: |
           set -euo pipefail
           # Its output comes straight to the log: the ::add-mask:: lines of the cookie, before it writes the file (mode 600).
@@ -607,7 +608,7 @@ jobs:
           BETTER_AUTH_SECRET: ${{ secrets.BETTER_AUTH_SECRET }}
           MADISON_SECRET_KEY: ${{ secrets.MADISON_SECRET_KEY }}
           CLOUD_URL: ${{ vars.CLOUD_URL }}
-          PRINT_ERRORS: ${{ github.repository == 'zernio-dev/madison-dev' }}
+          PRINT_ERRORS: ${{ github.repository_owner == 'zernio-dev' && github.repository != 'zernio-dev/madison' && vars.CLOUD_DEV_REPOSITORY == 'true' }}
         run: |
           set -euo pipefail
           errors="$RUNNER_TEMP/turns-session-errors.log"
@@ -640,7 +641,7 @@ jobs:
         if: always() && contains(fromJSON('["success", "failure", "cancelled"]'), steps.smoke-session.outcome)
         env:
           MADISON_MIGRATIONS_URL: ${{ secrets.MADISON_MIGRATIONS_URL }}
-          PRINT_ERRORS: ${{ github.repository == 'zernio-dev/madison-dev' }}
+          PRINT_ERRORS: ${{ github.repository_owner == 'zernio-dev' && github.repository != 'zernio-dev/madison' && vars.CLOUD_DEV_REPOSITORY == 'true' }}
         run: |
           set -euo pipefail
           errors="$RUNNER_TEMP/smoke-close-errors.log"
@@ -651,7 +652,7 @@ jobs:
           fi
       # Screenshots of the failed checks: the test workspace's pages only, in the private dev repository only.
       - name: Keep the smoke test's screenshots
-        if: failure() && github.repository == 'zernio-dev/madison-dev'
+        if: failure() && github.repository_owner == 'zernio-dev' && github.repository != 'zernio-dev/madison' && vars.CLOUD_DEV_REPOSITORY == 'true'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: cloud-smoke-screenshots
@@ -663,8 +664,9 @@ jobs:
         if: ${{ (failure() || cancelled()) && steps.app.outcome == 'success' }}
         env:
           REPOSITORY: ${{ github.repository }}
+          IS_DEV: ${{ github.repository_owner == 'zernio-dev' && github.repository != 'zernio-dev/madison' && vars.CLOUD_DEV_REPOSITORY == 'true' }}
         run: |
-          if [ "$REPOSITORY" = "zernio-dev/madison-dev" ]; then
+          if [ "$IS_DEV" = "true" ]; then
             back="push a revert to main"
           else
             back="gh workflow run cloud-deploy.yml -R $REPOSITORY --ref <older tag> -f replaces=$GITHUB_SHA"

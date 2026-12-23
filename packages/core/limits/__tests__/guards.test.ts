@@ -134,8 +134,9 @@ class MemoryRepo implements LimitsRepository {
   }
   async apply(id: string, change: LimitsChange, entry: AuditEntry) {
     const record = this.records.get(id)!;
-    if (record.status === 'deleting') throw new LimitsActionError('deleting', 'The workspace is being deleted');
-    if (change.kind === 'status') record.status = change.status;
+    const deleting = record.status === 'deleting';
+    if (deleting && change.kind !== 'status') throw new LimitsActionError('deleting', 'The workspace is being deleted');
+    if (change.kind === 'status' && !deleting) record.status = change.status;
     if (change.kind === 'caps') {
       const before = record.overrides;
       record.overrides = nextOverrides(before, change);
@@ -166,11 +167,17 @@ describe('staff actions', () => {
     ]);
   });
 
-  it('never touch a workspace that is being deleted, nor one that does not exist', async () => {
+  it('suspend and resume a workspace that is being deleted in the log only, and change nothing else of it', async () => {
     const repo = new MemoryRepo(['gone', 'deleting']);
-    await expect(suspendWorkspace(repo, { workspaceId: 'gone', ...staff })).rejects.toThrow(LimitsActionError);
+    await suspendWorkspace(repo, { workspaceId: 'gone', ...staff });
     await resumeWorkspace(repo, { workspaceId: 'gone', ...staff });
-    expect(repo.records.get('gone')?.status).toBe('deleting');
+    await expect(setWorkspaceCaps(repo, { workspaceId: 'gone', ...staff, caps: { turnsPerHour: 1 } })).rejects.toThrow('being deleted');
+    expect(repo.records.get('gone')).toMatchObject({ status: 'deleting', overrides: {} });
+    expect(repo.audit.rows.map((row) => row.action)).toEqual(['limits.suspended', 'limits.resumed']);
+  });
+
+  it('do nothing for a workspace that does not exist', async () => {
+    const repo = new MemoryRepo();
     await expect(suspendWorkspace(repo, { workspaceId: 'nobody', ...staff })).rejects.toThrow('No such workspace');
     expect(repo.audit.rows).toHaveLength(0);
   });

@@ -46,7 +46,7 @@ export async function sendAgentJob({
   const { kind, params, sweepId, reason, candidates } = request;
   const jobId = newDatabaseId();
   await insertJob(db, { id: jobId, workspaceId, customerId, kind, sweepId, params, reason, candidates, requestedAt: now });
-  const context = { kind, jobId, sweepId, reason, candidates: candidates.length };
+  const context = { kind, jobId, sweepId, reason, candidates: candidates.filter(({ leftOut }) => !leftOut).length };
   let refusal: string;
   try {
     const response = await agentFetch(agent, {

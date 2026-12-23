@@ -5,7 +5,7 @@ import type { MadisonDb } from '@madison/core/madison/types';
 import { workspaceContext } from '@madison/core/madison/workspace-context';
 import { runInWorkspaceContext } from '@madison/core/madison/workspace-context-store';
 
-const h = vi.hoisted(() => ({ runDueRoutines: vi.fn(), isMemberEmail: vi.fn(), hasDue: vi.fn(), startJobs: vi.fn() }));
+const h = vi.hoisted(() => ({ runDueRoutines: vi.fn(), isMemberEmail: vi.fn(), hasDue: vi.fn(), startJobs: vi.fn(), modelOf: vi.fn() }));
 vi.mock('../run-routines', () => ({ runDueRoutines: h.runDueRoutines }));
 vi.mock('@madison/core/madison/repositories/chat-routines.repository', () => ({ hasDueChatRoutine: h.hasDue }));
 vi.mock('@madison/core/madison/members/members', () => ({ isMemberEmail: h.isMemberEmail }));
@@ -16,13 +16,15 @@ type RoutineObject = import('./routines').RoutineObject;
 const object = (over: Partial<RoutineObject> = {}): RoutineObject => ({
   brainRun: vi.fn(async () => ({ ok: true as const, status: 'idle' as const, staged: [] })),
   sendMessage: vi.fn(async () => ({ ok: true as const, seq: 1 })),
+  chatRuntime: vi.fn(async () => ({ runtime: 'claude' as const, newChats: 'gemini' as const })),
   ...over,
 });
 const inWorkspace = (workspaceId: string, run: () => Promise<void>) =>
   runInWorkspaceContext({ workspaceId, company: { accounts: [] } as never, zernioKey: null }, run);
 const MESSAGE = { chatId: 'c1', messageId: 'm1', text: 'Report CPA', userEmail: 'mia@example.com' };
+const modelOf = vi.fn(async (_provider?: string) => 'ready' as 'ready' | 'none' | 'lost' | 'unknown');
 const routinesOf = (one: RoutineObject, clock?: () => number) =>
-  objectRoutines({ object: one, workspaceId: 'acme', isMember: async () => true, clock });
+  objectRoutines({ object: one, workspaceId: 'acme', isMember: async () => true, modelOf, clock });
 const refused = (status: 400 | 404 | 409 | 429 | 503) => ({ ok: false as const, status, message: 'a text of the object' });
 
 describe("a workspace's routines in its object", () => {
@@ -45,6 +47,19 @@ describe("a workspace's routines in its object", () => {
     expect(await answers(429)).toEqual({ wait: expect.stringContaining('limit'), retryMs: 3_600_000 });
     expect(await answers(503)).toEqual({ wait: expect.stringContaining('restarting'), retryMs: 300_000 });
     await expect(answers(400)).rejects.toThrow('400');
+  });
+
+  it('asks for the key of the provider of the chat, and for a new chat the one of the workspace', async () => {
+    const one = object();
+    modelOf.mockImplementation(async (provider) => (provider === 'claude' ? 'ready' : 'none'));
+    expect(await routinesOf(one).hasNoModel!(async () => 'c1')).toBe(false);
+    expect(one.chatRuntime).toHaveBeenCalledWith('acme', 'c1');
+    expect(await routinesOf(one).hasNoModel!(async () => null)).toBe(true);
+    expect(modelOf.mock.calls).toEqual([['claude'], [undefined]]);
+    for (const state of ['ready', 'lost', 'unknown'] as const) {
+      modelOf.mockResolvedValue(state);
+      expect(await routinesOf(one).hasNoModel!(async () => null)).toBe(false);
+    }
   });
 
   it('reads the state of a chat from the object; a chat that it does not know runs nothing', async () => {
@@ -96,6 +111,7 @@ describe("a workspace's routines in its object", () => {
         withDb: (id, run) => run(`db-${id}` as unknown as MadisonDb),
         inWorkspace,
         startJobs: h.startJobs,
+        modelOf: h.modelOf,
         objectOf: (id) => objects[id as 'one' | 'two'],
         now: new Date('2026-12-21T14:01:00Z'),
         logger,
@@ -113,6 +129,7 @@ describe("a workspace's routines in its object", () => {
       withDb: (id, run) => run(`db-${id}` as unknown as MadisonDb),
       inWorkspace,
       startJobs: h.startJobs,
+      modelOf: h.modelOf,
       objectOf: () => object(),
       now,
       logger,
@@ -175,6 +192,17 @@ describe("a workspace's routines in its object", () => {
     }
   });
 
+  it('skips a workspace that is deleted while its asked jobs start, and logs nothing', async () => {
+    h.startJobs.mockImplementation(async (_db: unknown, workspaceId: string) => {
+      if (workspaceId === 'one') throw new WorkspaceDeletedError();
+    });
+    const seen: string[] = [];
+    h.runDueRoutines.mockImplementation(async ({ workspaceId }) => void seen.push(workspaceId));
+    await cron(['one', 'two']);
+    expect(seen).toEqual(['two']);
+    expect(logger.error).not.toHaveBeenCalled();
+  });
+
   it('starts no workspace after ten minutes, and says how many are left', async () => {
     let time = 0;
     h.runDueRoutines.mockImplementation(async () => {
@@ -232,6 +260,7 @@ describe("a workspace's routines in its object", () => {
         withDb: (id, run) => run(`db-${id}` as unknown as MadisonDb),
         inWorkspace,
         startJobs: h.startJobs,
+        modelOf: h.modelOf,
         objectOf: () => object({ sendMessage: () => new Promise(() => {}) }),
         now: new Date('2026-12-21T14:01:00Z'),
         logger,

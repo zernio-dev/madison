@@ -26,7 +26,6 @@ export function StoryStep({
   canContinue = true,
   waitFor,
   busy = false,
-  onKeySaved,
   children,
 }: {
   number: number;
@@ -41,8 +40,6 @@ export function StoryStep({
   canContinue?: boolean;
   waitFor?: string | null;
   busy?: boolean;
-  /** The step waits for the model's key: the save of the key is its main button, and this comes after it. */
-  onKeySaved?: () => void;
   children?: ReactNode;
 }) {
   const reasonId = useId();
@@ -54,7 +51,7 @@ export function StoryStep({
     setTaken((count) => count + 1);
     return () => setTaken((count) => count - 1);
   }, []);
-  const place = useMemo(() => ({ slot, take, onKeySaved }), [slot, take, onKeySaved]);
+  const place = useMemo(() => ({ slot, take }), [slot, take]);
   const showsContinue = onContinue !== undefined && taken === 0;
   const progress = `Step ${number} of ${total}`;
   return (

@@ -99,6 +99,32 @@ afterEach(() => {
 });
 
 describe('GET /api/chat/sessions/:id/ad-changes', () => {
+  it('writes out a sign that turns the direction of a text, also when the changes are not placed', async () => {
+    const turned = {
+      ...CHANGE,
+      targetName: 'Search \u202e321\u200e',
+      diff: [{ field: 'places', before: null, after: [{ name: 'Riga \u2066(ID 1)' }], beforeAvailable: false }],
+    };
+    fetchMock.mockImplementation(async () => Response.json({ changes: [turned] }));
+    const expected = expect.objectContaining({
+      targetName: 'Search [U+202E]321[U+200E]',
+      version: 'v1',
+      campaign: expect.objectContaining({ name: 'Search [U+202E]321[U+200E]' }),
+      diff: [{ field: 'places', before: null, after: [{ name: 'Riga [U+2066](ID 1)' }], beforeAvailable: false }],
+    });
+    expect((await (await list()).json()).changes).toEqual([expected]);
+    h.placeAdChanges.mockRejectedValue(new Error('Zernio is down'));
+    expect((await (await list()).json()).changes).toEqual([expected]);
+  });
+
+  it('keeps the mark of direction that a normal text in Hebrew has, and shows a space with no width', async () => {
+    const names = ['\u05de\u05d1\u05e6\u05e2\u200f 50%', 'pay\u200bpal'];
+    const diff = [{ field: 'headlines', before: null, after: names, beforeAvailable: false }];
+    fetchMock.mockImplementation(async () => Response.json({ changes: [{ ...CHANGE, diff }] }));
+    const [change] = (await (await list()).json()).changes;
+    expect(change.diff[0].after).toEqual([names[0], 'pay[U+200B]pal']);
+  });
+
   it('lists what Madison staged in the conversation, each change with its diff and its place in the account', async () => {
     fetchMock.mockResolvedValue(Response.json({ changes: [CHANGE] }));
 

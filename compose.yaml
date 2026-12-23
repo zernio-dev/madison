@@ -17,7 +17,7 @@
 name: madison
 
 x-app: &app
-  image: ghcr.io/zernio-dev/madison-web:${MADISON_VERSION:-0.1.2}
+  image: ghcr.io/zernio-dev/madison-web:${MADISON_VERSION:-0.1.3}
   restart: unless-stopped
   networks: [app, database]
   volumes:
@@ -30,7 +30,7 @@ x-app: &app
         # A missing folder stops the start, in place of an empty one that Docker makes.
         create_host_path: false
 
-x-agent-image: &agent-image ghcr.io/zernio-dev/madison-agent:${MADISON_VERSION:-0.1.2}
+x-agent-image: &agent-image ghcr.io/zernio-dev/madison-agent:${MADISON_VERSION:-0.1.3}
 
 x-app-environment: &app-environment
   DATABASE_URL: postgres://madison:${MADISON_POSTGRES_PASSWORD:?Run scripts/setup first}@postgres:5432/madison
@@ -110,6 +110,8 @@ services:
       MADISON_COMPANY_HOST_DIR: ${MADISON_COMPANY_DIR:-./company}
       # The command that signs in with a Claude subscription, for the page: scripts/setup writes the one that fits this install.
       MADISON_LOGIN_COMMAND: ${MADISON_LOGIN_COMMAND:-}
+      # The command that updates Madison, for the page: scripts/setup writes the one that fits this install.
+      MADISON_UPDATE_COMMAND: ${MADISON_UPDATE_COMMAND:-}
       # "Use your Claude subscription" in the page: the service below that runs Claude Code's own login.
       MADISON_CLAUDE_LOGIN_URL: http://claude-login:8789
       # True because of `ports` below. Do not publish the port on another address: local sign-in is for this computer only.

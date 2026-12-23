@@ -141,15 +141,25 @@ const isRecord = (value: unknown): value is Record<string, unknown> => typeof va
 
 type RawLine = { text: string; pin: number | null };
 
-/** A text asset as Zernio stores it: a string, a list of strings, or a list of `{ text, pinnedField }`. Null when it is not text. */
-export function rawLinesOf(value: unknown): RawLine[] | null {
+const LINE_KEYS = new Set(['text', 'pinnedField', 'pin']);
+
+/**
+ * A text asset as Zernio stores it: a string, a list of strings, or a list of `{ text, pinnedField }`. Null when it is not text, and with
+ * `strict` also when a line holds a value that a copy line does not show.
+ */
+export function rawLinesOf(value: unknown, { strict = false }: { strict?: boolean } = {}): RawLine[] | null {
   if (typeof value === 'string') return value.trim() === '' ? [] : [{ text: value, pin: null }];
   if (!Array.isArray(value)) return null;
   const lines: RawLine[] = [];
   for (const item of value) {
     if (typeof item === 'string') lines.push({ text: item, pin: null });
-    else if (isRecord(item) && typeof item.text === 'string') lines.push({ text: item.text, pin: pinOf(item.pinnedField ?? item.pin) });
-    else return null;
+    else if (isRecord(item) && typeof item.text === 'string') {
+      const said = item.pinnedField ?? item.pin ?? null;
+      const pin = pinOf(said);
+      const two = Boolean(item.pinnedField) && Boolean(item.pin);
+      if (strict && (two || (said !== null && pin === null) || Object.keys(item).some((key) => !LINE_KEYS.has(key)))) return null;
+      lines.push({ text: item.text, pin });
+    } else return null;
   }
   return lines;
 }
@@ -363,7 +373,7 @@ export function adCopyFromDiff({
     if (key === 'finalUrls' || key === 'finalUrl' || key === 'linkUrl') finalUrl = firstUrl(entry.after) ?? finalUrl;
     const kind = copyKindOfField({ field: entry.field, platform, searchCreate });
     if (!kind) continue;
-    const after = rawLinesOf(kind === 'cta' && typeof entry.after === 'string' ? ctaLabel(entry.after) : entry.after);
+    const after = rawLinesOf(kind === 'cta' && typeof entry.after === 'string' ? ctaLabel(entry.after) : entry.after, { strict: true });
     if (after === null) continue;
     const compared = !creates && entry.beforeAvailable;
     // A field the read found empty comes as null: nothing was there before.
@@ -417,11 +427,12 @@ export function creativesFromDiff({ diff, platform }: { diff: AdChangeDiffEntry[
   if (!Array.isArray(list) || !list.every(isRecord)) return [];
   return list.map((creative, index) => {
     const own = Object.entries(creative)
-      .filter(([, value]) => value !== undefined && value !== null)
+      .filter(([, value]) => value !== undefined)
       .map(([field, after]): AdChangeDiffEntry => ({ field, after, before: null, beforeAvailable: false }));
-    const copy = adCopyFromDiff({ diff: own, platform, creates: true });
-    const name = typeof creative.name === 'string' && creative.name.trim() ? creative.name : `Ad ${index + 1}`;
-    return { name, model: copy?.model ?? null, rest: own.filter(({ field }) => field !== 'name' && !copy?.fields.has(field)) };
+    const copy = adCopyFromDiff({ diff: own.filter(({ after }) => after !== null), platform, creates: true });
+    const named = typeof creative.name === 'string' && creative.name.trim() ? creative.name : null;
+    const rest = own.filter(({ field, after }) => after === null || !(copy?.fields.has(field) || (field === 'name' && named !== null)));
+    return { name: named ?? `Ad ${index + 1}`, model: copy?.model ?? null, rest };
   });
 }
 

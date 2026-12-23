@@ -1,4 +1,4 @@
-// The options of a chat against the REAL Claude Code (ZERNIO-5082): skipped unless MADISON_TEST_CLAUDE_BIN names the program. The model is
+// The options of a chat against the REAL Claude Code: skipped unless MADISON_TEST_CLAUDE_BIN names the program. The model is
 // a fake Anthropic API on 127.0.0.1, which asks for a skill with hooks, a command and a file. No network, no key.
 
 import '../../../scripts/checks/test-temp.mjs'

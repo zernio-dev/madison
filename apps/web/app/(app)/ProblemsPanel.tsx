@@ -191,6 +191,7 @@ export function ProblemsPanel({
   pager,
   filtered,
   showingCleared = false,
+  empty,
   checks,
   now,
 }: {
@@ -199,6 +200,8 @@ export function ProblemsPanel({
   filtered: boolean;
   /** The list holds only cleared signals. */
   showingCleared?: boolean;
+  /** What an empty list says. */
+  empty: { checked: boolean; only: string | null };
   checks: CheckStatus[];
   /** When the page was read, for how long a problem has been going on. */
   now: string;
@@ -217,13 +220,14 @@ export function ProblemsPanel({
   const unimportant = page.live.reduce((sum, count) => sum + count.count, 0);
   if (problems.length === 0 && unimportant > 0) {
     return (
-      <EmptyState title={<AllClear>Nothing important right now</AllClear>}>
+      <EmptyState title={empty.checked ? <AllClear>Nothing important right now</AllClear> : 'Nothing important right now'}>
         Madison judged the {unimportant === 1 ? 'one live problem' : `${unimportant} live problems`} not important.
       </EmptyState>
     );
   }
   if (problems.length === 0) {
-    return <EmptyState title={<AllClear>No open problems</AllClear>} />;
+    if (empty.checked) return <EmptyState title={<AllClear>No open problems</AllClear>} />;
+    return <EmptyState>{empty.only ? `No open problems on ${empty.only}.` : 'No results yet.'}</EmptyState>;
   }
   const labels = new Map(checks.map((check) => [check.key, check.label]));
   const firstNumber = (pager.page - 1) * pager.limit + 1;

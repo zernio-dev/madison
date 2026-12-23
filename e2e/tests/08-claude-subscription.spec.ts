@@ -4,11 +4,11 @@ import { join } from 'node:path';
 import { expect, test, type BrowserContext, type Page } from '@playwright/test';
 
 import { KEY, usual } from '../lib/fake';
-import { chooseAdAccount, storyStep } from '../lib/flow';
+import { chooseAdAccount, finishSetup, modelBar, modelPanel, storyStep } from '../lib/flow';
 import { compose, freshMadison, ROOT, waitHealthy } from '../lib/stack';
 import { shot, signInWith } from '../lib/ui';
 
-// "Use your Claude subscription" in the Claude step of the first run: the login at Anthropic in a window of its own, with no terminal.
+// "Use your Claude subscription" in the panel of the model, from the bar over Monitoring: the login at Anthropic in a window of its own, with no terminal.
 // The container `claude-login` runs a stand-in of Claude Code (.github/fake-model/claude), and the two pages of Anthropic are
 // answered here, so nothing leaves this computer. The way back is the real one: the browser opens the port of the login container.
 test.describe.configure({ mode: 'serial' });
@@ -42,6 +42,13 @@ async function playAnthropic(on: BrowserContext): Promise<void> {
   await on.route('https://platform.claude.com/**', (route) =>
     route.fulfill({ contentType: 'text/html', body: '<h1>You are logged in</h1>' }),
   );
+}
+
+/** Monitoring with the panel of the model open. */
+async function openPanel(p: Page): Promise<void> {
+  if (new URL(p.url()).pathname !== '/') await p.goto('/');
+  await p.getByRole('button', { name: 'Choose a model' }).click({ timeout: 60_000 });
+  await expect(row(p).getByRole('button', { name: START, exact: true })).toBeVisible({ timeout: 60_000 });
 }
 
 /** Presses the button, and gives the window with Anthropic's page. */
@@ -78,7 +85,8 @@ test.beforeAll(async ({ browser }) => {
   const next = storyStep(page, 1).getByRole('button', { name: 'Continue', exact: true });
   await expect(next).toBeEnabled({ timeout: 120_000 });
   await next.click();
-  await expect(button(START)).toBeVisible({ timeout: 60_000 });
+  await finishSetup(page);
+  await openPanel(page);
 });
 
 test.afterAll(async () => {
@@ -143,7 +151,8 @@ test('a person who leaves the page ends the login', async ({ browser }) => {
   await leaving.addInitScript(() => {
     window.open = () => null;
   });
-  await leaving.goto('/setup');
+  await leaving.goto('/');
+  await openPanel(leaving);
   await row(leaving).getByRole('button', { name: START, exact: true }).click();
   const link = row(leaving).getByRole('link', { name: 'Open Anthropic’s login' });
   await expect(link).toBeVisible({ timeout: 60_000 });
@@ -152,8 +161,8 @@ test('a person who leaves the page ends the login', async ({ browser }) => {
   await leaving.goto('/settings');
   await expect.poll(answers, { timeout: 15_000 }).toBe(false);
   await own.close();
-  await page.goto('/setup');
-  await expect(button(START)).toBeVisible({ timeout: 60_000 });
+  await page.reload();
+  await openPanel(page);
 });
 
 test('with the login container down, Madison runs, and the page says to use the API key', async () => {
@@ -175,7 +184,7 @@ test('a login from a page of another site is refused', async () => {
   }
 });
 
-test('a blocked window: a link opens the page, and after the login the step goes on by itself', async () => {
+test('a blocked window: a link opens the page, and after the login the panel closes by itself', async () => {
   await page.evaluate(() => {
     window.open = () => null;
   });
@@ -189,9 +198,8 @@ test('a blocked window: a link opens the page, and after the login the step goes
   await expect(popup.getByRole('heading', { name: 'You are logged in' })).toBeVisible({ timeout: 30_000 });
 
   // The agent asked Claude Code and sent one short message with the new login. Nobody pressed anything here.
-  await expect(row()).toContainText('Connected', { timeout: 120_000 });
-  const next = storyStep(page, 2).getByRole('button', { name: 'Continue', exact: true });
-  await expect(next).toBeEnabled({ timeout: 60_000 });
+  await expect(modelPanel(page)).toHaveCount(0, { timeout: 120_000 });
+  await expect(modelBar(page)).toHaveCount(0, { timeout: 60_000 });
   // Claude answered with it: the notice of a login that nobody could check stays open when there is one.
   await expect(page.getByText('could not check the login')).toHaveCount(0);
   await shot(page, 'connected');

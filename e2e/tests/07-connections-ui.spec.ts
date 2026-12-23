@@ -1,7 +1,7 @@
 import { expect, test, type Locator, type Page } from '@playwright/test';
 
 import { adAccounts, fake, GOOGLE_CONNECTION, META_CONNECTION, usual, type Scenario } from '../lib/fake';
-import { adsRow, chooseAdAccount, LOADING_ACCOUNTS, openPicker, picker, pressInMenu, step, toastWith } from '../lib/flow';
+import { adsRow, chooseAdAccount, LOADING_ACCOUNTS, openPicker, picker, pressInMenu, step, storyStep, toastWith } from '../lib/flow';
 import { seedSetupDone } from '../lib/seed';
 import { freshMadison } from '../lib/stack';
 import { expectNoSideScroll, shot, signedIn } from '../lib/ui';
@@ -160,6 +160,43 @@ test('the picker has one height with 0, 3 and 500 ad accounts, and while it load
   await expect(loading.getByText(LOADING_ACCOUNTS)).toBeVisible();
   expect(await settledHeight(loading)).toBe(heights[0]);
   await shot(page, 'picker-loading');
+  await fake.scenario({ delayMs: 0 });
+});
+
+test('a Zernio that is slow does not hold the set-up: the page opens, says "Checking…", and brings the state by itself', async ({
+  page,
+}) => {
+  await start(page);
+  await chooseAdAccount(page, 'Google Ads', /Example Shop/);
+  const [google, meta] = [adsRow(page, 'Google Ads'), adsRow(page, 'Meta Ads')];
+  await expect(google).toContainText('Connected', { timeout: 60_000 });
+  const goOn = page.getByRole('button', { name: 'Continue', exact: true });
+
+  // No answer in the time of the longest read.
+  await fake.scenario({ delayMs: 60_000 });
+  await page.reload();
+  for (const row of [google, meta]) {
+    await expect(row.getByText('Checking…')).toBeVisible({ timeout: 9000 });
+    await expect(row.getByRole('button')).toHaveCount(0);
+  }
+  await expect(page.getByText('Connected', { exact: true })).toHaveCount(0);
+  await expect(page.getByText(/does not answer/)).toHaveCount(0);
+  await shot(page, 'zernio-checking');
+  await expect(page.getByText('Zernio does not answer. Madison tries again.')).toBeVisible({ timeout: 20_000 });
+  await expect(page.getByText('Checking…')).toHaveCount(0);
+
+  // It answers late: a press on Continue waits for it, and the set-up goes on by itself.
+  await fake.scenario({ delayMs: 6000 });
+  await page.reload();
+  await expect(google.getByText('Checking…')).toBeVisible({ timeout: 9000 });
+  await goOn.click();
+  await expect(goOn).toBeDisabled();
+  await expect(storyStep(page, 2)).toBeVisible({ timeout: 40_000 });
+
+  // The later steps do not ask Zernio at all.
+  await fake.scenario({ delayMs: 60_000 });
+  await page.getByRole('button', { name: 'Skip', exact: true }).click();
+  await expect(storyStep(page, 3)).toBeVisible({ timeout: 5000 });
   await fake.scenario({ delayMs: 0 });
 });
 

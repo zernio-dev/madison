@@ -82,7 +82,7 @@ export { readChatCatalog } from './chat/read-catalog';
 export { readBrain } from './brain/read-brain';
 export { readAccountDetails } from './setup/account-details';
 export { readSetup } from './setup/read-setup';
-export { chooseAdAccount, forgetAdAccount, hasAdAccountToChoose, listAdAccounts, tryFailedRulesAgain } from './setup/connect-ads';
+export { chooseAdAccount, forgetAdAccount, hasAdAccountToChoose, readAdAccountList, tryFailedRulesAgain } from './setup/connect-ads';
 export { readAdsLogin, startAdsLogin } from './setup/connect-login';
 export { readRulesStatus } from './setup/setup-rules';
 export type { RuleView } from './setup/rule-view';
@@ -91,7 +91,7 @@ export { readStoryRecord, saveBrainRun, saveStoryOutcome } from './setup/setup-s
 export { mayFinish, storyOf, takesOutcome } from './setup/story';
 export type { SetupStory, StoryOutcome, StoryStep, StoryStepId } from './setup/story';
 export { changeCompanyName, readCompanyStatus } from './setup/company-name';
-export { DEFAULT_OWNER_NAME, lookupOwnerProfile, safeImageUrl } from './setup/owner-name';
+export { DEFAULT_OWNER_NAME, lookupOwnerProfile, safeImageUrl, shortName } from './setup/owner-name';
 export { loadZernioKey, readStoredZernioKey, readTypedZernioKey, zernioKeyOfOtherWorkspace } from './secrets/zernio-key';
 export { readAnthropicKeyStatus, readStoredAnthropicKey } from './secrets/anthropic-key';
 export type { AnthropicKeyStatus } from './secrets/anthropic-key';

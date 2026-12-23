@@ -1,6 +1,6 @@
 import { expect, test, type Page } from '@playwright/test';
 
-import { inTheApp, onTheLoginPage, openAccountMenu } from '../lib/account-menu';
+import { inTheApp, inTheAppWithItsMenu, onTheLoginPage, openAccountMenu } from '../lib/account-menu';
 import { both, fake, usual, KEY, PERSON, PERSON_EMAIL, SECOND_KEY, SECOND_PERSON } from '../lib/fake';
 import { ACCOUNTS_PAGE, adsRow, chooseAdAccount, finishSetup, openPicker, step, storyStep } from '../lib/flow';
 import { freshMadison, restartStack, sql } from '../lib/stack';
@@ -85,6 +85,7 @@ test('a Meta ad account chosen too gets its rules with no screen for them', asyn
 
 test('the rest of the story, then Open Madison: the app opens', async () => {
   await finishSetup(page);
+  await inTheAppWithItsMenu(page);
   // The side bar of the app has the picture; the set-up has none.
   await expectProfilePicture(page);
   await shot(page, 'dashboard');

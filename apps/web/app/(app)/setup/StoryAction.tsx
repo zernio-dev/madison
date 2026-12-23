@@ -8,14 +8,9 @@ type StoryActionPlace = {
   slot: HTMLElement | null;
   /** The content of the step has the main button now, so the step shows no Continue. Gives the way to take that back. */
   take: () => () => void;
-  /** Only on the step that waits for the model's key: its save is the main button, and the set-up goes on by itself after it. */
-  onKeySaved?: () => void;
 };
 
 export const StoryActionContext = createContext<StoryActionPlace | null>(null);
-
-/** What the set-up does once a key is saved, or undefined where the key's own Save stays beside its field (Settings, a chat). */
-export const useKeySaved = () => useContext(StoryActionContext)?.onKeySaved;
 
 /**
  * The main button of a step that belongs to its content, such as the submit of a form (`form` names it: the button is not inside it). It

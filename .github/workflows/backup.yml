@@ -274,11 +274,12 @@ jobs:
           grep -q 'It can still write, so Madison stays off' "$RUNNER_TEMP/said"
           grep -q 'Madison has its old data' "$RUNNER_TEMP/said"
           test -z "$(docker compose ps -q --status running web scheduler agent)"
-          if scripts/restore --yes "$BACKUP"; then echo "::error::Another restore started"; exit 1; fi
           name="$(sed -n 's/.*Remove it with: docker rm -f //p' "$RUNNER_TEMP/said")"
+          if scripts/restore --yes "$BACKUP" > "$RUNNER_TEMP/next" 2>&1; then echo "::error::Another restore started"; exit 1; fi
+          cat "$RUNNER_TEMP/next"
+          grep -q "Remove it, then run this again: docker rm -f $name\$" "$RUNNER_TEMP/next"
           docker container inspect -f '{{.State.Status}}' "$name" | grep -qx running
           docker rm -f "$name"
-          rmdir backups/.running
           scripts/restore --yes "$BACKUP"
           test -z "$(ls -A backups)"
           docker compose up -d --wait --wait-timeout 180

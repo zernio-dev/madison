@@ -198,10 +198,10 @@ export function CloudSignIn({
     // On success the browser leaves for Google or Zernio; a refusal after that comes back as /?error=<code>.
     const { error } = await authClient.signIn.social({
       provider,
-      // /join opens the app at once, unless an invite waits for the person (or the one of the link could not let them in).
+      // /join opens the app at once, unless an invite waits for the person, or they came with the link of one.
       callbackURL: joinAddress({ invite, next }),
-      // A person who joins by an invite opens the workspace; a new workspace opens its set-up.
-      newUserCallbackURL: invite ? '/' : '/setup',
+      // A person with an invite reads whose it is; a new workspace opens its set-up.
+      newUserCallbackURL: invite ? joinAddress({ invite, next }) : '/setup',
       // A refusal keeps the invite in the address, so a second try (with the right account) still joins.
       errorCallbackURL: loginAddress({ invite, next }),
       ...(invite || join ? { additionalData: { ...(invite ? { invite } : {}), ...(join ? { join } : {}) } } : {}),

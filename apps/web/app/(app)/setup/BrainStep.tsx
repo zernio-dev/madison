@@ -24,7 +24,7 @@ import { withLocalMoments } from '@madison/core/limits/retry-time';
 import { useBrainImport } from '../brain/BrainTransfer';
 import { FolderZipError, zipPickedFolder } from '../brain/folder-zip';
 import { changedAgain, conflictOf, decideStaged, interruptTurn } from '../chat/chat-api';
-import { ChangedFiles } from '../chat/StagedFiles';
+import { ChangedFiles, StagedFileRow } from '../chat/StagedFiles';
 import { getJson, MADISON_QUERY_KEY, postJson } from '../paged-list';
 import { brainRunQuery, type StagedFile } from './brain-run';
 import { saveStory } from './connect-api';
@@ -193,13 +193,17 @@ function RunState({
         </div>
       ) : null}
       {staged.length > 0 ? (
-        <ul aria-label="Brain files to publish" className="max-h-56 space-y-1 overflow-y-auto rounded-md border border-border p-2">
-          {staged.map((file) => (
-            <li key={file.path} className="flex items-center justify-between gap-3 type-body">
-              <span className="truncate font-mono text-xs">{file.path}</span>
-              <span className="shrink-0 text-xs text-muted-foreground">{STATUS_WORD[file.status]}</span>
-            </li>
-          ))}
+        <ul aria-label="Brain files to publish" className="max-h-96 space-y-1 overflow-y-auto rounded-md border border-border p-2">
+          {staged.map((file) =>
+            file.diff ? (
+              <StagedFileRow key={file.path} file={file} defaultOpen={false} />
+            ) : (
+              <li key={file.path} className="flex items-center justify-between gap-3 type-body">
+                <span className="truncate font-mono text-xs">{file.path}</span>
+                <span className="shrink-0 text-xs text-muted-foreground">{STATUS_WORD[file.status]}</span>
+              </li>
+            ),
+          )}
         </ul>
       ) : null}
       <div className="flex flex-wrap gap-2">
@@ -420,7 +424,7 @@ export function BrainStep({
   const forgetRun = useCallback(() => {
     setStarted(null);
     setForgotten(run);
-    void saveStory({ brainRun: null })
+    void saveStory({ brainRun: null, ...(run ? { was: run } : {}) })
       .catch(() => undefined)
       .finally(() => void queryClient.invalidateQueries({ queryKey: SETUP_KEY }));
   }, [queryClient, run]);

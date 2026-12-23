@@ -15,7 +15,7 @@ const { createChatRoutine, removeChatRoutine, updateChatRoutine } = await import
 const { restoreDeletedChatRoutine } = await import('@madison/core/madison/chat/deleted-routines');
 const { createChatFollowup } = await import('@madison/core/madison/chat/followups');
 const { addWithinRoutineLimit } = await import('@madison/core/madison/chat/routine-limit');
-const { LIVE_ROUTINES_MAX } = await import('@madison/core/madison/chat/routine-issues');
+const { DELETED_ROUTINES_MAX, LIVE_ROUTINES_MAX } = await import('@madison/core/madison/chat/routine-issues');
 const { hasDueChatRoutine, listDueChatRoutines } = await import('@madison/core/madison/repositories/chat-routines.repository');
 
 const SESSION = '65f0000000000000000000e1';
@@ -153,6 +153,19 @@ describe.skipIf(!SERVER_URL && !process.env.CI)('the limit on the routines of a 
     await expect(restoreDeletedChatRoutine({ workspaceId: 'acme', routineId })).rejects.toMatchObject({ status: 409 });
     expect(await live()).toBe(LIVE_ROUTINES_MAX);
     await pool.query("delete from madison_chat_routines where name = 'r1'");
+    expect(await restoreDeletedChatRoutine({ workspaceId: 'acme', routineId })).toBe(true);
+  });
+
+  it('adds nothing while Deleted is full, and a delete still works', async () => {
+    const { id: routineId } = await create();
+    await fill(DELETED_ROUTINES_MAX - 1);
+    await pool.query("update madison_chat_routines set deleted_at = now(), enabled = false where name <> 'Weekly CPA'");
+    await create();
+    expect(await removeChatRoutine({ workspaceId: 'acme', routineId })).toBe(true);
+    await expect(create()).rejects.toMatchObject({ status: 409 });
+    expect(await live()).toBe(1);
+    // One more in Deleted than the limit: a delete always works, and so does the way back.
+    await pool.query('update madison_chat_routines set deleted_at = now(), enabled = false where deleted_at is null');
     expect(await restoreDeletedChatRoutine({ workspaceId: 'acme', routineId })).toBe(true);
   });
 

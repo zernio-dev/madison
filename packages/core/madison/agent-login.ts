@@ -101,6 +101,8 @@ export type ModelLogin =
       endpoint?: true;
       /** The endpoint has no key: every turn fails, and the sign-in of `codex login` is never used for it. */
       endpointKeyMissing?: true;
+      /** There is no Codex program to log in with. */
+      programMissing?: true;
     }
   | { runtime: 'gemini'; needed: boolean; signedIn: boolean; how: 'settings_key' | 'app_key' | null };
 
@@ -151,6 +153,7 @@ export function modelLoginOf(answer: z.infer<typeof agentGateSchema>): ModelLogi
     ...(refused ? { refused } : {}),
     ...(endpoint ? { endpoint: true as const } : {}),
     ...(endpointKeyMissing ? { endpointKeyMissing: true as const } : {}),
+    ...(needed && how === null && answer.codexLogin === 'missing' ? { programMissing: true as const } : {}),
   };
 }
 
@@ -159,18 +162,24 @@ export const LOGIN_NEEDED = 'login_needed';
 
 const HEALTH_TIMEOUT_MS = 10_000;
 
+/** The login that the agent service reports. Null when it does not answer, or not clearly. */
+export async function readAgentLogin(
+  agent: AgentEndpoint,
+  limitMs = HEALTH_TIMEOUT_MS,
+): Promise<{ claude: AgentLogin | null; model: ModelLogin } | null> {
+  try {
+    const response = await agentFetch(agent, { path: '/health', signal: AbortSignal.timeout(limitMs) });
+    if (!response.ok) return null;
+    const parsed = agentGateSchema.safeParse(await response.json());
+    return parsed.success ? { claude: parsed.data.login ?? null, model: modelLoginOf(parsed.data) } : null;
+  } catch {
+    return null;
+  }
+}
+
 /**
  * Whether unattended work must wait for a login: Claude's on a Claude install, Codex's on a Codex install (`modelLoginOf`). Only
  * a clear "needed" holds it back: a service that does not answer, or an older one, is treated as before, so the request itself
  * shows what is wrong.
  */
-export async function agentNeedsLogin(agent: AgentEndpoint): Promise<boolean> {
-  try {
-    const response = await agentFetch(agent, { path: '/health', signal: AbortSignal.timeout(HEALTH_TIMEOUT_MS) });
-    if (!response.ok) return false;
-    const parsed = agentGateSchema.safeParse(await response.json());
-    return parsed.success && modelLoginOf(parsed.data).needed;
-  } catch {
-    return false;
-  }
-}
+export const agentNeedsLogin = async (agent: AgentEndpoint): Promise<boolean> => (await readAgentLogin(agent))?.model.needed ?? false;

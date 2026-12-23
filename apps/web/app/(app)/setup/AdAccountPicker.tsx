@@ -2,9 +2,10 @@
 
 import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
 
-import { isUsable, type AdAccountChoice } from '@madison/core/madison/setup/connect-contract';
+import { isUsable, type AdAccountChoice, type MissingAdAccounts } from '@madison/core/madison/setup/connect-contract';
 
 import { Button } from '@/components/ui/button';
+import { Callout } from '@/components/ui/callout';
 import { DrawerBody, DrawerFooter, DrawerShell } from '@/components/ui/drawer-shell';
 import { Check, Plug, RefreshCw } from '@/components/ui/icons';
 import { SearchInput } from '@/components/ui/search-input';
@@ -18,7 +19,7 @@ const searchText = ({ name, customerId, businessName }: AdAccountChoice) =>
 
 function detailOf(account: AdAccountChoice): string {
   const known = isUsable(account) ? `${account.currency} · ${account.timeZone}` : 'Its currency or time zone is not known yet';
-  return [account.customerId, account.businessName, known].filter(Boolean).join(' · ');
+  return [account.loginEnded && 'Login ended', account.customerId, account.businessName, known].filter(Boolean).join(' · ');
 }
 
 /** What the list says when it has no rows: it stands in the middle of the list. */
@@ -40,6 +41,7 @@ function ListMessage({ children }: { children: ReactNode }) {
 export function AdAccountPicker({
   accounts,
   problem = null,
+  missing = null,
   platformLabel,
   currentId = null,
   onPick,
@@ -51,6 +53,7 @@ export function AdAccountPicker({
   accounts: AdAccountChoice[] | null;
   /** Why the list could not be read. */
   problem?: string | null;
+  missing?: MissingAdAccounts;
   platformLabel: string;
   /** The ad account that is chosen now, marked in the list. */
   currentId?: string | null;
@@ -132,6 +135,23 @@ export function AdAccountPicker({
           aria-autocomplete="list"
           onKeyDown={onKeyDown}
         />
+        {accounts && missing === 'some' ? (
+          <WaitProblem tone="info" onRetry={onReload} leave={onCancel}>
+            Zernio did not give all your ad accounts.
+          </WaitProblem>
+        ) : null}
+        {accounts && missing === 'ended' ? (
+          <Callout
+            role="status"
+            action={
+              <Button type="button" size="sm" variant="outline" onClick={onConnect}>
+                Connect again
+              </Button>
+            }
+          >
+            The ad accounts of a login that ended are not in this list.
+          </Callout>
+        ) : null}
         <div
           ref={list}
           id={listId}

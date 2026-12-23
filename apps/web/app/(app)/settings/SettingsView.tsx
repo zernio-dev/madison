@@ -8,6 +8,7 @@ import { Skeleton } from '@/components/ui/skeleton';
 
 import { Connections } from '../setup/Connections';
 import { useSetup } from '../setup/use-setup';
+import { UpdateSwitch } from '../updates/UpdateSwitch';
 import { Problem } from './Problem';
 import { SettingsPanel } from './SettingsPanel';
 
@@ -44,6 +45,7 @@ export function SettingsView() {
           </Button>
         }
       />
+      <UpdateSwitch />
     </div>
   );
 }

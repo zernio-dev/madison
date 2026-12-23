@@ -1,4 +1,4 @@
-// The runtime contract (ZERNIO-4956, ZERNIO-4972): what the chat logic in agent.ts relies on from any AgentProcess,
+// The runtime contract: what the chat logic in agent.ts relies on from any AgentProcess,
 // checked the same way for every runtime. A runtime gives a harness: its process on a fake agent program that plays the
 // scripts below; the checks only read the events.
 

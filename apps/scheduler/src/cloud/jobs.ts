@@ -3,6 +3,7 @@ import { isWorkspaceDeleted } from '@madison/core/db/workspace-deleted';
 import { jobResultSchema, type AgentJob } from '@madison/core/madison/jobs/contract';
 import { claimJob, finishJob, insertJob, markJobNotAccepted } from '@madison/core/madison/repositories/agent-jobs.repository';
 import type { AgentJobOutcome } from '@madison/core/madison/services/apply-agent-job-result';
+import { readModelState } from '@madison/core/madison/setup/model-state';
 import { JOB_LIMIT, storedJobError } from '@madison/core/madison/stored-errors';
 import type { AgentJobKind, MadisonDb } from '@madison/core/madison/types';
 import type { JobResultSchema, JobRunAnswer, WorkspaceJobRpc } from '@madison/core/madison/workspace-job-rpc';
@@ -424,12 +425,23 @@ export interface WorkflowStarter {
 /**
  * The cloud's hand-off of a sweep's job: the job's row first, as madison-agentd's hand-off does, then one Workflow
  * instance with the row's id. When the instance cannot start, the row is closed as not accepted, so the next sweep's
- * gate does not count it as a look at those findings.
+ * gate does not count it as a look at those findings. A workspace with no model key gets no job and no row.
+ * `settings` have the key that opens the workspace's choice of a provider.
  */
-export function workflowJobHandOff({ workflow }: { workflow: WorkflowStarter }): JobHandOff {
+export function workflowJobHandOff({
+  workflow,
+  settings,
+}: {
+  workflow: WorkflowStarter;
+  settings: Record<string, string | undefined>;
+}): JobHandOff {
   return async ({ db, request, config, now, logger }) => {
     const { kind, params, sweepId, reason, candidates } = request;
     const { workspaceId, customerId } = config;
+    if ((await readModelState(db, workspaceId, { settings })) === 'none') {
+      logger.info('No review: the workspace has no model key. The checks go on without it', { kind, sweepId, workspaceId, customerId });
+      return;
+    }
     const jobId = newDatabaseId();
     await insertJob(db, { id: jobId, workspaceId, customerId, kind, sweepId, params, reason, candidates, requestedAt: now });
     const context = { kind, jobId, sweepId, reason, workspaceId, customerId };

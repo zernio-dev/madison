@@ -1,4 +1,5 @@
 import { and, eq, isNull, lt, sql } from 'drizzle-orm';
+import { storable } from '@madison/chat-tools';
 import { newDatabaseId } from '../../api/database-id';
 import { madisonChatReports, type MadisonChatReportRow } from '../../db/schema/madison-chat-reports';
 import { madisonChatSessions } from '../../db/schema/madison-chat-sessions';
@@ -51,7 +52,7 @@ export async function publishChatReport(
     )
     .limit(1);
   if (!chat) return null;
-  const values = { title: content.title, summary: content.summary ?? null, blocks: content.blocks };
+  const values = storable({ title: content.title, summary: content.summary ?? null, blocks: content.blocks });
   const published = { reportId: madisonChatReports.id, revision: madisonChatReports.revision };
   const [row] = reportId
     ? await db

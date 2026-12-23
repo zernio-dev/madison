@@ -1,4 +1,4 @@
-// Anthropic's web search in the cloud (ZERNIO-5033): the one provider-side tool a model request may declare. Claude Code's
+// Anthropic's web search in the cloud: the one provider-side tool a model request may declare. Claude Code's
 // WebSearch sends it in a request of its own. It runs at Anthropic on the workspace's own key, which pays its fee. A search's
 // queries leave Madison, so each run of a chat turn has a budget (`webSearchesPerTurn`, 5 by default) that the hook
 // enforces: it sets the tool's `max_uses` to what is left (Anthropic then runs no more searches in that request), holds that

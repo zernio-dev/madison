@@ -198,10 +198,17 @@ function plainText({ key, value, context }: { key: string; value: unknown; conte
   return null;
 }
 
+const DISTANCE_UNITS: Record<string, string> = { kilometer: 'km', kilometers: 'km', km: 'km', mile: 'mi', miles: 'mi', mi: 'mi' };
+
 /** Any value on one line: an object as "Label: value, ...", nested ones in brackets. Nothing shows as JSON. */
 function inlineText({ key, value, context }: { key: string; value: unknown; context: FieldContext }): string {
   const plain = plainText({ key, value, context });
   if (plain !== null) return plain;
+  if (isRecord(value) && typeof value.radius === 'number' && typeof value.distanceUnit === 'string' && Object.hasOwn(DISTANCE_UNITS, value.distanceUnit.toLowerCase())) {
+    const { radius, distanceUnit, ...others } = value;
+    const around = `Radius: ${decimal(radius)} ${DISTANCE_UNITS[distanceUnit.toLowerCase()]}`;
+    return Object.values(others).some((other) => other !== undefined) ? `${around}, ${inlineText({ key, value: others, context })}` : around;
+  }
   if (Array.isArray(value)) return value.length === 0 ? 'None' : value.map((item) => entryText(itemOf({ key, item, context }))).join(', ');
   return Object.entries(value as Json)
     .filter(([, inner]) => inner !== undefined)
@@ -253,9 +260,11 @@ const KEYWORD_LISTS: Record<string, { label: string; negative: boolean }> = {
   campaignNegativeKeywords: { label: 'Campaign negative keywords', negative: true },
 };
 
-const matchOf = (value: unknown): MatchType => {
+/** Null for a type that Madison does not know. */
+const matchOf = (value: unknown): MatchType | null => {
+  if (value === undefined || value === null) return 'broad';
   const key = typeof value === 'string' ? value.toLowerCase() : '';
-  return key === 'exact' || key === 'phrase' ? key : 'broad';
+  return key === 'exact' || key === 'phrase' || key === 'broad' ? key : null;
 };
 
 /** The keywords of a list, or null when it holds something else. A bare text is a broad match, as Zernio reads it. */
@@ -263,7 +272,9 @@ function keywordsOf(value: unknown): Omit<KeywordItem, 'status'>[] | null {
   if (!Array.isArray(value)) return null;
   const items = value.map((item) => {
     if (typeof item === 'string') return { text: item, match: 'broad' as const };
-    return isRecord(item) && typeof item.text === 'string' && Object.keys(item).every((key) => key === 'text' || key === 'matchType') ? { text: item.text, match: matchOf(item.matchType) } : null;
+    if (!isRecord(item) || typeof item.text !== 'string' || !Object.keys(item).every((key) => key === 'text' || key === 'matchType')) return null;
+    const match = matchOf(item.matchType);
+    return match && { text: item.text, match };
   });
   return items.every((item) => item !== null) ? items : null;
 }
@@ -280,6 +291,10 @@ function compared<Item>({ before, after, same }: { before: Item[]; after: Item[]
     ...before.filter((item) => !now.has(same(item))).map((item) => ({ ...item, status: 'removed' as const })),
   ];
 }
+
+const KEYWORDS_GO = 'Keywords not in this list are removed.';
+/** An edit that sends the whole list of keywords. */
+const replacesKeywords = (context: FieldContext) => !context.creates && (!context.keywordWrite || /^replace/.test(context.operation ?? ''));
 
 function keywordsField({ entry, context }: { entry: AdChangeDiffEntry; context: FieldContext }): KeywordsField | null {
   const key = lastKey(entry.field);
@@ -299,9 +314,9 @@ function keywordsField({ entry, context }: { entry: AdChangeDiffEntry; context: 
   if (before) return { ...base, ...(isKeywordWrite ? {} : { warning: `Changes ${ofAdGroup}, not only of this ad.` }), label: noun, items: compared({ before, after, same: keywordSyntax }) };
   // Keywords of a new object are simply its own, and a keyword write adds to the list in use. Any other edit sends the
   // whole list: Zernio removes the live keywords that are not in it.
-  const replaces = !context.creates && (!isKeywordWrite || /^replace/.test(context.operation ?? ''));
+  const replaces = replacesKeywords(context);
   const owner = isKeywordWrite ? 'the list in use' : ofAdGroup;
-  return { ...base, ...(replaces ? { warning: `Replaces ${owner}, not known here. Keywords not in this list are removed.` } : {}), label: replaces ? `${noun}, the whole new list` : noun, items: after.map((item) => ({ ...item, status: isKeywordWrite && !replaces ? 'added' : 'kept' })) };
+  return { ...base, ...(replaces ? { warning: `Replaces ${owner}, not known here. ${KEYWORDS_GO}` } : {}), label: replaces ? `${noun}, the whole new list` : noun, items: after.map((item) => ({ ...item, status: isKeywordWrite && !replaces ? 'added' : 'kept' })) };
 }
 
 const FIELD_LABELS: Record<string, string> = {
@@ -372,14 +387,16 @@ function budgetField({ diff, context }: { diff: AdChangeDiffEntry[]; context: Fi
   const amount = diff.find(({ field }) => field === 'budget.amount' || field === 'budgetAmount');
   if (!amount || typeof amount.after !== 'number') return null;
   const typeEntry = diff.find(({ field }) => field === 'budget.type' || field === 'budgetType');
-  const type = budgetTypeOf(typeEntry?.after) ?? (context.creates ? 'daily' : context.budgetType ?? null);
+  /** A type that Madison does not know shows as a value of its own. */
+  const odd = typeEntry !== undefined && typeEntry.after !== null && typeEntry.after !== undefined && budgetTypeOf(typeEntry.after) === null;
+  const type = odd ? null : budgetTypeOf(typeEntry?.after) ?? (context.creates ? 'daily' : context.budgetType ?? null);
   const comparable = !context.creates && amount.beforeAvailable;
   const typeBefore = typeEntry?.beforeAvailable ? budgetTypeOf(typeEntry.before) : type;
   const read = (value: number, period: BudgetType | null) => `${formatMoney(value, context.currency)}${period ? PERIOD[period] : ''}`;
   const before = comparable && typeof amount.before === 'number' ? amount.before : null;
   const change = before && typeBefore === type ? Math.round(((amount.after - before) / before) * 100) : 0;
   return {
-    used: new Set([amount.field, ...(typeEntry ? [typeEntry.field] : [])]),
+    used: new Set([amount.field, ...(typeEntry && !odd ? [typeEntry.field] : [])]),
     field: {
       kind: 'value', key: amount.field, label: 'Budget',
       before: before !== null ? read(before, typeBefore) : comparable ? NOT_SET : null,
@@ -420,7 +437,9 @@ function listField({ entry, label, context }: { entry: AdChangeDiffEntry; label:
   const read = (item: unknown) => {
     const known = names.get(idOf(item));
     const named = known === undefined ? item : isRecord(item) ? { ...item, name: known.name } : { [known.by]: item, name: known.name };
-    return { ...itemOf({ key, item: named, context }), identity: identityOf(item) };
+    const other = known !== undefined && isRecord(item) && typeof item.name === 'string' && item.name !== known.name ? `Name in the request: ${item.name}` : null;
+    const { text, detail } = itemOf({ key, item: named, context });
+    return { text, detail: [detail, other].filter(Boolean).join(' · ') || undefined, identity: identityOf(item) };
   };
   // `add` and `remove` of a write say by their name what each entry is.
   const own: ItemStatus = context.creates ? 'kept' : key === 'add' ? 'added' : key === 'remove' ? 'removed' : 'kept';
@@ -429,7 +448,7 @@ function listField({ entry, label, context }: { entry: AdChangeDiffEntry; label:
   if (replacesNegativeLists({ key, context })) {
     return { kind: 'list', key: entry.field, label: 'Negative keyword list IDs, the whole new set', items: items.map(({ identity: _identity, ...item }) => item), beforeUnknown: false, warning: 'Replaces every negative list of the campaign, not known here. Lists not in this set are detached.' };
   }
-  return { kind: 'list', key: entry.field, label, items: items.map(({ identity: _identity, ...item }) => item), beforeUnknown: !context.creates && !entry.beforeAvailable && !edits };
+  return { kind: 'list', key: entry.field, label, items: items.map(({ identity: _identity, ...item }) => item), beforeUnknown: !context.creates && !entry.beforeAvailable && !edits, ...(key in KEYWORD_LISTS && replacesKeywords(context) ? { warning: KEYWORDS_GO } : {}) };
 }
 
 function valueField({ entry, label, context }: { entry: AdChangeDiffEntry; label: string; context: FieldContext }): ValueField {

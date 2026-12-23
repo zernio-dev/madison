@@ -11,9 +11,6 @@ import { type ModelNeed, modelNeedOf } from './RuleWords';
 // The form is long, and a test that fills it in takes seconds on a busy machine.
 vi.setConfig({ testTimeout: 15_000 });
 
-const router = vi.hoisted(() => ({ push: vi.fn() }));
-vi.mock('next/navigation', () => ({ useRouter: () => router }));
-
 const LEVEL = {
   level: 'campaign',
   metrics: ['spend'],
@@ -66,7 +63,6 @@ beforeEach(() => {
   holdSave = null;
   agrees = true;
   question.mockClear();
-  router.push.mockClear();
   vi.stubGlobal('confirm', question);
   vi.stubGlobal(
     'fetch',
@@ -82,6 +78,8 @@ beforeEach(() => {
         await holdSave;
         return Response.json({ rule: { id: 'r1', name: body.draft.name, active: body.active, draft: body.draft } }, { status: 201 });
       }
+      // The panel of the model reads the set-up: here only its title counts.
+      if (url.startsWith('/api/setup')) return Response.json({ error: 'down' }, { status: 503 });
       return Response.json({ objects: [], cut: false });
     }),
   );
@@ -92,7 +90,7 @@ afterEach(() => {
 });
 
 const closed = vi.fn();
-let loseLogin: (missing: ModelNeed) => void;
+let loseLogin: (missing: ModelNeed | null) => void;
 const show = ({
   needs = null,
   canChangeAds = true,
@@ -348,8 +346,8 @@ describe('a new rule, described or set up manually', () => {
     expect(question).not.toHaveBeenCalled();
   });
 
-  it('with no model login it says what is missing and opens the page that takes it; the form works', async () => {
-    show({ needs: { text: 'Madison needs your Anthropic API key to write a rule.', action: { label: 'Add the key', href: '/k' } } });
+  it('with no model login it says what is missing, and takes it in the same panel; the form works', async () => {
+    show({ needs: { text: 'Madison needs your Anthropic API key to write a rule.', action: { label: 'Add the key' } } });
     expect(screen.getByText('Madison needs your Anthropic API key to write a rule.')).toBeTruthy();
     expect(screen.queryByRole('textbox')).toBeNull();
     expect(screen.queryByRole('button', { name: 'Write the rule' })).toBeNull();
@@ -357,25 +355,27 @@ describe('a new rule, described or set up manually', () => {
     await choose('Set it up manually');
     await userEvent.type(nameOf(), 'By hand');
     await choose('Describe it');
-    agrees = false;
     await userEvent.click(button('Add the key'));
-    expect(question).toHaveBeenCalledTimes(1);
-    expect(router.push).not.toHaveBeenCalled();
-    agrees = true;
-    await userEvent.click(button('Add the key'));
-    await waitFor(() => expect(router.push).toHaveBeenCalledWith('/k'));
+    expect(await screen.findByText('Choose your model')).toBeTruthy();
+    // Back in the rule, with what was typed: nothing was asked, and nothing is lost.
+    await userEvent.keyboard('{Escape}');
+    await choose('Set it up manually');
+    expect(nameOf().value).toBe('By hand');
+    expect(question).not.toHaveBeenCalled();
+    expect(closed).not.toHaveBeenCalled();
   });
 });
 
 describe('what the person typed', () => {
-  it('is not lost with no question when the login of the model ends and they go to add it', async () => {
+  it('is still there after the login of the model ended and they gave a new one', async () => {
     show();
     await userEvent.type(wordsOf(), WORDS);
-    loseLogin({ text: 'Log in to Claude to describe a rule.', action: { label: 'Log in to Claude', href: '/settings' } });
-    agrees = false;
+    loseLogin({ text: 'Log in to Claude to describe a rule.', action: { label: 'Log in to Claude' } });
     await userEvent.click(button('Log in to Claude'));
-    expect(question).toHaveBeenCalledTimes(1);
-    expect(router.push).not.toHaveBeenCalled();
+    expect(await screen.findByText('Choose your model')).toBeTruthy();
+    loseLogin(null);
+    expect(wordsOf().value).toBe(WORDS);
+    expect(question).not.toHaveBeenCalled();
   });
 
   it('stays on screen while a save runs', async () => {
@@ -402,18 +402,18 @@ describe('what Madison misses to write a rule', () => {
     expect(modelNeedOf({ setup: setup({ claude: { state: 'ok' } as SetupAnswer['claude'] }), owner: true })).toBeNull();
   });
 
-  it('is the login of the runtime on an own install, in Settings', () => {
+  it('is the login of the runtime on an own install', () => {
     const model = (runtime: 'codex' | 'gemini') => ({ runtime, needed: true, signedIn: false }) as SetupAnswer['model'];
     const label = (over: Partial<SetupAnswer>) => modelNeedOf({ setup: setup(over), owner: true })?.action;
-    expect(label({})).toEqual({ label: 'Log in to Claude', href: '/settings' });
-    expect(label({ model: model('codex') })).toEqual({ label: 'Log in to OpenAI', href: '/settings' });
-    expect(label({ model: model('gemini') })).toEqual({ label: 'Add a Gemini key', href: '/settings' });
+    expect(label({})).toEqual({ label: 'Log in to Claude' });
+    expect(label({ model: model('codex') })).toEqual({ label: 'Log in to OpenAI' });
+    expect(label({ model: model('gemini') })).toEqual({ label: 'Add a Gemini key' });
   });
 
   it('is a key in the cloud: the owner gets its field, a member reads who has it', () => {
     expect(modelNeedOf({ setup: setup({ cloud: true }), owner: true })).toEqual({
       text: 'Madison needs your Anthropic API key to write a rule.',
-      action: { label: 'Add the key', href: '/settings#key-anthropic' },
+      action: { label: 'Add the key' },
     });
     expect(modelNeedOf({ setup: setup({ cloud: true }), owner: false })).toEqual({
       text: 'Madison needs the Anthropic API key of an owner of the workspace to write a rule.',

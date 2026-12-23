@@ -203,7 +203,7 @@ check(
   JSON.parse((await call('/api/auth/get-session')).text)?.user?.id === owner.user.id,
 );
 
-// ---- "Log in with ChatGPT" (ZERNIO-4978): the agent service runs Codex's device flow itself, as its own user, with Madison's
+// ---- "Log in with ChatGPT": the agent service runs Codex's device flow itself, as its own user, with Madison's
 // CODEX_HOME. Codex is the fake of .github/fake-model/codex here (CODEX_BIN): a link and a code, then a login file with a fake token.
 
 const FAKE_CODEX_TOKEN = 'fake-codex-token-never-shown';

@@ -7,7 +7,7 @@ import { requireStaffApi } from '@/libs/auth';
 import { type IdSegment, parseSessionId, requireChatSession, sessionNotFound } from '@/libs/chat/params';
 
 /**
- * The Brain step's run (ZERNIO-5033): its chat's state (`queued`, `running`, `waiting` on a card, `idle`) and the brain
+ * The Brain step's run: its chat's state (`queued`, `running`, `waiting` on a card, `idle`) and the brain
  * files it staged, so the step shows them and its Approve in place, with no trip to the chat. In both modes: the chat's
  * stored events on a self-hosted Madison, the workspace's object in the cloud.
  */

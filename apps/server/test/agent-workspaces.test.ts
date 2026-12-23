@@ -1093,7 +1093,7 @@ test("the company's git control files stay out of the agent copy, are never stag
   }
 })
 
-// ---- ZERNIO-4992: the jobs' workspaces in a folder that the shell user cannot enter
+// ---- The jobs' workspaces in a folder that the shell user cannot enter
 
 const JOB = `job-${'a1'.repeat(12)}`
 

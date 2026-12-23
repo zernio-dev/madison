@@ -84,7 +84,7 @@ if (cfg.agentUser) {
       problems.push(`could not end the agent's old processes: ${err.message.split('\n')[0]}`),
     )
     problems.push(...guardHome(cfg, agent, log).map((path) => `"other" access left on ${path}`))
-    // With a shell user, the jobs' workspaces are in a folder of their own that it cannot enter (ZERNIO-4992). The check below judges it.
+    // With a shell user, the jobs' workspaces are in a folder of their own that it cannot enter. The check below judges it.
     const jobs = jobsDirOf(cfg)
     if (jobs)
       await makeJobsDir(agent, jobs).catch((err: Error) =>

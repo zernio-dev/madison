@@ -28,6 +28,7 @@ export type MembersProblem =
   | 'bad-email'
   | 'already-member'
   | 'too-many'
+  | 'too-many-today'
   | 'not-found'
   | 'expired'
   | 'used'
@@ -48,6 +49,8 @@ export class MembersError extends Error {
 const INVITE_DAYS = 7;
 /** At most this many people per workspace, members and open invites together. */
 const MAX_PEOPLE = 20;
+/** At most this many new invites per workspace in 24 hours, the canceled ones too: each one makes a row and shows at a login. */
+const MAX_INVITES_A_DAY = 50;
 
 /** The token of an invite link: 32 random bytes, base64url. */
 export const INVITE_TOKEN_PATTERN = /^[A-Za-z0-9_-]{43}$/;
@@ -162,6 +165,12 @@ export async function createInvite(
     const [members] = await tx.select({ count: count() }).from(m).where(eq(m.organizationId, workspaceId));
     const [invites] = await tx.select({ count: count() }).from(i).where(open);
     if ((members?.count ?? 0) + (invites?.count ?? 0) >= MAX_PEOPLE) throw new MembersError('too-many');
+    const since = new Date(now.getTime() - 86_400_000);
+    const [made] = await tx
+      .select({ count: count() })
+      .from(i)
+      .where(and(eq(i.organizationId, workspaceId), gt(i.createdAt, since)));
+    if ((made?.count ?? 0) >= MAX_INVITES_A_DAY) throw new MembersError('too-many-today');
     const token = randomBytes(32).toString('base64url');
     const invite: Invite = {
       id: inviteIdOf(token),
@@ -278,10 +287,41 @@ function ownToReplace(memberships: readonly FoundMembership[], joining: string, 
 /** The id of an invite: the SHA-256 of its link's token, in hex. */
 export const INVITE_ID_PATTERN = /^[0-9a-f]{64}$/;
 
+/** The open invite of this id, when it is for this person's address. `link`: they showed the token of the link. */
+async function findInvite(
+  db: RunsStatements,
+  { inviteId: id, person, link }: { inviteId: string; person: Person; link: boolean },
+  now: Date,
+): Promise<FoundInvite> {
+  if (!INVITE_ID_PATTERN.test(id)) throw new MembersError('not-found');
+  const { rows } = await db.execute(
+    sql`select workspace_id, email, status, expires_at <= (${now.toISOString()}::timestamptz at time zone 'utc') as expired from madison_invite_by_token(${id})`,
+  );
+  const found = rows[0] as FoundInvite | undefined;
+  if (!found) throw new MembersError('not-found');
+  if (found.status !== 'pending') throw new MembersError('used');
+  if (!link && !person.emailVerified) throw new MembersError('unverified');
+  if (found.email !== person.email.trim().toLowerCase()) throw new MembersError('other-email');
+  // Before the person's own workspace: a link that ended says so, whoever opens it.
+  if (found.expired) throw new MembersError('expired');
+  return found;
+}
+
 /**
- * `acceptInvite` by the invite's id (`inviteIdOf` of the token), for the sign-in, which keeps the id in the server's part of
- * its OAuth state, and for the offer of an invite that waits (`waitingInvites`). The id alone lets nobody in: the address must
- * be the invite's, and the person must have the link (`link`) or the mark `email_verified`.
+ * Whether the link of an invite lets this person in, by the invite's id, for the sign-in: it throws the reason when not, and joins
+ * nobody. The person joins on the page /join, which shows whose workspace it is.
+ */
+export async function checkInvite(db: RunsStatements, invite: { inviteId: string; person: Person }, now = new Date()): Promise<void> {
+  const { workspace_id: workspaceId } = await findInvite(db, { ...invite, link: true }, now);
+  // madison_workspaces has no row-level security. One that is being deleted takes no one.
+  const { rows } = await db.execute(sql`select 1 from madison_workspaces where id = ${workspaceId} and status <> 'deleting'`);
+  if (rows.length === 0) throw new MembersError('not-found');
+}
+
+/**
+ * `acceptInvite` by the invite's id (`inviteIdOf` of the token), for the page /join: of the link that the person opened, or of an
+ * invite that waits for them (`waitingInvites`). The id alone lets nobody in: the address must be the invite's, and the person must
+ * have the link (`link`) or the mark `email_verified`.
  */
 export async function acceptInviteById(
   db: RunsStatements,
@@ -300,17 +340,7 @@ export async function acceptInviteById(
   open: OpenWorkspace,
   now = new Date(),
 ): Promise<{ workspaceId: string }> {
-  if (!INVITE_ID_PATTERN.test(id)) throw new MembersError('not-found');
-  const { rows } = await db.execute(
-    sql`select workspace_id, email, status, expires_at <= (${now.toISOString()}::timestamptz at time zone 'utc') as expired from madison_invite_by_token(${id})`,
-  );
-  const found = rows[0] as FoundInvite | undefined;
-  if (!found) throw new MembersError('not-found');
-  if (found.status !== 'pending') throw new MembersError('used');
-  if (!link && !person.emailVerified) throw new MembersError('unverified');
-  if (found.email !== person.email.trim().toLowerCase()) throw new MembersError('other-email');
-  // Before the person's own workspace: a link that ended says so, whoever opens it.
-  if (found.expired) throw new MembersError('expired');
+  const found = await findInvite(db, { inviteId: id, person, link }, now);
   const workspaceId = found.workspace_id;
   const { rows: memberships } = await db.execute(membershipsOf(person.id));
   ownToReplace(memberships as FoundMembership[], workspaceId, replace);

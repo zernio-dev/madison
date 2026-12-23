@@ -198,6 +198,12 @@ beforeAll(async () => {
     await db.execute(
       sql`insert into madison_workspaces (id, name, slug, created_at, updated_at) values (${id}, ${id}, ${id}, ${at}, ${at})`,
     );
+  // Who connects a workspace here owns it.
+  await client.exec(`insert into madison_auth_users (id, name, email, email_verified, created_at, updated_at)
+      select o, o, o || '@example.org', true, now(), now() from unnest(array['owner-a', 'owner-b', 'owner-new']) o;
+    insert into madison_members (id, workspace_id, user_id, role, created_at, updated_at) values
+      ('m-a', 'a', 'owner-a', 'owner', now(), now()), ('m-b', 'b', 'owner-b', 'owner', now(), now()),
+      ('m-new', 'a', 'owner-new', 'owner', now(), now());`);
   await client.query('set role madison_app');
 }, 60_000);
 beforeEach(async () => {
@@ -254,6 +260,21 @@ describe('the Zernio login of a hosted workspace, under row-level security', () 
     expect(await open('a')).toEqual({ key: 'new-access-1', login: 'connected' });
     expect(await open('a')).toEqual({ key: 'new-access-1', login: 'connected' });
     expect(zernio.refreshed).toEqual(['refresh-old']);
+  });
+
+  it('takes no login of a person who is no owner at the moment that it is stored, and ends it', async () => {
+    const roleIs = (role: string) => asOwner(() => db.execute(sql`update madison_members set role = ${role} where id = 'm-new'`));
+    await connect('a', 'one');
+    await roleIs('member');
+    try {
+      await expect(connect('a', 'two', { userId: 'owner-new' })).rejects.toMatchObject({ problem: 'not-owner' });
+      await expect(connect('b', 'three', { userId: 'owner-new' })).rejects.toMatchObject({ problem: 'not-owner' });
+    } finally {
+      await roleIs('owner');
+    }
+    expect((await inRequest('a')).key).toBe('access-one');
+    expect((await inRequest('b')).key).toBeNull();
+    expect(zernio.revoked).toEqual(['refresh-two', 'refresh-three']);
   });
 
   it('renews once for calls at the same moment', async () => {
@@ -692,6 +713,9 @@ describe('a Madison in use keeps its Zernio workspace', () => {
     zernio.health = 503;
     await expect(connect('a', 'three')).rejects.toThrow();
     expect(zernio.revoked).toEqual(['refresh-two', 'refresh-three']);
+    // A 403 without a code of Zernio, as of a firewall, is no clear answer.
+    zernio.health = 403;
+    await expect(connect('a', 'blocked')).rejects.toThrow();
     zernio.health = 0;
     zernio.sees = [CONNECTION];
     expect(await connect('a', 'four')).toBe('stored');

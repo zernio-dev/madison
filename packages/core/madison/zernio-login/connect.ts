@@ -1,5 +1,6 @@
 import { isWorkspaceDeleted } from '../../db/workspace-deleted';
 import { randomUUID } from 'node:crypto';
+import { logger } from '../../logger';
 import { recordAudit } from '../audit-log';
 import { findSecret } from '../repositories/secrets.repository';
 import { revokeZernioToken, type ZernioTokens } from './client';
@@ -85,10 +86,12 @@ const OVER = 'This Zernio login has ended: the person must connect again';
 type UnusedLogin = Pick<ZernioLogin, 'consent' | 'clientId' | 'refreshToken'> & { zernioUserId: string | null };
 
 /** Whether Zernio confirmed it. */
-async function endLogin({ clientOf, fetch }: Install, unused: UnusedLogin): Promise<boolean> {
+async function endLogin({ workspaceId, clientOf, fetch }: Install, unused: UnusedLogin): Promise<boolean> {
   ended.add(unused.consent);
   const client = clientOf(unused.clientId);
-  return client !== null && (await revokeZernioToken(client, unused.refreshToken, { fetch }));
+  const isEnded = client !== null && (await revokeZernioToken(client, unused.refreshToken, { fetch }));
+  if (!isEnded) logger.warn('[zernio-login] Zernio did not confirm the end of a login that is not used any more', { workspaceId });
+  return isEnded;
 }
 
 /**

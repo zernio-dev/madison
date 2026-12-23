@@ -6,8 +6,9 @@ import { deleteSecret, findSecret, findSecretElsewhere, OWNER_OPEN, putSecret } 
 import { readInstallOwner, waitsForNewOwner } from '../zernio-login/install-owner';
 import type { ZernioKeyStatus } from '../setup/contract';
 import type { MadisonDb } from '../types';
-import { freshInstallToken } from '../zernio-login/install-token';
+import { freshInstallToken, loginTransaction } from '../zernio-login/install-token';
 import { readKnownWorkspace } from '../zernio-login/known-workspace';
+import { takeLoginLock } from '../zernio-login/lock';
 import { readZernioLoginStatus } from '../zernio-login/login';
 import { seal, sealKeys, SealError, type SealKeys, unseal } from './seal';
 
@@ -165,11 +166,15 @@ export async function removeZernioKey(
   asked: { sealed: string; zernioWorkspaceId: string | null } | null = null,
 ): Promise<void> {
   const row = rowOf();
-  // What a later login is compared with. With a login beside it, the login says it.
-  const known = await readKnownWorkspace(db, row.workspaceId, env);
-  const isAsked = asked !== null && (await findSecret(db, row))?.sealed === asked.sealed;
-  const zernioWorkspaceId = known ?? (isAsked ? asked.zernioWorkspaceId : null);
-  await deleteSecret(db, { ...row, about: { zernioWorkspaceId } });
+  await loginTransaction(db)(async (tx) => {
+    // A key that is saved meanwhile waits for the lock, so the row that goes is the one that was looked at.
+    await takeLoginLock(tx, row.workspaceId);
+    // What a later login is compared with. With a login beside it, the login says it.
+    const known = await readKnownWorkspace(tx, row.workspaceId, env);
+    const isAsked = asked !== null && (await findSecret(tx, row))?.sealed === asked.sealed;
+    const zernioWorkspaceId = known ?? (isAsked ? asked.zernioWorkspaceId : null);
+    await deleteSecret(tx, { ...row, about: { zernioWorkspaceId } });
+  });
   const context = workspaceContext();
   if (context) {
     if (!context.zernioLogin) context.zernioKey = null;

@@ -6,7 +6,7 @@ import { describe, expect, it } from 'vitest';
 
 import { createTestDatabase } from '../auth/__tests__/sign-in-harness';
 
-/** The value that `verdict_source` held for the classifier before 0009 (ZERNIO-4825). */
+/** The value that `verdict_source` held for the classifier before 0009. */
 const OLD = 'jev';
 const CHECK = 'madison_keyword_audit_items_verdict_source_check';
 const MIGRATION = readFileSync(

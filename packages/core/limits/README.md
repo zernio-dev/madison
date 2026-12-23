@@ -33,7 +33,7 @@ While it is on: no chat turn, job or sweep starts in any workspace; what runs is
 Two ways to turn it on. Either is enough, and each one ends only its own stop:
 
 1. **The staff page**, `/admin` › Service: a reason, and the word STOP. The state is the newest of two audit rows under `_global` (`limits.service_stopped`, `limits.service_started`), so no stop is without its row. The app's logins, which row-level security holds, read it as one yes or no: `madison_service_stopped()` (migration 0024), in the same transaction as the workspace's status.
-2. **The workflow `cloud-stop`** (GitHub › Actions, on main), when the page or the database does not answer. It sets the secret `MADISON_SERVICE_STOPPED` on the app Worker and the workspace Worker in about a minute, with no build and no database. A deploy keeps it. Run it again with `start` to end that stop.
+2. **The workflow `cloud-stop`** (GitHub › Actions, on main), when the page or the database does not answer. It sets the secret `MADISON_SERVICE_STOPPED` on the app, the workspace and the scheduler Worker in about a minute, with no build and no database. A deploy keeps it. Run it again with `start` to end that stop.
 
 When the state cannot be read, nothing starts, as for the caps. The smoke test of a deploy sends a chat message, so a deploy is red while the service is stopped.
 

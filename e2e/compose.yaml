@@ -11,6 +11,9 @@ services:
       MADISON_RULES_RETRY_MINUTES: "0.5"
       MADISON_OPENAI_URL: http://fake-model:4020
       MADISON_GEMINI_URL: http://fake-model:4020
+    # No test asks the real GitHub for the newest release: here it cannot be reached, which is silent (tests/05-update-notice.spec.ts).
+    extra_hosts:
+      - "github.com:127.0.0.1"
   scheduler:
     environment:
       MADISON_RULES_RETRY_MINUTES: "0.5"

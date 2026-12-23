@@ -6,7 +6,16 @@ vi.mock('../brain/read-brain', () => ({ readBrain: h.readBrain }));
 
 import { isSetupComplete, type AdsConnection } from '../setup/contract';
 import { readStoryRecord, saveBrainRun, saveStoryOutcome } from '../setup/setup-story';
-import { mayFinish, parseStoryRecord, STORY_STEPS, storyOf, type StoryRecord, takesOutcome } from '../setup/story';
+import {
+  keepBrainStep,
+  mayFinish,
+  parseStoryRecord,
+  STORY_STEPS,
+  storyOf,
+  type StoryRecord,
+  takesOutcome,
+  withoutBrainStep,
+} from '../setup/story';
 import { fakeDb, normalize, type Statement } from './fake-db';
 
 const RUN = 'a'.repeat(24);
@@ -23,35 +32,45 @@ const live = {
   zernio: 'connected' as const,
   ads: [chosen, { ...chosen, platform: 'meta' as const, state: 'missing' as const, customerId: null }],
 };
+const noModel = { ...live, claude: { state: 'needed', kind: null } as never };
 const record = (outcomes: StoryRecord['outcomes'] = {}): StoryRecord => ({ outcomes, brainRun: null });
+const idsOf = ({ steps }: Pick<ReturnType<typeof storyOf>, 'steps'>) => steps.map(({ id }) => id);
 
 describe('storyOf', () => {
   it('has the steps in order, with brain and rules the only optional ones', () => {
     const story = storyOf({ record: record(), live });
-    expect(story.steps.map(({ id }) => id)).toEqual(['connect', 'claude', 'brain', 'rules', 'done']);
+    expect(story.steps.map(({ id }) => id)).toEqual(['connect', 'brain', 'rules', 'done']);
     expect(story.steps.filter(({ optional }) => optional).map(({ id }) => id)).toEqual(['brain', 'rules']);
   });
 
-  it('waits for the login of the model, on every kind of install', () => {
-    const noKey = { ...live, claude: { state: 'needed' } as never };
-    const story = storyOf({ record: record({ connect: 'done', claude: 'done', brain: 'skipped', rules: 'done' }), live: noKey });
-    expect(story.current).toBe('claude');
-    expect(mayFinish(story)).toBe(false);
+  it('never waits for a model, and has no step of the brain without one', () => {
+    const story = storyOf({ record: record(), live: noModel });
+    expect(idsOf(story)).toEqual(['connect', 'rules', 'done']);
+    const past = storyOf({ record: record({ connect: 'done', rules: 'done' }), live: noModel });
+    expect(past.current).toBe('done');
+    expect(mayFinish(past)).toBe(true);
+    // The agent service does not say: no step that needs the model.
+    expect(idsOf(storyOf({ record: record(), live: { ...live, claude: null } }))).toEqual(['connect', 'rules', 'done']);
+    // A build that was started keeps its step.
+    expect(idsOf(storyOf({ record: { outcomes: {}, brainRun: RUN }, live: noModel }))).toContain('brain');
   });
 
-  it('goes on with a set-up from before: a hosted one with no step for the model goes to it, unless its key works', () => {
-    const before = parseStoryRecord({ connect: 'done', brain: 'skipped', rules: 'done', next: 'done' });
-    expect(storyOf({ record: before, live }).current).toBe('claude');
+  it('takes a person who stopped at the step of the model, of an older version, to what is open after it', () => {
+    const at = (stored: Record<string, string>, l: Parameters<typeof storyOf>[0]['live'] = noModel) =>
+      storyOf({ record: parseStoryRecord(stored), live: l }).current;
+    expect(at({ connect: 'done' })).toBe('rules');
+    expect(at({ connect: 'no_ad_account' }, { ...noModel, ads: [] })).toBe('done');
+    expect(at({ connect: 'done', claude: 'skipped', brain: 'skipped', rules: 'done' })).toBe('done');
+    expect(at({ connect: 'done', claude: 'done' }, live)).toBe('brain');
   });
 
   it('opens at a step that Madison needs and that was skipped before', () => {
-    const skipped = record({ connect: 'skipped', claude: 'skipped', brain: 'skipped', rules: 'skipped' });
-    const none = { ...live, ads: [{ ...chosen, customerId: null, state: 'missing' as const }], claude: { state: 'needed' } as never };
+    const skipped = record({ connect: 'skipped', brain: 'skipped', rules: 'skipped' });
+    const none = { ...live, ads: [{ ...chosen, customerId: null, state: 'missing' as const }] };
     const story = storyOf({ record: skipped, live: none });
     expect(story.current).toBe('connect');
     expect(story.steps.map(({ id }) => id)).toContain('rules');
     expect(mayFinish(story)).toBe(false);
-    expect(storyOf({ record: skipped, live: { ...live, claude: none.claude } }).current).toBe('claude');
     // It works by now: nothing is missing.
     expect(storyOf({ record: skipped, live }).current).toBe('done');
   });
@@ -68,21 +87,20 @@ describe('storyOf', () => {
   });
 
   it('resumes at the first step with no outcome, after the done and skipped ones', () => {
-    expect(storyOf({ record: record({ connect: 'done', claude: 'done', brain: 'skipped' }), live }).current).toBe('rules');
+    expect(storyOf({ record: record({ connect: 'done', brain: 'skipped' }), live }).current).toBe('rules');
     // A step after an open one does not move the story past it.
-    expect(storyOf({ record: record({ connect: 'done', rules: 'done' }), live }).current).toBe('claude');
+    expect(storyOf({ record: record({ connect: 'done', rules: 'done' }), live }).current).toBe('brain');
   });
 
   it('is at done when every step before it is finished', () => {
-    const all = record({ connect: 'done', claude: 'done', brain: 'done', rules: 'skipped' });
+    const all = record({ connect: 'done', brain: 'done', rules: 'skipped' });
     expect(storyOf({ record: all, live }).current).toBe('done');
   });
 
   it('goes back to a required step whose live state stopped working', () => {
-    const all = record({ connect: 'done', claude: 'done', brain: 'done', rules: 'done' });
+    const all = record({ connect: 'done', brain: 'done', rules: 'done' });
     expect(storyOf({ record: all, live: { ...live, zernio: 'wrong_key' } }).current).toBe('connect');
     expect(storyOf({ record: all, live: { ...live, ads: [{ ...chosen, state: 'reconnect' }] } }).current).toBe('connect');
-    expect(storyOf({ record: all, live: { ...live, claude: { state: 'needed' } as never } }).current).toBe('claude');
   });
 
   it('leads a person with no ad account through to the end, and leaves out the rules, which would be empty', () => {
@@ -91,15 +109,14 @@ describe('storyOf', () => {
       storyOf({ record: record(outcomes), live: l });
     expect(at({}).current).toBe('connect');
     const goesOn = at({ connect: 'no_ad_account' });
-    expect(goesOn.steps.map(({ id }) => id)).toEqual(['connect', 'claude', 'brain', 'done']);
-    expect(goesOn.current).toBe('claude');
-    const all = { connect: 'no_ad_account', claude: 'done', brain: 'skipped' } as const;
+    expect(goesOn.steps.map(({ id }) => id)).toEqual(['connect', 'brain', 'done']);
+    expect(goesOn.current).toBe('brain');
+    const all = { connect: 'no_ad_account', brain: 'skipped' } as const;
     expect(at(all).current).toBe('done');
     expect(mayFinish(at(all))).toBe(true);
-    // Zernio itself and the model stay needed.
+    // Zernio itself stays needed.
     expect(at(all, { ...none, zernio: 'no_key' }).current).toBe('connect');
     expect(mayFinish(at(all, { ...none, zernio: 'wrong_key' }))).toBe(false);
-    expect(mayFinish(at(all, { ...none, claude: { state: 'needed' } as never }))).toBe(false);
     // They choose an ad account later: the rules are there again.
     expect(at(all, live).current).toBe('rules');
     // Their only one stopped working: they went on without it, and nothing holds them. With a Continue on the step it is asked again.
@@ -113,31 +130,57 @@ describe('storyOf', () => {
   it('says which steps may be continued', () => {
     const ready = (l: Parameters<typeof storyOf>[0]['live']) =>
       Object.fromEntries(storyOf({ record: record(), live: l }).steps.map(({ id, ready }) => [id, ready]));
-    expect(ready(live)).toEqual({ connect: true, claude: true, brain: true, rules: true, done: true });
+    expect(ready(live)).toEqual({ connect: true, brain: true, rules: true, done: true });
     expect(ready({ ...live, ads: [{ ...chosen, customerId: null, state: 'not_chosen' }] }).connect).toBe(false);
     expect(ready({ ...live, zernio: 'no_key' }).connect).toBe(false);
     // A read with no answer does not stop the person, as on the end of the set-up.
     expect(ready({ ...live, zernio: 'unknown', ads: [{ ...chosen, state: 'unknown' }] }).connect).toBe(true);
-    expect(ready({ ...live, claude: null }).claude).toBe(true);
-    expect(ready({ ...live, claude: { state: 'needed' } as never }).claude).toBe(false);
   });
 
-  it('asks step 2 for the login of what runs: Codex login on a Codex install, whatever the Claude login', () => {
-    const claudeStep = (over: object) => storyOf({ record: record(), live: { ...live, ...over } }).steps.find(({ id }) => id === 'claude')!;
+  it('has the brain for the model of what runs: a Codex or Gemini login counts, whatever the Claude login', () => {
+    const builds = (model: object, claude: object = { state: 'needed' }) =>
+      idsOf(storyOf({ record: record(), live: { ...live, claude: claude as never, model: model as never } })).includes('brain');
+    expect(builds({ runtime: 'codex', needed: false, signedIn: true, how: 'settings_key' })).toBe(true);
+    expect(builds({ runtime: 'codex', needed: true, signedIn: false, how: null }, { state: 'ok' })).toBe(false);
+    expect(builds({ runtime: 'gemini', needed: false, signedIn: true, how: 'app_key' })).toBe(true);
+    // Not said is not a clear yes.
+    expect(builds({ runtime: 'gemini', needed: false, signedIn: false, how: null }, { state: 'ok' })).toBe(false);
+    expect(builds({ runtime: 'claude', needed: false }, { state: 'unknown' })).toBe(false);
+  });
+
+  it('keeps the step of the brain of an open page while the agent service does not say', () => {
+    const unknown = { ...live, claude: null };
+    const last = storyOf({ record: record({ connect: 'done' }), live });
+    expect(last.current).toBe('brain');
+    const now = storyOf({ record: record({ connect: 'done' }), live: unknown });
+    expect(now.current).toBe('rules');
+    const kept = keepBrainStep(now, last);
+    expect(idsOf(kept)).toEqual(['connect', 'brain', 'rules', 'done']);
+    expect(kept.current).toBe('brain');
+    // Skipped already: it stays among the steps, and the person stays where they are.
+    const past = storyOf({ record: record({ connect: 'done', brain: 'skipped' }), live });
+    expect(keepBrainStep(now, past).current).toBe('rules');
+    expect(keepBrainStep(now, null)).toBe(now);
+    // A first step that broke comes first.
+    const broken = storyOf({ record: record({ connect: 'done' }), live: { ...unknown, zernio: 'wrong_key' } });
+    expect(keepBrainStep(broken, last).current).toBe('connect');
+  });
+
+  it('gives a page that went past the brain no step back to it when a model comes', () => {
+    const now = withoutBrainStep(storyOf({ record: record({ connect: 'done' }), live }));
+    expect(idsOf(now)).toEqual(['connect', 'rules', 'done']);
+    expect(now.current).toBe('rules');
+    const building = storyOf({ record: { outcomes: { connect: 'done' }, brainRun: RUN }, live });
+    expect(withoutBrainStep(building)).toBe(building);
+  });
+
+  it('knows a whole set-up only with the login of what runs', () => {
     const noClaude = { claude: { state: 'needed' } as never };
-    expect(claudeStep(noClaude).ready).toBe(false);
-    expect(claudeStep({ ...noClaude, model: { runtime: 'codex', needed: false, signedIn: true, how: 'settings_key' } }).ready).toBe(true);
-    expect(claudeStep({ ...noClaude, model: { runtime: 'codex', needed: true, signedIn: false, how: null } }).ready).toBe(false);
-    expect(isSetupComplete({ ...live, ...noClaude, model: { runtime: 'codex', needed: false, signedIn: true, how: 'chatgpt' } })).toBe(
-      true,
-    );
-    expect(isSetupComplete({ ...live, model: { runtime: 'codex', needed: true, signedIn: false, how: null } })).toBe(false);
-    // A Gemini install: its key decides, not the Claude login.
-    expect(claudeStep({ ...noClaude, model: { runtime: 'gemini', needed: false, signedIn: true, how: 'app_key' } }).ready).toBe(true);
-    expect(
-      isSetupComplete({ ...live, ...noClaude, model: { runtime: 'gemini', needed: false, signedIn: true, how: 'settings_key' } }),
-    ).toBe(true);
-    expect(isSetupComplete({ ...live, model: { runtime: 'gemini', needed: true, signedIn: false, how: null } })).toBe(false);
+    const complete = (over: object) => isSetupComplete({ ...live, ...over });
+    expect(complete({ ...noClaude, model: { runtime: 'codex', needed: false, signedIn: true, how: 'chatgpt' } })).toBe(true);
+    expect(complete({ model: { runtime: 'codex', needed: true, signedIn: false, how: null } })).toBe(false);
+    expect(complete({ ...noClaude, model: { runtime: 'gemini', needed: false, signedIn: true, how: 'settings_key' } })).toBe(true);
+    expect(complete({ model: { runtime: 'gemini', needed: true, signedIn: false, how: null } })).toBe(false);
   });
 
   it('passes the brain run on', () => {
@@ -146,7 +189,7 @@ describe('storyOf', () => {
 });
 
 describe('parseStoryRecord', () => {
-  it('keeps only known steps and outcomes', () => {
+  it('keeps only known steps and outcomes: the step of the model, of an older version, counts as nothing', () => {
     expect(
       parseStoryRecord({
         connect: 'skipped',
@@ -157,7 +200,7 @@ describe('parseStoryRecord', () => {
         rules: 'later',
         'brain-run': RUN,
       }),
-    ).toEqual({ outcomes: { connect: 'skipped', claude: 'done', brain: 'skipped' }, brainRun: RUN });
+    ).toEqual({ outcomes: { connect: 'skipped', brain: 'skipped' }, brainRun: RUN });
   });
 
   it('reads an empty or a strange brain run as none', () => {
@@ -185,7 +228,7 @@ describe('the stored row', () => {
     h.getDb.mockReturnValue(fakeDb({ statements, rows: [[[{ brain: 'skipped' }]], [['a1']]] }));
     const adopted = await readStoryRecord();
     expect(adopted).toEqual({
-      outcomes: { claude: 'done', brain: 'skipped', rules: 'done' },
+      outcomes: { brain: 'skipped', rules: 'done' },
       brainRun: null,
     });
     // Its first step waits for its ad accounts, which the adoption starts again; its Continue leads to Done.
@@ -195,45 +238,40 @@ describe('the stored row', () => {
     expect(storyOf({ record: adopted, live }).current).toBe('connect');
     const pressed = { ...adopted, outcomes: { ...adopted.outcomes, connect: 'done' as const } };
     expect(storyOf({ record: pressed, live }).current).toBe('done');
-    // A model key that does not work stops it at step 2.
-    expect(storyOf({ record: pressed, live: { ...live, claude: { state: 'needed' } as never } }).current).toBe('claude');
+    expect(storyOf({ record: pressed, live: noModel }).current).toBe('done');
   });
 
-  it('the brain step counts as done once the brain has the company, in any workspace, past steps 1 and 2', async () => {
+  it('the brain step counts as done once the brain has the company, in any workspace, past the first step', async () => {
     const read = async (stored: Record<string, string>, adopted = false) => {
       h.getDb.mockReturnValue(fakeDb({ statements: [], rows: [[[stored]], adopted ? [['a1']] : []] }));
       return (await readStoryRecord()).outcomes;
     };
     h.readBrain.mockResolvedValue({ starter: false });
     const statements: Statement[] = [];
-    h.getDb.mockReturnValue(fakeDb({ statements, rows: [[[{ connect: 'done', claude: 'done' }]], [], []] }));
-    expect((await readStoryRecord()).outcomes).toEqual({ connect: 'done', claude: 'done', brain: 'done' });
+    h.getDb.mockReturnValue(fakeDb({ statements, rows: [[[{ connect: 'done' }]], [], []] }));
+    expect((await readStoryRecord()).outcomes).toEqual({ connect: 'done', brain: 'done' });
     // Stored once, so the next look does not read the brain again.
     expect(statements[2].values).toContain(JSON.stringify({ brain: 'done' }));
     // Under what is stored: a Skip pressed while this read ran wins.
     expect(normalize(statements[2].text)).toMatch(/do update set "pending_findings" = \$\d+::jsonb \|\| coalesce\(/);
     // An adopted workspace, once its first step is pressed: the story is at Done.
-    expect(await read({ connect: 'done' }, true)).toEqual({ connect: 'done', claude: 'done', brain: 'done', rules: 'done' });
-    // Not before steps 1 and 2, not while a build of the step runs, and a choice the person stored stays.
+    expect(await read({ connect: 'done' }, true)).toEqual({ connect: 'done', brain: 'done', rules: 'done' });
+    // Not before the first step, not while a build of the step runs, and a choice the person stored stays.
     h.readBrain.mockClear();
-    expect(await read({ connect: 'done' })).toEqual({ connect: 'done' });
-    expect(await read({ connect: 'done', claude: 'done', 'brain-run': RUN })).toEqual({ connect: 'done', claude: 'done' });
-    expect(await read({ connect: 'done', claude: 'done', brain: 'skipped' })).toEqual({
-      connect: 'done',
-      claude: 'done',
-      brain: 'skipped',
-    });
+    expect(await read({ claude: 'done' })).toEqual({});
+    expect(await read({ connect: 'done', 'brain-run': RUN })).toEqual({ connect: 'done' });
+    expect(await read({ connect: 'done', brain: 'skipped' })).toEqual({ connect: 'done', brain: 'skipped' });
     expect(h.readBrain).not.toHaveBeenCalled();
     // The starter brain, an empty one or one that is not read: the step is shown.
     h.readBrain.mockResolvedValue({ starter: true });
-    expect(await read({ connect: 'done', claude: 'done' })).toEqual({ connect: 'done', claude: 'done' });
+    expect(await read({ connect: 'done' })).toEqual({ connect: 'done' });
     h.readBrain.mockRejectedValue(new Error('the brain store does not answer'));
-    expect(await read({ connect: 'done', claude: 'done' }, true)).toEqual({ connect: 'done', claude: 'done', rules: 'done' });
+    expect(await read({ connect: 'done' }, true)).toEqual({ connect: 'done', rules: 'done' });
   });
 
   it('a brain read as filled counts also when its store fails; the next look reads it again', async () => {
     h.readBrain.mockResolvedValue({ starter: false });
-    const db = fakeDb({ statements: [], rows: [[[{ connect: 'done', claude: 'done' }]], []] });
+    const db = fakeDb({ statements: [], rows: [[[{ connect: 'done' }]], []] });
     h.getDb.mockReturnValue(
       new Proxy(db, {
         get: (target, key) =>
@@ -244,7 +282,7 @@ describe('the stored row', () => {
             : Reflect.get(target, key),
       }),
     );
-    expect((await readStoryRecord()).outcomes).toEqual({ connect: 'done', claude: 'done', brain: 'done' });
+    expect((await readStoryRecord()).outcomes).toEqual({ connect: 'done', brain: 'done' });
   });
 
   it('adds an outcome to the map in one statement, which keeps the other keys', async () => {

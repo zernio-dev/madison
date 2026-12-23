@@ -1,9 +1,9 @@
 import { expect, test, type Page } from '@playwright/test';
 
-import { inTheApp } from '../lib/account-menu';
+import { inTheAppWithItsMenu } from '../lib/account-menu';
 import { CLOUD_URL, cloudSql, fakeTurnstile, type Person, signInWithGoogle, startCloud, stopCloud, workspaceOf } from '../lib/cloud';
 import { fake, GOOGLE_CONNECTION, KEY, usual } from '../lib/fake';
-import { CONTINUE, adsRow, chooseAdAccount, saveModelKey, step, storyStep, toastWith } from '../lib/flow';
+import { CONTINUE, adsRow, chooseAdAccount, modelPanel, step, storyStep, toastWith, typeModelKey } from '../lib/flow';
 import { KEYS } from '../lib/provider-keys';
 import { seedMonitoring, seedOwnChecks, type SeedTarget } from '../lib/seed';
 import { shot } from '../lib/ui';
@@ -120,22 +120,19 @@ async function connectZernio(person: Person): Promise<void> {
   await shot(page, `${person.sub}-account-chosen`);
 }
 
-/** Step 2, the model's key, then step 3, the brain, is skipped. Ends at step 4, the rules. */
+/** Step 2 is the rules: with no model there is no step for the brain. */
 async function toTheRules(): Promise<void> {
   await press('Continue', 1);
-  await saveModelKey(page, KEYS.anthropic);
-  await atStep(3, 'Teach Madison your company');
-  await press('Skip', 3);
-  await atStep(4, 'Choose your starter alerts');
+  await atStep(2, 'Choose your starter alerts');
 }
 
-/** Step 5 opens Monitoring. */
-async function finish(): Promise<void> {
-  await press('Continue', 4);
-  const done = storyStep(page, 5).getByRole('button', { name: 'Open Madison' });
+/** The last step opens Monitoring. `number`: the one of the rules. */
+async function finish(number = 2): Promise<void> {
+  await press('Continue', number);
+  const done = storyStep(page, number + 1).getByRole('button', { name: 'Open Madison' });
   await expect(done).toBeEnabled({ timeout: 120_000 });
   await done.click();
-  await inTheApp(page, '/');
+  await inTheAppWithItsMenu(page);
 }
 
 test.afterAll(async () => {
@@ -164,7 +161,7 @@ test.describe('(b) a Zernio user with ad accounts and no rules', () => {
     await connectZernio(DORA);
   });
 
-  test("the brain is skipped, then the starter rules with the account's numbers", async () => {
+  test("the starter rules come next, with the account's numbers", async () => {
     await toTheRules();
     await expect(suggestions()).toBeVisible({ timeout: 60_000 });
     await expect(suggestion('Cost per conversion too high')).toContainText(/Cost per conversion was [\d.,]+ USD from \d+ \w+ to \d+ \w+\./);
@@ -176,9 +173,15 @@ test.describe('(b) a Zernio user with ad accounts and no rules', () => {
     await shot(page, 'b-suggestions');
   });
 
-  test('a new rule in the set-up: in words, with the key of the step before, or in the form', async () => {
-    await storyStep(page, 4).getByRole('button', { name: 'New rule' }).click();
+  test('a new rule in the set-up: in words, with the key of the model that its panel asks for, or in the form', async () => {
+    await storyStep(page, 2).getByRole('button', { name: 'New rule' }).click();
     const panel = page.getByRole('dialog', { name: 'New rule' });
+    await expect(panel.getByText('Madison needs your Anthropic API key to write a rule.')).toBeVisible({ timeout: 60_000 });
+    await panel.getByRole('button', { name: 'Add the key' }).click();
+    await expect(modelPanel(page).getByLabel('Anthropic API key')).toBeVisible({ timeout: 60_000 });
+    await shot(page, 'b-model-in-new-rule');
+    await typeModelKey(page, KEYS.anthropic);
+    // Back in the rule, on the same step: the model is there now.
     await expect(panel.getByRole('textbox', { name: /^The rule, in your words/ })).toBeVisible({ timeout: 60_000 });
     await expect(panel.getByText(/API key/)).toHaveCount(0);
     await panel.getByRole('radio', { name: 'Set it up manually' }).click();
@@ -199,7 +202,10 @@ test.describe('(b) a Zernio user with ad accounts and no rules', () => {
     });
     expect(await stored('ROAS under break-even')).toBeUndefined();
     await page.reload();
-    await atStep(4, 'Choose your starter alerts');
+    // With a model there is a step for the brain, before this one.
+    await atStep(2, 'Teach Madison your company');
+    await press('Skip', 2);
+    await atStep(3, 'Choose your starter alerts');
     await expect(suggestion('Spend spike')).toBeVisible({ timeout: 60_000 });
     await expect(suggestion('ROAS under break-even')).toHaveCount(0);
     await expect(suggestion('Cost per conversion too high')).toHaveCount(0);
@@ -207,7 +213,7 @@ test.describe('(b) a Zernio user with ad accounts and no rules', () => {
   });
 
   test('Done opens Monitoring, and Rules shows the accepted rule as the person’s', async () => {
-    await finish();
+    await finish(3);
     await page.waitForLoadState('networkidle');
     await shot(page, 'b-monitoring');
     await page.goto('/rules');
@@ -252,7 +258,7 @@ test.describe('(c) a Zernio user whose rules are in Zernio already', () => {
     await suggestion('Low click rate').getByRole('button', { name: 'Deny' }).click();
     await expect(toastWith(page, '1 rule hidden')).toBeVisible({ timeout: 60_000 });
     await page.reload();
-    await atStep(4, 'Choose your starter alerts');
+    await atStep(2, 'Choose your starter alerts');
     await expect(suggestion('Cost per conversion too high')).toBeVisible({ timeout: 60_000 });
     await expect(suggestion('Spend spike')).toHaveCount(0);
     await expect(suggestion('Low click rate')).toHaveCount(0);

@@ -2,6 +2,7 @@ import { getDb } from '@madison/core/db';
 import { ApiError } from '@madison/core/api/errors';
 import { ErrorCodes } from '@madison/core/api/error-codes';
 import { findChatSession, updateChatSession } from '../repositories/chat.repository';
+import { requireModel } from '../services/require-model';
 import { agentBackend } from './agent-backend';
 import { sniffImageType } from './sniff-image-type';
 import { writeChatTitle } from './write-title';
@@ -53,6 +54,7 @@ export async function sendChatMessage({
   const db = getDb();
   const session = await findChatSession(db, { workspaceId, sessionId });
   if (!session) return null;
+  await requireModel({ workspaceId, sessionId });
   const backend = agentBackend();
   signal?.throwIfAborted();
   const { seq } = await backend.sendMessage({ sessionId, messageId, text, images: images.map(toInlineImage), userEmail });

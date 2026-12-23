@@ -352,9 +352,16 @@ describe('the Zernio connection of a workspace', () => {
     await press('Disconnect');
     expect(await screen.findByText('Automations that boost posts stay on.')).toBeTruthy();
     cleanup();
-    show(<CloudKeyField name="zernio" keys={keysWith(login(), { key: true })} refused={false} onChange={vi.fn()} />);
-    await press('Remove');
-    expect(screen.getByText('Rules that are on and automations that boost posts go on in Zernio.')).toBeTruthy();
+    // Beside a login the Zernio key is not in use, and the rules stay in the hands of Madison.
+    for (const [connection, says] of [
+      [login(), true],
+      [CONNECTED, false],
+    ] as const) {
+      show(<CloudKeyField name="zernio" keys={keysWith(connection, { key: true })} refused={false} onChange={vi.fn()} />);
+      await press('Remove');
+      expect(screen.queryAllByText('Automations that boost posts stay on.')).toHaveLength(says ? 1 : 0);
+      cleanup();
+    }
   });
 
   it('keeps what is left on the screen when a second try gets no answer', async () => {
@@ -416,7 +423,7 @@ describe('the Zernio connection of a workspace', () => {
     answers.rulesOn = () => new Promise<Response>(() => {}) as unknown as Response;
     card(CONNECTED);
     await press('Disconnect');
-    expect(await screen.findByText(/^Checking which rules are on… Rules that are on go on in Zernio after you disconnect\./)).toBeTruthy();
+    expect(await screen.findByText(/^Checking which rules are on… Rules that are on go on in Zernio\./)).toBeTruthy();
   });
 
   it('says it when the API key went with the login', async () => {

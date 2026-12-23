@@ -14,7 +14,7 @@ import {
 } from '@madison/core/db';
 import { readCaps } from '@madison/core/limits/policy';
 import { adoptWorkspace } from '@madison/core/madison/cloud/adopt';
-import { acceptInviteById, createInvite, type MembersDb, MembersError } from '@madison/core/madison/members/members';
+import { checkInvite, createInvite, type MembersDb } from '@madison/core/madison/members/members';
 import { ZERNIO_IDENTITY_SCOPES } from '@madison/core/madison/zernio-login/client';
 
 import { createCloudAuth } from '../cloud-auth';
@@ -128,6 +128,7 @@ async function signIn(
   return {
     ...services,
     authorizeUrl,
+    callbackUrl,
     callback,
     landing: `${location.pathname}${location.search}`,
     error: location.searchParams.get('error'),
@@ -229,6 +230,21 @@ describe('a new person', () => {
     expect(revoked).toEqual([]);
     expect(callback.headers.getSetCookie().find((cookie) => cookie.startsWith('madison_zernio_known='))).toContain('HttpOnly');
     expect((await db.select().from(madisonSignups)).map((row) => row.googleSubject)).toEqual([`zernio:${ANA.sub}`]);
+  });
+
+  it('is refused at the address of a login that ended already, and the session of that login stays as it is', async () => {
+    const auth = authOf('zernio');
+    const { callback, callbackUrl } = await signIn(auth, 'zernio', ANA);
+    const session = callback.headers.getSetCookie().find((cookie) => cookie.startsWith('better-auth.session_token='))!;
+    // The browser sends it when Zernio leads back here, and for a tab that opens again: `Strict` would hold it back on the first way.
+    expect(session).toMatch(/; Path=\/;.*SameSite=Lax/);
+    const before = await db.select().from(madisonAuthSessions);
+    expect(before).toHaveLength(1);
+    const again = await auth.handler(new Request(callbackUrl, { headers: { Cookie: cookieHeader(callback) } }));
+    expect(again.headers.get('location')).toBe('/?error=state_mismatch');
+    expect(again.headers.getSetCookie().filter((cookie) => cookie.includes('session'))).toEqual([]);
+    expect(await db.select().from(madisonAuthSessions)).toEqual(before);
+    expect(await auth.api.getSession({ headers: new Headers({ Cookie: cookieHeader(callback) }) })).not.toBeNull();
   });
 
   it('has half an hour at Zernio, in the browser and in the database, and the cookie of an ended session changes nothing', async () => {
@@ -333,9 +349,7 @@ describe('a browser that another person used before', () => {
     connected.mockResolvedValue('no-ads');
     const auth = createCloudAuth(configOf('zernio'), db, {
       ...partsOf(),
-      join: async () => {
-        throw new MembersError('other-workspace');
-      },
+      checkInvite: async () => undefined,
     });
     const { authorizeUrl, landing, callback } = await signIn(auth, 'zernio', ANA, {
       ...little,
@@ -358,6 +372,19 @@ describe('a browser that another person used before', () => {
     expect(out.status).toBe(200);
     expect(await out.json()).toEqual({ success: true });
     expect(setCookie(out, 'madison_zernio_known')).toMatch(/^madison_zernio_known=; Path=\/api\/auth; Max-Age=0;/);
+  });
+
+  it('is still known after a logout that is refused, as a form of another site', async () => {
+    const auth = authOf('both');
+    const out = await auth.handler(
+      new Request(`${MADISON}/api/auth/sign-out`, {
+        method: 'POST',
+        headers: { Origin: 'https://other.example', 'Content-Type': 'text/plain' },
+        body: '{}',
+      }),
+    );
+    expect(out.status).toBe(415);
+    expect(out.headers.getSetCookie()).toEqual([]);
   });
 });
 
@@ -662,8 +689,8 @@ describe('an invite', () => {
     });
 
   it.each([
-    ['the invited address joins, with no new workspace', BEN, { error: null, open: ['adopted'] }],
-    ['another address does not', ANA, { error: 'invite_other_email', open: [] }],
+    ['the invited address is asked on /join, with no new workspace', BEN, { error: null, open: [null] }],
+    ['another address is refused', ANA, { error: 'invite_other_email', open: [] }],
   ])('%s', async (_name, person, expected) => {
     await seed({ email: 'owner@example.org', google: 'g-owner' });
     const { token } = await inWorkspace('adopted', (tx) =>
@@ -671,7 +698,7 @@ describe('an invite', () => {
     );
     const auth = createCloudAuth(configOf('zernio'), db, {
       ...partsOf(),
-      join: (inviteId, joining) => acceptInviteById(db, { inviteId, person: joining, link: true }, inWorkspace),
+      checkInvite: (inviteId, invited) => checkInvite(db, { inviteId, person: invited }),
     });
     const { authorizeUrl, error, revoked } = await signIn(auth, 'zernio', person, { body: { additionalData: { invite: token } } });
     expect(authorizeUrl.searchParams.get('scope')).toBe(ZERNIO_IDENTITY_SCOPES);

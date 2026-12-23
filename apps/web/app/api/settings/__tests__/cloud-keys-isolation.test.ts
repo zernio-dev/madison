@@ -217,6 +217,45 @@ describe('what a key change refuses', () => {
     expect((await inWorkspace('b', 'user-b', (tx) => readCloudKeys(() => tx, env))).keys.zernio.state).toBe('none');
   });
 
+  it('checks 20 keys in an hour, refused or not, and no more, in that workspace only', async () => {
+    const anHourLater = () =>
+      asOwner(() => db.execute(sql`update madison_audit set created_at = created_at - interval '61 minutes' where action = 'key.checked'`));
+    await anHourLater();
+    const before = (await audits()).filter((row) => row.action === 'key.checked' && row.workspace_id === 'b').length;
+    const change = (workspaceId: string) =>
+      inWorkspace(workspaceId, `user-${workspaceId}`, (tx) =>
+        changeCloudKey(() => tx, 'openai', { key: KEYS.openai }, { env, fetchImpl: fakeFetch }).then(
+          () => 200,
+          (error: { status?: number }) => error.status,
+        ),
+      );
+    answer = 401;
+    for (let n = 0; n < 19; n++) expect(await change('b')).toBe(400);
+    answer = 200;
+    expect(await change('b')).toBe(200);
+    expect(await change('b')).toBe(429);
+    expect(await change('a')).toBe(200);
+    expect((await audits()).filter((row) => row.action === 'key.checked' && row.workspace_id === 'b')).toHaveLength(before + 20);
+    await anHourLater();
+    expect(await change('b')).toBe(200);
+    await inWorkspace('b', 'user-b', (tx) => deleteCloudKey(() => tx, 'openai', { env, fetchImpl: fakeFetch }));
+  });
+
+  it('still counts a refused key after its request failed', async () => {
+    const checks = async () => (await audits()).filter((row) => row.action === 'key.checked' && row.workspace_id === 'b').length;
+    const before = await checks();
+    // The database of a request (`withRequestWorkspace`): each transaction is one of its own, and nobody catches the refusal inside it.
+    const request = {
+      transaction: (run: (tx: MadisonDb) => Promise<unknown>) => inWorkspace('b', 'user-b', run),
+    } as unknown as MadisonDb;
+    const context: WorkspaceContext = { workspaceId: 'b', userId: 'user-b', company: {} as never, zernioKey: null };
+    answer = 401;
+    await expect(
+      runInWorkspaceContext(context, () => changeCloudKey(() => request, 'openai', { key: KEYS.openai }, { env, fetchImpl: fakeFetch })),
+    ).rejects.toMatchObject({ status: 400 });
+    expect(await checks()).toBe(before + 1);
+  });
+
   it('stores nothing without a good MADISON_SECRET_KEY, and is not there on a self-hosted Madison', async () => {
     expect(await change('openai', KEYS.openai, { MADISON_MODE: 'cloud' })).toMatchObject({ status: 503 });
     expect(await change('openai', KEYS.openai, { MADISON_MODE: 'self-hosted', MADISON_SECRET_KEY: SECRET })).toMatchObject({ status: 404 });

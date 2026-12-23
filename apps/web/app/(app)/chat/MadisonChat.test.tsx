@@ -25,6 +25,7 @@ const h = vi.hoisted(() => ({
   },
   thread: {
     current: null as unknown as {
+      transcript: { items: unknown[] };
       state: ChatState;
       edit: MessageEdit;
       onSignedIn: (how: { auto: boolean }) => Promise<void>;
@@ -36,8 +37,11 @@ const h = vi.hoisted(() => ({
       onSend: (draft: MessageDraft) => Promise<boolean>;
       onPlanMode?: unknown;
       onFollowUp?: unknown;
+      sendNow: string | null;
     },
   },
+  active: { current: '65f0000000000000000000ab' as string | null },
+  panel: { current: null as unknown as { open: boolean; onReady: () => void; onClose: () => void } },
   staged: {
     current: null as unknown as {
       decisionError: string | null;
@@ -51,14 +55,22 @@ const h = vi.hoisted(() => ({
   rows: { current: [] as Attention[] },
   decideStaged: vi.fn(),
   sendMessage: vi.fn(),
+  createSession: vi.fn(),
   rewindToMessage: vi.fn(),
+}));
+vi.mock('../setup/use-setup', () => ({ useSetup: () => ({ data: undefined }) }));
+vi.mock('../model-provider/ModelPanel', () => ({
+  ModelPanel: (props: typeof h.panel.current) => {
+    h.panel.current = props;
+    return null;
+  },
 }));
 vi.mock('./use-chat-session', () => ({ useChatSession: () => h.session.current }));
 vi.mock('./use-conversations', () => ({
   useConversations: () => ({
     conversations: h.listed.current,
     listed: [],
-    activeId: '65f0000000000000000000ab',
+    activeId: h.active.current,
     drafting: false,
     error: null,
     select: vi.fn(),
@@ -87,6 +99,7 @@ vi.mock('./chat-api', async () => ({
   ...(await vi.importActual<typeof import('./chat-api')>('./chat-api')),
   decideStaged: h.decideStaged,
   sendMessage: h.sendMessage,
+  createSession: h.createSession,
   rewindToMessage: h.rewindToMessage,
 }));
 vi.mock('./ChatThread', () => ({
@@ -121,6 +134,7 @@ vi.mock('./ReportArtifact', () => ({
   reportViewOf: () => null,
 }));
 
+import { ModelNeedProvider } from '../model-provider/model-need';
 import { MadisonChat } from './MadisonChat';
 
 const stored = (seq: number, type: string, payload: Record<string, unknown>): ChatEvent => ({
@@ -139,7 +153,9 @@ function show(cloud = false, ofSetup = false) {
   const client = new QueryClient();
   const chat = () => (
     <QueryClientProvider client={client}>
-      <MadisonChat userId="user-1" cloud={cloud} ofSetup={ofSetup} />
+      <ModelNeedProvider>
+        <MadisonChat userId="user-1" cloud={cloud} ofSetup={ofSetup} />
+      </ModelNeedProvider>
     </QueryClientProvider>
   );
   const view = render(chat());
@@ -164,6 +180,7 @@ async function sendAndAnswer(rerender: () => void): Promise<{ events: ChatEvent[
 
 beforeEach(() => {
   vi.resetAllMocks();
+  h.active.current = SESSION_ID;
   h.sendMessage.mockResolvedValue(undefined);
   h.session.current = { transcript: play([]), liveSince: 0, connection: 'live', error: null, assumeMode: vi.fn() };
 });
@@ -178,6 +195,138 @@ describe('MadisonChat in the cloud', () => {
       expect(h.thread.current.edit).not.toBeNull();
       cleanup();
     }
+  });
+});
+
+describe('MadisonChat with no model', () => {
+  const none = () =>
+    new ChatApiError({
+      message: 'Madison needs a model first.',
+      status: 409,
+      param: null,
+      details: { reason: 'model_needed', provider: null },
+    });
+  const send = async () => {
+    let accepted: boolean | undefined;
+    await act(async () => {
+      accepted = await h.composer.current.onSend({ text: 'Check spend', images: [] });
+    });
+    return accepted;
+  };
+
+  it('keeps the message in the box, asks for the model, and has the box send it once a model came', async () => {
+    show();
+    h.sendMessage.mockRejectedValueOnce(none());
+    expect(await send()).toBe(false);
+    expect(h.panel.current.open).toBe(true);
+    expect(screen.queryByText('Madison needs a model first.')).toBeNull();
+    expect(h.composer.current.sendNow).toBeNull();
+    await act(async () => h.panel.current.onReady());
+    expect(h.panel.current.open).toBe(false);
+    expect(h.composer.current.sendNow).toEqual(expect.any(String));
+    expect(h.sendMessage).toHaveBeenCalledOnce();
+  });
+
+  /** What a second press of Send gives while the first message is on its way. */
+  const sendTwo = async (request = h.sendMessage) => {
+    let refuse = (_: Error) => {};
+    request.mockReturnValueOnce(new Promise((_, reject) => (refuse = reject)));
+    let first: Promise<boolean>;
+    await act(async () => {
+      first = h.composer.current.onSend({ text: 'Check spend', images: [] });
+    });
+    await act(async () => {
+      await h.composer.current.onSend({ text: 'And Google?', images: [] });
+    });
+    await act(async () => refuse(none()));
+    expect(await first!).toBe(false);
+  };
+  const texts = () => h.sendMessage.mock.calls.map(([{ draft }]) => draft.text);
+
+  it('holds the messages behind the refused one, which goes first once a model came', async () => {
+    const rerender = show();
+    await sendTwo();
+    rerender();
+    // The second one does not go alone: it would ask for the model again, and pass the first.
+    expect(texts()).toEqual(['Check spend']);
+    expect(screen.getByRole('region', { name: 'Queued messages' }).textContent).toContain('And Google?');
+    await act(async () => h.panel.current.onReady());
+    expect(texts()).toEqual(['Check spend']);
+    expect(await send()).toBe(true);
+    rerender();
+    const messageId = h.sendMessage.mock.calls[1][0].messageId as string;
+    stream([
+      stored(1, 'user.message', { messageId, text: 'Check spend', images: [], userEmail: 'staff@example.com' }),
+      stored(2, 'turn.completed', { status: 'success', result: 'Flat.', durationMs: 10, costUsd: 0 }),
+    ]);
+    rerender();
+    await waitFor(() => expect(texts()).toEqual(['Check spend', 'Check spend', 'And Google?']));
+  });
+
+  it('keeps the refused message first when it must wait for the connection, and then sends both with no press', async () => {
+    const rerender = show();
+    await sendTwo();
+    h.session.current = { ...h.session.current, connection: 'reconnecting' };
+    rerender();
+    await act(async () => h.panel.current.onReady());
+    expect(await send()).toBe(true);
+    expect(texts()).toEqual(['Check spend']);
+    expect(screen.getByRole('region', { name: 'Queued messages' }).textContent).toMatch(/Check spend.*And Google\?/);
+    expect(screen.queryByRole('button', { name: 'Send again' })).toBeNull();
+    h.session.current = { ...h.session.current, connection: 'live' };
+    rerender();
+    await waitFor(() => expect(texts()).toEqual(['Check spend', 'Check spend']));
+    const messageId = h.sendMessage.mock.calls[1][0].messageId as string;
+    stream([
+      stored(1, 'user.message', { messageId, text: 'Check spend', images: [], userEmail: 'staff@example.com' }),
+      stored(2, 'turn.completed', { status: 'success', result: 'Flat.', durationMs: 10, costUsd: 0 }),
+    ]);
+    rerender();
+    await waitFor(() => expect(texts()).toEqual(['Check spend', 'Check spend', 'And Google?']));
+  });
+
+  it('starts a new chat with the refused message, also with another one behind it', async () => {
+    h.active.current = null;
+    show();
+    await sendTwo(h.createSession);
+    h.createSession.mockResolvedValue({ id: SESSION_ID });
+    await act(async () => h.panel.current.onReady());
+    expect(await send()).toBe(true);
+    expect(texts()[0]).toBe('Check spend');
+  });
+
+  it('sends nothing when the panel is closed, or another chat is open by then', async () => {
+    const rerender = show();
+    h.sendMessage.mockRejectedValue(none());
+    await send();
+    await act(async () => h.panel.current.onClose());
+    expect(h.panel.current.open).toBe(false);
+    await send();
+    expect(h.panel.current.open).toBe(true);
+    h.active.current = '65f0000000000000000000cd';
+    rerender();
+    expect(h.panel.current.open).toBe(false);
+    // Back in the first chat the panel does not come up again by itself.
+    h.active.current = SESSION_ID;
+    rerender();
+    expect(h.panel.current.open).toBe(false);
+    expect(h.composer.current.sendNow).toBeNull();
+    expect(h.sendMessage).toHaveBeenCalledTimes(2);
+  });
+
+  it('asks nothing in another chat for a message that is refused after the person left', async () => {
+    const rerender = show();
+    let refuse = (_: Error) => {};
+    h.sendMessage.mockReturnValueOnce(new Promise((_, reject) => (refuse = reject)));
+    let sent: Promise<boolean> | undefined;
+    await act(async () => void (sent = h.composer.current.onSend({ text: 'Check spend', images: [] })));
+    h.active.current = '65f0000000000000000000cd';
+    rerender();
+    await act(async () => {
+      refuse(none());
+      await sent;
+    });
+    expect(h.panel.current.open).toBe(false);
   });
 });
 
@@ -245,6 +394,76 @@ describe('MadisonChat message edit', () => {
     });
     expect(h.sendMessage).toHaveBeenCalledTimes(2);
     expect(h.sendMessage.mock.calls[1][0]).toMatchObject({ draft: { text: 'And Google?' } });
+    expect(screen.queryByRole('region', { name: 'Queued messages' })).toBeNull();
+  });
+
+  it('asks for the model before the chat goes back, and goes back once it came', async () => {
+    const rerender = show();
+    const { messageId } = await sendAndAnswer(rerender);
+    const { ChatApiError } = await vi.importActual<typeof import('./chat-api')>('./chat-api');
+    const none = new ChatApiError({
+      message: 'This chat needs your key.',
+      status: 409,
+      param: null,
+      details: { reason: 'model_needed', provider: 'claude' },
+    });
+    h.rewindToMessage.mockReset().mockRejectedValue(none);
+    let saved: Promise<boolean>;
+    await act(async () => {
+      saved = h.thread.current.edit.save(messageId, 'Check Meta spend');
+    });
+    expect(h.panel.current.open).toBe(true);
+    await act(async () => h.panel.current.onClose());
+    // Closed: the edit stays open with its text, and nothing is cut or sent.
+    expect(await saved!).toBe(false);
+    expect(screen.queryByText('This chat needs your key.')).toBeNull();
+    await act(async () => {
+      saved = h.thread.current.edit.save(messageId, 'Check Meta spend');
+    });
+    h.rewindToMessage.mockResolvedValue(undefined);
+    await act(async () => h.panel.current.onReady());
+    expect(await saved!).toBe(true);
+    expect(h.sendMessage.mock.lastCall?.[0]).toMatchObject({ draft: { text: 'Check Meta spend' } });
+  });
+
+  it('sends the edited text by itself after an earlier message was refused, and without a key cuts nothing', async () => {
+    const rerender = show();
+    const { events, messageId } = await sendAndAnswer(rerender);
+    const { ChatApiError } = await vi.importActual<typeof import('./chat-api')>('./chat-api');
+    const none = new ChatApiError({
+      message: 'This chat needs your key.',
+      status: 409,
+      param: null,
+      details: { reason: 'model_needed', provider: 'claude' },
+    });
+    h.sendMessage.mockRejectedValueOnce(none);
+    await act(async () => {
+      expect(await h.composer.current.onSend({ text: 'And Google?', images: [] })).toBe(false);
+    });
+    await act(async () => h.panel.current.onClose());
+
+    // The panel is closed with no key: the service refused before the cut, and this page takes nothing away.
+    h.rewindToMessage.mockReset().mockRejectedValue(none);
+    let saved: Promise<boolean>;
+    await act(async () => {
+      saved = h.thread.current.edit.save(messageId, 'Check Meta spend');
+    });
+    await act(async () => h.panel.current.onClose());
+    expect(await saved!).toBe(false);
+    rerender();
+    expect(h.thread.current.transcript.items).toEqual(play(events).items);
+    expect(h.sendMessage).toHaveBeenCalledTimes(2);
+    expect(screen.queryByRole('region', { name: 'Queued messages' })).toBeNull();
+
+    // With a key the chat goes back, and the new text goes out with no press.
+    await act(async () => {
+      saved = h.thread.current.edit.save(messageId, 'Check Meta spend');
+    });
+    h.rewindToMessage.mockResolvedValue(undefined);
+    await act(async () => h.panel.current.onReady());
+    expect(await saved!).toBe(true);
+    await waitFor(() => expect(h.sendMessage).toHaveBeenCalledTimes(3));
+    expect(h.sendMessage.mock.lastCall?.[0]).toMatchObject({ draft: { text: 'Check Meta spend' } });
     expect(screen.queryByRole('region', { name: 'Queued messages' })).toBeNull();
   });
 

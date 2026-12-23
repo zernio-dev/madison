@@ -75,6 +75,7 @@ export function AppShell({
   yourData = false,
   companyName = null,
   signedOutTo = '/',
+  updateButton = null,
   children,
 }: {
   user: ShellUser;
@@ -96,6 +97,8 @@ export function AppShell({
   yourData?: boolean;
   /** Where Sign out leaves to: the sign-in page, or the public site of the cloud app. */
   signedOutTo?: string;
+  /** Over the person at the foot of the sidebar: the owner of a self-hosted Madison, when there is a newer release. */
+  updateButton?: ReactNode;
   children: ReactNode;
 }) {
   const pathname = usePathname();
@@ -190,7 +193,10 @@ export function AppShell({
                 </SidebarMenu>
               </SidebarGroup>
             </SidebarContent>
-            <SidebarFooter>{userMenu}</SidebarFooter>
+            <SidebarFooter>
+              {updateButton}
+              {userMenu}
+            </SidebarFooter>
           </Sidebar>
           <CloseMobileNavOnMove pathname={pathname} />
           <SidebarInset className="min-h-0 overflow-hidden">

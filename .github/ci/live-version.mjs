@@ -18,8 +18,6 @@ import { cloudflareApi } from '../../scripts/cloud/hyperdrive.mjs';
 
 const APP_WORKER = 'madison';
 const MARKER = 'MADISON_DEPLOYED_FROM';
-/** The one repository that deployed before the marker was there. */
-const FIRST_REPOSITORY = 'zernio-dev/madison-dev';
 /** Cloudflare's code for "This Worker does not exist on your account". Another 404, of a wrong account for example, is an error. */
 const NO_WORKER = 10007;
 const SHAPE = /^([A-Za-z0-9._-]+\/[A-Za-z0-9._-]+)@([0-9a-f]{40})$/;
@@ -43,19 +41,18 @@ export async function readLiveVersion(api, wait = sleep) {
   }
 }
 
-/** Does another repository deploy the app? */
-export const isOfAnother = (live, repository) => live !== undefined && (live?.repository ?? FIRST_REPOSITORY) !== repository;
+/** Does another repository deploy the app? A live version without the marker can be of anyone, so it counts as another's. */
+export const isOfAnother = (live, repository) => live !== undefined && live?.repository !== repository;
 
 /** Whether the run may deploy, and why. `contains(commit)`: is that commit in the history of this one? */
 export function mayDeploy({ live, repository, commit, replaces, contains }) {
   if (live === undefined)
     return replaces ? { ok: false, why: 'no version is live, so there is none to replace' } : { ok: true, why: 'no version is live yet' };
-  if (live === null) {
-    if (replaces) return { ok: false, why: 'the live version does not say which commit it is, so `replaces` cannot be checked' };
-    return repository === FIRST_REPOSITORY
-      ? { ok: true, why: `the live version does not say where it came from, so it is from ${FIRST_REPOSITORY}` }
-      : { ok: false, why: `the live version does not say where it came from: ${FIRST_REPOSITORY} must deploy once more first` };
-  }
+  if (live === null)
+    return {
+      ok: false,
+      why: `the live version does not say where it came from: ${MARKER} of the app Worker must be <repository>@<commit> first`,
+    };
   const now = `live now is ${live.repository}@${live.commit}`;
   // Before `replaces`: a run that got red after the app Worker is live itself, and a re-run keeps its `replaces`.
   if (live.repository === repository && live.commit === commit) return { ok: true, why: `${now}, the same commit` };
@@ -89,7 +86,7 @@ if (import.meta.main) {
     if (process.argv[2] === '--owner') {
       const other = isOfAnother(live, repository);
       appendFileSync(process.env.GITHUB_OUTPUT, `other=${other}\n`);
-      console.log(other ? `${live?.repository ?? FIRST_REPOSITORY} deploys the app` : 'No other repository deploys the app');
+      console.log(other ? `${live?.repository ?? 'An unknown repository'} deploys the app` : 'No other repository deploys the app');
     } else {
       const replaces = process.env.REPLACES?.trim() ?? '';
       const { ok, why } = mayDeploy({ live, repository, commit, replaces, contains: inHistory(commit) });

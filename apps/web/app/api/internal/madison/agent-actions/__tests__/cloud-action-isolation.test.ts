@@ -77,6 +77,7 @@ beforeAll(async () => {
       insert into madison_workspaces (id, name, slug, created_at, updated_at) values ('${id}', '${id}', '${id}', now(), now());
       insert into madison_auth_users (id, name, email, email_verified, created_at, updated_at) values
         ('owner-${id}', 'o', 'owner@${id}.example', true, now(), now()), ('member-${id}', 'm', 'Member@${id}.example', true, now(), now());
+      insert into madison_secrets (workspace_id, name, sealed, last4, created_at, updated_at) values ('${id}', 'anthropic-api-key', 'made-up', '', now(), now());
       insert into madison_members (id, workspace_id, user_id, role, created_at, updated_at) values
         ('mo-${id}', '${id}', 'owner-${id}', 'owner', now(), now()), ('mm-${id}', '${id}', 'member-${id}', 'member', now(), now());`);
   await client.exec(`

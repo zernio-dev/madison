@@ -1,4 +1,4 @@
-// What Codex and Gemini keep of a chat goes with the chat (ZERNIO-5082): the files of its own conversations, and of no other chat.
+// What Codex and Gemini keep of a chat goes with the chat: the files of its own conversations, and of no other chat.
 // The last two tests run the REAL programs: skipped unless MADISON_TEST_CODEX_BIN and MADISON_TEST_GEMINI_BIN name them. The model
 // is a fake API on 127.0.0.1. No network, no key.
 

@@ -4,11 +4,13 @@
 //   `message.usage` (the input, at the start of a stream).
 // - OpenAI Chat Completions and Responses: `usage.total_tokens`, in the answer, a stream's last chunk (the hook asks for
 //   it: `stream_options.include_usage`) or `response.completed` (also `.incomplete` and `.failed`).
-// - Gemini: `usageMetadata.totalTokenCount`, in each chunk of a stream (it grows; final with a `finishReason`).
+// - Gemini: `usageMetadata.totalTokenCount`, in the chunks of a stream (it grows). Its cached count often comes in the last chunk
+//   only. The answer ends with a `finishReason`, or with the word that the prompt was blocked. The count of that chunk or of a later
+//   one is final. A count before it is final only when the body then comes to its own end.
 // Cached input costs about a tenth of new input, so a token read from the provider's cache counts as 0.1 token: the CLIs
 // send the whole context again on each step, from the cache.
-// A stream is `text/event-stream` (each `data:` line is one JSON object); anything else is one JSON value (an object, or
-// Gemini's array of chunks).
+// An answer that starts with `{` or `[` is one JSON value (an object, or Gemini's array of chunks), whatever type its header names;
+// any other is a stream (each `data:` line is one JSON object).
 // Fail-closed: an answer whose final usage is not read (cut off, a line or a body too long to read, a format not known)
 // counts at least an estimate: the usage read so far (an Anthropic stream's input, at its start) and the answer's bytes,
 // 4 bytes a token; with no usage read at all, the request's bytes too.
@@ -16,6 +18,7 @@
 // answer's count takes its place at the end; a call cut off before any answer keeps it.
 
 const isRecord = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
+const records = (value: unknown): Record<string, unknown>[] => (Array.isArray(value) ? value.filter(isRecord) : []);
 const count = (v: unknown): number => (typeof v === 'number' && Number.isFinite(v) && v >= 0 ? v : 0);
 
 /** A JSON answer larger than this is not parsed: the estimate from its size counts. */
@@ -32,7 +35,11 @@ const anthropicInput = (usage: Record<string, unknown>): number =>
 
 /** The largest usage seen in the JSON values of one answer, and whether it was the final one. */
 export class UsageMeter {
+  /** The largest total, and the largest part of it from the cache: they can come in different chunks, so each is kept by itself. */
   private total = 0;
+  private cached = 0;
+  /** Gemini said that the answer is over. */
+  private ended = false;
   private anthropicIn = 0;
   private anthropicOut = 0;
   /** The provider sent the usage of the whole answer. */
@@ -44,14 +51,17 @@ export class UsageMeter {
       return;
     }
     if (!isRecord(value)) return;
+    const said = (reason: unknown) => typeof reason === 'string' && reason !== '';
+    const blocked = isRecord(value.promptFeedback) && said(value.promptFeedback.blockReason);
+    if (blocked || records(value.candidates).some((c) => said(c.finishReason))) this.ended = true;
     const gemini = value.usageMetadata;
     if (isRecord(gemini)) {
       const all =
         count(gemini.totalTokenCount) ||
         count(gemini.promptTokenCount) + count(gemini.candidatesTokenCount) + count(gemini.thoughtsTokenCount);
-      this.total = Math.max(this.total, all - (1 - CACHED) * Math.min(all, count(gemini.cachedContentTokenCount)));
-      const candidates = Array.isArray(value.candidates) ? value.candidates : [];
-      if (all > 0 && candidates.some((c) => isRecord(c) && typeof c.finishReason === 'string' && c.finishReason !== '')) this.final = true;
+      this.total = Math.max(this.total, all);
+      this.cached = Math.max(this.cached, count(gemini.cachedContentTokenCount));
+      if (this.ended && all > 0) this.final = true;
     }
     const response = value.response;
     const message = value.message;
@@ -70,7 +80,8 @@ export class UsageMeter {
           : isRecord(usage.prompt_tokens_details)
             ? usage.prompt_tokens_details
             : {};
-        this.total = Math.max(this.total, all - (1 - CACHED) * Math.min(all, count(details.cached_tokens)));
+        this.total = Math.max(this.total, all);
+        this.cached = Math.max(this.cached, count(details.cached_tokens));
         if (final && all > 0) this.final = true;
         continue;
       }
@@ -91,27 +102,35 @@ export class UsageMeter {
     }
   }
 
+  /** The body came to its own end, not to a cut: no later count can come. */
+  close(): void {
+    if (this.ended && this.total > 0) this.final = true;
+  }
+
   get tokens(): number {
-    return Math.round(Math.max(this.total, this.anthropicIn + this.anthropicOut));
+    const total = this.total - (1 - CACHED) * Math.min(this.total, this.cached);
+    return Math.round(Math.max(total, this.anthropicIn + this.anthropicOut));
   }
 }
 
 /**
  * The same bytes as `body`, and `done(tokens)` once when the body ends, fails or is cancelled: the final usage read, or
  * at least the estimate when there is none (also 0: the call's reservation is then given back). `final` says whether the
- * provider's own count of the whole answer was read; `read` is the usage read, final or not.
+ * provider's own count of the whole answer was read; `read` is the usage read, final or not; `bytes` is the answer's size.
  */
 export function meterBody(
   body: ReadableStream<Uint8Array>,
   /** `inputTokens`: the most that the request's input can be (`reserveFor`). */
-  { stream, inputTokens }: { stream: boolean; inputTokens: number },
-  done: (tokens: number, answer: { final: boolean; read: number }) => void,
+  { inputTokens }: { inputTokens: number },
+  done: (tokens: number, answer: { final: boolean; read: number; bytes: number }) => void,
 ): ReadableStream<Uint8Array> {
   const meter = new UsageMeter();
   let answerBytes = 0;
   const decoder = new TextDecoder();
   const reader = body.getReader();
   let text = '';
+  /** Null until the first character that is no space. */
+  let stream: boolean | null = null;
   let tooLong = false;
   let finished = false;
 
@@ -129,6 +148,11 @@ export function meterBody(
     if (payload && payload !== '[DONE]') parse(payload);
   };
   const feed = (chunk: string) => {
+    if (stream === null) {
+      const first = chunk.trimStart()[0];
+      if (first === undefined) return;
+      stream = first !== '{' && first !== '[';
+    }
     if (!stream) {
       if (tooLong || text.length + chunk.length > MAX_JSON_CHARS) {
         tooLong = true;
@@ -149,12 +173,13 @@ export function meterBody(
       text = '';
     }
   };
-  const finish = () => {
+  const finish = (whole = false) => {
     if (finished) return;
     finished = true;
     feed(decoder.decode());
     if (!tooLong && stream) line(text);
     else if (!tooLong) parse(text);
+    if (whole) meter.close();
     text = '';
     const read = meter.tokens;
     const estimate = meter.final
@@ -164,7 +189,7 @@ export function meterBody(
         : inputTokens + Math.ceil(answerBytes / BYTES_PER_TOKEN);
     const tokens = Math.max(read, estimate);
     try {
-      done(tokens, { final: meter.final, read });
+      done(tokens, { final: meter.final, read, bytes: answerBytes });
     } catch {
       // The count is the caller's: its failure never breaks the answer.
     }
@@ -181,7 +206,7 @@ export function meterBody(
         return;
       }
       if (chunk.done) {
-        finish();
+        finish(true);
         controller.close();
         return;
       }
@@ -213,8 +238,6 @@ const IMAGE_TOKENS: Record<string, number> = { anthropic: 10_000, openai: 50_000
 const IMAGE_KIND = /^image\/(?:png|jpeg|gif|webp)$/i;
 /** The first characters of a PNG, JPEG, GIF and WebP in base64. */
 const IMAGE_DATA = /^(?:iVBORw0KGgo|\/9j\/|R0lGOD|UklGR)/;
-
-const records = (value: unknown): Record<string, unknown>[] => (Array.isArray(value) ? value.filter(isRecord) : []);
 
 /** The base64 of each image in a request, at the places where the provider reads images: any other text counts by its bytes. */
 function imagesOf(provider: string, body: Record<string, unknown>): string[] {

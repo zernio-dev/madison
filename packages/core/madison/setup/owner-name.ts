@@ -7,7 +7,7 @@ type Env = Record<string, string | undefined>;
 const TIMEOUT_MS = 4_000;
 export const DEFAULT_OWNER_NAME = 'Owner';
 
-// Zernio gives this only in API v1 (`GET /api/v1/users/me`). v1 is supported until 7 Mar 2027; the move to v2 is ZERNIO-4652.
+// Zernio gives this only in API v1 (`GET /api/v1/users/me`). v1 is supported until 7 Mar 2027; the move to v2 is still to do.
 const meSchema = z.object({ name: z.string().nullish(), email: z.string().nullish(), image: z.string().nullish().catch(null) });
 
 const IMAGE_MAX = 2_000;
@@ -23,6 +23,9 @@ export function safeImageUrl(value: string | null | undefined): string | null {
   const parsed = new URL(url);
   return parsed.protocol === 'https:' && !parsed.username && !parsed.password ? parsed.href : null;
 }
+
+/** As much of a person's name as Madison keeps: 80 characters, and never half of one that takes two places. */
+export const shortName = (name: string): string => [...name.slice(0, 160)].slice(0, 80).join('');
 
 /** "ana.example@mail.test" reads "ana.example". */
 const localPartOf = (email: string | null | undefined): string => email?.split('@')[0]?.trim() ?? '';
@@ -46,7 +49,7 @@ export async function lookupOwnerProfile(
       return { name: null, email: null, image: null, answered: false };
     const me = await createZernioApi({ baseUrl, apiKey: key, timeoutMs }).get('/api/v1/users/me', {}, meSchema);
     const email = me.email?.trim().slice(0, 200) || null;
-    return { name: (me.name?.trim() || localPartOf(me.email)).slice(0, 80) || null, email, image: safeImageUrl(me.image), answered: true };
+    return { name: shortName(me.name?.trim() || localPartOf(me.email)) || null, email, image: safeImageUrl(me.image), answered: true };
   } catch {
     return { name: null, email: null, image: null, answered: false };
   }

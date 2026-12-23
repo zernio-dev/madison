@@ -24,14 +24,14 @@ describe('the Codex row', () => {
     expect(codexText(typed).line).not.toMatch(/ChatGPT/);
   });
 
-  it('a refused key of codex login: a key refused, never an expired ChatGPT login (ZERNIO-4989)', () => {
+  it('a refused key of codex login: a key refused, never an expired ChatGPT login', () => {
     const model: CodexModel = { runtime: 'codex', needed: true, signedIn: false, how: null, refused: 'login_key' };
     expect(codexText(model)).toMatchObject({ label: 'Key refused', variant: 'danger' });
     expect(codexText(model).line).toMatch(/refused the API key that Codex logged in with \(codex login\)/);
     expect(codexText(model).line).not.toMatch(/expired/);
   });
 
-  it("a custom endpoint: a key needed while it has none, and its refusal is the endpoint's (ZERNIO-4989)", () => {
+  it("a custom endpoint: a key needed while it has none, and its refusal is the endpoint's", () => {
     const missing: CodexModel = { runtime: 'codex', needed: true, signedIn: false, how: null, endpoint: true, endpointKeyMissing: true };
     expect(codexText(missing)).toMatchObject({ label: 'Key needed', variant: 'warning' });
     // OPENAI_API_KEY alone in .env goes to OpenAI, past an endpoint chosen in the page: the line names the pair.

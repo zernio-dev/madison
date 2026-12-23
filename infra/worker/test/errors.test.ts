@@ -154,7 +154,8 @@ const asksModel: Program = async ({ exec, out, request }) => {
 };
 
 test("Madison's own limit is told as the limit, not as a refused key", async () => {
-  const message = 'Limit reached (1,000,000 model tokens per day). Try again tomorrow at 00:00.';
+  const message =
+    "Madison's daily limit is reached (1,000,000 model tokens per day), try again at 2026-12-22 00:00 UTC. This is not a problem with your key.";
   const h = harness({ limiter: { allow: async () => ({ ok: true }), canCallModel: async () => ({ ok: false, message }) } });
   h.container.programs = [asksModel];
   await h.send('chat-1', 'Hi');

@@ -48,6 +48,14 @@ export async function requireSettingsApi(): Promise<void> {
 /** The same for a change: also from a page of this app, and in the cloud by an owner of the workspace. */
 export async function requireSettingsChange(request: Request): Promise<string> {
   if (!isCloudMode()) return requireSetupChange(request);
+  return (await requireOwnerChange(request)).origin;
+}
+
+/**
+ * A change by an owner of a hosted workspace, from a page of this app. A route that opens the workspace itself works in this
+ * `workspaceId`: a second read of the session could be of another one.
+ */
+export async function requireOwnerChange(request: Request): Promise<{ origin: string; workspaceId: string; userId: string }> {
   const { workspaceId, userId } = await requireStaffApi();
   const origin = sameOrigin(request);
   if ((await withWorkspace(workspaceId, (db) => roleOf(db as unknown as MembersDb, workspaceId, userId))) !== 'owner')
@@ -56,7 +64,7 @@ export async function requireSettingsChange(request: Request): Promise<string> {
       status: 403,
       message: 'Only an owner of the workspace can change this',
     });
-  return origin;
+  return { origin, workspaceId, userId };
 }
 
 /**

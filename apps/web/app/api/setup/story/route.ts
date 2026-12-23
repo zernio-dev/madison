@@ -12,6 +12,7 @@ import {
   storyOf,
   takesOutcome,
 } from '@madison/core/madison';
+import { CHAT_ID } from '@madison/core/madison/setup/story';
 
 import { NO_STORE, readJsonBody, withApiErrors, zodToApiError } from '@/libs/api/route';
 import { requireOnboardingChange } from '@/libs/setup/require-setup-api';
@@ -19,11 +20,13 @@ import { requireOnboardingChange } from '@/libs/setup/require-setup-api';
 const bodySchema = z.union([
   z.object({
     // `done` is the last screen: its button is POST /api/setup/done.
-    step: z.enum(['connect', 'claude', 'brain', 'rules']),
+    step: z.enum(['connect', 'brain', 'rules']),
     outcome: z.enum(['done', 'skipped', 'no_ad_account']),
   }),
-  // "Start over" of a brain build: the step forgets its chat (the chat stays).
-  z.object({ brainRun: z.null() }),
+  // The step of the model, from a page of an older version that is still open: there is no such step now, so the answer is the story.
+  z.object({ step: z.literal('claude') }),
+  // "Start over" of a brain build: the step forgets its chat (the chat stays). `was`: the one that the person looked at.
+  z.object({ brainRun: z.null(), was: z.string().regex(CHAT_ID).optional() }),
 ]);
 
 const NOTHING_STORED = { outcomes: {}, brainRun: null };
@@ -32,8 +35,7 @@ const notYet = (message: string) => new ApiError({ code: ErrorCodes.INVALID_RESO
 
 /**
  * A press of Continue or Skip on a step of the first-run page: the story is stored, so a reload or a second window opens the next
- * step. Only the brain and the rules can be skipped. Continue on the Zernio and ad accounts step, or on the model's login, needs its
- * live state to work first. `no_ad_account` goes on from the first step with Zernio alone, for a person who has no ad account to
+ * step. Only the brain and the rules can be skipped. Continue on the Zernio and ad accounts step needs its live state to work first. `no_ad_account` goes on from the first step with Zernio alone, for a person who has no ad account to
  * choose. `{ brainRun: null }` forgets the chat of a brain build. Answers the story.
  */
 export const POST = withApiErrors('setup/story', async (request: Request) => {
@@ -41,19 +43,19 @@ export const POST = withApiErrors('setup/story', async (request: Request) => {
   const input = await readJsonBody(request);
   const parsed = bodySchema.safeParse(input);
   if (!parsed.success) throw zodToApiError(parsed.error, { input });
-  // One read of Zernio and the agent service: it checks the step, and the answer has the story with it.
-  const live = await readSetup();
+  // One read of what the step needs: it checks the step, and the answer has the story with it. Only the first step needs Zernio.
+  // "Open Madison" checks all of it again (POST /api/setup/done), so nobody ends the set-up without it.
+  const live = await readSetup(undefined, 'step' in parsed.data && parsed.data.step === 'connect' ? 'states' : 'nothing');
   if ('brainRun' in parsed.data) {
-    await saveBrainRun(null);
-  } else {
+    const { was } = parsed.data;
+    // Another window can have started a new build since: that one stays.
+    if (!was || (await readStoryRecord()).brainRun === was) await saveBrainRun(null);
+  } else if ('outcome' in parsed.data) {
     const { step, outcome } = parsed.data;
     if (!takesOutcome(step, outcome)) throw notYet('Madison needs this step: it cannot be skipped.');
-    if (outcome === 'done' && !storyOf({ record: NOTHING_STORED, live }).steps.find(({ id }) => id === step)?.ready)
-      throw notYet(
-        step === 'connect'
-          ? 'Connect Zernio and choose an ad account first.'
-          : 'Sign Madison in to its model (Claude, Codex or Gemini) first.',
-      );
+    // The other steps need nothing that works: a brain that was built counts too when the model stopped since.
+    if (step === 'connect' && outcome === 'done' && !storyOf({ record: NOTHING_STORED, live }).steps[0]!.ready)
+      throw notYet('Connect Zernio and choose an ad account first.');
     if (outcome === 'no_ad_account') {
       if (live.zernio !== 'connected') throw notYet('Connect Zernio first.');
       if (await hasAdAccountToChoose(live.ads)) throw notYet('Choose an ad account first.');

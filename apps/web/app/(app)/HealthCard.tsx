@@ -141,33 +141,37 @@ function ScheduleRow({
         })}
         <ReviewDot job={info.lastJob} label={schedule.label} now={generatedAt} timeZone={timeZone} />
       </div>
-      <span className="relative w-[4.5rem] shrink-0 text-right text-xs tabular-nums" role={running ? 'status' : undefined}>
-        <span className={`text-muted-foreground transition-opacity duration-300 ${running ? 'opacity-0' : 'opacity-100'}`}>
-          {info.nextAt ? `next ${formatClock({ iso: info.nextAt, timeZone })}` : 'off'}
-        </span>
-        <span
-          className={`absolute inset-0 font-medium text-success transition-opacity duration-300 ${running ? 'opacity-100' : 'opacity-0'}`}
-          aria-hidden={!running}
-        >
-          Running
-        </span>
+      {/* Always there, so a screen reader hears its text change. */}
+      <span
+        className={running ? 'col-span-2 flex h-7 items-center justify-end gap-1.5 text-xs font-medium text-foreground' : 'sr-only'}
+        role="status"
+      >
+        {running ? (
+          <>
+            <LoaderCircle className="size-3.5 shrink-0 animate-spin" aria-hidden />
+            {status.firstCheck === 'running' && !status.hadResults ? 'Your first check is running' : 'The check is running'}
+          </>
+        ) : null}
       </span>
-      <Tooltip content={running ? 'Running now' : `Run the ${schedule.label.toLowerCase()} checks now`}>
-        <Button
-          size="icon"
-          variant="outline"
-          className="h-7 w-7 shrink-0 disabled:opacity-100 @max-md:row-span-2"
-          disabled={forcing !== null || running}
-          onClick={() => onForce(schedule.kind)}
-          aria-label={`Run the ${schedule.kind} checks now`}
-        >
-          {running ? (
-            <LoaderCircle className="h-3.5 w-3.5 animate-spin text-success" />
-          ) : (
-            <Play className={`h-3.5 w-3.5 transition-opacity ${forcing ? 'opacity-40' : ''}`} />
-          )}
-        </Button>
-      </Tooltip>
+      {running ? null : (
+        <>
+          <span className="w-[4.5rem] shrink-0 text-right text-xs tabular-nums text-muted-foreground">
+            {info.nextAt ? `next ${formatClock({ iso: info.nextAt, timeZone })}` : 'off'}
+          </span>
+          <Tooltip content={`Run the ${schedule.label.toLowerCase()} checks now`}>
+            <Button
+              size="icon"
+              variant="outline"
+              className="h-7 w-7 shrink-0 disabled:opacity-100 @max-md:row-span-2"
+              disabled={forcing !== null}
+              onClick={() => onForce(schedule.kind)}
+              aria-label={`Run the ${schedule.kind} checks now`}
+            >
+              <Play className={`h-3.5 w-3.5 transition-opacity ${forcing ? 'opacity-40' : ''}`} />
+            </Button>
+          </Tooltip>
+        </>
+      )}
     </div>
   );
 }

@@ -21,7 +21,7 @@ function toJobSummary(row: AgentJobRow): JobSummary {
     platform: accountTag(row.customerId).platform,
     kind: row.kind,
     reason: row.reason,
-    candidates: row.candidates.length,
+    candidates: row.candidates.filter(({ leftOut }) => !leftOut).length,
     status: row.status,
     costUsd: row.costUsd,
     requestedAt: row.requestedAt.toISOString(),

@@ -13,7 +13,6 @@ import { useWait } from '@/hooks/use-wait';
 import { Skeleton } from '@/components/ui/skeleton';
 
 import { SubscriptionWay } from '../model-provider/SubscriptionWay';
-import { StoryAction, useKeySaved } from '../setup/StoryAction';
 import { SETUP_KEY } from '../setup/use-setup';
 import { ANTHROPIC_KEY_KEY, removeAnthropicKey, saveAnthropicKey, typedKeyProblem, useAnthropicKey } from './anthropic-key-api';
 import { CLAUDE_LOGIN_KEY } from './claude-login-api';
@@ -54,8 +53,6 @@ export function AnthropicKeyPanel({
   const [asked, setAsked] = useState(false);
   const wantsKey = asked || !signedIn;
   const thisComputer = useThisComputer();
-  // On the set-up page the save is the main button of the step.
-  const onKeySaved = useKeySaved();
 
   const refreshLogin = () =>
     Promise.all([queryClient.invalidateQueries({ queryKey: CLAUDE_LOGIN_KEY }), queryClient.invalidateQueries({ queryKey: SETUP_KEY })]);
@@ -81,7 +78,6 @@ export function AnthropicKeyPanel({
       setDone(answer.checked ? 'Saved. Anthropic accepted the key.' : UNCHECKED);
       // The agent takes the key and looks at its login again: the state follows in a moment.
       await refreshLogin();
-      onKeySaved?.();
     }, 'The key is not saved. Try again.');
     // With no answer the key can still be saved: the page looks again.
     if (!saved) void queryClient.invalidateQueries({ queryKey: ANTHROPIC_KEY_KEY });
@@ -159,7 +155,7 @@ export function AnthropicKeyPanel({
         {busy ? <WaitStatus /> : null}
         {form ? (
           // A person who types here keeps the field, and what the save says, when the other login starts to work meanwhile.
-          <form id="anthropic-key-form" onSubmit={save} onInput={() => setAsked(true)} className="space-y-2">
+          <form onSubmit={save} onInput={() => setAsked(true)} className="space-y-2">
             <Label htmlFor="anthropic-key" className={titled ? undefined : 'sr-only'}>
               Anthropic API key
             </Label>
@@ -175,17 +171,9 @@ export function AnthropicKeyPanel({
                 disabled={busy || !key.canStore}
                 className="min-w-0 flex-1 basis-40"
               />
-              {onKeySaved ? (
-                <StoryAction>
-                  <Button type="submit" form="anthropic-key-form" size="lg" loading={busy} disabled={!key.canStore}>
-                    {busy ? 'Checking…' : 'Save and continue'}
-                  </Button>
-                </StoryAction>
-              ) : (
-                <Button type="submit" loading={busy} disabled={!key.canStore}>
-                  {busy ? 'Checking…' : 'Save'}
-                </Button>
-              )}
+              <Button type="submit" loading={busy} disabled={!key.canStore}>
+                {busy ? 'Checking…' : 'Save'}
+              </Button>
               {typing && stored ? (
                 <Button
                   type="button"

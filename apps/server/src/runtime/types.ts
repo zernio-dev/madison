@@ -1,4 +1,4 @@
-// What Madison needs from an agent program, whatever runs it (ZERNIO-4956). Claude Code through the Agent SDK is the one
+// What Madison needs from an agent program, whatever runs it. Claude Code through the Agent SDK is the one
 // runtime today (runtime/claude.ts); other vendors' own programs come behind the same interface. The chat logic in
 // agent.ts (turns, cards, held turns, rewinds, staged learnings) works on these types only.
 

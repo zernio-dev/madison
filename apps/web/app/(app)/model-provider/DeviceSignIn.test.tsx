@@ -127,7 +127,7 @@ describe('the ChatGPT login button', () => {
     expect(screen.queryByText(/login has expired/)).toBeNull();
   });
 
-  it('a refused key of codex login (refused, api_key): a key refused, never an expired ChatGPT login (ZERNIO-4989)', async () => {
+  it('a refused key of codex login (refused, api_key): a key refused, never an expired ChatGPT login', async () => {
     render(<DeviceSignIn model={{ ...model('refused'), codexLoginRefused: 'api_key' }} onChange={vi.fn()} />);
     expect(await screen.findByText(/OpenAI refused the API key that Codex logged in with \(codex login\)/)).toBeTruthy();
     expect(screen.getByText('Key refused')).toBeTruthy();

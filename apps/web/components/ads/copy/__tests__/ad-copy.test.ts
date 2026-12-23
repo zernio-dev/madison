@@ -59,6 +59,16 @@ describe('ad copy', () => {
     expect(rawLinesOf([{ url: 'x' }])).toBeNull();
   });
 
+  it('leaves lines with a value that a copy line does not show to the list of values', () => {
+    const fieldsOf = (after: unknown) =>
+      adCopyFromDiff({ diff: [{ field: 'headlines', before: null, after, beforeAvailable: false }], platform: 'google', creates: true })
+        ?.fields;
+    expect(fieldsOf([{ text: 'A', pinnedField: 'HEADLINE_1' }, 'B'])).toEqual(new Set(['headlines']));
+    expect(fieldsOf([{ text: 'A', pinnedField: null }])).toEqual(new Set(['headlines']));
+    expect(fieldsOf([{ text: 'A', status: 'paused' }])).toBeUndefined();
+    expect(fieldsOf([{ text: 'A', pinnedField: 'SOMEWHERE' }])).toBeUndefined();
+  });
+
   it('compares an edit by text: kept, added, removed, and a moved pin', () => {
     const lines = compareLines({
       before: [
@@ -203,6 +213,23 @@ describe('ad copy', () => {
       ],
     );
     expect(creativesFromDiff({ platform: 'facebook', diff: [entry('headline', 'A')] })).toEqual([]);
+  });
+
+  it('keeps each value of an ad of `creatives` that has no place of its own: nothing, and a name that is no name', () => {
+    const [one] = creativesFromDiff({ platform: 'facebook', diff: [entry('creatives', [{ name: ' ', headline: 'A', body: null }])] });
+    expect([one!.name, one!.rest.map(({ field, after }) => [field, after])]).toEqual([
+      'Ad 1',
+      [
+        ['name', ' '],
+        ['body', null],
+      ],
+    ]);
+  });
+
+  it('does not read a line with two pins as one with the first pin', () => {
+    const line = { text: 'A', pinnedField: 'HEADLINE_1', pin: 'HEADLINE_2' };
+    expect(rawLinesOf([line], { strict: true })).toBeNull();
+    expect(rawLinesOf([{ text: 'A', pinnedField: 'HEADLINE_1' }], { strict: true })).toHaveLength(1);
   });
 
   it('gives a Demand Gen headline its 40 characters, and draws no search ad for Demand Gen or Performance Max', () => {

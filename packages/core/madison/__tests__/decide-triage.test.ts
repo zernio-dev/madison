@@ -27,7 +27,7 @@ const carrying = (findingId: string, evidence: JobCandidate['evidence'], overrid
   job({ candidates: [{ findingId, severity: 'warn', evidence, why: 'opened' }], ...overrides });
 const decide = (args: Partial<Parameters<typeof decideTriage>[0]>) =>
   decideTriage({ live: [], changed: [], jobs: [], now: NOW, config: madisonConfig(), ...args });
-const NOTHING = { reason: null, candidates: [], omitted: { count: 0, byCheck: {} } };
+const NOTHING = { reason: null, candidates: [], leftOut: [], omitted: { count: 0, byCheck: {} } };
 
 describe('decideTriage', () => {
   it('asks about what the sweep opened or escalated', () => {
@@ -158,5 +158,58 @@ describe('decideTriage', () => {
       'stale-warn-old',
     ]);
     expect(decision.omitted).toEqual({ count: 5, byCheck: { 'budget-limited': 5 } });
+  });
+
+  const many = (evidence: JobCandidate['evidence'] = {}) =>
+    Array.from({ length: 95 }, (_, index) => liveFinding({ id: `f${index}`, checkKey: 'budget-limited', evidence }));
+
+  it('keeps old problems that do not fit in the first review of an account as looked at, so that no hour asks for them again', () => {
+    const live = many({ lostToBudget: 20 });
+    const first = decide({ live, firstReview: true });
+    expect([first.candidates.length, first.leftOut.length, first.omitted.count]).toEqual([40, 55, 55]);
+    expect(first.leftOut[0]).toEqual({ findingId: 'f40', severity: 'warn', evidence: { lostToBudget: 20 }, why: 'stale', leftOut: true });
+    const jobs = [job({ candidates: [...first.candidates, ...first.leftOut] })];
+    expect(decide({ live, jobs })).toEqual(NOTHING);
+    // One of them that moves comes back.
+    const moved = live.map((finding) => (finding.id === 'f90' ? { ...finding, evidence: { lostToBudget: 60 } } : finding));
+    expect(decide({ live: moved, jobs }).candidates.map(({ findingId, why }) => [findingId, why])).toEqual([['f90', 'moved']]);
+  });
+
+  it('keeps nothing as looked at in a later review, nor a problem that this sweep opened', () => {
+    const live = many();
+    expect(decide({ live }).leftOut).toEqual([]);
+    expect(
+      decide({ live, firstReview: true, changed: live.map(({ id }) => ({ findingId: id, type: 'opened' as const })) }).leftOut,
+    ).toEqual([]);
+  });
+
+  /** A sweep each hour, with the jobs of the last day as run-sweep.ts reads them. The hours with a review, and the problems that it showed. */
+  function threeDays(everReviewed: boolean) {
+    const live = many();
+    const all: AgentJobRow[] = [];
+    const shown = new Set<string>();
+    const hours: number[] = [];
+    for (let hour = 0; hour < 72; hour++) {
+      const now = new Date(NOW.getTime() + hour * HOUR_MS);
+      const jobs = all.filter(({ requestedAt }) => requestedAt.getTime() >= now.getTime() - madisonConfig().triage.staleAfterMs);
+      const decision = decide({ live, jobs, now, firstReview: !everReviewed && all.length === 0 });
+      if (!decision.reason) continue;
+      hours.push(hour);
+      for (const { findingId } of decision.candidates) shown.add(findingId);
+      all.unshift(job({ candidates: [...decision.candidates, ...decision.leftOut], requestedAt: now }));
+    }
+    return { hours, shown: shown.size };
+  }
+
+  it('shows every one of 95 problems on a quiet account, one review after the first model and then in turns', () => {
+    const { hours, shown } = threeDays(false);
+    expect(shown).toBe(95);
+    expect(hours.filter((hour) => hour < 24)).toEqual([0]);
+  });
+
+  it('asks as before on an account that had a review: the next hours take what did not fit', () => {
+    const { hours, shown } = threeDays(true);
+    expect(shown).toBe(95);
+    expect(hours.filter((hour) => hour < 24)).toEqual([0, 1, 2]);
   });
 });

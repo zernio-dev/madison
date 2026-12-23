@@ -1,4 +1,4 @@
-// Web access of a cloud chat (ZERNIO-5033), through the object and the hook as the platform wires them: web_fetch on
+// Web access of a cloud chat, through the object and the hook as the platform wires them: web_fetch on
 // Madison's tools host (the Worker fetches, never the sandbox; the address rules, the DNS check, the daily cap and the
 // log line), and Anthropic's web search held to the run's budget. A job has neither.
 

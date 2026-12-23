@@ -1,4 +1,4 @@
-// The Gemini runtime against the REAL Gemini CLI (ZERNIO-4972): skipped unless MADISON_TEST_GEMINI_BIN names the CLI's
+// The Gemini runtime against the REAL Gemini CLI: skipped unless MADISON_TEST_GEMINI_BIN names the CLI's
 // entry (`gemini.js`). The model is a fake Gemini API on 127.0.0.1 and the MCP server a fake Zernio behind Madison's real
 // proxy; every other outbound request goes to a local proxy that refuses it. No network, no key.
 

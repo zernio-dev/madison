@@ -295,6 +295,12 @@ test('a Zernio write outside ads passes only after the Allow on that exact call,
       'a batch cannot use one Allow twice',
     )
 
+    proxy.approve('s1', GATEWAY, post('Hi'))
+    proxy.approve('s2', GATEWAY, post('Hi'))
+    proxy.dropApprovals('s1')
+    assert.equal(await runs(one.key, call('call_operation', post('Hi'))), false, 'an Allow of a stopped turn')
+    assert.equal(await runs(two.key, call('call_operation', post('Hi'))), true, 'the Allow of another chat stays')
+
     proxy.approve('s1', 'mcp__zernio__create_post', { body: {} })
     now += APPROVAL_MS + 1
     assert.equal(await runs(one.key, call('create_post', { body: {} })), false, 'an old Allow')
@@ -420,6 +426,17 @@ test('fails closed: a body that is not plain UTF-8 JSON messages is refused, and
 test('a body over the cap is refused, by its content-length or while it streams', async () => {
   const { up, post } = await rig({ kind: 'chat', sessionId: 's' })
   try {
+    // Small in bytes, but many values, or lists deep in lists.
+    for (const rows of [`[${'0,'.repeat(250_000)}0]`, `${'['.repeat(600)}${']'.repeat(600)}`]) {
+      const refused = await post(call('posts_list', {}).replace('"arguments":{}', `"arguments":{"rows":${rows}}`))
+      assert.equal(refused.status, 400)
+      assert.match(await refused.text(), /too many values/)
+    }
+    assert.equal(up.seen.length, 0)
+    const text = call('posts_list', { text: ',[{'.repeat(200_000) })
+    assert.equal((await post(text)).status, 200, 'signs in a text are no values')
+    assert.equal(up.seen.length, 1)
+    up.seen.length = 0
     assert.equal((await post('{}', { 'content-length': String(MAX_BODY + 1) })).status, 413)
     const chunk = new Uint8Array(1024 * 1024).fill(0x20)
     let sent = 0
@@ -463,8 +480,10 @@ test('methods: each kind of process gets only what its CLI uses', async () => {
       else assert.equal(((await read.json()) as { error?: unknown }).error !== undefined, true, `${scope.kind} resources/read`)
       assert.equal((await post('{"jsonrpc":"2.0","method":"whatever"}')).status, 202, 'a refused notification is dropped')
       const task = await post(msg('tasks/get'))
-      assert.equal(((await task.json()) as { error?: unknown }).error === undefined, scope.kind !== 'probe', `${scope.kind} tasks/get`)
-      assert.equal(up.seen.length, n + (scope.kind === 'chat' ? 1 : 0) + (scope.kind === 'probe' ? 0 : 1))
+      assert.notEqual(((await task.json()) as { error?: unknown }).error, undefined, `${scope.kind} tasks/get`)
+      const asTask = '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"posts_list","arguments":{},"task":{"ttl":1}}}'
+      assert.match(await (await post(asTask)).text(), /without \\"task\\"/, `${scope.kind} a call as a task`)
+      assert.equal(up.seen.length, n + (scope.kind === 'chat' ? 1 : 0))
     } finally {
       await up.close()
     }
@@ -608,6 +627,16 @@ test('what goes on is rebuilt from known fields: case variants, extra keys and o
       }),
     )
     assert.deepEqual(JSON.parse(up.seen.at(-1)!.body).params.capabilities, { roots: { listChanged: true } })
+    const start = { protocolVersion: 'x', clientInfo: { name: 'c', version: '1' } }
+    await post(
+      JSON.stringify({
+        jsonrpc: '2.0',
+        id: 0,
+        method: 'initialize',
+        params: { ...start, capabilities: { roots: {}, Elicitation: {}, SAMPLING: {} }, other: 1 },
+      }),
+    )
+    assert.deepEqual(JSON.parse(up.seen.at(-1)!.body).params, { ...start, capabilities: { roots: {} } })
   } finally {
     await up.close()
   }

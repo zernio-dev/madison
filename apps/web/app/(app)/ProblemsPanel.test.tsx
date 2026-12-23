@@ -59,6 +59,7 @@ function show({ items }: { items: Problem[] }) {
     <QueryClientProvider client={new QueryClient()}>
       <AccountsProvider value={zones}>
         <ProblemsPanel
+          empty={{ checked: true, only: null }}
           page={{ items, total: items.length, live: [], matching: [] }}
           now="2026-10-13T08:00:00.000Z"
           pager={pager}
@@ -200,6 +201,7 @@ describe('ProblemsPanel Review button', () => {
     const { unmount } = render(
       <QueryClientProvider client={new QueryClient()}>
         <ProblemsPanel
+          empty={{ checked: true, only: null }}
           page={{
             items: [problem({ reviewRequest: { status: 'done', error: null, finishedAt: '2026-10-13T08:12:00.000Z' } })],
             total: 1,
@@ -261,6 +263,7 @@ describe('ProblemsPanel with nothing important', () => {
     render(
       <QueryClientProvider client={new QueryClient()}>
         <ProblemsPanel
+          empty={{ checked: true, only: null }}
           page={{ items: [], total: 0, live, matching: [] }}
           now="2026-10-13T08:00:00.000Z"
           pager={pager}
@@ -278,6 +281,7 @@ describe('ProblemsPanel with nothing important', () => {
     render(
       <QueryClientProvider client={new QueryClient()}>
         <ProblemsPanel
+          empty={{ checked: true, only: null }}
           page={{ items: [], total: 0, live: [], matching: [] }}
           now="2026-10-13T08:00:00.000Z"
           pager={pager}
@@ -287,6 +291,23 @@ describe('ProblemsPanel with nothing important', () => {
       </QueryClientProvider>,
     );
     expect(screen.getByText('No open problems')).toBeTruthy();
+  });
+
+  it('does not say that nothing is wrong before a check has ended well', () => {
+    render(
+      <QueryClientProvider client={new QueryClient()}>
+        <ProblemsPanel
+          empty={{ checked: false, only: null }}
+          page={{ items: [], total: 0, live: [], matching: [] }}
+          now="2026-10-13T08:00:00.000Z"
+          pager={pager}
+          filtered={false}
+          checks={[]}
+        />
+      </QueryClientProvider>,
+    );
+    expect(screen.getByText('No results yet.')).toBeTruthy();
+    expect(screen.queryByText('No open problems')).toBeNull();
   });
 });
 
@@ -319,6 +340,7 @@ describe('ProblemFilters', () => {
     render(
       <QueryClientProvider client={new QueryClient()}>
         <ProblemsPanel
+          empty={{ checked: true, only: null }}
           page={{ items: [], total: 0, live: [], matching: [] }}
           now="2026-10-13T08:00:00.000Z"
           pager={pager}

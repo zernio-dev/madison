@@ -6,7 +6,7 @@ import { zernioApiReads } from './zernio-api-reads';
 /**
  * Everything Madison reads of Zernio's own data: its ad objects (campaigns, ad sets and ads). Madison's
  * database has none of Zernio's tables, so these reads go through Zernio's public API:
- * `zernioApiReads` (ZERNIO-2764). A runtime can register its own with `setZernioReads` at startup; tests register fakes.
+ * `zernioApiReads`. A runtime can register its own with `setZernioReads` at startup; tests register fakes.
  */
 export interface ZernioReads {
   /** The names of these ad sets (Google ad groups); an ad set the sync has not seen, or holds without a name, is absent. */

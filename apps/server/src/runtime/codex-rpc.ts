@@ -1,4 +1,4 @@
-// JSON-RPC with one `codex app-server` process (ZERNIO-4956): one JSON message per line on stdin and stdout.
+// JSON-RPC with one `codex app-server` process: one JSON message per line on stdin and stdout.
 // Requests from Madison get answers; notifications go to the listeners; requests from Codex (a question to the person,
 // an approval) go to `onServerRequest`, whose answer, or error, goes back.
 
@@ -29,6 +29,8 @@ export class RpcError extends Error {
 
 const REQUEST_TIMEOUT_MS = 120_000
 const STDERR_KEEP = 20
+/** The longest line that is kept, as for the Gemini CLI. */
+const LINE_MAX = 16 * 1024 * 1024
 
 export class CodexRpc {
   private next = 1
@@ -45,9 +47,15 @@ export class CodexRpc {
   }
 
   private child: RpcChild
+  private readonly lineMax: number
+  private dropping = false
 
-  constructor(child: RpcChild) {
+  private readonly log: (line: string) => void
+
+  constructor(child: RpcChild, { lineMax = LINE_MAX, log = () => {} }: { lineMax?: number; log?: (line: string) => void } = {}) {
     this.child = child
+    this.lineMax = lineMax
+    this.log = log
     child.stdout.setEncoding?.('utf8')
     child.stdout.on('data', (chunk: string | Buffer) => this.onData(String(chunk)))
     child.stderr?.on('data', (chunk: string | Buffer) => {
@@ -75,8 +83,23 @@ export class CodexRpc {
     while ((i = this.buffer.indexOf('\n')) >= 0) {
       const line = this.buffer.slice(0, i).trim()
       this.buffer = this.buffer.slice(i + 1)
-      if (line) this.onLine(line)
+      if (this.dropping) this.dropping = false
+      else if (line) this.onLine(line)
     }
+    if (!this.dropping && this.buffer.length > this.lineMax) this.dropLine()
+    if (this.dropping) this.buffer = ''
+  }
+
+  /** A line over the limit is dropped, not the process: it serves every chat. A reply in it fails its request. */
+  private dropLine(): void {
+    this.dropping = true
+    this.log(`codex: dropped a line over ${this.lineMax} characters`)
+    const id = Number(/^\s*\{(?:"jsonrpc":"2\.0",)?"id":(\d+),"(?:result|error)"/.exec(this.buffer.slice(0, 64))?.[1])
+    const p = this.pending.get(id)
+    if (!p) return
+    this.pending.delete(id)
+    clearTimeout(p.timer)
+    p.reject(new RpcError('request', null, `the reply was over ${this.lineMax} characters`))
   }
 
   private onLine(line: string): void {
@@ -151,9 +174,15 @@ export class CodexRpc {
 }
 
 /** Starts `codex app-server` and does the handshake. */
-export async function startCodexRpc(opts: { bin: string; env: NodeJS.ProcessEnv; cwd: string; clientVersion: string }): Promise<CodexRpc> {
+export async function startCodexRpc(opts: {
+  bin: string
+  env: NodeJS.ProcessEnv
+  cwd: string
+  clientVersion: string
+  log?: (line: string) => void
+}): Promise<CodexRpc> {
   const child = spawn(opts.bin, ['app-server'], { env: opts.env, cwd: opts.cwd, stdio: ['pipe', 'pipe', 'pipe'] })
-  const rpc = new CodexRpc(child)
+  const rpc = new CodexRpc(child, { log: opts.log })
   const failed = new Promise<never>((_, reject) => child.once('error', (err) => reject(err)))
   failed.catch(() => {})
   try {

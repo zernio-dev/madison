@@ -73,7 +73,7 @@ export default function ConfirmDialog({
         // oxlint-disable-next-line react/no-array-index-key -- items have no stable id to key on
         <li key={i} className="flex gap-2">
           <StatusDot tone="danger" className="mt-1.5" />
-          <span>{c}</span>
+          <span className="min-w-0 wrap-anywhere">{c}</span>
         </li>
       ))}
     </ul>

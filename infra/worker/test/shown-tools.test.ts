@@ -1,4 +1,4 @@
-// Madison's own tools that the thread draws (ZERNIO-5043): render_chart and propose_rule, through the object and the hook as the
+// Madison's own tools that the thread draws: render_chart and propose_rule, through the object and the hook as the
 // platform wires them. The chat gets the call and its result as events of madison-agentd's shape, whatever CLI made it; a wrong
 // input, a turn that ended and a job put nothing in a chat.
 

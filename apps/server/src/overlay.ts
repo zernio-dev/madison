@@ -1,4 +1,4 @@
-// The agent's folder from two roots (ZERNIO-4574): `defaults/`, which ships with the code, and the company folder on top.
+// The agent's folder from two roots: `defaults/`, which ships with the code, and the company folder on top.
 // A company file replaces the default with the same path. The agent always sees today's paths (CLAUDE.md, knowledge/,
 // assets/, .claude/skills/); on disk both roots keep skills in `skills/`, so this map goes both ways.
 //

@@ -23,7 +23,7 @@ export async function ingestAgentEvents({
   await storeReports(db, { session, events });
   const unseen = events.filter((event) => event.seq > session.lastSeq);
   const ackSeq = await storeChatEvents(db, { session, events, state: projectSessionState(unseen) });
-  return { ackSeq };
+  return ackSeq === null ? null : { ackSeq };
 }
 
 /** Every `session.report` of the batch, resends included: the upsert keeps the highest revision, so a replay is harmless. */

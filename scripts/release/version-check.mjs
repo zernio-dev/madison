@@ -12,6 +12,7 @@ const CLIENT = new RegExp(`madison-agentd/(${NUMBER})`, 'g');
 const PLACES = [
   ['apps/server/package.json', /^  "version": "([^"]*)"/gm, 1],
   ['apps/server/src/guard.ts', CLIENT, 1],
+  ['packages/core/madison/version.ts', new RegExp(`MADISON_VERSION = '(${NUMBER})'`, 'g'), 1],
   ['apps/server/test/agent-user.test.ts', CLIENT, 1],
   ['apps/server/test/shell-folders.test.ts', CLIENT, 1],
   // Every tag that the README names.
@@ -66,7 +67,8 @@ export function notesProblems(root, version) {
   if (more >= 0 && parts.plus !== plus)
     bad(plus ? `after the highlights there must be "${plus}"` : 'every change is a highlight, so the line "Plus ..." goes');
 
-  if (!parts.update.includes('npx @zernio/madison update')) bad('"How to update" must have the command npx @zernio/madison update');
+  if (!parts.update.includes('npx @zernio/madison@latest update'))
+    bad('"How to update" must have the command npx @zernio/madison@latest update');
 
   const pictures = `https://raw.githubusercontent.com/zernio-dev/madison/v${version}/docs/releases/images/v${version}/`;
   for (const [, alt, address] of text.matchAll(/!\[([^\]]*)\]\(([^)]*)\)/g)) {
@@ -82,7 +84,10 @@ export function notesProblems(root, version) {
   }
   for (const [address, tag] of text.matchAll(/https:\/\/[^\s)]*\/v(\d+\.\d+\.\d+)[^\s)]*/g))
     if (tag !== version) bad(`${address} is a link to another version`);
-  for (const [word] of text.matchAll(/madison-dev\b|\bZERNIO-\d+|\bCVE-\d+-\d+|(?<![\w/])@(?!zernio\/madison\b)[\w-]+|<!--/g))
+  // Of zernio-dev, public notes name the public repository and its two images only.
+  for (const [word] of text.matchAll(/\bzernio-dev\/(?!madison(?:-web|-agent)?(?![\w-]|\.(?!git\b)\w))[\w.-]+/g))
+    bad(`"${word}" does not go in public notes`);
+  for (const [word] of text.matchAll(/\bZERNIO-\d+|\bCVE-\d+-\d+|(?<![\w/])@(?!zernio\/madison\b)[\w-]+|<!--/g))
     bad(`"${word}" does not go in public notes`);
   return problems;
 }

@@ -5,6 +5,7 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { FAKE_SECRETS, fakeProviderError, fakeSecretsIn, leaksIn } from '@madison/errors/leaks'
 import { SessionManager } from '../src/agent.ts'
+import { createApp, type Deps } from '../src/app.ts'
 import type { Config } from '../src/config.ts'
 import { claudeEvents } from '../src/runtime/claude.ts'
 import { Store } from '../src/store.ts'
@@ -172,4 +173,63 @@ test('a step or a plan that the person refused is no failure, and their words ar
     assert.equal(stored.content, 'Not allowed.', tool)
   }
   assert.ok(!c.logs.join('\n').includes('their words'))
+})
+
+test('Stop while the process starts: the message does not go out, and the turn ends as stopped', async () => {
+  for (const stops of [true, false]) {
+    const c = chat()
+    const sent: unknown[] = []
+    let start = () => {}
+    const ready = new Promise<void>((resolve) => (start = resolve))
+    Object.assign(c.live, { turnActive: false, ready, proc: { ...c.live.proc, send: (m: unknown) => sent.push(m) } })
+    c.manager.beginTurn(c.live, { text: 'hello', images: [] })
+    if (stops) await c.manager.interrupt(S)
+    start()
+    await new Promise((resolve) => setImmediate(resolve))
+    const end = c.events().findLast((e) => e.type === 'turn.completed')?.payload as { status: string } | undefined
+    assert.equal(sent.length, stops ? 0 : 1)
+    assert.equal(end?.status, stops ? 'interrupted' : undefined)
+    assert.equal(c.store.getSession(S)!.status, stops ? 'idle' : 'running')
+    c.manager.shutdown?.()
+  }
+})
+
+test('an event stream whose reader is slow ends, and the next one goes on from its last event', async () => {
+  const c = chat()
+  const app = createApp({ cfg, version: 't', log: () => {}, store: c.store, manager: c.manager } as unknown as Deps)
+  const open = async (after: number) => {
+    const res = await app.request(`/sessions/${S}/events?after=${after}`, { headers: { authorization: `Bearer ${cfg.token}` } })
+    return res.body!.pipeThrough(new TextDecoderStream()).getReader()
+  }
+  c.store.append(S, 'session.status', { status: 'running' })
+  const slow = await open(0)
+  const first = (await slow.read()).value!
+  await new Promise((resolve) => setImmediate(resolve))
+  for (let i = 0; i < 10_050; i++) c.store.append(S, 'session.status', { status: 'idle' })
+  let text = first
+  for (;;) {
+    const { done, value } = await slow.read()
+    if (done) break
+    text += value
+  }
+  const seqs = [...text.matchAll(/^id: (\d+)$/gm)].map((m) => Number(m[1]))
+  assert.ok(seqs.length < 100)
+  const next = await open(seqs.at(-1)!)
+  assert.match((await next.read()).value!, new RegExp(`^id: ${seqs.at(-1)! + 1}$`, 'm'))
+  await next.cancel()
+})
+
+test('a second Stop starts no timer of its own, and each Stop drops the open Allows', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const c = chat()
+  const dropped: string[] = []
+  c.manager.cfg = { ...cfg, mcpProxy: { dropApprovals: (id: string) => dropped.push(id) } }
+  Object.assign(c.live, { interruptTimer: null })
+  await c.manager.interrupt(S)
+  const timer = () => (c.live as unknown as { interruptTimer: unknown }).interruptTimer
+  const first = timer()
+  assert.ok(first)
+  await c.manager.interrupt(S)
+  assert.equal(timer(), first)
+  assert.deepEqual(dropped, [S, S])
 })

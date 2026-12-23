@@ -7,7 +7,7 @@ const APP_PURGE_TIMEOUT_MS = 300_000
  * The daily purge, in the apps: each named callback app removes the chats deleted more than 30 days ago from
  * its database, and asks this service to purge each one first (DELETE /sessions/:id?purge=true); it also removes the
  * routines deleted more than 30 days ago, which this service never holds. Only the named apps are
- * asked; the default app is one of them since ZERNIO-4127 (`DEFAULT_CALLBACK_APP`), or Zernio, which keeps no chats. A failure is logged; the next day's run tries again.
+ * asked; the default app is one of them (`DEFAULT_CALLBACK_APP`), or Zernio, which keeps no chats. A failure is logged; the next day's run tries again.
  */
 export async function askAppsToPurge({
   apps,

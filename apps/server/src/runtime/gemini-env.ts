@@ -1,4 +1,4 @@
-// The Gemini runtime of the install (ZERNIO-4972), from the service's env, when MADISON_PROVIDER=gemini:
+// The Gemini runtime of the install, from the service's env, when MADISON_PROVIDER=gemini:
 // - GEMINI_API_KEY: the key of a paid Gemini API plan. Without it, the key that a person typed in the web app
 //   (`api/internal/madison/provider-key/gemini`), held in this process's memory only. The setting wins. The key goes to one place
 //   only: the environment of the Gemini CLI (gemini-config.ts geminiEnv). It is never written to a file or a log.

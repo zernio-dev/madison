@@ -291,6 +291,9 @@ test('page parts: a title, links resolved and deduplicated, a cut text, and a fr
     ['https://e.com/a', 'https://e.com/dir/b?c=1'],
   )
   assert.equal(htmlLinks('<a href="/x">'.repeat(500), 'https://e.com/', 3).length, 1)
+  assert.deepEqual(htmlLinks(`<a href="/${'x'.repeat(600)}"><a href="/y">`, 'https://e.com/'), ['https://e.com/y'])
+  // The same link many times: only the first ones are looked at.
+  assert.deepEqual(htmlLinks(`${'<a href="/x">'.repeat(5000)}<a href="/y">`, 'https://e.com/'), ['https://e.com/x'])
   // Many unclosed `<a` cost no more than the page's length.
   const started = Date.now()
   htmlLinks('<a '.repeat(200_000), 'https://e.com/')

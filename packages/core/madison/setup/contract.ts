@@ -27,6 +27,8 @@ export interface AdsConnection {
   adAccountName: string | null;
   /** What Zernio says needs attention. A connection can work and have some. */
   issues: string[];
+  /** With `unknown`: Zernio has not answered yet, and the next read waits for it. The page says "Checking", never a state. */
+  checking?: true;
 }
 
 /** Claude Code as the agent service runs it: Madison installs it, and the person has nothing to do. */
@@ -44,6 +46,12 @@ export interface SetupStatus {
    * nothing new runs on Claude and no Claude login is needed. Missing when the agent service does not answer: then Claude's.
    */
   model?: ModelLogin;
+  /**
+   * There is no model, and nothing is wrong: this Madison never had one, or the owner of a hosted workspace has no key of it stored. The
+   * checks run without it; its reviews, chats and routines wait for one. Only a clear answer. A login or key that is refused or was lost has
+   * no `modelNone`: a person must repair it.
+   */
+  modelNone?: true;
   /** Null when the agent service does not say (it is down, or from before the field). */
   claudeCode: ClaudeCodeStatus | null;
   /** The agent service did not answer. */
@@ -52,6 +60,8 @@ export interface SetupStatus {
   agentHasKey: boolean | null;
   zernio: ZernioState;
   ads: AdsConnection[];
+  /** A quick read that did not wait for all of Zernio: the full read comes right after it (readSetup). */
+  later?: true;
   /** Nothing is known to be missing. One ad platform is enough. */
   complete: boolean;
   /**
@@ -125,11 +135,22 @@ export type SetupAnswer = SetupStatus & {
   nextRuns: NextRuns | null;
 };
 
-type Steps = Pick<SetupStatus, 'claude' | 'model' | 'agentDown' | 'agentHasKey' | 'zernio' | 'ads'>;
+type Steps = Pick<SetupStatus, 'claude' | 'model' | 'modelNone' | 'agentDown' | 'agentHasKey' | 'zernio' | 'ads'>;
 
 /** Whether the install's runtime has no login: Claude's, Codex's, or a Gemini key, whichever runs. Only a clear answer. */
 export const loginNeeded = ({ claude, model }: Pick<SetupStatus, 'claude' | 'model'>): boolean =>
   model && model.runtime !== 'claude' ? model.needed : claude?.state === 'needed';
+
+/** Whether the install's runtime has its login: only a clear answer. Neither this nor `loginNeeded` holds while the agent service does not say. */
+export const hasModel = ({ claude, model }: Pick<SetupStatus, 'claude' | 'model'>): boolean =>
+  model && model.runtime !== 'claude' ? model.signedIn && !model.needed : claude?.state === 'ok';
+
+/** Whether the login is needed because there is none at all: not one that is refused, nor a fault that a login does not repair. */
+export const hasNoLogin = ({ claude, model }: Pick<SetupStatus, 'claude' | 'model'>): boolean => {
+  if (!loginNeeded({ claude, model })) return false;
+  if (model?.runtime === 'codex') return !model.refused && !model.endpointKeyMissing && !model.programMissing;
+  return model?.runtime === 'gemini' || claude?.kind === null;
+};
 
 /** An ad account is chosen in the settings, and it works or Madison cannot check it now. The set-up page's rule too (story.ts). */
 export const hasWorkingAdAccount = (ads: Steps['ads']): boolean =>
@@ -153,9 +174,9 @@ export const needsAttention = (steps: Steps): boolean => settingsNeedAttention(s
 
 const keyMissing = (zernio: ZernioState): boolean => zernio === 'no_key' || zernio === 'wrong_key';
 
-/** The part of `needsAttention` that a person fixes in Settings: the agent service, the model's login, the Zernio key. */
-export const settingsNeedAttention = ({ agentDown, agentHasKey, claude, model, zernio }: Omit<Steps, 'ads'>): boolean =>
-  agentDown || agentHasKey === false || loginNeeded({ claude, model }) || keyMissing(zernio);
+/** The part of `needsAttention` that a person fixes in Settings: the agent service, the model's login, the Zernio key. With no model yet nothing is broken. */
+export const settingsNeedAttention = ({ agentDown, agentHasKey, claude, model, modelNone, zernio }: Omit<Steps, 'ads'>): boolean =>
+  agentDown || agentHasKey === false || (loginNeeded({ claude, model }) && !modelNone) || keyMissing(zernio);
 
 /** The other part, for the Ad accounts page. With no key that works the page can do nothing: that is one for Settings. */
 export const accountsNeedAttention = ({ zernio, ads }: Pick<Steps, 'zernio' | 'ads'>): boolean =>

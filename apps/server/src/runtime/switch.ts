@@ -1,6 +1,6 @@
 // The runtime of new chats, jobs, titles and rule drafts follows the wanted provider (model-choice.ts `wanted()`), once its check
 // passes; /health's `running` is this switch's provider:
-// MADISON_PROVIDER of the settings, else the provider chosen in the web app's page (ZERNIO-4956). Codex and Gemini are started
+// MADISON_PROVIDER of the settings, else the provider chosen in the web app's page. Codex and Gemini are started
 // the first time they are chosen, with no service restart, and stay started for the chats that run on them: a chat keeps the
 // runtime its conversation started on (agent.ts). Their keys and sign-ins are their own (runtime/codex-keys.ts, codex-login.ts,
 // runtime/gemini-env.ts); with none, their turns fail with a plain line, and the web app's login gate holds work and says so.

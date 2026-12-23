@@ -1,4 +1,4 @@
-// The agent's own Linux user (ZERNIO-4215). With AGENT_USER set, every claude CLI child (chats, jobs, the startup probe,
+// The agent's own Linux user. With AGENT_USER set, every claude CLI child (chats, jobs, the startup probe,
 // titles) runs as that user through sudo, so its shell cannot read this service's env file, data folder or environment.
 // Unset, the CLI runs as the service's user. For the strongest setup, use it with AGENT_MCP_PROXY=on: docs/user/agent-user.md.
 
@@ -248,7 +248,7 @@ export type AgentCheckPaths = {
   /**
    * The jobs' folder (jobsDirOf), with each `job-*` in it: the agent's own, no link, nothing open to its group or others,
    * and the folder above it closed to writes of others (else the shell user could rename it and put its own in its place).
-   * Else a chat's shell could reach a job's files (ZERNIO-4992). None without a shell user.
+   * Else a chat's shell could reach a job's files. None without a shell user.
    */
   private?: string[]
   /** Must be readable (files). */
@@ -742,7 +742,7 @@ export function agentWorkspaces(
 const privateWorktreesDir = (dataDir: string): string => join(dataDir, 'worktrees')
 
 /**
- * Where the jobs' workspaces are (ZERNIO-4992): with a shell user, `<WORKTREES_DIR>/.jobs`, a folder of the agent user with
+ * Where the jobs' workspaces are: with a shell user, `<WORKTREES_DIR>/.jobs`, a folder of the agent user with
  * mode 0700, and each `job-<id>` in it the same. The shell user, which runs every chat's commands, cannot list, read or
  * write there itself. A chat can still reach it through its file tools or the sync scripts, which run as the owner (see
  * "What stays open" in docs/user/agent-user.md). Null without a shell user: the shell then runs as the agent
@@ -775,7 +775,7 @@ export async function makeJobsDir(agent: AgentUser, dir: string, run: AgentRun =
   await run(JOBS_DIR_SCRIPT, [dir])
 }
 
-/** A job's workspace from before ZERNIO-4992, directly in WORKTREES_DIR: `job-` and a job id (schema.ts ID), nothing else. */
+/** A job's workspace from before the jobs had a folder of their own, directly in WORKTREES_DIR: `job-` and a job id (schema.ts ID), nothing else. */
 const OLD_JOB_FOLDER = /^job-[0-9a-f]{24}$/
 
 /** As the agent user: the names of the folders directly in `$1` that start with `job-`. `-type d` is never a link. */

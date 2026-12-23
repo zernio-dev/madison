@@ -18,7 +18,7 @@ export const CONNECT_METHODS = new Set([
   'prompts/list',
   'logging/setLevel',
 ])
-/** Tasks act only on tasks a gated `tools/call` started (a call with `task`): chats and jobs. */
+/** Work that goes on after its call: no process starts any, and an id does not say which chat or job it belongs to. */
 export const TASK_METHODS = new Set(['tasks/get', 'tasks/result', 'tasks/list', 'tasks/cancel'])
 /** What only a chat's CLI may do on top (ReadMcpResourceTool, an MCP prompt). Jobs deny those tools; the probe calls nothing. */
 export const CHAT_METHODS = new Set([
@@ -44,6 +44,9 @@ const fold = (k: string): string =>
     .toLowerCase()
     .replace(/[-._]/g, '')
 
+/** What a server may ask of a client only when the client says that it answers it. */
+const UNANSWERED: ReadonlySet<string> = new Set(['elicitation', 'sampling'])
+
 /**
  * One message rebuilt from the fields JSON-RPC and MCP define, or a reason it is refused (400). What goes on is this
  * copy, so a server that reads keys loosely (in another case, or extra ones) sees only what was checked:
@@ -51,8 +54,8 @@ const fold = (k: string): string =>
  * - The client's answer to a server request keeps `id` and `result` or `error`.
  * - `tools/call` keeps `name`, `arguments` (an object), `_meta` and `task`.
  * - Every request's `_meta` keeps only `progressToken` (`metaKept`).
- * - `initialize` loses the `elicitation` and `sampling` client capabilities: the service answers neither, and a
- *   key holder must not be able to accept a server's confirm step in place of staff.
+ * - `initialize` keeps `protocolVersion`, `clientInfo` and `capabilities`, without the client's `elicitation` and
+ *   `sampling` in any spelling: the service answers neither, and staff confirm, not the client.
  */
 function canonical(m: Record<string, unknown>): Record<string, unknown> | string {
   if (m.jsonrpc !== '2.0') return 'jsonrpc must be "2.0"'
@@ -79,9 +82,14 @@ function canonical(m: Record<string, unknown>): Record<string, unknown> | string
       ...(p._meta !== undefined ? { _meta: p._meta } : {}),
       ...(p.task !== undefined ? { task: p.task } : {}),
     }
-  } else if (m.method === 'initialize' && params && isMessage(params.capabilities)) {
-    const { elicitation: _e, sampling: _s, ...capabilities } = params.capabilities
-    params = { ...params, capabilities }
+  } else if (m.method === 'initialize' && params) {
+    const { protocolVersion, clientInfo, capabilities, _meta } = params
+    const able = isMessage(capabilities)
+      ? Object.fromEntries(Object.entries(capabilities).filter(([k]) => !UNANSWERED.has(fold(k))))
+      : capabilities
+    params = Object.fromEntries(
+      Object.entries({ protocolVersion, clientInfo, capabilities: able, _meta }).filter(([, value]) => value !== undefined),
+    )
   }
   if (params !== undefined && '_meta' in params) {
     const { _meta: meta, ...rest } = params
@@ -101,7 +109,7 @@ function metaKept(meta: unknown): { _meta?: { progressToken: string | number } }
 }
 
 /** Two keys of one object that a loose reader could take for one (see `fold`), anywhere in `v`; null when there are none. */
-function caseClash(v: unknown): string | null {
+export function caseClash(v: unknown): string | null {
   const stack: unknown[] = [v]
   while (stack.length > 0) {
     const x = stack.pop()
@@ -162,10 +170,35 @@ export const refusal = (m: Record<string, unknown>, reason: string) =>
 
 /** A JSON-RPC body larger than this is refused (tool arguments are small). */
 export const MAX_BODY = 8 * 1024 * 1024
+/** The most values (each item and each field) of one body: the JSON of many small values takes far more memory than its text. */
+const MAX_BODY_VALUES = 250_000
+const MAX_BODY_DEPTH = 500
+
+/** Whether the JSON in `bytes` has more values than that, or goes too deep. Builds nothing. */
+function hasTooManyValues(bytes: Uint8Array): boolean {
+  let values = 1
+  let depth = 0
+  let inText = false
+  for (let i = 0; i < bytes.length; i++) {
+    const byte = bytes[i]
+    if (inText) {
+      if (byte === 0x5c) i++
+      else if (byte === 0x22) inText = false
+    } else if (byte === 0x22) inText = true
+    else if (byte === 0x2c) values++
+    // `[` or `{`, and `]` or `}`.
+    else if (byte === 0x5b || byte === 0x7b) {
+      values++
+      depth++
+    } else if (byte === 0x5d || byte === 0x7d) depth--
+    if (values > MAX_BODY_VALUES || depth > MAX_BODY_DEPTH) return true
+  }
+  return false
+}
 
 /**
  * The rule for one JSON-RPC message (as `canonical()` rebuilt it) that does not depend on the tool: setup, lists and
- * notifications pass, tasks for chats and jobs, resources and prompts for chats only. A `tools/call` comes back as
+ * notifications pass, resources and prompts for chats only, tasks for nobody. A `tools/call` comes back as
  * `tool`, with the CLI's tool name `mcp__<server>__<tool>`, for the caller's tool rule.
  */
 export function methodRule(
@@ -178,10 +211,11 @@ export function methodRule(
   if (method === undefined) return { behavior: 'allow' }
   if (typeof method !== 'string') return { behavior: 'deny', message: 'Not a JSON-RPC message.' }
   if (method.startsWith('notifications/') || CONNECT_METHODS.has(method)) return { behavior: 'allow' }
-  if (kind !== 'probe' && TASK_METHODS.has(method)) return { behavior: 'allow' }
   if (kind === 'chat' && CHAT_METHODS.has(method)) return { behavior: 'allow' }
   if (method !== 'tools/call') return { behavior: 'deny', message: `${method} is not available to this process.` }
-  const params = (isMessage(m.params) ? m.params : {}) as { name?: unknown; arguments?: unknown }
+  const params = (isMessage(m.params) ? m.params : {}) as { name?: unknown; arguments?: unknown; task?: unknown }
+  if (params.task !== undefined)
+    return { behavior: 'deny', message: 'Tool calls as tasks are not available here: call the tool without "task".' }
   if (typeof params.name !== 'string' || params.name === '') return { behavior: 'deny', message: 'tools/call needs a tool name.' }
   return { behavior: 'tool', toolName: `mcp__${server}__${params.name}`, args: isMessage(params.arguments) ? params.arguments : {} }
 }
@@ -207,6 +241,7 @@ export type ParsedMessage = { original: Record<string, unknown>; message: Record
  * a `clash` the model can act on.
  */
 export function parseMessages(bytes: Uint8Array): { batch: boolean; items: ParsedMessage[] } | string {
+  if (hasTooManyValues(bytes)) return 'the body has too many values, or lists too deep in lists: send less in one call'
   let parsed: unknown
   try {
     parsed = JSON.parse(new TextDecoder('utf-8', { fatal: true, ignoreBOM: false }).decode(bytes))

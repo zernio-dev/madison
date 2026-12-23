@@ -1,8 +1,32 @@
 import { getDb } from '@madison/core/db';
-import { deleteChatSession, insertChatSession } from '../repositories/chat.repository';
+import { ApiError } from '../../api/errors';
+import { ErrorCodes } from '../../api/error-codes';
+import { windowKey } from '../../limits/counters';
+import { PgLimitsRepository } from '../../limits/pg';
+import { effectiveCaps, readCaps } from '../../limits/policy';
+import { cloudMode } from '../install-mode';
+import { countNewChatSessions, deleteChatSession, insertChatSession } from '../repositories/chat.repository';
+import { requireModel } from '../services/require-model';
 import { agentBackend } from './agent-backend';
 import type { ChatSession } from './contract';
 import { toChatSession } from './map-rows';
+
+/** The new chats of a hosted workspace in a day (UTC, as its messages), or as many as its messages of a day when staff allow it more of these. The scheduler's runs are not held back. */
+const NEW_CHATS_A_DAY = 300;
+
+async function requireRoomForChat(workspaceId: string): Promise<void> {
+  const since = new Date(windowKey('day', new Date()));
+  const started = await countNewChatSessions(getDb(), { workspaceId, since });
+  if (started < NEW_CHATS_A_DAY) return;
+  const own = await new PgLimitsRepository(getDb()).read(workspaceId);
+  const most = Math.max(NEW_CHATS_A_DAY, effectiveCaps(readCaps(process.env), own?.overrides ?? {}).turnsPerDay);
+  if (started < most) return;
+  throw new ApiError({
+    code: ErrorCodes.USAGE_LIMIT_REACHED,
+    status: 429,
+    message: `This workspace started ${most} chats today, the most it can. Try again tomorrow.`,
+  });
+}
 
 /**
  * The row exists before madison-agentd hears of the session: its first callback would otherwise meet a 404 and drop the backlog.
@@ -25,6 +49,8 @@ export async function createChatSession({
   /** The routine whose run opens the chat. */
   routine?: { id: string; name: string };
 }): Promise<ChatSession> {
+  await requireModel({ workspaceId });
+  if (cloudMode()) await requireRoomForChat(workspaceId);
   const db = getDb();
   const row = await insertChatSession(db, {
     workspaceId,

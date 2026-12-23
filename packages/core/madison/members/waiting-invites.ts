@@ -23,7 +23,7 @@ export type RunsStatements = { execute: (query: SQL) => PromiseLike<{ rows: unkn
  */
 export async function waitingInvites(db: RunsStatements, userId: string): Promise<WaitingInvite[]> {
   const { rows } = await db.execute(
-    sql`select i.id, i.workspace_name, i.inviter_name, i.inviter_email, i.role,
+    sql`select i.id, left(i.workspace_name, 80) as workspace_name, left(i.inviter_name, 80) as inviter_name, i.inviter_email, i.role,
         exists (select 1 from public.madison_auth_users b where b.email = i.inviter_email and b.email_verified) as known
       from public.madison_invites_of_person(${userId}) i`,
   );
@@ -54,7 +54,7 @@ export async function inviteOfLink(
   if (found?.email !== email) return null;
   return open(found.workspace_id, async (tx) => {
     const { rows: invites } = await tx.execute(
-      sql`select coalesce(nullif(s.settings->'workspace'->>'name', ''), w.name) as workspace_name, b.name as inviter_name,
+      sql`select left(coalesce(nullif(s.settings->'workspace'->>'name', ''), w.name), 80) as workspace_name, left(b.name, 80) as inviter_name,
           case when b.email_verified then b.email end as inviter_email, i.role
         from madison_invites i
         join madison_workspaces w on w.id = i.workspace_id and w.status <> 'deleting'

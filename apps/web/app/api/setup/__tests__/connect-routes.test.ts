@@ -5,7 +5,7 @@ import { ApiError } from '@madison/core/api/errors';
 
 const h = vi.hoisted(() => ({
   requireStaffApi: vi.fn(),
-  listAdAccounts: vi.fn(),
+  readAdAccountList: vi.fn(),
   chooseAdAccount: vi.fn(),
   forgetAdAccount: vi.fn(),
   readRulesStatus: vi.fn(),
@@ -52,7 +52,7 @@ const ROUTES: Record<string, (over?: { origin?: string | null }) => Promise<Resp
   rules: () => RULES(),
   forget: (over) => DELETE(request('DELETE', { query: '?platform=meta', ...over })),
 };
-const services = [h.listAdAccounts, h.chooseAdAccount, h.forgetAdAccount, h.readRulesStatus];
+const services = [h.readAdAccountList, h.chooseAdAccount, h.forgetAdAccount, h.readRulesStatus];
 
 beforeEach(() => {
   vi.resetAllMocks();

@@ -135,6 +135,8 @@ export function redactUrlCredentials(text: string, url = ''): string {
 const firstLine = (err: unknown, url: string): string =>
   redactUrlCredentials((err as Error)?.message ?? String(err), url).split('\n')[0] ?? ''
 
+const FORCED_INTERVAL_MS = 30_000
+
 export class CodeMirror {
   readonly dir: string
   /** As configured: it may carry a token. Only for masking; git gets `cleanUrl` and `env`. */
@@ -147,6 +149,9 @@ export class CodeMirror {
   private exec: Exec
   private log: (msg: string) => void
   private minIntervalMs: number
+  /** The same for a sync with `force`, and for the one after a failure: the calls of all chats wait in one line. */
+  private forcedIntervalMs: number
+  private failed: { at: number; err: CodebaseError } | null = null
   private chain: Promise<unknown> = Promise.resolve()
   private cloning = false
   private lastSyncAt = 0
@@ -176,6 +181,7 @@ export class CodeMirror {
     const log = opts.log ?? (() => {})
     this.log = (msg) => log(redactUrlCredentials(msg, url))
     this.minIntervalMs = opts.minIntervalMs ?? 5 * 60_000
+    this.forcedIntervalMs = Math.min(FORCED_INTERVAL_MS, this.minIntervalMs)
   }
 
   private serial<T>(fn: () => Promise<T>): Promise<T> {
@@ -253,7 +259,7 @@ export class CodeMirror {
 
   /**
    * Brings the mirror to origin/main (hard reset: it is read-only, so anything else in it is noise).
-   * Without `force`, a sync within `minIntervalMs` of the last one only reports the current head.
+   * Within `minIntervalMs` of the last sync (with `force`, 30 seconds), it only reports the current head.
    */
   sync(opts: { force?: boolean } = {}): Promise<SyncResult> {
     if (this.cloning)
@@ -275,7 +281,8 @@ export class CodeMirror {
       throw new CodebaseError('missing', `no codebase mirror at ${this.dir}; the service clones it at startup, check its log`)
     // Also for a sync that is skipped: a failed check must not wait for the interval.
     await this.scrubOrigin()
-    if (!opts.force && Date.now() - this.lastSyncAt < this.minIntervalMs) {
+    if (this.failed && Date.now() - this.failed.at < this.forcedIntervalMs) throw this.failed.err
+    if (Date.now() - this.lastSyncAt < (opts.force ? this.forcedIntervalMs : this.minIntervalMs)) {
       return { dir: this.dir, head: await this.head(), commits: [], skipped: true }
     }
     const before = (await this.head()).sha
@@ -286,8 +293,11 @@ export class CodeMirror {
     } catch (err) {
       const line = firstLine(err, this.url)
       this.log(`codebase: sync failed: ${line}`)
-      throw new CodebaseError('git_failed', line)
+      const failed = new CodebaseError('git_failed', line)
+      this.failed = { at: Date.now(), err: failed }
+      throw failed
     }
+    this.failed = null
     this.lastSyncAt = Date.now()
     const head = await this.head()
     let commits: string[] = []
@@ -311,7 +321,7 @@ export function formatSync(r: SyncResult, repoName: string): string {
     `${repoName} mirror at ${r.dir} (read-only; grep and read it, never edit, install or build).`,
     `HEAD ${r.head.sha.slice(0, 7)} ${r.head.date} ${r.head.subject}`,
   ]
-  if (r.skipped) lines.push('Synced less than five minutes ago, not fetched again.')
+  if (r.skipped) lines.push('Synced a moment ago, not fetched again. For a newer commit, call this tool again after 30 seconds.')
   else if (r.commits.length === 0) lines.push('Already up to date with origin/main.')
   else {
     lines.push(`${r.commits.length}${r.commits.length >= COMMITS_MAX ? '+' : ''} new commit(s) since the last sync:`)
@@ -371,7 +381,10 @@ export async function runCodebaseTool(m: CodeMirror | null = mirror): Promise<Ca
     return {
       isError: true,
       content: [
-        { type: 'text', text: `Codebase sync failed (${code}): ${redactUrlCredentials((err as Error)?.message ?? String(err), m.url)}.` },
+        {
+          type: 'text',
+          text: `Codebase sync failed (${code}): ${redactUrlCredentials((err as Error)?.message ?? String(err), m.url)}. The next try is after 30 seconds.`,
+        },
       ],
     }
   }

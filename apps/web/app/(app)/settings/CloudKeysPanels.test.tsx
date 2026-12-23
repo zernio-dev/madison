@@ -18,6 +18,7 @@ vi.mock('next/link', () => ({
 }));
 
 const NONE = { state: 'none', last4: null };
+const UNREADABLE = { state: 'unreadable', last4: null };
 const state = (
   overrides: Record<string, unknown> = {},
   canChange = true,
@@ -33,7 +34,7 @@ const KEY = ['sk', 'ant', 'api03', 'made-up-key-abcdefghijklmnopANT1'].join('-')
 
 const calls: { method: string; url: string; body?: unknown }[] = [];
 /** What the set-up and the members answer, for the notice: by default a set-up that is done and no members read. */
-const others: { setup: unknown; people: unknown } = { setup: {}, people: {} };
+const others: { setup: unknown; people: unknown; rulesOn: unknown } = { setup: {}, people: {}, rulesOn: null };
 function serve(first: ReturnType<typeof state>, after: ReturnType<typeof state> = first) {
   // As the server does: it answers with what was saved last.
   let now = first;
@@ -47,6 +48,8 @@ function serve(first: ReturnType<typeof state>, after: ReturnType<typeof state> 
       if (method === 'DELETE') return Response.json(after);
       if (url === '/api/setup') return Response.json(others.setup);
       if (url === '/api/workspace/members') return Response.json(others.people);
+      if (url === '/api/rules/stop-automatic') return new Promise<Response>(() => {});
+      if (url === '/api/settings/zernio-login') return Response.json(others.rulesOn);
       return Response.json(now);
     }),
   );
@@ -57,6 +60,7 @@ beforeEach(() => {
   calls.length = 0;
   others.setup = {};
   others.people = {};
+  others.rulesOn = { on: 0, automatic: 0, complete: true };
 });
 afterEach(() => {
   cleanup();
@@ -204,7 +208,7 @@ describe('the keys in Settings', () => {
     expect(field('Zernio API key')).toBeTruthy();
     await press('Cancel');
     await press('Remove: Zernio API key');
-    expect(zernio.getByText('Rules that are on and automations that boost posts go on in Zernio.')).toBeTruthy();
+    expect(zernio.getByText('Automations that boost posts stay on.')).toBeTruthy();
     expect(calls.some((call) => call.method === 'DELETE')).toBe(false);
     await press('Remove');
     await waitFor(() => expect(calls.some((call) => call.method === 'DELETE' && call.url === '/api/settings/keys/zernio')).toBe(true));
@@ -215,7 +219,22 @@ describe('the keys in Settings', () => {
     show(<CloudKeysPanels />);
     await row('Anthropic API key');
     await press('Remove: Anthropic API key');
-    expect(screen.queryByText(/go on in Zernio/)).toBeNull();
+    expect(screen.queryByText(/go on in Zernio|stay on/)).toBeNull();
+  });
+
+  it('says which rules stay on before the key goes, when Madison has no other way to Zernio', async () => {
+    others.rulesOn = { on: 3, automatic: 2, complete: true };
+    serve(state());
+    show(<CloudKeysPanels />);
+    const zernio = await row('Zernio API key');
+    await press('Remove: Zernio API key');
+    expect(await zernio.findByText('3 rules stay on in Zernio. 2 of them can change your ads without asking.')).toBeTruthy();
+    const remove = () => zernio.getByRole<HTMLButtonElement>('button', { name: 'Remove' });
+    expect(remove().disabled).toBe(false);
+    expect(document.body.innerHTML).not.toMatch(RED_OR_ORANGE);
+    // The answer of the stop never comes here: the key stays until it does.
+    await press('Stop all automatic rules');
+    await waitFor(() => expect(remove().disabled).toBe(true));
   });
 
   it('shows a member the states only: no field, no button, and who can change it', async () => {
@@ -411,8 +430,15 @@ describe('the model in use', () => {
 });
 
 describe('CloudKeysNotice', () => {
-  it('sends an owner to the keys in Settings while a needed key is missing', async () => {
+  it('says nothing of a model that nobody added yet: Monitoring says it in its own bar', async () => {
     serve(state());
+    const { container } = show(<CloudKeysNotice />);
+    await waitFor(() => expect(calls).toHaveLength(1));
+    expect(container.textContent).toBe('');
+  });
+
+  it('sends an owner to the keys in Settings when the stored key of the model does not open', async () => {
+    serve(state({ anthropic: UNREADABLE }));
     show(<CloudKeysNotice />);
     expect(await screen.findByText('Madison needs your Anthropic API key before it can chat and run jobs.')).toBeTruthy();
     expect(screen.getByRole('link', { name: 'Add in Settings' }).getAttribute('href')).toBe('/settings#key-anthropic');
@@ -437,14 +463,14 @@ describe('CloudKeysNotice', () => {
       ],
       invites: [],
     };
-    serve(state({ zernio: NONE }, false));
+    serve(state({ zernio: NONE, anthropic: UNREADABLE }, false));
     show(<CloudKeysNotice />);
     expect(await screen.findByText(/Nina Example \(nina@example\.org\), the owner of the workspace, adds them in Settings\./)).toBeTruthy();
     expect(screen.queryByRole('link')).toBeNull();
   });
 
-  it('names both keys when both are missing, and tells a member that an owner adds them', async () => {
-    serve(state({ zernio: NONE }, false));
+  it('names both keys when none of the two works, and tells a member that an owner adds them', async () => {
+    serve(state({ zernio: NONE, anthropic: UNREADABLE }, false));
     show(<CloudKeysNotice />);
     expect(
       await screen.findByText(notice(/your Zernio and Anthropic API keys .* An owner of the workspace adds them in Settings/)),
@@ -453,7 +479,7 @@ describe('CloudKeysNotice', () => {
   });
 
   it("asks for the chosen provider's key only, and goes to its field", async () => {
-    serve(state({ openai: { state: 'set', last4: 'OPA1' } }, true, { provider: 'gemini', model: null }));
+    serve(state({ openai: { state: 'set', last4: 'OPA1' }, gemini: UNREADABLE }, true, { provider: 'gemini', model: null }));
     show(<CloudKeysNotice />);
     expect(await screen.findByText('Madison needs your Gemini API key before it can chat and run jobs on Gemini.')).toBeTruthy();
     expect(screen.getByRole('link', { name: 'Add in Settings' }).getAttribute('href')).toBe('/settings#key-gemini');

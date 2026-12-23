@@ -797,7 +797,7 @@ export function ConversationSidebar({
   const [trashOpen, setTrashOpen] = useState(false);
   const [routineTrashOpen, setRoutineTrashOpen] = useState(false);
   const folders = useFolders(userId);
-  const pins = usePins();
+  const pins = usePins(userId);
   const [renaming, setRenaming] = useState<string | null>(null);
   const createFolder = () => setRenaming(`folder:${folders.create('New folder')}`);
   /** Putting a chat in a folder unpins it and opens the folder, so it shows where it went. */

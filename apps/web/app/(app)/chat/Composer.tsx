@@ -167,6 +167,7 @@ export function Composer({
   mcpServers,
   customTools,
   seed = null,
+  sendNow = null,
   onSend,
   onPlanMode,
   onInterrupt,
@@ -182,6 +183,8 @@ export function Composer({
   planMode: boolean;
   /** Text to start the draft from. Each `token` replaces the draft once, so what is typed after it survives every later render. */
   seed?: { token: string; text: string } | null;
+  /** Each new value sends what is in the box once, as a press on Send. */
+  sendNow?: string | null;
   /** Resolves true when the message was accepted or queued, which clears the draft. */
   onSend: (draft: MessageDraft) => Promise<boolean>;
   /** Absent where there is no plan mode. */
@@ -235,8 +238,9 @@ export function Composer({
 
   /**
    * PromptInput keeps the draft when this throws and clears it when this resolves, so it resolves before the send
-   * finishes: the message leaves the box on the click, and a send that fails puts it back unless something new was typed.
+   * finishes: the message leaves the box on the click, and a send that fails puts it back, before what was typed since.
    */
+  const refusedText = useRef<string | null>(null);
   const submit = async ({ files }: PromptInputMessage) => {
     if (!text.trim() && files.length === 0) throw new Error('Nothing to send');
     const images = await Promise.all(files.map(toFile));
@@ -249,13 +253,24 @@ export function Composer({
     void onSend({ text: message, images }).then((accepted) => {
       setSending(false);
       if (accepted) return;
-      setText((current) => current || message);
+      refusedText.current = message;
+      setText((current) => (current ? typedAfter(message, current) : message));
       if (images.length > 0) draftImages.current?.restore(images);
     });
   };
 
+  const box = useRef<HTMLDivElement>(null);
+  const sentFor = useRef(sendNow);
+  useEffect(() => {
+    if (sendNow === sentFor.current) return;
+    sentFor.current = sendNow;
+    // Only the message that was refused goes by itself. With words that were typed after it, the person sends it.
+    if (unsent.current.trim() !== refusedText.current) return;
+    box.current?.querySelector('form')?.requestSubmit();
+  }, [sendNow]);
+
   return (
-    <div className="space-y-1.5">
+    <div ref={box} className="space-y-1.5">
       {assetError ? (
         <p role="alert" className="px-2 text-xs text-danger">
           {assetError}

@@ -197,7 +197,9 @@ test('model tokens per day: a run is refused when the day’s tokens are used up
   const s = setup({ overrides: { modelTokensPerDay: 1000 } });
   await s.fill('tokens', 1000);
   assert.ok(
-    refused(/^Limit reached \(1,000 model tokens per day\), try again at \d{4}-\d\d-\d\d 00:00 UTC\.$/)(await s.limiter.allow(WS, 'turn')),
+    refused(
+      /^Madison's daily limit is reached \(1,000 model tokens per day\), try again at \d{4}-\d\d-\d\d 00:00 UTC\. This is not a problem with your key\.$/,
+    )(await s.limiter.allow(WS, 'turn')),
   );
 });
 
@@ -541,7 +543,9 @@ test('model calls: allowed under the day’s tokens, refused past them; tokens c
   });
   s.setFailing(false);
   assert.ok(
-    refused(/^Limit reached \(1,000 model tokens per day\), try again at \d{4}-\d\d-\d\d 00:00 UTC\.$/)(await s.limiter.canCallModel(WS)),
+    refused(
+      /^Madison's daily limit is reached \(1,000 model tokens per day\), try again at \d{4}-\d\d-\d\d 00:00 UTC\. This is not a problem with your key\.$/,
+    )(await s.limiter.canCallModel(WS)),
   );
   assert.ok(refused(/suspended/)(await setup({ status: 'suspended' }).limiter.canCallModel(WS)));
   // Nothing is counted for no tokens.

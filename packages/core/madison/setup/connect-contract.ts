@@ -16,13 +16,55 @@ export const startConnectSchema = z.strictObject({ platform, from: z.enum(['setu
 /** The way back carries only this value (`?connect=`): it names the request that the page started, and nothing that Zernio says. */
 export const connectStateSchema = z.string().regex(/^[0-9a-f]{32}$/, { error: 'must be a connect state' });
 
+/** The pages of Zernio where a person does what a login of an ad platform needs first. The answer of a refusal names one (`details.zernioPage`). */
+export const ZERNIO_PAGES = {
+  billing: { text: 'Open Zernio billing', href: 'https://zernio.com/dashboard/billing' },
+  addCard: { text: 'Open Zernio billing', href: 'https://zernio.com/dashboard/billing?add_payment_method=1' },
+  setUpBilling: { text: 'Open Zernio billing', href: 'https://zernio.com/dashboard/billing?set_up_billing=1' },
+  cardCheck: { text: 'Open Zernio billing', href: 'https://zernio.com/dashboard/billing?verify_card=1' },
+  contact: { text: 'Contact Zernio', href: 'https://zernio.com/enterprise' },
+  profiles: { text: 'Open Zernio profiles', href: 'https://zernio.com/dashboard/console-profiles' },
+} as const;
+export type ZernioPage = keyof typeof ZERNIO_PAGES;
+/** A page that an answer names, when it is one of these: a link never comes from an answer. */
+export const zernioPageOf = (name: unknown): ZernioPage | undefined =>
+  typeof name === 'string' && Object.hasOwn(ZERNIO_PAGES, name) ? (name as ZernioPage) : undefined;
+
+/**
+ * What Zernio's way back says of a login that it refused for its billing. The person's address brings it, so it is only two words of a
+ * fixed list, and it counts only when Zernio itself says that the login failed for its billing (`readAdsLogin`).
+ */
+const paymentWordsSchema = z.object({
+  reason: z
+    .enum(['free_tier_exceeded', 'card_verification_required', 'workspace_billing_required', 'enterprise_required'])
+    .optional()
+    .catch(undefined),
+  can_add_card: z.enum(['true', 'false']).optional().catch(undefined),
+});
+export interface PaymentWords {
+  reason?: z.infer<typeof paymentWordsSchema>['reason'];
+  canAddCard?: boolean;
+}
+export function paymentWordsOf(params: URLSearchParams): PaymentWords {
+  const { reason, can_add_card: may } = paymentWordsSchema.parse(Object.fromEntries(params));
+  return { ...(reason ? { reason } : {}), ...(may ? { canAddCard: may === 'true' } : {}) };
+}
+
 /** How a login in Zernio ended: `pending` while the person has not finished it. */
 export interface ConnectOutcome {
   status: 'connected' | 'failed' | 'pending';
   message: string | null;
   /** The person did not allow access on the platform's page: the page says it in its own words. */
   denied?: true;
+  /** The person has something to do in Zernio first, on this page of it. */
+  zernioPage?: ZernioPage;
 }
+
+/**
+ * Why a list of ad accounts is not whole: Zernio did not give `some` of them, or only those behind a login that has `ended` are missing.
+ * Null when it is whole.
+ */
+export type MissingAdAccounts = 'some' | 'ended' | null;
 
 export interface AdAccountChoice {
   connectionId: string;

@@ -127,6 +127,7 @@ describe('the members routes', () => {
       ['bad-email', 400],
       ['already-member', 409],
       ['too-many', 409],
+      ['too-many-today', 429],
       ['not-found', 404],
       ['last-owner', 409],
     ];

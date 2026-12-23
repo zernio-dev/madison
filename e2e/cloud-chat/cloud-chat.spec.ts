@@ -5,14 +5,14 @@ import { expect, type Page, test } from '@playwright/test';
 import { inTheApp } from '../lib/account-menu';
 import { askAboutAlert } from '../lib/ask-madison';
 import { fake, GOOGLE_CONNECTION, usual } from '../lib/fake';
-import { adsRow, chooseAdAccount } from '../lib/flow';
+import { adsRow, chooseAdAccount, modelPanel } from '../lib/flow';
 import { fakeTurnstile, type Person, signInWithGoogle } from '../lib/google';
 import { ANSWERS, KEYS } from '../lib/provider-keys';
 import { seedMonitoringRows } from '../lib/seed-rows';
 import { shot } from '../lib/ui';
 import { ask, callTool, saveKey, TURN_FAILED } from './chat';
 import { dataPanel, deleteInSettings, expectZernioUntouched, rowsOf, sessionsIn, zernioNow } from './exit';
-import { invite, newOwner, openApp, skipSetup, sql, workspaceOf } from './people';
+import { invite, KEY_MISSING, newOwner, openApp, skipSetup, sql, storeKeyThatDoesNotOpen, takeKeyAway, workspaceOf } from './people';
 import { containersNow, sandboxesSince } from './sandboxes';
 
 // Chats of the hosted Madison (MADISON_MODE=cloud), on the Workers as the cloud runs them (start.sh): the app Worker, the workspace's
@@ -129,13 +129,16 @@ test.beforeEach(async ({ page }) => {
   await fakeTurnstile(page);
 });
 
-test('an owner with no model key: the first chat says to add one, and starts no sandbox', async ({ page }) => {
+test('an owner with no model key: the first chat asks for one, and starts no sandbox', async ({ page }) => {
   await signInWithGoogle(page, NINA);
   await page.waitForURL((url) => url.pathname === '/setup', { timeout: 60_000 });
   skipSetup(NINA);
   const from = Date.now();
-  await ask(page, 'How are my ads doing this week?', 'Add your Anthropic API key in Settings.');
-  // Also not after the answer.
+  await page.goto('/chat');
+  await page.getByRole('textbox', { name: 'Message Madison' }).fill('How are my ads doing this week?');
+  await page.getByRole('button', { name: 'Send' }).click();
+  await expect(modelPanel(page).getByLabel('Anthropic API key')).toBeVisible({ timeout: 60_000 });
+  // Also not a moment later.
   await page.waitForTimeout(3000);
   expect(sandboxesSince(from)).toEqual([]);
   await shot(page, 'no-model-key');
@@ -489,15 +492,17 @@ test('a person edits a message: the chat goes back to before it, and Madison ans
   await signInWithGoogle(page, MAYA);
   await page.waitForURL('**/setup', { timeout: 60_000 });
   skipSetup(MAYA);
-  // With no key the first message starts no sandbox: the edited one gets the only one that this workspace can have here (the top of this
-  // file). What Madison knows of the earlier messages is in infra/worker/test/rewind.test.ts.
-  await ask(page, 'How did last week go?', 'Add your Anthropic API key in Settings.');
+  storeKeyThatDoesNotOpen(MAYA);
+  // With a key that does not open the first message starts no sandbox: the edited one gets the only one that this workspace can have here
+  // (the top of this file). What Madison knows of the earlier messages is in infra/worker/test/rewind.test.ts.
+  await ask(page, 'How did last week go?', KEY_MISSING);
   const address = page.url();
+  takeKeyAway(MAYA);
   await page.goto('/settings');
   await saveKey(page, 'Anthropic', KEYS.anthropic);
   await saveKey(page, 'Zernio', process.env.FAKE_ZERNIO_KEY!);
   await page.goto(address);
-  // Not the side bar: with no key no model writes a name for the chat, so its name there stays the first message.
+  // Not the side bar: with no key that opens no model writes a name for the chat, so its name there stays the first message.
   const chat = page.getByRole('region', { name: 'Chat with Madison' });
   await chat.getByText('How did last week go?', { exact: true }).hover();
   await chat.getByRole('button', { name: 'Edit message' }).click();
@@ -513,7 +518,7 @@ test('a person edits a message: the chat goes back to before it, and Madison ans
       .first(),
   ).toBeVisible({ timeout: 150_000 });
   await expect(chat.getByText(TURN_FAILED)).toHaveCount(0);
-  await expect(chat.getByText('Add your Anthropic API key in Settings.')).toHaveCount(0);
+  await expect(chat.getByText(KEY_MISSING)).toHaveCount(0);
   await page.reload();
   await expect(chat.getByText('How did last month go?', { exact: true })).toBeVisible({ timeout: 60_000 });
   await expect(chat.getByText('How did last week go?', { exact: true })).toHaveCount(0);

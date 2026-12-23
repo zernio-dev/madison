@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import type { AdAccountChoice } from '@madison/core/madison/setup/connect-contract';
+import type { AdAccountChoice, MissingAdAccounts } from '@madison/core/madison/setup/connect-contract';
 
 const h = vi.hoisted(() => ({ chat: null as (() => void) | null }));
 vi.mock('@/components/shell/SupportChat', () => ({ useSupportChat: () => h.chat }));
@@ -29,11 +29,17 @@ const onPick = vi.fn();
 const onCancel = vi.fn();
 const onConnect = vi.fn();
 const onReload = vi.fn();
-const open = (accounts: AdAccountChoice[] | null = ACCOUNTS, currentId: string | null = null, problem?: string) =>
+const open = (
+  accounts: AdAccountChoice[] | null = ACCOUNTS,
+  currentId: string | null = null,
+  problem?: string,
+  missing: MissingAdAccounts = null,
+) =>
   render(
     <AdAccountPicker
       accounts={accounts}
       problem={problem}
+      missing={missing}
       platformLabel="Google Ads"
       currentId={currentId}
       onPick={onPick}
@@ -62,6 +68,27 @@ describe('the ad account picker', () => {
     expect(long.innerHTML).not.toMatch(/truncate|text-ellipsis|whitespace-nowrap/);
     expect(long.textContent).toContain('222 · USD · America/New_York');
     expect(screen.getByRole('option', { name: /Beta Boots/ }).textContent).toContain('333 · Beta Inc · EUR · Europe/Madrid');
+  });
+  it('marks an ad account whose login ended', () => {
+    open([account('111', 'Acme Shoes', { loginEnded: true }), account('333', 'Beta Boots')]);
+    expect(screen.getByRole('option', { name: /Acme Shoes/ }).textContent).toContain('Login ended · 111');
+    expect(screen.getByRole('option', { name: /Beta Boots/ }).textContent).not.toContain('Login ended');
+  });
+  it('says when Zernio did not give all of them, and reads the list again', () => {
+    open();
+    expect(screen.queryByText(/did not give all/)).toBeNull();
+    cleanup();
+    open(ACCOUNTS, null, undefined, 'some');
+    expect(screen.getByText('Zernio did not give all your ad accounts.')).toBeTruthy();
+    expect(screen.getAllByRole('option')).toHaveLength(4);
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+    expect(onReload).toHaveBeenCalledTimes(1);
+    cleanup();
+    open(ACCOUNTS, null, undefined, 'ended');
+    expect(screen.getByText('The ad accounts of a login that ended are not in this list.')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Connect again' }));
+    expect(onConnect).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole('button', { name: 'Try again' })).toBeNull();
   });
   it('has one scroll area, the list, and none sideways', () => {
     open();

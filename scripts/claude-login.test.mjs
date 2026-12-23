@@ -360,8 +360,19 @@ test('an .env that is a link stays a link, and its file is changed', (t) => {
   assert.deepEqual(readdirSync(join(c.root, 'keep')), ['madison.env']);
 });
 
-/** The command that setup writes for the page. */
-const command = (c) => /^MADISON_LOGIN_COMMAND='(.*)'$/m.exec(c.dotenv())?.[1] ?? null;
+/** The commands that setup writes for the page. */
+const written = (c, name) => new RegExp(`^${name}='(.*)'$`, 'm').exec(c.dotenv())?.[1] ?? null;
+const command = (c) => written(c, 'MADISON_LOGIN_COMMAND');
+const update = (c) => written(c, 'MADISON_UPDATE_COMMAND');
+/** Makes the folder a clone: on this branch, or on no branch, as after a clone of a tag. */
+function clone(c, branch = null) {
+  const git = (...args) =>
+    execFileSync('git', ['-C', c.dir, '-c', 'user.name=Test', '-c', 'user.email=test@example.com', ...args], { env: c.options.env });
+  git('init', '-q', '-b', branch ?? 'main');
+  if (branch) return;
+  git('commit', '-q', '--allow-empty', '-m', 'A release');
+  git('checkout', '-q', '--detach');
+}
 
 test('setup writes the command that fits the install, which works from any folder, and corrects it when the folder moved', (t) => {
   const c = install(t, { env: null });
@@ -390,4 +401,92 @@ test('a folder whose name a shell reads in another way gives no command', (t) =>
   const { status, said } = c.run(null, ['--yes', '--no-start']);
   assert.equal(status, 0, said);
   assert.equal(command(c), null);
+});
+
+test('setup writes the command of the update that fits how the folder was made', (t) => {
+  const c = install(t, { env: null });
+  const setup = (more) => {
+    const { status, said } = c.run(null, ['--yes', '--no-start'], more);
+    assert.equal(status, 0, said);
+  };
+  setup();
+  assert.equal(update(c), null, 'files that are no clone and no release: the page shows the guide');
+
+  // A clone. The folder of the test has a space.
+  clone(c);
+  setup();
+  const steps = `cd "${c.dir}" && scripts/backup && git describe --tags --always && git fetch --tags && git checkout {version} && scripts/setup`;
+  assert.equal(update(c), steps);
+  const before = c.dotenv();
+  setup();
+  assert.equal(c.dotenv(), before, 'a second run changes nothing');
+
+  // The files of a release, from npx or from curl: with the same command, also when a person runs scripts/setup by hand.
+  writeFileSync(
+    join(c.dir, '.madison-release'),
+    `${/MADISON_VERSION:-([0-9.]+)/.exec(readFileSync(join(c.dir, 'compose.yaml'), 'utf8'))[1]}\n`,
+  );
+  setup();
+  assert.equal(update(c), `npx @zernio/madison@latest update --dir "${c.dir}"`);
+  assert.equal(c.dotenv().match(/^MADISON_UPDATE_COMMAND=/gm).length, 1);
+  // What a shell makes of it: the folder is one word.
+  const words = spawnSync('sh', ['-c', `npx() { printf '%s\\n' "$@"; }; ${update(c)}`], { ...c.options, cwd: '/', encoding: 'utf8' });
+  assert.deepEqual(words.stdout.split('\n').slice(0, -1), ['@zernio/madison@latest', 'update', '--dir', c.dir]);
+});
+
+test('the default folder of a release needs no --dir', (t) => {
+  const c = install(t, { env: null, folder: 'madison' });
+  writeFileSync(
+    join(c.dir, '.madison-release'),
+    `${/MADISON_VERSION:-([0-9.]+)/.exec(readFileSync(join(c.dir, 'compose.yaml'), 'utf8'))[1]}\n`,
+  );
+  assert.equal(c.run(null, ['--yes', '--no-start'], { HOME: c.root }).status, 0);
+  assert.equal(update(c), 'npx @zernio/madison@latest update');
+});
+
+for (const name of ['a $(touch x) b', 'a"b', "a'b", 'a`id`b', 'a\\b', 'a!b', 'a#b', 'a\nb', 'a\u001b[31mb'])
+  test(`a folder with ${JSON.stringify(name)} in its name gives no command to paste`, (t) => {
+    const c = install(t, { env: null, folder: name });
+    clone(c);
+    const { status, said } = c.run(null, ['--yes', '--no-start']);
+    assert.equal(status, 0, said);
+    assert.equal(update(c), null);
+    assert.equal(command(c), null);
+  });
+
+test('a folder with ; & | ( ) or * in its name stays one word of the command', (t) => {
+  const c = install(t, { env: null, folder: 'a; touch x & (b) | * ~' });
+  clone(c);
+  assert.equal(c.run(null, ['--yes', '--no-start']).status, 0);
+  const [cd] = update(c).split(' && scripts/backup');
+  assert.equal(
+    spawnSync('sh', ['-c', `${cd} && pwd`], {
+      ...c.options,
+      cwd: '/',
+      encoding: 'utf8',
+    }).stdout.trim(),
+    c.dir,
+  );
+});
+
+test('a clone on main gets its new version with git pull; any other branch, or a .git that git cannot read, gives no command', (t) => {
+  const commandOf = (make) => {
+    const c = install(t, { env: null });
+    make(c);
+    const { status, said } = c.run(null, ['--yes', '--no-start']);
+    assert.equal(status, 0, said);
+    return update(c)?.replace(c.dir, 'F') ?? null;
+  };
+  assert.equal(
+    commandOf((c) => clone(c, 'main')),
+    'cd "F" && scripts/backup && git describe --tags --always && git pull && scripts/setup',
+  );
+  assert.equal(
+    commandOf((c) => clone(c, 'mine')),
+    null,
+  );
+  assert.equal(
+    commandOf((c) => mkdirSync(join(c.dir, '.git'))),
+    null,
+  );
 });

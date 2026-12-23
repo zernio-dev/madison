@@ -1,4 +1,4 @@
-// A cloud chat's brain edits (ZERNIO-5033): each chat run gets a fresh writable copy of the brain with its own staged
+// A cloud chat's brain edits: each chat run gets a fresh writable copy of the brain with its own staged
 // files on top; after the run, what it changed in the four folders is staged in R2 (outside the brain) and the chat's
 // card is told; the app takes the staged files to publish them, and the decision clears them. The sandbox's brain
 // folder is simulated here: the copy, the hash list, `cat`, and the staged files written back.

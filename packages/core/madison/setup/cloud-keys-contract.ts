@@ -62,7 +62,7 @@ export interface CloudKeyState {
 }
 
 /** Where "Connect Zernio" starts, and where the person lands after Zernio's page. */
-export const ZERNIO_CONNECT_PATHS = { setup: '/setup', settings: '/settings' } as const;
+export const ZERNIO_CONNECT_PATHS = { setup: '/setup', settings: '/settings', monitoring: '/', rules: '/rules' } as const;
 export type ZernioConnectFrom = keyof typeof ZERNIO_CONNECT_PATHS;
 
 /**

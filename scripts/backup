@@ -20,7 +20,7 @@ lock
 finish() {
   [ -z "$file" ] || rm -f "$file.partial"
   [ -z "$reading" ] || stop_reading
-  start_again || code=1
+  start_again || [ "$code" != 0 ] || code=1
   unlock
   exit "$code"
 }

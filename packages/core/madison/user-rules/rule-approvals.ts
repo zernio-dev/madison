@@ -1,10 +1,11 @@
+import { createHash } from 'node:crypto';
 import { z } from 'zod';
 import { relayedWords, reportError } from '@madison/errors';
 import { ErrorCodes } from '../../api/error-codes';
 import { ApiError } from '../../api/errors';
 import { logger } from '../../logger';
 import { approversOf, asksFirst } from './automation-body';
-import { changedValueOf, changedValuesSchema } from './changed-value';
+import { changedValueOf, changedValuesSchema, otherValuesOf, recordedValuesOf } from './changed-value';
 import { NO_PLAIN_REASON } from './contract';
 import type { approvalDecisionSchema, ApprovalOutcome, RuleApproval, RuleApprovals } from './contract';
 import { accountOf, asked, type Caller, namesOf, readUserRule, readUserRules, refused } from './manage-rules';
@@ -49,6 +50,18 @@ const jobSchema = z.object({ id: z.string(), status: z.string(), errors: z.array
 const isApprover = ({ approvers, email }: { approvers: string[]; email: string }) =>
   approvers.some((one) => one.toLowerCase() === email.toLowerCase());
 
+/** One text for the changes of a request, whatever the order in which Zernio gives them and their values. */
+const versionOf = (changes: z.infer<typeof approvalSchema>['changes']): string =>
+  createHash('sha256')
+    .update(
+      JSON.stringify(
+        changes
+          .map(({ actionId, type, subject, previous, target }) => [actionId, type, subject.id, recordedValuesOf({ previous, target })])
+          .sort(([a], [b]) => String(a).localeCompare(String(b))),
+      ),
+    )
+    .digest('hex');
+
 type AskingRule = Awaited<ReturnType<typeof readUserRules>>['rules'][number];
 
 async function approvalsOf({
@@ -91,11 +104,13 @@ async function approvalsOf({
     expiresAt,
     canDecide: canDecide && canWrite && named,
     emailed: named && isApprover({ approvers: to ?? [], email: caller.email }),
+    version: versionOf(changes),
     changes: changes.map(({ actionId, type, subject, previous, target }) => ({
       id: actionId,
       type,
       name: subject.name ?? subject.id,
-      ...changedValueOf({ previous, target }),
+      ...changedValueOf({ type, previous, target }),
+      others: otherValuesOf({ type, previous, target }),
     })),
   }));
   return { items, complete: !cursor };
@@ -103,9 +118,17 @@ async function approvalsOf({
 
 export async function listRuleApprovals({ caller }: { caller: Caller }): Promise<RuleApprovals> {
   const api = zernioRulesApi();
-  const [{ rules, notRead, complete }, canWrite] = await Promise.all([readUserRules({ workspaceId: caller.workspaceId }), canWriteRules()]);
+  const [{ rules, notRead, unsorted, complete }, canWrite] = await Promise.all([
+    readUserRules({ workspaceId: caller.workspaceId }),
+    canWriteRules(),
+  ]);
   const asking = rules.filter(({ automation }) => asksFirst(automation));
-  const page: RuleApprovals = { items: [], unread: namesOf(notRead.filter(({ asks }) => asks !== false)), complete };
+  const page: RuleApprovals = {
+    items: [],
+    unread: namesOf(notRead.filter(({ asks }) => asks !== false)),
+    // A request can wait on an ad account where Madison has not found its own rules yet. Its own ones never ask.
+    complete: complete && !unsorted.some(asksFirst),
+  };
   for (let start = 0; start < asking.length; start += LISTS_AT_ONCE) {
     const group = asking.slice(start, start + LISTS_AT_ONCE);
     const lists = await Promise.allSettled(group.map((rule) => approvalsOf({ api, rule, caller, canWrite })));
@@ -173,7 +196,7 @@ export async function decideApproval({
   caller,
   ruleId,
   approvalId,
-  input: { customerId, decision, requestId },
+  input: { customerId, decision, requestId, version },
 }: {
   caller: Caller;
   ruleId: string;
@@ -195,6 +218,10 @@ export async function decideApproval({
   if (approval.status !== 'pending') throw refused(`Nobody needs to decide this any more: it is ${approval.status}.`);
   if (!approval.canDecide)
     throw refused("The person whose Zernio account Madison uses is not an approver of this rule. Decide with the link in Zernio's email.");
+  if (decision === 'approve' && !version)
+    throw refused('This page is older than Madison is now. Reload it, look at the changes again, and approve them then.');
+  if (decision === 'approve' && version !== versionOf(approval.changes))
+    throw refused('These changes are not the ones that you saw. Close this, look at the changes again, and approve them then.');
   asked({ caller, action: `${decision} the changes of a rule`, customerId, ruleId, approvalId });
   if (decision === 'reject') {
     await api({

@@ -1,13 +1,14 @@
 import { getDb, withWorkspace } from '../../db/client';
 import { isWorkspaceDeleted } from '../../db/workspace-deleted';
-import { acceptInviteById, type MembersDb, MembersError, type Person, type Replaced } from './members';
+import { acceptInviteById, checkInvite, type MembersDb, MembersError, type Person, type Replaced } from './members';
+
+/** For the sign-in of a hosted Madison with an invite link: throws `MembersError` with the reason when it does not let this person in. */
+export const checkInviteOfLink = (inviteId: string, person: Person): Promise<void> => checkInvite(getDb(), { inviteId, person });
 
 /**
- * For the sign-in of a hosted Madison: the person who arrived with an invite link joins its workspace (`acceptInviteById`,
- * by the invite's id, the hash of the link's token). Call it before the sign-in makes a new workspace for a person with
- * none: a person who belongs to a workspace cannot join another. Throws `MembersError` with the reason when the link does
- * not let this person in. `link`: they showed the link. `replace` is their own workspace, when they agreed that it goes (never at the
- * sign-in itself).
+ * For the page /join of a hosted Madison: the person who said yes joins the workspace of the invite (`acceptInviteById`, by the invite's
+ * id, the hash of the link's token). Throws `MembersError` with the reason when the invite does not let this person in: a person who
+ * belongs to a workspace cannot join another. `link`: they showed the link. `replace` is their own, empty workspace, which goes.
  */
 export function joinWithInvite(
   inviteId: string,

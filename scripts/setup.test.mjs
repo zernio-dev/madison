@@ -2103,6 +2103,14 @@ test('setup does not start Madison while a backup or restore runs, or after a re
   const [, command] = /none runs: then run (rmdir .+\/backups\/\.running) and try again\./.exec(busy.said);
   execFileSync('bash', ['-c', command]);
   assert.ok(!existsSync(join(c.dir, 'backups/.running')));
+  // The mark of a restore that left a container: its folder is not empty.
+  mkdirSync(join(c.dir, 'backups/.running'));
+  c.write('backups/.running/container', 'madison-restore-write-7\n');
+  const left = run();
+  assert.equal(left.status, 1);
+  const [, remove] = /Run docker rm -f madison-restore-write-7, then (rm -r .+\/backups\/\.running), and try again\./.exec(left.said);
+  execFileSync('bash', ['-c', remove]);
+  assert.ok(!existsSync(join(c.dir, 'backups/.running')));
   c.write('backups/.half-way', '');
   const half = run();
   assert.equal(half.status, 1);
@@ -2427,7 +2435,7 @@ test('the model provider and its key come from the environment, are written in .
   assert.equal(again.status, 0, again.said);
   assert.deepEqual(values('MADISON_PROVIDER'), ['codex']);
   assert.match(again.said, /Model provider: it is set already/);
-  // The provider of .env wins, so the note says where to change it (ZERNIO-4989).
+  // The provider of .env wins, so the note says where to change it.
   assert.match(
     again.said,
     /GEMINI_API_KEY of this terminal is not used: \.env names the model provider codex, and \.env wins\. Set MADISON_PROVIDER=gemini in \.env/,
@@ -2435,7 +2443,7 @@ test('the model provider and its key come from the environment, are written in .
   for (const run of [said, again.said])
     assert.ok(!run.includes('log Codex in') && !run.includes('your Claude login is missing'), 'Codex has a key: nothing to log in');
 
-  // A provider in .env that setup does not know: the note does not show that value (ZERNIO-4989).
+  // A provider in .env that setup does not know: the note does not show that value.
   const odd = clone(t);
   writeFileSync(join(odd.dir, '.env'), 'MADISON_PROVIDER=not-a-provider-x1\n');
   const oddRun = odd.runWith({ args: ['--yes'], more: { GEMINI_API_KEY: GEMINI_KEY, ANTHROPIC_API_KEY: API_KEY } });
@@ -2481,7 +2489,7 @@ test('the model provider and its key come from the environment, are written in .
   assert.ok(!onGemini.said.includes('your Claude login is missing'), onGemini.said);
   schemaAccepts(gemini.dir);
 
-  // With --yes on Gemini, the key of the terminal is written, never shown, and nothing is left to do for it (ZERNIO-4989).
+  // With --yes on Gemini, the key of the terminal is written, never shown, and nothing is left to do for it.
   const geminiKey = clone(t);
   const withKey = geminiKey.runWith({
     args: ['--yes'],
@@ -2495,7 +2503,7 @@ test('the model provider and its key come from the environment, are written in .
   assert.ok(!withKey.said.includes('the Gemini API key: type it in the page'), withKey.said);
   schemaAccepts(geminiKey.dir);
 
-  // On Codex or Gemini a Claude login of the wrong form stops nothing: no Claude login is needed there (ZERNIO-4989).
+  // On Codex or Gemini a Claude login of the wrong form stops nothing: no Claude login is needed there.
   for (const [provider, login] of [
     ['codex', { ANTHROPIC_API_KEY: 'not-an-anthropic-key' }],
     ['gemini', { CLAUDE_CODE_OAUTH_TOKEN: 'not a token' }],

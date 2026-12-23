@@ -1,10 +1,9 @@
 import assert from 'node:assert/strict'
-import { createHash } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync, readdirSync, symlinkSync } from 'node:fs'
 import { join } from 'node:path'
 import { test } from 'node:test'
-import { ArchiveError, MARKER, archiveUrl, chooseMembers, download, extract, latestVersion } from '../src/archive.mjs'
-import { REPO, VERSION, makeArchive, scratch } from './helpers.mjs'
+import { ArchiveError, MARKER, archiveUrl, check, chooseMembers, contents, download, extract, latestVersion } from '../src/archive.mjs'
+import { REPO, NEWER, VERSION, makeArchive, scratch } from './helpers.mjs'
 
 const GOOD = ['madison-0.1.0/compose.yaml', 'madison-0.1.0/scripts/setup', 'madison-0.1.0/examples/company/madison.yaml']
 
@@ -124,14 +123,28 @@ const answer = (body, { status = 200, url = 'https://codeload.github.com/x' } = 
   json: async () => JSON.parse(body),
 })
 
-test('the download: only from GitHub, only with the right checksum', async () => {
+test('the download: only from GitHub', async () => {
   const bytes = 'archive bytes'
   assert.equal((await download('https://x', { fetch: async () => answer(bytes) })).toString(), bytes)
   await assert.rejects(download('https://x', { fetch: async () => answer(bytes, { url: 'https://evil.example/a' }) }), /not GitHub/)
   await assert.rejects(download('https://x', { fetch: async () => answer(bytes, { status: 404 }) }), /404/)
-  const sum = createHash('sha256').update(bytes).digest('hex')
-  assert.equal((await download('https://x', { fetch: async () => answer(bytes), sha256: sum })).toString(), bytes)
-  await assert.rejects(download('https://x', { fetch: async () => answer(bytes), sha256: '0'.repeat(64) }), /checksum/)
+})
+
+test('a release has the hash of each file of an install: another version, another text, one file more and one less are refused', (t) => {
+  const right = readFileSync(makeArchive(scratch(t)))
+  const { version, files } = contents(right)
+  assert.equal(version, VERSION)
+  assert.match(files['scripts/setup'], /^[0-9a-f]{64}$/)
+  assert.ok(files['docs/user/self-hosting.md'] && !files[MARKER] && !files['README.md'])
+  check(right, VERSION, files)
+  check(right, VERSION)
+  assert.throws(() => check(right, NEWER, files), new RegExp(`is Madison ${VERSION}, and this needs ${NEWER}`))
+  const other = (changed) => readFileSync(makeArchive(scratch(t), { files: changed }))
+  assert.throws(() => check(other({ 'scripts/setup': 'echo hello\n' }), VERSION, files), /scripts\/setup is different/)
+  assert.throws(() => check(other({ 'defaults/more.md': 'more\n' }), VERSION, files), /defaults\/more\.md is different/)
+  assert.throws(() => check(right, VERSION, { ...files, 'defaults/less.md': '0' }), /defaults\/less\.md is different/)
+  // What an install does not take may differ.
+  check(other({ 'README.md': 'other\n' }), VERSION, files)
 })
 
 test('no connection, also one that ends in the middle, names the address and what to do', async () => {

@@ -14,8 +14,9 @@ import {
   workspaceOf,
 } from '../lib/cloud';
 import { fake, usual } from '../lib/fake';
-import { adsRow } from '../lib/flow';
-import { seedSetupDone } from '../lib/seed';
+import { adsRow, chooseAdAccount } from '../lib/flow';
+import { seedMonitoring, seedSetupDone } from '../lib/seed';
+import { json } from '../lib/seed-rows';
 import { expectNoSideScroll, shot, signOut } from '../lib/ui';
 import { askedRights, continueWithZernio, FAKE_ZERNIO_BY_NAME, zernioAnswers, zernioButton } from '../lib/zernio-login';
 
@@ -157,6 +158,47 @@ test('both: the known browser is asked for less the next time, and the workspace
   await page.goto('/settings');
   await expect(card()).toContainText('Example workspace', { timeout: 60_000 });
   await expect(card().getByRole('button', { name: 'Allow changes' })).toHaveCount(0);
+});
+
+test('both: the address of a login that ended, opened again: the app opens, and the session is the same', async () => {
+  await sessionEnds();
+  // What the browser opens on the way: Zernio's page, and Madison's address after it.
+  const opened: string[] = [];
+  const note = (request: { url(): string }) => opened.push(request.url());
+  page.on('request', note);
+  await continueWithZernio(page, GINA_AT_ZERNIO);
+  await inTheApp(page);
+  page.off('request', note);
+  const atZernio = opened.find((url) => new URL(url).pathname === '/oauth/authorize')!;
+  const callback = opened.find((url) => new URL(url).pathname === '/api/auth/callback/zernio')!;
+  const sessions = count('madison_auth_sessions');
+  const refused: string[] = [];
+  page.on('response', (response) => {
+    if (response.status() === 302) refused.push(response.headers().location ?? '');
+  });
+  // A tab that opens again, and Back to Zernio's page, which leads to Madison once more: that way begins at another site.
+  for (const again of [
+    () => page.goto(callback),
+    async () => {
+      await page.goto('http://fake-zernio:4010/health');
+      await page.evaluate((url) => window.location.assign(url), atZernio);
+      await page.waitForURL((url) => url.origin === CLOUD_URL, { timeout: 30_000 });
+    },
+  ]) {
+    refused.length = 0;
+    await again();
+    await inTheApp(page);
+    // The login itself stays refused.
+    expect(refused.some((to) => to.endsWith('/?error=state_mismatch'))).toBe(true);
+    await expect(page).not.toHaveURL(/error=/);
+    expect(count('madison_auth_sessions')).toBe(sessions);
+  }
+  // With no session the page says why, as before.
+  await sessionEnds();
+  await page.goto(callback);
+  await expect(page.getByText('This login took too long, or it began in another tab or browser.', { exact: false })).toBeVisible();
+  await continueWithZernio(page, GINA_AT_ZERNIO);
+  await inTheApp(page);
 });
 
 test('both: a second person in that browser, after a logout: one login, and the workspace is connected', async () => {
@@ -372,9 +414,98 @@ test('zernio: a login that ended says so, and one press connects it again', asyn
   await expect(page.getByText('Zernio is connected.')).toBeVisible({ timeout: 60_000 });
   await expect(card()).toContainText('Can only read', { timeout: 60_000 });
   await shot(page, 'read-only');
+});
+
+test('zernio: with a login that may only read, the set-up asks for the right, Monitoring says that nothing is watched, and one press changes it', async () => {
+  // The Rules page reads its list again once a minute.
+  test.setTimeout(5 * 60_000);
+  const workspace = workspaceOf(HUGO_EMAIL);
+  const allow = page.getByRole('button', { name: 'Allow changes' });
+  const title = (name: string) => page.getByRole('heading', { level: 1, name, exact: true });
+  await page.goto('/setup?step=connect');
+  for (const [platform, name, id] of [
+    ['Google Ads', /Example Shop/, '1234567890'],
+    ['Meta Ads', /Example Meta Shop/, '5550001'],
+  ] as const) {
+    await chooseAdAccount(page, platform, name);
+    await expect(adsRow(page, platform)).toContainText(id, { timeout: 60_000 });
+  }
+  await expect(allow).toHaveCount(1);
+  await expect(page.getByRole('button', { name: 'Continue without alerts' })).toBeEnabled();
+  await expectNoSideScroll(page);
+  await shot(page, 'set-up-allow-changes');
+  finished(HUGO_EMAIL);
+  // The Rules page says the same, before the first hourly check of the workspace and after it has looked for Madison's rules.
+  const notWatched = page.getByText('Madison does not watch your ads yet', { exact: true });
+  await page.goto('/rules');
+  await expect(notWatched).toBeVisible({ timeout: 60_000 });
+  await expect(allow).toHaveCount(1);
+  // Next has an empty alert on each page, for screen readers.
+  await expect(page.getByRole('alert').filter({ hasText: /\S/ })).toHaveCount(0);
+  await expectNoSideScroll(page);
+  await shot(page, 'rules-nothing-watched');
+  cloudSql(
+    `INSERT INTO madison_own_rules (workspace_id, customer_id, rule_checks, created_at, updated_at)
+     SELECT workspace_id, customer_id, '{}'::jsonb, now(), now() FROM madison_rules_setup WHERE workspace_id = '${workspace}'`,
+  );
+  await page.goto('/rules');
+  await expect(notWatched).toBeVisible({ timeout: 60_000 });
+  await expect(page.getByText('No rules yet')).toHaveCount(0);
+  // No scheduler runs here: the rows of the hourly checks, as it writes them when nothing is made in Zernio, or only on one ad account.
+  const checked = (where: string, statusFlip: 'ran' | 'skipped') => {
+    const summary = { checks: { 'status-flip': statusFlip }, counts: {}, sources: {}, skipReasons: { 'status-flip': 'rule-missing' } };
+    cloudSql(`UPDATE madison_sweeps SET summary = ${json(summary)} WHERE workspace_id = '${workspace}' AND ${where}`);
+  };
+  cloudSql(
+    `INSERT INTO madison_sweeps (id, kind, trigger, customer_id, started_at, finished_at, status, created_at, updated_at, workspace_id)
+     SELECT substr(md5('unwatched-' || customer_id), 1, 24), 'hourly', 'cron', customer_id, now() - interval '20 minutes', now() - interval '19 minutes', 'ok', now(), now(), workspace_id
+     FROM madison_rules_setup WHERE workspace_id = '${workspace}'`,
+  );
+  expect(count(`madison_sweeps WHERE workspace_id = '${workspace}'`)).toBe(2);
+
+  checked('true', 'skipped');
+  await page.goto('/');
+  await expect(title('Madison does not watch your ads yet')).toBeVisible({ timeout: 60_000 });
+  await expect(allow).toBeVisible();
+  await expect(page.getByText('Nothing to fix right now.')).toHaveCount(0);
+  await expect(page.getByTestId('ring-middle')).toHaveCount(0);
+  await expectNoSideScroll(page);
+  await shot(page, 'nothing-watched');
+
+  checked("customer_id = '1234567890'", 'ran');
+  await page.goto('/');
+  await expect(title('Madison does not watch your Meta Ads yet')).toBeVisible({ timeout: 60_000 });
+  await expect(page.getByText('Nothing to fix on Google Ads right now.')).toBeVisible();
+  await shot(page, 'one-platform-not-watched');
+
+  seedMonitoring({ run: cloudSql, workspace });
+  checked('true', 'skipped');
+  await page.goto('/');
+  await expect(page.getByRole('heading', { level: 1, name: /^You have \d+ open problems$/ })).toBeVisible({ timeout: 60_000 });
+  await expect(allow).toBeVisible();
+  await shot(page, 'nothing-watched-with-problems');
+  cloudSql(`DELETE FROM madison_findings WHERE workspace_id = '${workspace}'`);
+
   await fake.scenario({ login: { person: HUGO } });
-  await card().getByRole('button', { name: 'Allow changes' }).click();
-  // "Connecting" on the way to Zernio is no "Connected".
+  await allow.click();
+  await page.waitForURL('**/?zernio=renewed', { timeout: 60_000 });
+  // The alerts are made after the answer, and the page reads that by itself.
+  await expect(title("Madison's checks are set up")).toBeVisible({ timeout: 60_000 });
+  await expect(allow).toHaveCount(0);
+  await expect(page.getByText(/^(No open problems|Nothing to fix right now\.)$/)).toHaveCount(0);
+  await shot(page, 'checks-set-up');
+
+  // An ad account whose rules Madison has not found yet: the page says how many wait, and shows them by itself.
+  cloudSql(`UPDATE madison_own_rules SET customer_id = 'later-' || customer_id WHERE workspace_id = '${workspace}'`);
+  await page.goto('/rules');
+  await expect(page.getByText('Madison is setting up its checks', { exact: true })).toBeVisible({ timeout: 60_000 });
+  await expect(page.getByText(/^\d+ rules in Zernio show here when that is done\.$/)).toBeVisible();
+  await expect(allow).toHaveCount(0);
+  await shot(page, 'rules-setting-up');
+  cloudSql(`UPDATE madison_own_rules SET customer_id = replace(customer_id, 'later-', '') WHERE workspace_id = '${workspace}'`);
+  await expect(page.getByRole('tab', { name: /Madison's checks/ })).toBeVisible({ timeout: 90_000 });
+  await expect(page.getByText('Madison is setting up its checks')).toHaveCount(0);
+  await page.goto('/settings');
   await expect(card()).toContainText('Connected', { timeout: 60_000 });
   await expect(card()).not.toContainText('Can only read');
 });

@@ -23,7 +23,8 @@ import {
   type CloudPerson,
   unfinishedDeleteOf,
 } from '@madison/core/madison/cloud/sign-up';
-import { joinWithInvite } from '@madison/core/madison/members/join';
+import { checkInviteOfLink } from '@madison/core/madison/members/join';
+import { safeImageUrl, shortName } from '@madison/core/madison/setup/owner-name';
 import {
   INVITE_ID_PATTERN,
   INVITE_TOKEN_PATTERN,
@@ -118,17 +119,18 @@ const INVITE_CODES: Record<MembersProblem, string> = {
   expired: INVITE_NOT_VALID,
   'other-email': INVITE_OTHER_EMAIL,
   unverified: INVITE_OTHER_EMAIL,
-  // Not a refusal at the sign-in: the person opens their own workspace, and /join says what they can do.
+  // The ones below are not of the look at an invite: joining comes after the sign-in, on /join.
   'other-workspace': SIGN_IN_FAILED,
   'own-used': SIGN_IN_FAILED,
   'not-owner': SIGN_IN_FAILED,
   'bad-email': SIGN_IN_FAILED,
   'already-member': SIGN_IN_FAILED,
   'too-many': SIGN_IN_FAILED,
+  'too-many-today': SIGN_IN_FAILED,
   'last-owner': SIGN_IN_FAILED,
 };
 
-type Join = (inviteId: string, person: { id: string; email: string; emailVerified: boolean }) => Promise<{ workspaceId: string }>;
+type CheckInvite = (inviteId: string, person: { id: string; email: string; emailVerified: boolean }) => Promise<void>;
 
 /** What a person must be to use a hosted Madison, before any workspace is looked at: one with an address, not a disposable one. */
 export type CloudCandidate = { email?: string | null; emailVerified?: boolean | null };
@@ -213,7 +215,7 @@ export type CloudAuthParts = {
   admit?: Admit;
   killSwitchOn?: () => Promise<boolean>;
   membershipDb?: () => Promise<Database>;
-  join?: Join;
+  checkInvite?: CheckInvite;
   /** What gives a Zernio login to an owner's workspace. */
   connectLogin?: Parameters<typeof cloudZernio>[0]['connect'];
   /** Whether a workspace was never connected to Zernio. */
@@ -230,8 +232,11 @@ export type CloudAuthParts = {
 const LINK_PATHS = ['/link-social', '/unlink-account', '/oauth2/link'];
 /** The name and the picture come from the sign-in alone: no page of Madison changes them. */
 const PROFILE_PATH = '/update-user';
-/** As much of a name as Madison keeps. A sign-in without a name gives none. */
-const shortName = ({ name }: { name?: string }) => (name ? { name: name.slice(0, 80) } : {});
+/** What Madison keeps of the name and the picture of a sign-in. One without a name gives none. */
+const profileOf = ({ name, image }: { name?: string; image?: string | null }) => ({
+  ...(name ? { name: shortName(name) } : {}),
+  ...(image === undefined ? {} : { image: safeImageUrl(image) }),
+});
 
 const badStart = () => new APIError('BAD_REQUEST', { code: SIGN_IN_FAILED, message: signInErrorMessage(SIGN_IN_FAILED)! });
 
@@ -268,9 +273,9 @@ const onlyThePagesSignIn = ({
     // The invite goes in the server's part of the OAuth state, which the callback reads (`inviteOfCallback`), checked here.
     delete body.additionalData;
     if (invite) {
-      // Out of the body (above), or better-auth copies it into the state as data of its own. The stored state still holds the token
-      // once, in the error address (CloudSignIn.tsx), so that a refusal (another account) can be tried again; the token lets in
-      // only an account of the invited address.
+      // Out of the body (above), or better-auth copies it into the state as data of its own. The stored state still holds the token in
+      // the addresses of the pages after it (CloudSignIn.tsx): /join asks about this invite, and a refusal (another account) can be tried
+      // again. The token lets in only an account of the invited address.
       await addOAuthServerContext({ inviteId: inviteIdOf(invite) });
     }
     // The server says what Zernio is asked for, never the page (`SIGN_IN_FIELDS` has no `scopes`). An invite and a browser that is known
@@ -289,8 +294,8 @@ const onlyThePagesSignIn = ({
  * exception: where people sign in with Zernio alone, a user with a Google login and no Zernio login still comes in with Google, and
  * Google makes no user and no account there. Sessions go on. Before the provider is asked, Turnstile must accept the token of the page (better-auth's captcha plugin). After it answers:
  * - No user record unless `email_verified` of the provider's answer is `true`, or for an address at a disposable domain.
- * - At every sign-in, before the session is made: a member opens their workspace; a person of none, for whom an invite waits,
- *   gets a session that names no workspace, which opens /join and nothing else; anyone else gets their one free workspace
+ * - At every sign-in, before the session is made: a member opens their workspace; a person of none, for whom an invite waits or who
+ *   came with its link, gets a session that names no workspace, which opens /join and nothing else; anyone else gets their one free workspace
  *   while the limits allow a sign-up (`MADISON_CAP_SIGNUPS_PER_DAY`, the kill switch), or the waitlist (`admitCloudPerson`). The session names the workspace
  *   (`activeOrganizationId`); a person on the waitlist, or whose free workspace went today, gets no session.
  * The provider's account id finds the person first. A Zernio login that finds a user by the address joins them after one sign-in with
@@ -305,7 +310,7 @@ export function createCloudAuth(
     killSwitchOn = () => newWorkspacesPaused(config.caps),
     membershipDb = cloudMembershipDb,
     // The person of a sign-in came with the link: the start had its token (`dataOfStart`).
-    join = (inviteId, person) => joinWithInvite(inviteId, person, { link: true }),
+    checkInvite = checkInviteOfLink,
     connectLogin,
     isNeverConnected,
     addedSignIn = recordAddedSignIn,
@@ -410,7 +415,7 @@ export function createCloudAuth(
             if (google && googleForOldUsers) throw refuse(GOOGLE_NOT_KNOWN);
             const code = cloudRefusal(user, { google });
             if (code) throw refuse(code);
-            return { data: { ...user, ...shortName(user), email: user.email.trim().toLowerCase() } };
+            return { data: { ...user, ...profileOf(user), email: user.email.trim().toLowerCase() } };
           },
         },
         update: {
@@ -418,7 +423,7 @@ export function createCloudAuth(
           before: async (change) => {
             const identity = zernio?.callback()?.identity;
             const email = change.email?.trim().toLowerCase();
-            const cut = { data: shortName(change) };
+            const cut = { data: profileOf(change) };
             if (!identity || !email) return cut;
             const code = cloudRefusal({ email });
             if (code) throw refuse(code);
@@ -438,26 +443,19 @@ export function createCloudAuth(
             const googleSubject = await signUpSubjectOf(db, user.id);
             if (!googleSubject) throw refuse(SIGN_IN_FAILED);
             const person = { userId: user.id, googleSubject, email: user.email.trim().toLowerCase(), name: user.name };
-            // An invite link joins its workspace first, with no sign-up cap: a person invited to a workspace needs no free one.
-            // Not before the person finished the delete of their own: in another workspace, nothing would lead them back to it.
+            // The link of an invite joins nobody here: the page after the sign-in (/join) shows whose workspace it is, and asks. A person
+            // who has no workspace gets none for it, and no sign-up cap counts. The delete of their own that they began comes first.
             const inviteId = await inviteOfCallback();
-            if (inviteId && !(await unfinishedDeleteOf(db, user.id))) {
-              const joined = await join(inviteId, { id: user.id, email: person.email, emailVerified: user.emailVerified === true }).catch(
+            const opensInvite = inviteId !== null && !(await unfinishedDeleteOf(db, user.id));
+            if (opensInvite)
+              await checkInvite(inviteId, { id: user.id, email: person.email, emailVerified: user.emailVerified === true }).catch(
                 (error: unknown) => {
-                  // A person with a workspace of their own signs in to it: the page after the sign-in (/join) says what they can do.
-                  if (error instanceof MembersError && error.problem === 'other-workspace') return null;
                   if (error instanceof MembersError) throw refuse(INVITE_CODES[error.problem]);
                   console.error('[cloud-auth] the invite failed:', errorForLog(error));
                   throw refuse(SIGN_IN_FAILED);
                 },
               );
-              if (joined) {
-                zernio?.signedIn({ userId: user.id, workspaceId: joined.workspaceId, isNew: false, askedLittle: false });
-                await db.delete(madisonAuthSessions).where(lt(madisonAuthSessions.expiresAt, new Date()));
-                return { data: { ...session, activeOrganizationId: joined.workspaceId } };
-              }
-            }
-            const admitted = async () => admit(await membershipDb(), person, { caps: config.caps, killSwitchOn });
+            const admitted = async () => admit(await membershipDb(), person, { caps: config.caps, killSwitchOn, opensInvite });
             const admission = await admitted().catch((error: unknown) => {
               // A membership database or a kill switch that cannot be read lets nobody in. The reason goes to the log, not the page.
               console.error('[cloud-auth] the sign-up check failed:', errorForLog(error));

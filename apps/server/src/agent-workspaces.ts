@@ -1,4 +1,4 @@
-// Workspaces with an agent user (ZERNIO-4215). The agent's workspace is a plain folder the agent user owns, under a root
+// Workspaces with an agent user. The agent's workspace is a plain folder the agent user owns, under a root
 // only it can write; this service never reads, writes or deletes in it by path. It keeps its own git worktree per
 // conversation in its data folder (the agent cannot reach it), and the two meet only as data:
 //   - into the service: `tar -c` run as the agent, read here by a strict reader that takes plain files and folders
@@ -25,7 +25,9 @@ import { isGitControlPath, parents } from './agent-paths.ts'
 import { blobId, type Overlay, parseTree, type SyncGit, type Tree } from './overlay.ts'
 import {
   clipDiff,
+  diffsOf,
   largeDiff,
+  parseNumstat,
   removeSetAside,
   setAside,
   STAGEABLE,
@@ -455,7 +457,7 @@ export type AgentWorkspacesOptions = {
   root: string
   /**
    * With a shell user (agent-user.ts jobsDirOf): the jobs' workspaces go to `<jobs.root>/job-<id>` in place of `<root>`, and
-   * `jobs.files` reaches them, as the agent user only. The shell user cannot enter that folder (ZERNIO-4992).
+   * `jobs.files` reaches them, as the agent user only. The shell user cannot enter that folder.
    */
   jobs?: { root: string; files: AgentFiles }
   /** The service's own worktrees, in its data folder (made with SAFE_GIT). */
@@ -897,15 +899,24 @@ export class AgentWorkspaces {
         return largeDiff(err)
       }
     }
+    const counts = parseNumstat(diff('--numstat', '-z', from, to, '--', ...STAGEABLE))
     const names = diff('--name-status', '-z', from, to, '--', ...STAGEABLE)
       .split('\0')
       .filter(Boolean)
+    const all = () => {
+      try {
+        return diff(from, to, '--', ...STAGEABLE)
+      } catch (err) {
+        return largeDiff(err)
+      }
+    }
+    // One command for all of them, as in `Workspaces`.
+    const texts = names.length > 2 ? diffsOf(all(), names.length / 2) : null
     const out: StagedFile[] = []
     for (let i = 0; i + 1 < names.length; i += 2) {
       const status: StagedStatus = names[i] === 'A' ? 'added' : names[i] === 'D' ? 'deleted' : 'modified'
       const path = names[i + 1]!
-      const [added = '0', removed = '0'] = diff('--numstat', from, to, '--', path).split('\t')
-      out.push({ path, status, additions: Number(added) || 0, deletions: Number(removed) || 0, diff: shown(path) })
+      out.push({ path, status, ...(counts[path] ?? { additions: 0, deletions: 0 }), diff: texts?.[i / 2] ?? shown(path) })
     }
     return out
   }

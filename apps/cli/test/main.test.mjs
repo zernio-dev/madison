@@ -5,9 +5,10 @@ import { join } from 'node:path'
 import { test } from 'node:test'
 import { pathToFileURL } from 'node:url'
 import { main, real } from '../src/main.mjs'
+import { contents } from '../src/archive.mjs'
 import { COMMAND, quoted } from '../src/command.mjs'
 import { DOCKER_DESKTOP } from '../src/docker.mjs'
-import { VERSION, brokenProgram, fakeDocker, makeArchive, scratch } from './helpers.mjs'
+import { NEWER, VERSION, brokenProgram, fakeDocker, makeArchive, scratch } from './helpers.mjs'
 
 // In parts, so that the secret scan does not take made-up secrets for real ones.
 const KEY = ['zk', 'test', '0123456789abcdef0123'].join('_')
@@ -242,7 +243,7 @@ test('agent install with an API key file: setup writes the key, the API key wins
   )
 })
 
-test('agent install on Gemini: the GEMINI_API_KEY of the environment reaches setup and .env, never docker (ZERNIO-4989)', async (t) => {
+test('agent install on Gemini: the GEMINI_API_KEY of the environment reaches setup and .env, never docker', async (t) => {
   const c = computer(t)
   // In parts, so that the secret scan does not take a made-up key for a real one.
   const GEMINI = ['AI', 'za', 'Abcdefghijklmnopqrstuvwxyz012345'].join('')
@@ -560,17 +561,17 @@ test('update: the newest version is not backed up; a newer one is backed up firs
   assert.match(text(c), /newest release/)
   assert.ok(!existsSync(join(c.dir, 'backup-ran')), 'no backup when nothing changes')
 
-  // A newer release: compose.yaml starts 0.2.0.
+  // A newer release: compose.yaml starts it.
   const compose = readFileSync(join(c.dir, 'compose.yaml'), 'utf8')
   const newer = makeArchive(c.root, {
-    files: { 'scripts/backup': backup, 'compose.yaml': compose.replaceAll(`MADISON_VERSION:-${VERSION}`, 'MADISON_VERSION:-0.2.0') },
+    files: { 'scripts/backup': backup, 'compose.yaml': compose.replaceAll(`MADISON_VERSION:-${VERSION}`, `MADISON_VERSION:-${NEWER}`) },
   })
   c.said.length = 0
   assert.equal(await main(['update', '--dir', c.dir, '--from', newer, '--no-open'], c.ctx), 0, text(c))
   assert.equal(readFileSync(join(c.dir, 'backup-ran'), 'utf8'), 'backed-up\n')
   assert.match(text(c), /Madison is now 0\.2\.0/)
   assert.match(readFileSync(join(c.dir, 'compose.yaml'), 'utf8'), /MADISON_VERSION:-0\.2\.0/)
-  assert.equal(readFileSync(join(c.dir, '.madison-release'), 'utf8'), '0.2.0\n')
+  assert.equal(readFileSync(join(c.dir, '.madison-release'), 'utf8'), `${NEWER}\n`)
   assert.equal(readFileSync(join(c.dir, '.env'), 'utf8'), env)
   assert.equal(readFileSync(join(c.dir, 'company', 'madison.yaml'), 'utf8'), company)
   assert.ok(asked.every((u) => u.startsWith('https://api.github.com/')))
@@ -584,7 +585,7 @@ test('update: when the new release does not start, the same command again starts
     files: {
       'scripts/setup':
         '#!/usr/bin/env bash\n[ -f started-before ] || { touch started-before; exit 1; }\necho "provider:${MADISON_PROVIDER:-}" > started\n',
-      'compose.yaml': compose.replaceAll(`MADISON_VERSION:-${VERSION}`, 'MADISON_VERSION:-0.2.0'),
+      'compose.yaml': compose.replaceAll(`MADISON_VERSION:-${VERSION}`, `MADISON_VERSION:-${NEWER}`),
     },
   })
   mkdirSync(join(c.dir, 'backups'))
@@ -600,7 +601,7 @@ test('update: when the new release does not start, the same command again starts
     /If it fails again, you can go back to Madison \d+\.\d+\.\d+ with the backup backups\/madison-2026-02-01-100000\.tar\.gz\. That takes away all that happened after the backup: \S+self-hosting\.md#go-back/,
   )
   c.said.length = 0
-  c.ctx.fetch = async () => Response.json({ tag_name: 'v0.2.0' })
+  c.ctx.fetch = async () => Response.json({ tag_name: `v${NEWER}` })
   // No update in this run, so no backup of now: a start that fails does not send a person to an old one.
   rmSync(join(c.dir, 'started-before'))
   assert.equal(await main(['update', '--dir', c.dir, '--no-open'], c.ctx), 1)
@@ -619,11 +620,13 @@ test('start does not start Madison while a backup or restore runs, or after a re
   assert.equal(await main(base(c, ['--yes', '--company', 'Acme Co']), c.ctx), 0)
   const ups = () => readFileSync(join(c.root, 'calls'), 'utf8').match(/^compose up/gm)?.length ?? 0
   const before = ups()
-  for (const [name, says] of [
+  for (const [name, says, container] of [
     ['.running', /A backup or restore runs, so Madison was not started\. .* then run rmdir \S.*\.running'? and try again\./],
+    ['.running', /Run docker rm -f madison-restore-write-7, then rm -r \S.*\.running'?, and try again\./, 'madison-restore-write-7\n'],
     ['.half-way', /A restore stopped half way, so Madison stays off: .* Run scripts\/restore in \S.* again/],
   ]) {
     mkdirSync(join(c.dir, 'backups', name), { recursive: true })
+    if (container) writeFileSync(join(c.dir, 'backups', name, 'container'), container)
     c.said.length = 0
     assert.equal(await main(['start', '--dir', c.dir, '--no-open'], c.ctx), 1)
     assert.match(text(c), says)
@@ -650,7 +653,7 @@ test('update: a backup that fails stops the update, and the files stay as they w
   const newer = makeArchive(c.root, {
     files: {
       'scripts/backup': '#!/bin/sh\nexit 3\n',
-      'compose.yaml': compose.replaceAll(`MADISON_VERSION:-${VERSION}`, 'MADISON_VERSION:-0.2.0'),
+      'compose.yaml': compose.replaceAll(`MADISON_VERSION:-${VERSION}`, `MADISON_VERSION:-${NEWER}`),
     },
   })
   // The files of this folder are the old ones, so its own backup (the real one) runs first, against the fake Docker, and fails the same way.
@@ -671,6 +674,44 @@ test('the program is not a release at 0.0.0: with no archive it does not downloa
   const c = computer(t)
   assert.equal(await main(['--dir', c.dir], c.ctx), 1)
   assert.match(text(c), /not a release/)
+})
+
+/** The program of this release, with the hashes of its files, and GitHub: `newest` is the newest release, `archive` what the tag gives. */
+function released(t, c, { newest = VERSION, archive = makeArchive(c.root) } = {}) {
+  const asked = []
+  const { files } = contents(readFileSync(makeArchive(scratch(t))))
+  c.ctx.own = () => ({ version: VERSION, files })
+  c.ctx.fetch = async (url) => {
+    asked.push(String(url))
+    return String(url).includes('api.github.com') ? Response.json({ tag_name: `v${newest}` }) : new Response(readFileSync(archive))
+  }
+  return asked
+}
+
+test('install of a release: the download must have the files that the program knows, or nothing is written', async (t) => {
+  const c = computer(t)
+  const asked = released(t, c)
+  const install = ['--dir', c.dir, '--yes', '--company', 'Acme Co', '--no-open']
+  const other = makeArchive(join(c.root, 'other'), { files: { 'scripts/setup': '#!/bin/sh\ntouch ran\n' } })
+  const good = c.ctx.fetch
+  c.ctx.fetch = async () => new Response(readFileSync(other))
+  assert.equal(await main(install, c.ctx), 1)
+  assert.match(text(c), new RegExp(`not the release ${VERSION}: scripts/setup is different`))
+  assert.ok(!existsSync(c.dir))
+  c.ctx.fetch = good
+  assert.equal(await main(install, c.ctx), 0, text(c))
+  assert.deepEqual(asked, [`https://github.com/zernio-dev/madison/archive/refs/tags/v${VERSION}.tar.gz`])
+  assert.ok(existsSync(join(c.dir, '.env')))
+})
+
+test('update with the program of an older release: it names the command that gets the newest one, and changes nothing', async (t) => {
+  const c = computer(t)
+  assert.equal(await main(base(c, ['--yes', '--company', 'Acme Co']), c.ctx), 0)
+  const asked = released(t, c, { newest: NEWER })
+  assert.equal(await main(['update', '--dir', c.dir, '--no-open'], c.ctx), 1)
+  assert.match(text(c), /Madison 0\.2\.0 is there\. To get it, run `.* update --dir /)
+  assert.deepEqual(asked, ['https://api.github.com/repos/zernio-dev/madison/releases/latest'])
+  assert.ok(readFileSync(join(c.dir, 'compose.yaml'), 'utf8').includes(`MADISON_VERSION:-${VERSION}}`))
 })
 
 test('agent install does not send the key to a guessed port: with no port from docker, it stops before the sign-in', async (t) => {
@@ -760,7 +801,7 @@ test("agent install with --brain-zip: the zip goes through the preview, then Mer
   assert.match(text(c), /Brain: imported \(3 new, 1 changed\)/)
 })
 
-test('agent install on Codex or Gemini: a provider line and no Claude line; the website run waits for that runtime’s login only (ZERNIO-5033)', async (t) => {
+test('agent install on Codex or Gemini: a provider line and no Claude line; the website run waits for that runtime’s login only', async (t) => {
   // The terminal has a Claude value of the wrong form: setup left it out (it judges it), so no line says the login is set.
   for (const runtime of ['codex', 'gemini']) {
     const c = computer(t)

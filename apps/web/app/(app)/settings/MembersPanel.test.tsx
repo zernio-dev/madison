@@ -32,10 +32,10 @@ function serve(you: 'owner' | 'member', ways?: Record<string, string[]>) {
     }),
   );
 }
-const show = () =>
+const show = (props: { canInvite?: boolean } = {}) =>
   render(
     <QueryClientProvider client={new QueryClient()}>
-      <MembersPanel />
+      <MembersPanel {...props} />
     </QueryClientProvider>,
   );
 
@@ -119,6 +119,15 @@ describe('the Members panel', () => {
     await userEvent.click(screen.getByRole('button', { name: 'Connect my Zernio' }));
     await waitFor(() => expect(assign).toHaveBeenCalledWith('https://zernio.test/oauth/authorize?state=s'));
     expect(calls.filter(({ method }) => method === 'DELETE')).toEqual([]);
+  });
+
+  it('during the set-up an owner takes people out, and invites none', async () => {
+    serve('owner');
+    show({ canInvite: false });
+    await userEvent.click(await screen.findByRole('button', { name: 'Cancel invite' }));
+    await userEvent.click(screen.getByRole('button', { name: 'Remove max@a.example' }));
+    await waitFor(() => expect(calls.filter((call) => call.method === 'DELETE')).toHaveLength(2));
+    expect(screen.queryByRole('textbox', { name: 'Email address to invite' })).toBeNull();
   });
 
   it('shows a member the people, with no way to change them', async () => {

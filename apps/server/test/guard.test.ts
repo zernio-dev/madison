@@ -179,13 +179,13 @@ test('ads gate: audience reads pass; audience writes are staged or refused', () 
     'ad_audiences_get_meta_saved_audience',
   ]
   for (const name of reads) {
-    assert.equal(gate(name, { account_id: 'a', ad_account_id: 'b' }).behavior, 'allow', name)
+    assert.equal(gate(name, { account_id: CHANGE, ad_account_id: 'act_1' }).behavior, 'allow', name)
     assert.equal(jobToolDecision('mcp__zernio__call_tool', { name, arguments: {} }).behavior, 'deny', `jobs: ${name}`)
   }
   for (const name of ['ad_audiences_update_ad_audience', 'ad_audiences_delete_ad_audience', 'ad_audiences_replace_ad_audience_companies']) {
-    const refused = gate(name, { audience_id: 'x', name: 'zz - old list' })
+    const refused = gate(name, { audience_id: '12', name: 'zz - old list' })
     assert.ok(refused.behavior === 'deny' && /"stage": true/.test(refused.message), name)
-    assert.equal(gate(name, { audience_id: 'x', name: 'zz - old list', stage: true }).behavior, 'allow', name)
+    assert.equal(gate(name, { audience_id: '12', name: 'zz - old list', stage: true }).behavior, 'allow', name)
   }
   for (const name of [
     'ad_audiences_create_ad_audience',
@@ -194,7 +194,7 @@ test('ads gate: audience reads pass; audience writes are staged or refused', () 
     'ad_audiences_rename_ad_audience',
     'ad_audiences_close_ad_audience',
   ]) {
-    const refused = gate(name, { audience_id: 'x', stage: true })
+    const refused = gate(name, { audience_id: '12', stage: true })
     assert.ok(refused.behavior === 'deny' && /cannot be staged/.test(refused.message), name)
   }
 })
@@ -1115,7 +1115,6 @@ test('ids must be plain', async () => {
   for (const [name, args] of [
     ['getConnection', { connectionId: CHANGE }],
     ['listFiles', { folderId: 'root' }],
-    ['getAutomationTemplate', { templateId: 'comment-keyword-dm' }],
     ['listAccountDestinations', { accountId: CHANGE, id: 'programming' }],
     ['listPosts', { profileId: 'all' }],
     ['getHashtag', { accountId: CHANGE, hashtag: 'madrid' }],
@@ -1170,6 +1169,122 @@ test('ids must be plain', async () => {
     ['ad_insights_query_ad_insights', { account_id: CHANGE, object_id: 'act_123', query: "SELECT a.b FROM c WHERE d = 'x/y?'" }],
   ] as const)
     assert.equal(v1Decision({ name, arguments: args }).behavior, name.startsWith('ad_') ? 'allow' : 'ask', name)
+})
+
+test('an id is not a word and not a list with one, and not empty in a write, on v1 and v2', () => {
+  for (const id of ['invites', [CHANGE, 'a/b'], ['invites']])
+    for (const name of ['posts_get', 'ad_campaigns_get_ad_campaign_details'])
+      assert.equal(v1Decision({ name, arguments: { campaign_id: id } }).behavior, 'deny', `${name} ${JSON.stringify(id)}`)
+  for (const id of ['a/b', '..', ['a?b']])
+    assert.equal(v1Decision({ name: 'posts_get', arguments: { username: id } }).behavior, 'deny', JSON.stringify(id))
+  for (const id of ['', ' ', ['']]) {
+    // A read with an empty filter, as the tools publish it, asks for all.
+    assert.equal(zernioDecision(...v2('getCampaign', { campaignId: id })).behavior, 'allow', JSON.stringify(id))
+    assert.equal(v1Decision({ name: 'posts_list', arguments: { profile_id: id } }).behavior, 'allow', JSON.stringify(id))
+    assert.equal(zernioDecision(...v2('updateCampaign', { campaignId: id, stage: true })).behavior, 'deny', JSON.stringify(id))
+    const post = (args: Record<string, unknown>) => v1Decision({ name: 'posts_update', arguments: { content: 'a', ...args } })
+    const got = post({ post_id: id })
+    assert.ok(got.behavior === 'deny' && /Leave out one that the call does not need/.test(got.message), JSON.stringify(id))
+    assert.equal(post({ post_id: CHANGE, account_id: id, profile_id: id }).behavior, 'ask', JSON.stringify(id))
+  }
+  for (const args of [
+    { campaign_id: CHANGE },
+    { campaign_ids: ['12', '13'] },
+    { campaign_id: ['12', '13'] },
+    { profile_id: 'all' },
+    { calendar_id: 'primary' },
+    { username: 'madison' },
+    { campaign_id: 12 },
+  ])
+    assert.equal(v1Decision({ name: 'ad_campaigns_get_ad_campaign_details', arguments: args }).behavior, 'allow', JSON.stringify(args))
+})
+
+test('v1: a name that the caller chooses, a field of the query and an Outlook id pass, in their own tool only', () => {
+  const outlook = `AAMk${'AbC1'.repeat(16)}/x9Z`
+  for (const [name, args] of [
+    ['workflows_create_workflow', { entry_node_id: 'start' }],
+    ['sms_create_sms_sender_id', { sender_id: 'madison' }],
+    ['commerce_upsert_commerce_marketing_activity', { remote_id: 'spring-sale' }],
+    ['files_create_folder', { parent_id: 'root' }],
+    ['reddit_get_reddit_post_comments', { post_id: 'abcdef' }],
+    ['instagram_search_instagram_hashtag', { hashtag: '#madison' }],
+    ['conversion_audit_get_latest_conversion_audit', { host: 'https://acme.example/' }],
+    ['email_get_email_message', { message_id: outlook }],
+    ['calendar_list_calendar_events', { calendar_id: 'a#b@group.example' }],
+  ] as const) {
+    const got = v1Decision({ name, arguments: args })
+    assert.ok(got.behavior !== 'deny', `${name}: ${got.behavior === 'deny' ? got.message : ''}`)
+    assert.equal(v1Decision({ name: 'posts_get', arguments: { post_id: Object.values(args)[0] } }).behavior, 'deny', name)
+  }
+  assert.equal(v1Decision({ name: 'email_get_email_message', arguments: { message_id: '../threads' } }).behavior, 'deny')
+})
+
+test('a text that holds an argument with a fixed answer is read like the argument', () => {
+  const inner = JSON.stringify({ maxDailyCallSpendUsd: 5 })
+  for (const body of [inner, JSON.stringify(inner), '{"maxDailyCallSpendUsd": NaN}'])
+    assert.equal(zernioDecision(...v2('updatePhoneNumber', { phoneNumberId: CHANGE, body })).behavior, 'deny', body)
+})
+
+test('a whole address in a sentence keeps its own host', () => {
+  const hosts = (key: string, text: string) =>
+    zernioCallHosts(ZERNIO_V2_GATEWAY, {
+      operation_id: 'createConversionAudit',
+      arguments: { body: { url: 'https://a.example/', [key]: text } },
+    }).sort()
+  assert.deepEqual(hosts('note', 'See https://b.example and follow @c.example'), ['a.example', 'b.example'])
+  assert.ok(hosts('linkUrl', 'https://b.example @c.example').includes('c.example'))
+})
+
+test('a bare name counts as an address alone, and not behind a whole address or under another name', () => {
+  const hosts = (args: Record<string, unknown>) =>
+    zernioCallHosts(ZERNIO_V2_GATEWAY, { operation_id: 'updateCampaign', arguments: { stage: true, ...args } })
+  assert.deepEqual(hosts({ body: { imageUrl: 'b.example/a.png' } }), ['b.example'])
+  assert.deepEqual(hosts({ body: { imageUrl: 'https://a.example/x, b.example/a.png' } }), ['a.example'])
+  assert.deepEqual(hosts({ body: { images: 'b.example/a.png' } }), [])
+  assert.deepEqual(hosts({ body: { imageUrl: 'https://a.example/x, https://b.example/y' } }).sort(), ['a.example', 'b.example'])
+})
+
+test('two spellings of one argument are refused, on every road', async () => {
+  for (const args of [
+    { campaignId: CHANGE, stage: true, Stage: false },
+    { campaignId: CHANGE, campaign_id: '12', stage: true },
+    { campaignId: CHANGE, stage: true, body: { name: 'a', Name: 'b' } },
+  ]) {
+    const got = zernioDecision(...v2('updateCampaign', args))
+    assert.ok(got.behavior === 'deny' && /one spelling/.test(got.message), JSON.stringify(args))
+    assert.equal((await verdicts(...v2('updateCampaign', args))).chat, 'deny')
+  }
+})
+
+test('automation templates are managed in Zernio, on v1 and v2', async () => {
+  for (const name of ['getAutomationTemplate', 'getSharedAutomationTemplate', 'listAutomationTemplates', 'createAutomationTemplate'])
+    assert.deepEqual(await verdicts(...v2(name, {})), { chat: 'deny', job: 'deny' }, name)
+  assert.equal(v1Decision({ name: 'automations_list_automation_templates', arguments: {} }).behavior, 'deny')
+})
+
+test('a value that is not available is refused also inside a JSON text', () => {
+  const settings = { maxDailyCallSpendUsd: 5 }
+  const write = ZERNIO_V2_ASK_WRITES[0]!
+  assert.equal(zernioDecision(...v2(write, { note: 'maxDailyCallSpendUsd [5]' })).behavior, 'ask')
+  assert.equal(zernioDecision(...v2(write, { settings: '{"name":"a"}' })).behavior, 'ask')
+  for (const value of [
+    settings,
+    JSON.stringify(settings),
+    ` [${JSON.stringify(settings)}]`,
+    JSON.stringify({ a: JSON.stringify(settings) }),
+  ]) {
+    const got = zernioDecision(...v2(write, { settings: value }))
+    assert.ok(got.behavior === 'deny' && /maxDailyCallSpendUsd/.test(got.message), JSON.stringify(value))
+  }
+  const many = zernioDecision(...v2(write, { settings: `[${'0,'.repeat(200_000)}0]` }))
+  assert.ok(many.behavior === 'deny' && /"settings" as JSON values/.test(many.message))
+})
+
+test('the host of an address that a space or a quote cuts before its "@" is read too', () => {
+  for (const text of ['https://a.example,https://b.example @c.example/x', "see https://b.example'@c.example"]) {
+    const hosts = zernioCallHosts(ZERNIO_V2_GATEWAY, { operation_id: 'createConversionAudit', arguments: { body: { url: text } } })
+    assert.ok(hosts.includes('c.example'), `${text} ${JSON.stringify(hosts)}`)
+  }
 })
 
 test('arguments must be an object', async () => {
@@ -1666,7 +1781,7 @@ test('no name that sounds like money, a delete or a key is in the list that a ca
   )
 })
 
-test('a job gate denial names the allowed tool closest to a wrong name, and the wrong name stays denied (ZERNIO-4628)', () => {
+test('a job gate denial names the allowed tool closest to a wrong name, and the wrong name stays denied', () => {
   const v2 = 'mcp__zernio__call_operation'
   const close: [string, string][] = [
     // The name without its first word, as a model guesses one.
@@ -1728,7 +1843,7 @@ test("a job may call the tools of Zernio's server only: every other server is re
     deny(tool, { operation_id: 'queryGoogleAds', sql: 'SELECT 1' })
 })
 
-// ---- ZERNIO-4992: a chat's file tools stay out of the jobs' folder
+// ---- A chat's file tools stay out of the jobs' folder
 
 test("a chat's file tools refuse every way into the jobs' folder: absolute, with .., through a link, and a job that starts later", async () => {
   const { chmodSync, lstatSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } = await import('node:fs')

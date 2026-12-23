@@ -1,6 +1,6 @@
 # Stops the whole hosted service, or starts it again, by hand (Actions › cloud-stop › Run workflow, on main): the second way, for
 # when the staff page (/admin › Service) or the database does not answer. It builds nothing and reads no database, so it takes
-# about a minute. It sets one secret, MADISON_SERVICE_STOPPED, on the app Worker and on the workspace Worker: no turn, job or
+# about a minute. It sets one secret, MADISON_SERVICE_STOPPED, on the app, the workspace and the scheduler Worker: no turn, job or
 # sweep starts, what runs is stopped, sign-ups pause, and every read stays open (packages/core/limits/service-stop.ts).
 #
 # A deploy keeps the secret: the service stays stopped until this workflow runs with `start`. A stop of the staff page is
@@ -32,7 +32,7 @@ concurrency:
 
 jobs:
   switch:
-    if: github.repository == 'zernio-dev/madison-dev' && github.ref == 'refs/heads/main'
+    if: github.repository_owner == 'zernio-dev' && github.repository != 'zernio-dev/madison' && vars.CLOUD_DEV_REPOSITORY == 'true' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     environment: production
@@ -41,7 +41,7 @@ jobs:
         with:
           persist-credentials: false
       - uses: ./.github/actions/setup
-      - name: Set the switch on both Workers
+      - name: Set the switch on the three Workers
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
@@ -55,9 +55,9 @@ jobs:
           fi
           value=1
           if [ "$DO" = "start" ]; then value=0; fi
-          # The workspace Worker first: it is the one that runs the agents. Both are tried, also when one fails.
+          # The workspace Worker first: it is the one that runs the agents. All are tried, also when one fails.
           failed=()
-          for worker in madison-workspace madison; do
+          for worker in madison-workspace madison madison-scheduler; do
             if ! printf '%s' "$value" | pnpm --dir apps/web exec wrangler secret put MADISON_SERVICE_STOPPED --name "$worker"; then
               failed+=("$worker")
             fi
@@ -66,4 +66,4 @@ jobs:
             echo "::error::Not set on: ${failed[*]}. Run this again"
             exit 1
           fi
-          echo "MADISON_SERVICE_STOPPED is $value on both Workers"
+          echo "MADISON_SERVICE_STOPPED is $value on the three Workers"

@@ -17,6 +17,12 @@ export interface TriageDecision {
   /** Why the job is worth asking for, the strongest reason among the candidates; null when nothing earned another look. */
   reason: AgentJobReason | null;
   candidates: JobCandidate[];
+  /**
+   * Old problems that did not fit in the first review of an account that Madison never looked at, because she had no model. The job
+   * keeps them as looked at (`leftOut`), so that not one more review follows each hour. They are old again after `staleAfterMs`, and
+   * then each has its turn.
+   */
+  leftOut: JobCandidate[];
   /** The problems that earned a look but did not fit in `maxCandidates`. */
   omitted: JobOmitted;
 }
@@ -124,12 +130,15 @@ export function decideTriage({
   jobs,
   now,
   config,
+  firstReview = false,
 }: {
   live: LiveFinding[];
   changed: TriageChange[];
   jobs: AgentJobRow[];
   now: Date;
   config: MadisonConfig;
+  /** The account never had a review that a sweep asked for. Not worked out from `jobs`, which has only the last day. */
+  firstReview?: boolean;
 }): TriageDecision {
   const changes = new Map(changed.map((change) => [change.findingId, change.type]));
   const chosen: Array<{ finding: LiveFinding; why: JobCandidate['why'] }> = [];
@@ -140,15 +149,17 @@ export function decideTriage({
   }
   chosen.sort((a, b) => WHY_PRECEDENCE.indexOf(a.why) - WHY_PRECEDENCE.indexOf(b.why) || compareProblems(a.finding, b.finding));
   const kept = chosen.slice(0, config.triage.maxCandidates);
-  const candidates = kept.map(({ finding, why }) => ({
+  const candidateOf = ({ finding, why }: (typeof chosen)[number]): JobCandidate => ({
     findingId: finding.id,
     severity: finding.severity,
     evidence: finding.evidence,
     why,
-  }));
+  });
+  const rest = chosen.slice(config.triage.maxCandidates);
   return {
     reason: kept[0]?.why ?? null,
-    candidates,
-    omitted: countOmitted(chosen.slice(config.triage.maxCandidates).map(({ finding }) => finding)),
+    candidates: kept.map(candidateOf),
+    leftOut: firstReview ? rest.filter(({ why }) => why === 'stale').map((one) => ({ ...candidateOf(one), leftOut: true as const })) : [],
+    omitted: countOmitted(rest.map(({ finding }) => finding)),
   };
 }

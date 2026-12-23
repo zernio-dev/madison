@@ -3,6 +3,7 @@ import { madisonAccounts } from '../config';
 
 const h = vi.hoisted(() => ({
   findOwnRuleIds: vi.fn(),
+  findRulesSetup: vi.fn(),
   findAllOwnRuleIds: vi.fn(async () => [] as string[]),
   addOwnRuleId: vi.fn(),
   listRuleFollows: vi.fn(),
@@ -11,6 +12,7 @@ const h = vi.hoisted(() => ({
 }));
 vi.mock('../workspace-active', () => ({ requireActiveWorkspace: h.active }));
 vi.mock('@madison/core/db', () => ({ getDb: () => ({}) }));
+vi.mock('../repositories/rules-setup.repository', () => ({ findRulesSetup: h.findRulesSetup }));
 vi.mock('../repositories/own-rules.repository', async (original) => ({
   isMissingTable: (await original<typeof import('../repositories/own-rules.repository')>()).isMissingTable,
   findOwnRuleIds: h.findOwnRuleIds,
@@ -144,6 +146,7 @@ beforeEach(() => {
   verified.length = 0;
   looks.length = 0;
   h.findOwnRuleIds.mockResolvedValue({ [OWN]: 'spend-pace' });
+  h.findRulesSetup.mockResolvedValue(null);
   for (const mock of [h.addOwnRuleId, h.listRuleFollows, h.setRuleFollow, h.active]) mock.mockReset();
   h.listRuleFollows.mockResolvedValue([]);
   h.setRuleFollow.mockResolvedValue([]);
@@ -379,10 +382,47 @@ describe('listUserRules', () => {
     expect([some.items.length, some.notShown]).toEqual([300, expect.stringContaining('Zernio did not give all rules')]);
   });
 
-  it('shows no rule while Madison does not know its own', async () => {
+  it('shows no rule while Madison does not know its own, as nobody can tell whose it is, and says how many there are', async () => {
     h.findOwnRuleIds.mockResolvedValue(null);
+    zernio({ 'GET /automations': list(automation({ id: OWN }), automation()) });
+    const page = await listUserRules({ workspaceId: google.workspaceId });
+    expect([page.items, page.own, page.notShown]).toEqual([[], [], null]);
+    expect(page.unchecked).toContainEqual({ platform: 'google', state: 'finding', rules: 2, asks: false });
+  });
+
+  it('sorts no rule while Madison makes its own: the id of a rule is stored after Zernio made it', async () => {
+    const inTenMinutes = new Date(Date.now() + 600_000);
+    h.findRulesSetup.mockResolvedValue({ state: 'making', lockedUntil: inTenMinutes });
+    zernio({ 'GET /automations': list(automation({ id: OWN }), automation({ id: 'e'.repeat(24) })) });
+    const making = await listUserRules({ workspaceId: google.workspaceId });
+    expect([making.items, making.own]).toEqual([[], []]);
+    expect(making.unchecked).toContainEqual({ platform: 'google', state: 'finding', rules: 2, asks: false });
+    // A try that stopped with its process makes nothing any more.
+    h.findRulesSetup.mockResolvedValue({ state: 'making', lockedUntil: new Date(Date.now() - 1000) });
+    expect((await listUserRules({ workspaceId: google.workspaceId })).own).toHaveLength(1);
+  });
+
+  it('reads whose rules they are only after Zernio gave them', async () => {
+    let read = false;
+    h.findOwnRuleIds.mockImplementation(async () => (read ? { [OWN]: 'spend-pace' } : {}));
     zernio({ 'GET /automations': list(automation({ id: OWN })) });
-    await expect(listUserRules({ workspaceId: google.workspaceId })).rejects.toThrow('has not taken the rules');
+    const answer = globalThis.fetch;
+    vi.stubGlobal('fetch', async (...call: Parameters<typeof fetch>) => {
+      const response = await answer(...call);
+      read = true;
+      return response;
+    });
+    expect((await listUserRules({ workspaceId: google.workspaceId })).items).toEqual([]);
+  });
+
+  it.each([
+    ['Madison never made one', {}, 'none'],
+    ['Madison made one, also when none is on now', { [OWN]: 'status-flip' }, undefined],
+  ])('says which ad account has no check of Madison: %s', async (_name, ids, state) => {
+    h.findOwnRuleIds.mockResolvedValue(ids);
+    zernio({ 'GET /automations': list(automation()) });
+    const { unchecked } = await listUserRules({ workspaceId: google.workspaceId });
+    expect(unchecked.find(({ platform }) => platform === 'google')?.state).toBe(state);
   });
 
   describe('with the Zernio key', () => {
@@ -408,9 +448,11 @@ describe('listUserRules', () => {
         items: [],
         own: [],
         elsewhere: [],
+        unchecked: expect.any(Array),
         canWrite: true,
         canPause: true,
         readOnlyBecause: null,
+        notReached: null,
         notShown: null,
         newRuleUrl: 'https://zernio.test/dashboard/automations/new?kind=ad_rule',
       });

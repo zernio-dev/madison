@@ -1,4 +1,4 @@
-// The Claude login from the page (ZERNIO-5068, docs/user/claude-login.md): a button in place of a terminal command, on a self-hosted
+// The Claude login from the page (docs/user/claude-login.md): a button in place of a terminal command, on a self-hosted
 // Madison in Docker. A small container of its own (`claude-login` of compose.yaml) runs this file. It starts Anthropic's own program,
 // the unmodified `claude auth login`, and gives the page the link that the program made. The person logs in at Anthropic, and
 // Anthropic sends their browser back to the program's own address, `http://localhost:<port>/callback`. The program keeps the login.

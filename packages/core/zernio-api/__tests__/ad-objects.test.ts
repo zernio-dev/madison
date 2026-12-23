@@ -4,7 +4,7 @@ import { listAdObjects, readAdAccountCurrency } from '../ad-objects';
 import { createZernioApi } from '../client';
 
 /**
- * Answers in the shape Zernio's three lists give (ZERNIO-2761), trimmed to the fields Madison reads plus a few it ignores.
+ * Answers in the shape Zernio's three lists give, trimmed to the fields Madison reads plus a few it ignores.
  * The field names and types are Zernio's; the values are made up.
  */
 const CAMPAIGNS = {

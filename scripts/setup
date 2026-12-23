@@ -237,6 +237,8 @@ docker_silent() {
 }
 # The two marks of scripts/backup and scripts/restore, which start Madison themselves and not with this script. $1: what was not done.
 no_backup_runs() {
+  [ ! -s backups/.running/container ] ||
+    stop "a container of a restore that was stopped can still write, so $1. Run docker rm -f $(printf '%q' "$(cat backups/.running/container)"), then rm -r $(printf '%q' "$PWD/backups/.running"), and try again."
   [ ! -e backups/.running ] ||
     stop "a backup or restore runs, so $1. Wait until it ends. If this computer was restarted since, none runs: then run rmdir $(printf '%q' "$PWD/backups/.running") and try again."
 }
@@ -1277,19 +1279,45 @@ fi
 # The command that the web app shows for that sign-in. It works from any folder. `npx @zernio/madison` sets MADISON_LAUNCHER=npx. Empty
 # for a folder whose name a shell or .env could read in another way: the page then shows it without the folder.
 login_command() {
-  local folder="$PWD"
-  if [ "${MADISON_LAUNCHER:-}" = npx ] && [ "$folder" = "$HOME/madison" ]; then
-    echo 'npx @zernio/madison claude-login'
-    return 0
-  fi
-  case "$folder" in *[\"\'\\\$\`\!\#]* | *$'\n'*) return 0 ;; esac
-  if [ "${MADISON_LAUNCHER:-}" = npx ]; then
-    case "$folder" in *[!A-Za-z0-9_./-]*) folder="\"$folder\"" ;; esac
-    echo "npx @zernio/madison claude-login --dir $folder"
-  else
-    folder="$folder/scripts/setup"
-    case "$folder" in *[!A-Za-z0-9_./-]*) folder="\"$folder\"" ;; esac
+  local folder
+  folder="$(typed_folder "$PWD")" || return 0
+  if [ "${MADISON_LAUNCHER:-}" != npx ]; then
+    folder="$(typed_folder "$PWD/scripts/setup")"
     echo "$folder --claude-login"
+  elif [ "$PWD" = "$HOME/madison" ]; then
+    echo 'npx @zernio/madison claude-login'
+  else
+    echo "npx @zernio/madison claude-login --dir $folder"
+  fi
+}
+
+# A path as a person pastes it into a terminal, in quotes where it needs them. It fails for a name that a shell reads in another way
+# also in quotes, or that has a character with no sign (a new line).
+typed_folder() {
+  case "$1" in
+    *[\"\'\\\$\`\!\#]* | *[[:cntrl:]]*) return 1 ;;
+    *[!A-Za-z0-9_./-]*) echo "\"$1\"" ;;
+    *) echo "$1" ;;
+  esac
+}
+
+# The command that the web app shows when there is a new version. {version} is the place of its tag. A clone has a tag or main; empty for
+# any other branch, and when setup does not know how this folder was made: the page then shows the guide.
+update_command() {
+  local folder branch get code=0
+  folder="$(typed_folder "$PWD")" || return 0
+  if [ -f .madison-release ]; then
+    if [ "$PWD" = "$HOME/madison" ]; then folder=''; else folder=" --dir $folder"; fi
+    echo "npx @zernio/madison@latest update$folder"
+  elif [ -e .git ]; then
+    # 1: git says that no branch is checked out. Any other code: it cannot say.
+    branch="$(git symbolic-ref --short -q HEAD 2> /dev/null)" || code=$?
+    case "$code:$branch" in
+      0:main) get='git pull' ;;
+      1:) get='git fetch --tags && git checkout {version}' ;;
+      *) return 0 ;;
+    esac
+    echo "cd $folder && scripts/backup && git describe --tags --always && $get && scripts/setup"
   fi
 }
 
@@ -1470,7 +1498,7 @@ if [ -z "$only_company" ]; then
   elif [ -n "$web" ] && [ -n "$on_codex" ]; then
     ok "Claude login: not needed. Madison runs on $(runtime_name "$on_codex"), and the web app asks for its login."
   elif [ -n "$web" ]; then
-    ok 'Claude login: the web app asks for an Anthropic API key, after Zernio and your company name.'
+    ok 'Claude login: the web app asks for an Anthropic API key when Madison first needs it: a chat or a review.'
   elif [ -n "$on_codex" ] && [ -n "$ask" ]; then
     # In a terminal on Codex or Gemini, setup asks nothing, not even for a key that the terminal has. With --yes, a key or a token
     # of the terminal is still saved below, as before.
@@ -1740,12 +1768,14 @@ if [ -n "$login_port_first" ]; then
   [ -z "$(setting MADISON_LOGIN_PORT_FIRST)$(setting MADISON_LOGIN_PORT_LAST)" ] || rewrite_env '/^MADISON_LOGIN_PORT_(FIRST|LAST)=/d'
   lines="${lines}MADISON_LOGIN_PORT_FIRST=$login_port_first"$'\n'"MADISON_LOGIN_PORT_LAST=$((login_port_first + 7))"$'\n'
 fi
-# The page's command for the sign-in with a subscription. An .env of another folder (--from) has the one of that folder.
-login_command="$(login_command)"
-if [ "$(setting MADISON_LOGIN_COMMAND)" != "$login_command" ]; then
-  [ -z "$(setting MADISON_LOGIN_COMMAND)" ] || rewrite_env '/^MADISON_LOGIN_COMMAND=/d'
-  [ -z "$login_command" ] || lines="${lines}MADISON_LOGIN_COMMAND='$login_command'"$'\n'
-fi
+# The commands that the page shows. An .env of another folder (--from) has the ones of that folder.
+page_command() {
+  [ "$(setting "$1")" != "$2" ] || return 0
+  [ -z "$(setting "$1")" ] || rewrite_env "/^$1=/d"
+  [ -z "$2" ] || lines="${lines}$1='$2'"$'\n'
+}
+page_command MADISON_LOGIN_COMMAND "$(login_command)"
+page_command MADISON_UPDATE_COMMAND "$(update_command)"
 append_env "$lines"
 # A login that was given now wins over the subscription.
 [ -z "$api_key$token" ] || [ -z "$(setting MADISON_CLAUDE_LOGIN)" ] || rewrite_env '/^MADISON_CLAUDE_LOGIN=/d'

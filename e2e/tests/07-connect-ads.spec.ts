@@ -94,8 +94,8 @@ for (const [platform, account] of [
     await pickAdAccount(page, dialog, account);
     await expect(page.getByRole('button', { name: 'Continue without an ad account' })).toHaveCount(0);
     await storyStep(page, 1).getByRole('button', { name: 'Continue', exact: true }).click();
-    // The model and the brain are done: what comes next is the step that a person with no ad account does not have.
-    await expect(storyStep(page, 4)).toContainText('Choose your starter alerts', { timeout: 60_000 });
+    // The brain is done: what comes next is the step that a person with no ad account does not have.
+    await expect(storyStep(page, 3)).toContainText('Choose your starter alerts', { timeout: 60_000 });
     await toLastStep(page);
     await expect(page.getByText('First check')).toBeVisible();
     await expect(connect).toHaveCount(0);
@@ -126,12 +126,76 @@ test('a slow Zernio: the row says what happens from the press to the list, and n
   await expect(connect).toBeVisible({ timeout: 60_000 });
   await fake.scenario({ delayMs: 2500 });
   await connect.click();
-  await expect(page.getByRole('button', { name: 'Opening Google…' })).toBeDisabled();
+  await expect(page.getByRole('button', { name: 'Connecting…' })).toBeDisabled();
   await shot(page, 'connect-opening');
   await expect(page.getByText('Connecting your account…')).toBeVisible({ timeout: 60_000 });
   await shot(page, 'connect-checking');
   await expect(picker(page).getByText(LOADING_ACCOUNTS)).toBeVisible({ timeout: 60_000 });
   await fake.scenario({ delayMs: 0 });
+  await expect((await openedPicker(page)).getByRole('option', { name: /Example New Shop/ })).toBeVisible();
+  expect(await fake.connects()).toHaveLength(1);
+});
+
+test('a refusal that the person solves in Zernio has one button to its page, and the row connects after it', async ({ page }) => {
+  await start(page, { connections: [], adAccounts: {} });
+  const row = adsRow(page, 'Google Ads');
+  const connect = row.getByRole('button', { name: 'Connect Google Ads' });
+  await expect(connect).toBeVisible({ timeout: 60_000 });
+  const plan = 'This plan has no Ads. Choose another plan in Billing.';
+  const card = { paymentReason: 'card_verification_required', canAddCard: true };
+  for (const { name, scenario, text, button, href } of [
+    {
+      name: 'no-ads-in-plan',
+      scenario: { nextConnects: [{ status: 403, code: 'ads_addon_required', message: plan }] },
+      text: plan,
+      button: 'Open Zernio billing',
+      href: 'https://zernio.com/dashboard/billing',
+    },
+    {
+      name: 'card-check',
+      scenario: { nextConnects: [{ status: 402, code: 'payment_required', message: 'Your card needs a charge.', details: card }] },
+      text: 'Zernio needs a card check first. Do it in Zernio billing, then connect again.',
+      button: 'Open Zernio billing',
+      href: 'https://zernio.com/dashboard/billing?verify_card=1',
+    },
+    {
+      name: 'free-accounts',
+      scenario: { billing: { reason: 'free_tier_exceeded', mayChange: true, at: 'start' } as const },
+      text: 'Your 2 free Zernio accounts are in use. Add a card in Zernio billing to connect more.',
+      button: 'Open Zernio billing',
+      href: 'https://zernio.com/dashboard/billing?add_payment_method=1',
+    },
+    {
+      name: 'no-profile',
+      scenario: { billing: null, noProfile: 'refused' as const },
+      text: 'Your Zernio workspace has no profile. Make one in Zernio, then connect again.',
+      button: 'Open Zernio profiles',
+      href: 'https://zernio.com/dashboard/console-profiles',
+    },
+  ]) {
+    await fake.scenario(scenario);
+    await connect.click();
+    const problem = row.getByRole('alert');
+    await expect(problem).toContainText(text, { timeout: 60_000 });
+    await expect(problem.getByRole('link')).toHaveText([button]);
+    await expect(problem.getByRole('link')).toHaveAttribute('href', href);
+    await expect(problem.getByRole('button')).toHaveCount(0);
+    await expect(page.getByRole('button', { name: 'Continue without an ad account' })).toBeVisible();
+    await shot(page, `connect-${name}`);
+  }
+  // Where Madison may make the profile, the person sees nothing of it.
+  await fake.scenario({ noProfile: true });
+  await connect.click();
+  await expect((await openedPicker(page)).getByRole('option', { name: /Example New Shop/ })).toBeVisible();
+});
+
+test('a connect that Zernio refuses once because it is busy, and then answers slowly, ends well with one press', async ({ page }) => {
+  await start(page, { connections: [], adAccounts: {} });
+  const connect = adsRow(page, 'Google Ads').getByRole('button', { name: 'Connect Google Ads' });
+  await expect(connect).toBeVisible({ timeout: 60_000 });
+  await fake.scenario({ nextConnects: [{ status: 429, code: 'rate_limited', message: 'Too many requests.' }, { delayMs: 10_000 }] });
+  await connect.click();
+  await expect(page.getByRole('button', { name: 'Connecting…' })).toBeDisabled();
   await expect((await openedPicker(page)).getByRole('option', { name: /Example New Shop/ })).toBeVisible();
   expect(await fake.connects()).toHaveLength(1);
 });

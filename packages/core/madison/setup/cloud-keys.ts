@@ -1,9 +1,11 @@
+import { and, count, eq, gt, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import { ANTHROPIC_KEY_PATTERN, anthropicKeyProblem, anthropicKeyProblemText } from '@madison/errors/anthropic-key';
 import { reportError } from '@madison/errors';
 import { ApiError } from '@madison/core/api/errors';
 import { ErrorCodes } from '@madison/core/api/error-codes';
 import { logger } from '@madison/core/logger';
+import { madisonAudit } from '../../db/schema/madison-tenancy';
 import { activeWorkspaceId } from '../active-workspace';
 import { recordAudit } from '../audit-log';
 import { cloudMode } from '../install-mode';
@@ -196,6 +198,30 @@ async function storeOwnZernioKey(db: MadisonDb, key: string, env: Env, fetchImpl
   });
 }
 
+/** After this many keys that Madison checked, a workspace waits: Madison is no place to try out keys. */
+const KEY_CHECKS_AN_HOUR = 20;
+
+/** Counts one check, before the provider is asked and under a lock, so that requests at the same moment count each other. */
+async function countKeyCheck(db: MadisonDb, name: CloudKeyName): Promise<void> {
+  const workspaceId = activeWorkspaceId();
+  const a = madisonAudit;
+  await loginTransaction(db)(async (tx) => {
+    await tx.execute(sql`select pg_advisory_xact_lock(hashtext('madison_key_checks'), hashtext(${workspaceId}))`);
+    const since = new Date(Date.now() - 3_600_000);
+    const [row] = await tx
+      .select({ found: count() })
+      .from(a)
+      .where(and(eq(a.workspaceId, workspaceId), eq(a.action, 'key.checked'), gt(a.createdAt, since)));
+    if ((row?.found ?? 0) >= KEY_CHECKS_AN_HOUR)
+      throw refuse(
+        429,
+        `Madison checked ${KEY_CHECKS_AN_HOUR} keys in one hour, the most it can. Try again in an hour.`,
+        ErrorCodes.USAGE_LIMIT_REACHED,
+      );
+    await recordAudit(tx, { workspaceId, action: 'key.checked', actorUserId: workspaceContext()?.userId ?? null, detail: { name } });
+  });
+}
+
 /** Checks the key with its provider, then stores it sealed in the workspace of the request, in place of the one before. */
 export async function changeCloudKey(
   db: () => MadisonDb,
@@ -207,6 +233,7 @@ export async function changeCloudKey(
   if (!CLOUD_KEY_NAMES.includes(name)) throw refuse(404, 'No such key', ErrorCodes.RESOURCE_NOT_FOUND);
   if (!canStoreWith(env)) throw cannotStore('key');
   const key = parseKey(name, input);
+  await countKeyCheck(db(), name);
   const checked = await check(name, key, env, fetchImpl);
   try {
     if (name === 'zernio') await storeOwnZernioKey(db(), key, env, fetchImpl);

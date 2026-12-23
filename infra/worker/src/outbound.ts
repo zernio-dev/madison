@@ -463,14 +463,18 @@ async function model(
     release(null);
     return res;
   }
-  const stream = (res.headers.get('content-type') ?? '').toLowerCase().includes('text/event-stream');
   // An answer cut before the provider's own count may have been billed for more than was seen (thinking or reasoning
   // that is not streamed): it counts at least its input read and its largest output.
   // Its output is bounded by the time the call ran: no model writes more than about 1,000 tokens a second.
-  const counted = meterBody(res.body, { stream, inputTokens: most.input }, (tokens, answer) => {
+  const counted = meterBody(res.body, { inputTokens: most.input }, (tokens, answer) => {
+    if (answer.final) return settle(tokens);
     const written = Math.min(most.mostOutput, Math.ceil(((Date.now() - started) / 1000) * TOKENS_PER_SECOND));
     // OpenAI says its usage only at the end: with none read, the input counts as the most that it can be.
-    settle(answer.final ? tokens : Math.max(tokens, (answer.read || most.input) + written));
+    const estimate = Math.max(tokens, (answer.read || most.input) + written);
+    settle(estimate);
+    deps.log?.(
+      `outbound ${workspaceId} ai: ${estimate} tokens by an estimate: ${answer.read} read, ${most.input} most input, ${answer.bytes} bytes, ${Date.now() - started} ms`,
+    );
   });
   const answer = new Response(counted, { status: res.status, headers: res.headers });
   // Its usage also says how many web searches ran: the rest of what it held goes back (web-search.ts).

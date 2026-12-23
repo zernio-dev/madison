@@ -28,11 +28,17 @@ export const BODY_LIMITS = {
   AGENT_EVENTS: Infinity,
 } as const;
 
+/** The same words when the route counts the pictures and when the whole message is too big, which only its pictures can make it. */
+export const IMAGES_TOO_LARGE = 'The images of one message can total at most 4 MB';
+
 const tooLarge = (limit: number) =>
   new ApiError({
     code: ErrorCodes.PAYLOAD_TOO_LARGE,
     status: 413,
-    message: `This request is too big. The most is ${limit < MB ? `${limit / KB} KB` : `${limit / MB} MB`}`,
+    message:
+      limit === BODY_LIMITS.CHAT_MESSAGE
+        ? IMAGES_TOO_LARGE
+        : `This request is too big. The most is ${limit < MB ? `${limit / KB} KB` : `${limit / MB} MB`}`,
   });
 
 /** The most values (items and fields) of one JSON body. As objects they take far more memory than their text. The longest list, 10,000 files of an import, has 40,000. */

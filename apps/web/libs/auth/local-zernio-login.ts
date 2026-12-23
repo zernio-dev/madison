@@ -139,8 +139,17 @@ export interface ZernioLoginDeps {
 export function zernioLoginEndpoints({ db, alone, usedBefore, ownerOf, openSession, endOtherSessions }: ZernioLoginDeps) {
   const settings = process.env;
 
-  /** The answer of the callback after Zernio gave the tokens: null when the person is in, else why not. */
-  async function finish(ctx: GenericEndpointContext, start: Start, tokens: ZernioTokens, sessionId: string | null): Promise<string | null> {
+  /**
+   * The answer of the callback after Zernio gave the tokens: null when the person is in, else why not. `session`: of a person who is
+   * signed in, with the install before it was read.
+   */
+  async function finish(
+    ctx: GenericEndpointContext,
+    start: Start,
+    tokens: ZernioTokens,
+    session: { id: string; seen: InstallLook } | null,
+  ): Promise<string | null> {
+    const sessionId = session?.id ?? null;
     const given = { clientId: start.clientId, tokens };
     const identity = await readZernioIdentity(zernioSite(settings), tokens.accessToken);
     if (!identity) {
@@ -153,6 +162,8 @@ export function zernioLoginEndpoints({ db, alone, usedBefore, ownerOf, openSessi
       const seen = await lookAtInstall(db);
       // They began before the command, and can be the old owner: the next press of the button counts.
       if (seen.takeover && seen.takeover !== start.takeover) return LOGIN_TIMED_OUT;
+      // A new owner, or another key, came since the session was read: it can be over.
+      if (session && session.seen.mark !== seen.mark) return LOGIN_TIMED_OUT;
       const state = await readInstallState(db, settings, { signedIn: sessionId !== null, used: await usedBefore() });
       const person = { zernioUserId: identity.userId, zernioWorkspaceId: identity.workspace?.id ?? null };
       const credential = start.connects
@@ -266,6 +277,7 @@ export function zernioLoginEndpoints({ db, alone, usedBefore, ownerOf, openSessi
         const { from } = start;
         // Madison started again with a key in its settings while the person was at Zernio.
         if (!takesZernioLogin(settings)) throw ctx.redirect(failed({ ...start, from: 'sign-in' }, ZERNIO_KEY_IN_SETTINGS));
+        const seen = from === 'sign-in' ? null : await lookAtInstall(db);
         const session = from === 'sign-in' ? null : await getSessionFromCtx(ctx);
         if (from !== 'sign-in' && !session) throw ctx.redirect(failed({ from: 'sign-in', next: PLACES[from] }, SIGNED_OUT));
         if (!code) throw ctx.redirect(failed(start, error === 'access_denied' ? ZERNIO_CANCELLED : LOCAL_SIGN_IN_FAILED));
@@ -273,7 +285,7 @@ export function zernioLoginEndpoints({ db, alone, usedBefore, ownerOf, openSessi
         const client = installClientOf(settings)(start.clientId);
         const answer = await exchangeZernioCode(client, { code, redirectUri: start.redirectUri, codeVerifier: start.verifier });
         if (!answer.ok) throw ctx.redirect(failed(start, answer.why === 'unavailable' ? KEY_NOT_CHECKED : LOGIN_TIMED_OUT));
-        const problem = await finish(ctx, start, answer.tokens, session?.session.id ?? null).catch(() => {
+        const problem = await finish(ctx, start, answer.tokens, session && seen && { id: session.session.id, seen }).catch(() => {
           // Not the error: one of the database names the values of its query.
           logger.error('login: the Zernio login could not be finished');
           return LOCAL_SIGN_IN_FAILED;

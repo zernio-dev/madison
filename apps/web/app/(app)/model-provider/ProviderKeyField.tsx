@@ -15,7 +15,6 @@ import { StatusPill } from '@/components/ui/status-pill';
 import { WaitStatus } from '@/components/ui/wait-status';
 import { useWait } from '@/hooks/use-wait';
 
-import { StoryAction, useKeySaved } from '../setup/StoryAction';
 import { MODEL_KEY, type ModelStatus, providerKeyProblem, removeProviderKey, saveProviderKey } from './model-api';
 
 const PLACEHOLDERS: Record<ProviderKeyName, string> = { openai: 'sk-…', gemini: 'AIza…', endpoint: 'The key of the endpoint' };
@@ -56,9 +55,6 @@ export function ProviderKeyField({
   const [done, setDone] = useState<string | null>(null);
   const label = KEY_LABELS[name];
   const id = `provider-key-${name}`;
-  // On the set-up page the save is the main button of the step. The endpoint is optional there: its key has its own Save.
-  const keySaved = useKeySaved();
-  const onKeySaved = name === 'endpoint' ? undefined : keySaved;
 
   const save = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -79,7 +75,6 @@ export function ProviderKeyField({
       onChange(answer.model);
       setTyping(false);
       setDone(answer.checked ? 'Saved. The key works.' : UNCHECKED);
-      onKeySaved?.();
     }, 'The key is not saved. Try again.');
     // With no answer the key can still be saved: the page looks again.
     if (!saved) void queryClient.invalidateQueries({ queryKey: MODEL_KEY });
@@ -143,7 +138,7 @@ export function ProviderKeyField({
       {busy ? <WaitStatus /> : null}
       {form ? (
         // A person who types here keeps the field, and what the save says, when the other login starts to work meanwhile.
-        <form id={`${id}-form`} onSubmit={save} onInput={() => setAsked(true)} className="space-y-2">
+        <form onSubmit={save} onInput={() => setAsked(true)} className="space-y-2">
           <Label htmlFor={id} className={titled ? undefined : 'sr-only'}>
             {label}
           </Label>
@@ -159,17 +154,9 @@ export function ProviderKeyField({
               disabled={busy || !status.canStore}
               className="min-w-0 flex-1 basis-40"
             />
-            {onKeySaved ? (
-              <StoryAction>
-                <Button type="submit" form={`${id}-form`} size="lg" loading={busy} disabled={!status.canStore}>
-                  {busy ? 'Checking…' : 'Save and continue'}
-                </Button>
-              </StoryAction>
-            ) : (
-              <Button type="submit" loading={busy} disabled={!status.canStore}>
-                {busy ? 'Checking…' : 'Save'}
-              </Button>
-            )}
+            <Button type="submit" loading={busy} disabled={!status.canStore}>
+              {busy ? 'Checking…' : 'Save'}
+            </Button>
             {typing && stored ? (
               <Button type="button" variant="ghost" disabled={busy} onClick={() => (setProblem(null), setTyping(false))}>
                 Cancel

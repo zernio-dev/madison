@@ -36,6 +36,9 @@ export type JobRuntime = {
   timeoutMultiplier: number
 }
 
+/** Reading the brain's files does not count toward a job's tool budget. */
+const JOB_FREE_TOOLS = HARNESS_READ_TOOLS.map((tool) => `mcp__${MADISON_SERVER}__${tool}`)
+
 /** One entry per kind in JOB_KINDS. */
 export const JOB_RUNTIME: Record<string, JobRuntime> = {
   'hourly-triage': { maxTurns: 20, timeoutMultiplier: 1 },
@@ -67,8 +70,7 @@ class LoginNeededError extends JobError {
  * Which ads reads a job missed: a read that the gate refused, for a wrong tool name or wrong arguments, is missed unless
  * the gate lets the same operation pass at some time in the job, before or after (calls in one batch reach the gate in
  * any order). One operation can answer many questions (`queryGoogleAds`): one of its calls that passes hides a refused one.
- * The model often does not retry after a denial, and the job would end with less data and say nothing about
- * it (ZERNIO-4628).
+ * The model often does not retry after a denial, and the job would end with less data and say nothing about it.
  */
 export class ReadWatch {
   /** The read's tool name (an operation has two names) → the name that the job used. */
@@ -297,14 +299,9 @@ export class JobRunner {
     }
 
     // Every job reads the live checkout and writes nothing.
-    if (gemini) return this.executeOnGemini(job, gemini, { prompt, input, timeoutMs: this.cfg.jobTimeoutMs * runtime.timeoutMultiplier })
-    if (codex)
-      return this.executeOnCodex(job, codex, {
-        prompt,
-        input,
-        timeoutMs: this.cfg.jobTimeoutMs * runtime.timeoutMultiplier,
-        maxTurns: runtime.maxTurns,
-      })
+    const run = { prompt, input, timeoutMs: this.cfg.jobTimeoutMs * runtime.timeoutMultiplier, maxTurns: runtime.maxTurns }
+    if (gemini) return this.executeOnGemini(job, gemini, run)
+    if (codex) return this.executeOnCodex(job, codex, run)
 
     const reads = new ReadWatch()
     const options = jobSessionOptions(this.cfg, this.log, job.id, reads)
@@ -420,8 +417,7 @@ export class JobRunner {
           signal: abort.signal,
           // As the job's maxTurns on Claude: a turn of Claude holds one or more tool calls, so this is the stricter limit.
           maxToolCalls: run.maxTurns,
-          // Reading the brain's files does not count toward the tool budget.
-          freeTools: HARNESS_READ_TOOLS.map((tool) => `mcp__${MADISON_SERVER}__${tool}`),
+          freeTools: JOB_FREE_TOOLS,
         })
       } catch (err) {
         if (abort.signal.aborted) throw new JobError('internal', 'job timed out')
@@ -457,7 +453,7 @@ export class JobRunner {
   private async executeOnGemini(
     job: Job,
     gemini: GeminiHost,
-    run: { prompt: string; input: unknown; timeoutMs: number },
+    run: { prompt: string; input: unknown; timeoutMs: number; maxTurns: number },
   ): Promise<{ result: Record<string, unknown>; costUsd: number | null }> {
     const kind = JOB_KINDS[job.kind]!
     const proxy = this.cfg.mcpProxy
@@ -474,6 +470,8 @@ export class JobRunner {
           text: run.prompt,
           mcp: geminiMcp(proxy, this.cfg.mcp.servers, { kind: 'job', jobId: job.id }),
           signal: abort.signal,
+          maxToolCalls: run.maxTurns,
+          freeTools: JOB_FREE_TOOLS,
         })
       } catch (err) {
         if (abort.signal.aborted) throw new JobError('internal', 'job timed out')

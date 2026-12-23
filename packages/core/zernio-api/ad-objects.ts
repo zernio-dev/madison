@@ -4,7 +4,7 @@ import { ZernioApiError, type ZernioApi, type ZernioApiQuery } from './client';
 /**
  * Zernio's ad objects by platform id, names only: the one function that knows how `GET /api/v1/ads`, `/ads/ad-sets` and
  * `/ads/campaigns` are asked for them. It needs id lists (`platformAdId`, `adSetId`, `campaignId`, up to 100 each) and
- * `includeMetrics=false` on ads and campaigns (ZERNIO-2761). The lists hold removed objects too: no status filter is sent.
+ * `includeMetrics=false` on ads and campaigns. The lists hold removed objects too: no status filter is sent.
  */
 
 export type AdObjectLevel = 'campaign' | 'adSet' | 'ad';

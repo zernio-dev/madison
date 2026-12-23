@@ -219,7 +219,7 @@ export default async function AdminPage({ searchParams }: { searchParams: Promis
                   )}
                 </div>
                 <div className="mt-2 flex flex-wrap gap-2">
-                  {workspace.status === 'active' && (
+                  {(workspace.status === 'active' || workspace.status === 'deleting') && (
                     <form action={suspendAction} className="flex gap-2">
                       <input type="hidden" name="workspaceId" value={workspace.id} />
                       <input className={input} name="reason" maxLength={500} placeholder="Why" aria-label="Why suspend" required />
@@ -228,7 +228,7 @@ export default async function AdminPage({ searchParams }: { searchParams: Promis
                       </button>
                     </form>
                   )}
-                  {workspace.status === 'suspended' && (
+                  {(workspace.status === 'suspended' || workspace.status === 'deleting') && (
                     <form action={resumeAction} className="flex gap-2">
                       <input type="hidden" name="workspaceId" value={workspace.id} />
                       <input className={input} name="reason" maxLength={500} placeholder="Why" aria-label="Why resume" />

@@ -21,7 +21,7 @@ import { changeOrigin } from '@madison/core/madison/classify-change';
 import { activeCompanyConfig } from '@madison/core/madison/active-workspace';
 import { findGoalChangedCampaigns } from '@madison/core/madison/find-goal-changed-campaigns';
 import { decideTriage, type TriageDecision } from '@madison/core/madison/decide-triage';
-import { listRecentJobs } from '@madison/core/madison/repositories/agent-jobs.repository';
+import { hadHourlyReview, listRecentJobs } from '@madison/core/madison/repositories/agent-jobs.repository';
 import {
   listEvents,
   listStaffChangedCampaignIds,
@@ -495,7 +495,11 @@ async function hourlyTriage(
     listSweepFindingChanges(db, { workspaceId, sweepId, customerId }),
     listRecentJobs(db, { workspaceId, customerId, since, limit: TRIAGE_JOBS_READ, kind: 'hourly-triage' }),
   ]);
-  return decideTriage({ live: live.filter((finding) => finding.checkKey !== CHANGE_CHECK_KEY), changed, jobs, now, config });
+  const choice = { live: live.filter((finding) => finding.checkKey !== CHANGE_CHECK_KEY), changed, jobs, now, config };
+  const decision = decideTriage(choice);
+  // Only an account with so many problems needs to know it.
+  if (decision.omitted.count === 0 || (await hadHourlyReview(db, { workspaceId, customerId }))) return decision;
+  return decideTriage({ ...choice, firstReview: true });
 }
 
 /**
@@ -534,7 +538,15 @@ async function jobRequestsOf(
   }
   const triage = await hourlyTriage(db, { sweepId, now, config });
   return triage.reason
-    ? [{ kind: 'hourly-triage', params: { sweepId }, sweepId, reason: triage.reason, candidates: triage.candidates }]
+    ? [
+        {
+          kind: 'hourly-triage',
+          params: { sweepId },
+          sweepId,
+          reason: triage.reason,
+          candidates: [...triage.candidates, ...triage.leftOut],
+        },
+      ]
     : [];
 }
 

@@ -80,7 +80,7 @@ beforeEach(() => {
       asked.push(url);
       if (url.startsWith('/api/setup/connect')) return (logins.length > 1 ? logins.shift()! : logins[0]!)();
       if (url.startsWith('/api/setup/ad-accounts')) return accounts();
-      if (url === '/api/setup') return setupAnswers();
+      if (url.replace('?look=quick', '') === '/api/setup') return setupAnswers();
       if (url === '/api/ad-accounts') return Response.json({ accounts: [] });
       return Response.json({ error: 'not in this test' }, { status: 500 });
     }),
@@ -158,6 +158,25 @@ describe('coming back from the login of an ad platform', () => {
     expect(meta.getByRole('link', { name: 'Contact support' })).toBeTruthy();
     expect(document.body.textContent).not.toMatch(/evil\.example/);
     expect(startedLogin()).toBeNull();
+  });
+
+  it('a refusal for the billing of Zernio brings its reason to Madison, and has the one button to its page', async () => {
+    const text = 'Zernio needs a card check first. Do it in Zernio billing, then connect again.';
+    logins = [() => Response.json({ platform: 'google', status: 'failed', message: text, zernioPage: 'cardCheck' })];
+    const evil = 'https%3A%2F%2Fevil.example';
+    comeBackTo(
+      `?connect=${STATE}&error=payment_required&platform=googleads&reason=card_verification_required&dashboard_url=${evil}&can_add_card=true`,
+    );
+    open();
+    const problem = within(await (await row('Google Ads')).findByRole('alert'));
+    expect(problem.getByText(`Google Ads is not connected. ${text}`)).toBeTruthy();
+    expect(problem.getAllByRole('link').map((link) => link.getAttribute('href'))).toEqual([
+      'https://zernio.com/dashboard/billing?verify_card=1',
+    ]);
+    expect(problem.queryAllByRole('button')).toEqual([]);
+    expect(looks()).toEqual([`/api/setup/connect?state=${STATE}&reason=card_verification_required&can_add_card=true`]);
+    expect(window.location.search).toBe('');
+    expect(document.body.innerHTML).not.toContain('evil.example');
   });
 
   it('says in its own words that access was not allowed', async () => {

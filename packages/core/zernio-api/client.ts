@@ -45,6 +45,8 @@ export interface ZernioApiRequest<T> {
   query?: ZernioApiQuery;
   /** Sent as JSON. */
   body?: unknown;
+  /** Zernio answers a second call with the same key as the first one, and does the work once. */
+  idempotencyKey?: string;
   schema: ZodType<T>;
   /** Ends the call before its own time limit, with reason `timeout`: the work it is for has no time left. */
   stop?: AbortSignal;
@@ -107,7 +109,7 @@ export function retryAfterOf(response: Response): number | undefined {
 }
 
 export function createZernioApi({ baseUrl, apiKey, timeoutMs = DEFAULT_TIMEOUT_MS, fetchImpl = fetch }: ZernioApiOptions): ZernioApi {
-  async function request<T>({ method, path, query, body, schema, stop }: ZernioApiRequest<T>): Promise<T> {
+  async function request<T>({ method, path, query, body, idempotencyKey, schema, stop }: ZernioApiRequest<T>): Promise<T> {
     const name = `${method} ${path}`;
     let url: string;
     try {
@@ -117,6 +119,7 @@ export function createZernioApi({ baseUrl, apiKey, timeoutMs = DEFAULT_TIMEOUT_M
     }
     const headers: Record<string, string> = { Authorization: `Bearer ${apiKey}`, Accept: 'application/json' };
     if (body !== undefined) headers['Content-Type'] = 'application/json';
+    if (idempotencyKey) headers['Idempotency-Key'] = idempotencyKey;
     const failed = (error: unknown) => {
       if (stop?.aborted) return new ZernioApiError(`${name}: stopped, no time left`, 'timeout');
       return error instanceof Error && error.name === 'TimeoutError'

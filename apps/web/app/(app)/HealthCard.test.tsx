@@ -21,12 +21,14 @@ function show(
   {
     forcing = null,
     dailyRunning = false,
+    firstCheck = 'done',
     dailyJob = null,
     failedSources = [],
     nextAt = NEXT,
   }: {
     forcing?: SweepKind | null;
     dailyRunning?: boolean;
+    firstCheck?: FeedResponse['status']['firstCheck'];
     dailyJob?: SweepReviewJob | null;
     failedSources?: FeedResponse['status']['failedSources'];
     nextAt?: string | null;
@@ -38,6 +40,9 @@ function show(
     campaignsWatched: 10,
     checks,
     failedSources,
+    firstCheck,
+    hadResults: firstCheck === 'done',
+    unwatched: null,
     kinds: { hourly: kind, daily: { ...kind, running: dailyRunning, lastJob: dailyJob }, weekly: kind },
     jobs,
   };
@@ -141,16 +146,29 @@ describe('HealthCard', () => {
     expect(screen.getByText('1 of 1').querySelector('svg')).toBeNull();
   });
 
-  it('marks a sweep running from the click that started it until the feed says it ended, and holds the other runs back meanwhile', () => {
+  it('says that a check runs in the place of its button, from the click until the feed says it ended, and holds the other runs back meanwhile', () => {
     show([check({})], { forcing: 'hourly', dailyRunning: true });
 
-    const running = screen.getAllByRole('status').map((label) => label.closest('[aria-busy]')?.textContent);
-    expect(running).toHaveLength(2);
-    expect(running.every((row) => row?.includes('Running'))).toBe(true);
-    for (const kind of ['hourly', 'daily', 'weekly']) {
-      expect((screen.getByRole('button', { name: `Run the ${kind} checks now` }) as HTMLButtonElement).disabled).toBe(true);
-    }
+    expect(screen.getAllByRole('status').map(({ textContent }) => textContent)).toEqual([
+      'The check is running',
+      'The check is running',
+      '',
+    ]);
+    for (const kind of ['hourly', 'daily']) expect(screen.queryByRole('button', { name: `Run the ${kind} checks now` })).toBeNull();
+    expect((screen.getByRole('button', { name: 'Run the weekly checks now' }) as HTMLButtonElement).disabled).toBe(true);
     expect(screen.getByText('Weekly').closest('[aria-busy]')?.getAttribute('aria-busy')).toBe('false');
+  });
+
+  it('says that the first check is running, to a person who has seen none, and leaves the other kinds free', () => {
+    show([check({ state: 'not-run', lastRunAt: null })], { dailyRunning: true, firstCheck: 'running' });
+
+    expect(screen.getAllByRole('status').map(({ textContent }) => textContent)).toEqual(['', 'Your first check is running', '']);
+    expect(
+      screen.getAllByRole('button').map((button) => [button.getAttribute('aria-label'), (button as HTMLButtonElement).disabled]),
+    ).toEqual([
+      ['Run the hourly checks now', false],
+      ['Run the weekly checks now', false],
+    ]);
   });
 
   it("ends each schedule with Madison's review of its last run: green done, red failed with why in words, grey before her first", () => {

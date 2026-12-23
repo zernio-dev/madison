@@ -49,14 +49,14 @@ Works on Mac, Linux and Windows (WSL). On Linux, use the user with the id 1000, 
 
 ## Commands
 
-| Command                         | What it does                                                      |
-| ------------------------------- | ----------------------------------------------------------------- |
-| `npx @zernio/madison`           | Installs Madison the first time, starts it and opens it           |
-| `npx @zernio/madison start`     | Starts it again                                                   |
-| `npx @zernio/madison stop`      | Stops it. Your data stays                                         |
-| `npx @zernio/madison status`    | Shows what runs                                                   |
-| `npx @zernio/madison update`    | Makes a backup, then installs the newest release                  |
-| `npx @zernio/madison uninstall` | Removes the containers. Your data, and your rules in Zernio, stay |
+| Command                             | What it does                                                      |
+| ----------------------------------- | ----------------------------------------------------------------- |
+| `npx @zernio/madison`               | Installs Madison the first time, starts it and opens it           |
+| `npx @zernio/madison start`         | Starts it again                                                   |
+| `npx @zernio/madison stop`          | Stops it. Your data stays                                         |
+| `npx @zernio/madison status`        | Shows what runs                                                   |
+| `npx @zernio/madison@latest update` | Makes a backup, then installs the newest release                  |
+| `npx @zernio/madison uninstall`     | Removes the containers. Your data, and your rules in Zernio, stay |
 
 `npx @zernio/madison --help` lists all the options.
 

@@ -1,5 +1,4 @@
 import type { MadisonChatRoutineRow } from '@madison/core/db/schema/madison-chat-routines';
-import { agentNeedsLogin } from '@madison/core/madison/agent-login';
 import { agentFetch, agentMessageRequest, agentSessionRequest, type AgentEndpoint } from '@madison/core/madison/agent-transport';
 import { type EmailRule, onAllowList } from '@madison/core/madison/allowed-emails';
 import { buildRoutineMessage, nextRunAt } from '@madison/core/madison/chat/routine-message';
@@ -18,6 +17,7 @@ import {
 import { restorableSince } from '@madison/core/madison/config';
 import { readCompanySite } from '@madison/core/madison/repositories/company-site.repository';
 import { deleteChatSession, findChatSession, insertChatSession } from '@madison/core/madison/repositories/chat.repository';
+import { type ModelState, readModelState } from '@madison/core/madison/setup/model-state';
 import { ROUTINE_WAITS, storedRoutineError } from '@madison/core/madison/stored-errors';
 import type { MadisonDb } from '@madison/core/madison/types';
 import { errorForLog } from '@madison/errors';
@@ -38,6 +38,11 @@ type Session = NonNullable<Awaited<ReturnType<typeof findChatSession>>>;
 export interface RoutineAgent {
   /** False while no run can start at all: every due routine stays due. `due` is how many wait, at most a page of them. */
   ready(due: number): Promise<boolean>;
+  /**
+   * Whether Madison has no model for a run, which is no fault: the routine stays due, is not claimed, and says so. `chat` reads the chat
+   * that the run would post into, null for a new one. Absent, or when it fails: the run goes on.
+   */
+  hasNoModel?(chat: () => Promise<string | null>): Promise<boolean>;
   /** What the chat does now: `status` is what the database says, which only madison-agentd keeps up to date. */
   statusOf(chat: { id: string; status: string }): Promise<string>;
   /** Tells the agent of a new chat, before its first message. */
@@ -80,18 +85,22 @@ const mayRunRoutines: EmailRule = (email) => {
 
 /** The port of a self-hosted Madison. While the agent service has no login of its model, no run can start. */
 export function agentdRoutines({
+  db,
   agent,
   workspaceId,
   logger,
 }: {
+  db: MadisonDb;
   agent: AgentEndpoint;
   workspaceId: string;
   logger: SourceLogger;
 }): RoutineAgent {
+  let model: ModelState = 'unknown';
   return {
     isMember: async (userEmail) => mayRunRoutines(userEmail),
     ready: async (due) => {
-      if (!(await agentNeedsLogin(agent))) return true;
+      model = await readModelState(db, workspaceId, { agent });
+      if (model !== 'lost') return true;
       logger.warn(
         'Routines wait: the agent service needs its login: Claude, or Codex with MADISON_PROVIDER=codex (docs/user/claude-login.md)',
         {
@@ -101,6 +110,7 @@ export function agentdRoutines({
       );
       return false;
     },
+    hasNoModel: async () => model === 'none',
     statusOf: async (chat) => chat.status,
     open: ({ id, userEmail }) =>
       callAgent({
@@ -156,6 +166,38 @@ async function openSession({
   return session;
 }
 
+/** The chat that a routine writes in, or the one of its last run: the row, which can be in Deleted. */
+async function watchedChat({
+  db,
+  routine,
+}: {
+  db: MadisonDb;
+  routine: MadisonChatRoutineRow;
+}): Promise<{ inThread: boolean; found: Session | null }> {
+  const inThread = routine.kind === 'followup' || routine.thread === 'same';
+  const watched = inThread ? routine.threadSessionId : routine.lastSessionId;
+  const stored = watched ? await findChatSession(db, { workspaceId: routine.workspaceId, sessionId: watched, includeDeleted: true }) : null;
+  // Each person's routine writes in a chat of theirs: after another person changed what it does, its next run opens a new one.
+  const found = routine.kind === 'routine' && inThread && stored && !samePerson(stored.userEmail, routine.userEmail) ? null : stored;
+  return { inThread, found };
+}
+
+/** The chat that exists and takes the next run of a due routine, null when the run opens a new one. */
+async function nextChatOf({
+  db,
+  workspaceId,
+  routineId,
+}: {
+  db: MadisonDb;
+  workspaceId: string;
+  routineId: string;
+}): Promise<string | null> {
+  const routine = await findChatRoutine(db, { workspaceId, routineId });
+  if (!routine) return null;
+  const { inThread, found } = await watchedChat({ db, routine });
+  return inThread && found && !found.deletedAt && found.status !== 'closed' ? found.id : null;
+}
+
 /**
  * The chat the run posts into, or why it cannot run now. A same-thread routine whose chat is gone starts a new one. A
  * chat staff can still restore from Deleted is not gone: the run waits for the restore and is tried again in an hour (a follow-up: until
@@ -172,11 +214,7 @@ async function targetOf({
   routine: MadisonChatRoutineRow;
   now: Date;
 }): Promise<{ thread: Session | null } | { skip: string; disable?: boolean }> {
-  const inThread = routine.kind === 'followup' || routine.thread === 'same';
-  const watched = inThread ? routine.threadSessionId : routine.lastSessionId;
-  const stored = watched ? await findChatSession(db, { workspaceId: routine.workspaceId, sessionId: watched, includeDeleted: true }) : null;
-  // Each person's routine writes in a chat of theirs: after another person changed what it does, its next run opens a new one.
-  const found = routine.kind === 'routine' && inThread && stored && !samePerson(stored.userEmail, routine.userEmail) ? null : stored;
+  const { inThread, found } = await watchedChat({ db, routine });
   if (inThread && found?.deletedAt && found.deletedAt >= restorableSince(now)) return { skip: ROUTINE_WAITS.threadInDeleted };
   const session = found?.deletedAt ? null : found;
   if (session && (inThread ? BUSY_THREAD : BUSY_NEW).includes(await agent.statusOf(session))) return { skip: ROUTINE_WAITS.stillRunning };
@@ -264,10 +302,13 @@ async function runClaimed({
   return { ...bound, lastRunAt: now, lastError: null, runCount: check, ...(isOneOff(routine) ? { enabled: false, nextRunAt: null } : {}) };
 }
 
-/** Writes how the run went. Its next run only when nobody changed the routine meanwhile: a person's new schedule, or a pause, stays. */
+/**
+ * Writes how the run went. Its next run only when nobody changed the routine meanwhile: a person's new schedule, or a pause, stays. What went
+ * wrong is not written on a routine that another person took over meanwhile: it was about the run of the person before.
+ */
 async function settle({
   db,
-  routine: { workspaceId, id: routineId },
+  routine: { workspaceId, id: routineId, userEmail },
   lease,
   state: { nextRunAt, enabled, ...rest },
 }: {
@@ -278,9 +319,11 @@ async function settle({
 }): Promise<void> {
   if (nextRunAt !== undefined) {
     const change = { ...rest, ...(enabled === undefined ? {} : { enabled }) };
-    if (await claimChatRoutine(db, { workspaceId, routineId, dueAt: lease, nextRunAt, change })) return;
+    if (await claimChatRoutine(db, { workspaceId, routineId, dueAt: lease, nextRunAt, userEmail, change })) return;
   }
-  await updateChatRoutine(db, { workspaceId, routineId, change: rest });
+  if (await updateChatRoutine(db, { workspaceId, routineId, userEmail, change: rest })) return;
+  const { lastError: _about, ...ran } = rest;
+  if (Object.keys(ran).length > 0) await updateChatRoutine(db, { workspaceId, routineId, change: ran });
 }
 
 /**
@@ -288,7 +331,8 @@ async function settle({
  * once; a one-off is claimed for an hour, so a run that dies before it is recorded comes round again. A run held back by
  * its previous run or its thread still working, or one madison-agentd refuses, is retried in an hour if it is a one-off,
  * and waits for its next slot otherwise; a busy recurring one is retried in an hour too. While the agent can start no run
- * (a self-hosted agent service with no login) nothing is claimed: every due routine stays due and runs after the sign-in.
+ * (a self-hosted agent service with no login, or no model for the chat) nothing is claimed: every due routine stays due and runs after
+ * the sign-in, in the cloud only when it is not later than `lateAfterMs`.
  * With `lateAfterMs`, a run that is later than that is left out: a one-off is turned off and says so, a repeating one goes on
  * from its next time.
  *
@@ -345,6 +389,21 @@ async function runDue({
   logger: SourceLogger;
 }): Promise<void> {
   const log = (line: string) => logger.warn(line);
+  const chat = () => nextChatOf({ db, workspaceId, routineId: due.id });
+  const noModel = await agent.hasNoModel?.(chat).catch((error: unknown) => {
+    log(`routine ${due.id}: not known whether its model is there: ${errorForLog(error)}`);
+    return null;
+  });
+  if (noModel) {
+    // Once: a routine that is due is looked at each minute.
+    if (due.lastError !== ROUTINE_WAITS.noModel) {
+      await updateChatRoutine(db, { workspaceId, routineId: due.id, change: { lastError: ROUTINE_WAITS.noModel } });
+      logger.info('Routine waits: Madison has no model for it', { workspaceId, routineId: due.id, kind: due.kind });
+    }
+    return;
+  }
+  // The agent stopped answering at that question: the routine stays due.
+  if (noModel === null && agent.mayGoOn && !agent.mayGoOn()) return;
   const lease = leaseOf({ due, now, log });
   const claim = { workspaceId, routineId: due.id, dueAt: due.nextRunAt };
   if (isTooLate({ agent, due, now })) {

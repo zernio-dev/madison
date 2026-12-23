@@ -4,7 +4,7 @@
  * receive mail. Rows in other tables (chats, routines, decisions) hold it as "who did this". A real staff email of a hosted
  * Madison always has an "@", so it can never be equal to this.
  *
- * Before ZERNIO-4760 the id was an address of the made-up domain `madison.local`; the migration `0008_owner-placeholder` renames it.
+ * The id was once an address of the made-up domain `madison.local`; the migration `0008_owner-placeholder` renames it.
  */
 export const LOCAL_OWNER_ID = 'local-owner';
 

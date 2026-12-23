@@ -14,6 +14,7 @@ import { usePlatform, useWatchedAccounts } from './platform';
 import { ProblemDrawer } from './ProblemDrawer';
 import { SeverityLegend } from './SeverityLegend';
 import { severityTiers, sumCounts, type Severity } from './severities';
+import { emptyOf, useUnwatched } from './unwatched';
 import { useOpenProblems } from './use-open-problems';
 
 const OpenProblems = dynamic(() => import('./OpenProblems').then((module) => module.OpenProblems), {
@@ -58,16 +59,19 @@ function headline({
   live,
   urgent,
   accounts,
+  unwatched,
   timeZone,
 }: {
   data: FeedResponse;
   live: LiveCount[];
   urgent: number;
   accounts: number;
+  unwatched: ReturnType<typeof useUnwatched>;
   timeZone: string;
 }) {
   const total = sumCounts(live);
-  const { nextAt } = data.status.kinds.hourly;
+  const { firstCheck, hadResults, kinds } = data.status;
+  const { nextAt } = kinds.hourly;
   const next = nextAt ? `The next check is at ${formatClock({ iso: nextAt, timeZone })}.` : null;
   if (total > 0) {
     return {
@@ -77,21 +81,36 @@ function headline({
     };
   }
   if (accounts === 0) return { title: 'No ad account yet', text: 'Madison starts its checks when an ad account is connected.' };
-  if (Object.values(data.status.kinds).every(({ last }) => last === null)) {
-    return { title: 'Madison has not checked your ads yet', text: next ?? 'Run a check in Runs to start.' };
+  if (firstCheck === 'running') return { title: hadResults ? 'The check is running' : 'Your first check is running', text: null };
+  if (firstCheck === 'failed') {
+    return {
+      title: hadResults ? 'The last check did not finish' : 'Your first check did not finish',
+      text: next ?? 'Run a check in Runs to try again.',
+    };
   }
+  if (firstCheck === 'none') {
+    return {
+      title: hadResults ? 'Madison has not checked this ad account yet' : 'Madison has not checked your ads yet',
+      text: next ?? 'Run a check in Runs to start.',
+    };
+  }
+  // Its own words say why, and what to do.
+  if (unwatched) return { title: unwatched.title, text: unwatched.state === 'made' ? next : null };
   return { title: 'No open problems', text: next ?? 'Your ads look fine.' };
 }
 
 /** The top of Monitoring: what is wrong, how serious it is, and what to do first. */
 export function Focus({
   data,
+  cloud,
   tabs,
   controls,
   onOpenSignals,
   onOpenReport,
 }: {
   data: FeedResponse;
+  /** A workspace of the cloud, with a Zernio login. */
+  cloud: boolean;
   /** The choice of the ad platform, over the actions. */
   tabs: ReactNode;
   /** When the page was read and the button to read it again, at the end of that line. */
@@ -107,6 +126,8 @@ export function Focus({
   const timeZone = useViewerTimeZone();
   const accounts = useWatchedAccounts().length;
   const platform = usePlatform();
+  const { firstCheck } = data.status;
+  const unwatched = useUnwatched(data.status, { cloud });
   const problems = useOpenProblems();
   const reports = usePagedList<StreamPage>({ list: 'stream', filters: LAST_REPORTS, limit: REPORTS_READ });
   // The other list holds only what a person cleared: with it, the report of yesterday does not stand in for a cleared one of today.
@@ -123,7 +144,10 @@ export function Focus({
   // Counted by the database, past the problems loaded here: the same numbers as the list a click opens.
   const live = problems.data?.matching;
   const urgent = sumCounts((live ?? []).filter(({ severity }) => severity === 'critical'));
-  const said = live && rows ? headline({ data, live, urgent, accounts, timeZone }) : null;
+  const empty = emptyOf(data.status);
+  // Before a check has looked at any of these ads, 0 is no answer: the headline says it alone. A problem of an earlier time still counts.
+  const counted = accounts > 0 && (empty.checked || empty.only !== null || sumCounts(live ?? []) > 0);
+  const said = live && rows ? headline({ data, live, urgent, accounts, unwatched, timeZone }) : null;
   const rowsOf = (severity: Severity) => severityRows({ problems: problems.data?.items ?? [], severity });
   // Only the most serious problems are loaded here: a severity can have more than its rows.
   const allHere = ({ key, value }: { key: Severity; value: number }) => rowsOf(key).length >= value;
@@ -152,8 +176,14 @@ export function Focus({
               <div className={`space-y-1 ${HEADLINE}`}>
                 <h1 className="text-2xl font-medium leading-tight tracking-tight text-foreground xl:text-lg xl:leading-6">{said.title}</h1>
                 {said.text ? <p className="text-sm leading-relaxed text-muted-foreground">{said.text}</p> : null}
+                {unwatched?.state === 'missing' ? (
+                  <div className="space-y-1 text-sm leading-relaxed text-muted-foreground">
+                    {said.title === unwatched.title ? null : <p className="pt-2 font-medium text-foreground">{unwatched.title}</p>}
+                    {unwatched.act}
+                  </div>
+                ) : null}
               </div>
-              {accounts > 0 ? (
+              {counted ? (
                 <>
                   <div className={`sm:max-xl:col-start-1 sm:max-xl:row-start-1 ${RING}`}>
                     <OpenProblems live={live} picked={picked?.key ?? null} active={active} onActive={setActive} onSeverity={pick} />
@@ -172,11 +202,12 @@ export function Focus({
           <FocusList
             // Another severity or ad platform starts on its first page.
             key={`${platform}:${picked?.key ?? 'all'}`}
-            rows={rows && picked ? rowsOf(picked.key) : rows}
+            // What the first check finds is still to come.
+            rows={rows && picked ? rowsOf(picked.key) : rows?.length === 0 && firstCheck === 'running' ? undefined : rows}
             severity={picked?.key ?? null}
             total={picked?.value ?? 0}
             now={data.generatedAt}
-            nothing="Nothing to fix right now."
+            empty={empty}
             onOpenProblem={(problem) => setOpenId(problem.id)}
             onOpenReport={onOpenReport}
             onClearSeverity={() => setChosen(null)}

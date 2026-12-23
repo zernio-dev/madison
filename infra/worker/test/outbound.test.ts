@@ -711,6 +711,30 @@ test('a stream cut after its input was read counts that input and the answer, no
   assert.ok(tokensUsed[0]! < 10_000, 'neither the request bytes nor the whole 32,000 of output for a cut of a few ms');
 });
 
+test("a Gemini stream counts by Google's own numbers, whatever type its header names; an estimate leaves one line of numbers", async () => {
+  const { ai, upstream, tokensUsed, logs, settle } = setup();
+  const chunk = (usage: object, more: object) =>
+    `data: ${JSON.stringify({ candidates: [{ content: { parts: [{ text: 'Hello' }], role: 'model' }, ...more }], usageMetadata: usage })}\r\n\r\n`;
+  const prompt = { promptTokenCount: 50_000, candidatesTokenCount: 300 };
+  const first = chunk({ ...prompt, totalTokenCount: 50_300 }, {});
+  const last = chunk({ ...prompt, totalTokenCount: 50_300, cachedContentTokenCount: 48_000 }, { finishReason: 'STOP' });
+  const path = '/google-ai-studio/v1beta/models/gemini-3.8-flash:streamGenerateContent?alt=sse';
+  for (const type of ['text/event-stream', 'application/json']) {
+    upstream.answer = () => new Response(first + last, { headers: { 'content-type': type } });
+    await (await ai(path, post({ contents: [] }))).text();
+  }
+  await settle();
+  assert.deepEqual(tokensUsed, [7_100, 7_100]);
+  assert.deepEqual(logs, []);
+
+  upstream.answer = () => new Response(first, { headers: { 'content-type': 'text/event-stream' } });
+  await (await ai(path, post({ contents: [] }))).text();
+  await settle();
+  assert.ok(tokensUsed[2]! >= 50_300 + Math.ceil(first.length / 4));
+  assert.equal(logs.length, 1);
+  assert.match(logs[0]!, /^outbound \S+ ai: \d+ tokens by an estimate: 50300 read, \d+ most input, \d+ bytes, \d+ ms$/);
+});
+
 test('an OpenAI stream cut before its usage counts its input and the time that the model had to write', async () => {
   const { ai, upstream, tokensUsed, settle } = setup();
   const delta = 'data: {"type":"response.output_text.delta","delta":"a"}\n\n';

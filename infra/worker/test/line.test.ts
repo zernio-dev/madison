@@ -1,4 +1,4 @@
-// The line (ZERNIO-5046): a message of a chat with no free sandbox or place is stored and waits, in order, and starts by itself. The
+// The line: a message of a chat with no free sandbox or place is stored and waits, in order, and starts by itself. The
 // limiter counts its turn when it leaves the line.
 
 import './long-timers.ts';

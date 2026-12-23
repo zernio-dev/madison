@@ -65,6 +65,17 @@ describe('createPreviewOf', () => {
     expect(card?.rest.map(({ key }) => key)).toEqual(['ageMin']);
   });
 
+  it('shows the name in the request too when Zernio gives another one', () => {
+    const named = (after: string) =>
+      preview({
+        ...DEMO_AD_CHANGES.campaignCreate,
+        targetName: 'Search - Quotes',
+        diff: [{ field: 'name', before: null, after, beforeAvailable: false }],
+      });
+    expect(named('Search - Quotes')?.rest).toEqual([]);
+    expect(named('Another name')).toMatchObject({ name: 'Search - Quotes', rest: [{ key: 'name', after: 'Another name' }] });
+  });
+
   it('a campaign a new ad makes with itself is not named as where the ad goes', () => {
     expect(preview(DEMO_AD_CHANGES.searchAd)?.where).toBeNull();
     expect(preview(DEMO_AD_CHANGES.metaAds)?.where).toBe('In Founders');

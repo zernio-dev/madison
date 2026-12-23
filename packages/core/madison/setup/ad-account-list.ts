@@ -26,6 +26,8 @@ const adAccountsSchema = z.object({
 
 export async function pages<T>(
   read: (cursor: string | undefined) => Promise<{ data: T[]; pagination: { nextCursor: string | null } }>,
+  /** Called when there are more pages than this reads. */
+  onCut?: () => void,
 ): Promise<T[]> {
   const found: T[] = [];
   let cursor: string | undefined;
@@ -35,16 +37,24 @@ export async function pages<T>(
       pagination: { nextCursor },
     } = await read(cursor);
     found.push(...data);
-    if (!nextCursor) break;
+    if (!nextCursor) return found;
     cursor = nextCursor;
   }
+  onCut?.();
   return found;
 }
 
 /** The ad accounts that one connection reaches. */
-export async function adAccountsOf(zernio: ZernioApi, platform: MadisonPlatform, connectionId: string): Promise<AdAccountChoice[]> {
-  const rows = await pages((cursor) =>
-    zernio.get('/ad-accounts', { connectionId, platform: AD_ACCOUNT_PLATFORM[platform], limit: PAGE, cursor }, adAccountsSchema),
+export async function adAccountsOf(
+  zernio: ZernioApi,
+  platform: MadisonPlatform,
+  connectionId: string,
+  onCut?: () => void,
+): Promise<AdAccountChoice[]> {
+  const rows = await pages(
+    (cursor) =>
+      zernio.get('/ad-accounts', { connectionId, platform: AD_ACCOUNT_PLATFORM[platform], limit: PAGE, cursor }, adAccountsSchema),
+    onCut,
   );
   return rows.map(({ platformAdAccountId, name, businessName, currency, timezone }) => ({
     connectionId,
@@ -75,6 +85,16 @@ const keep = (key: string, name: string | null, answered: boolean) =>
 export function rememberAdAccountName(platform: MadisonPlatform, connectionId: string, customerId: string, name: string | null): void {
   const clean = name?.trim() || null;
   keep(keyOf(platform, connectionId, customerId), clean, true);
+}
+
+/** The name that is known without a question to Zernio. `current`: no new look is needed now. */
+export function knownAdAccountName(
+  platform: MadisonPlatform,
+  connectionId: string,
+  customerId: string,
+): { name: string | null; current: boolean } {
+  const hit = known.get(keyOf(platform, connectionId, customerId));
+  return { name: hit?.name ?? null, current: hit !== undefined && hit.until > Date.now() };
 }
 
 /**

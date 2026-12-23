@@ -1,4 +1,4 @@
-// load_skill, read_file and write_knowledge_file for agents other than Claude Code (ZERNIO-4970): only the stageable
+// load_skill, read_file and write_knowledge_file for agents other than Claude Code: only the stageable
 // paths of the scope's own folder, no `..`, no links, nothing that replaces a folder.
 
 import '../../../scripts/checks/test-temp.mjs'

@@ -71,7 +71,7 @@ export function nextOverrides(before: CapOverrides, change: Extract<LimitsChange
 export interface LimitsRepository {
   /** The workspace's status, overrides and flag; null when there is no such workspace. */
   read(workspaceId: string): Promise<WorkspaceLimitsRecord | null>;
-  /** Makes the change and writes `audit` in one transaction. */
+  /** Makes the change and writes `audit` in one transaction. A workspace that is being deleted gets the row of a `status` change only. */
   apply(workspaceId: string, change: LimitsChange, audit: AuditEntry): Promise<void>;
 }
 
@@ -103,9 +103,9 @@ async function mustRead(repo: LimitsRepository, workspaceId: string): Promise<Wo
 
 type StaffAction = { workspaceId: string; actorUserId: string; reason?: string };
 
+/** Also of a workspace whose delete began or ended: its status stays, and the audit row decides about its owner's next free one (cloud/new-workspace.ts). */
 export async function suspendWorkspace(repo: LimitsRepository, { workspaceId, actorUserId, reason }: StaffAction): Promise<void> {
   const record = await mustRead(repo, workspaceId);
-  if (record.status === 'deleting') throw new LimitsActionError('deleting', 'The workspace is being deleted');
   if (record.status === 'suspended') return;
   await repo.apply(
     workspaceId,
@@ -116,7 +116,7 @@ export async function suspendWorkspace(repo: LimitsRepository, { workspaceId, ac
 
 export async function resumeWorkspace(repo: LimitsRepository, { workspaceId, actorUserId, reason }: StaffAction): Promise<void> {
   const record = await mustRead(repo, workspaceId);
-  if (record.status !== 'suspended') return;
+  if (record.status !== 'suspended' && record.status !== 'deleting') return;
   await repo.apply(
     workspaceId,
     { kind: 'status', status: 'active' },

@@ -85,12 +85,17 @@ describe('sweepMessages', () => {
 
 describe('dispatchSweeps', () => {
   const logger = () => ({ info: vi.fn(), error: vi.fn() });
+  /** The two reads of a database with these workspaces. */
+  const reads = (all: CloudWorkspace[]) => ({
+    listIds: async () => all.map(({ id }) => id),
+    readPage: async (ids: readonly string[]) => all.filter(({ id }) => ids.includes(id)),
+  });
 
   it('sends the messages in batches of 100 at most', async () => {
     const many = Array.from({ length: 120 }, (_, index) => workspace(`w${index}`));
     const batches: SweepMessage[][] = [];
     const result = await dispatchSweeps({
-      workspaces: async () => many,
+      ...reads(many),
       queue: { sendBatch: async (messages) => void batches.push([...messages]) },
       now: at('2026-12-21T05:07:02Z'),
       logger: logger(),
@@ -105,7 +110,7 @@ describe('dispatchSweeps', () => {
     const sleep = vi.fn(async () => undefined);
     const tries: number[] = [];
     const result = await dispatchSweeps({
-      workspaces: async () => Array.from({ length: 60 }, (_, index) => workspace(`w${index}`)),
+      ...reads(Array.from({ length: 60 }, (_, index) => workspace(`w${index}`))),
       queue: {
         sendBatch: async (messages) => {
           tries.push(messages.length);
@@ -128,7 +133,7 @@ describe('dispatchSweeps', () => {
   it('sends a batch that a second try takes', async () => {
     let call = 0;
     const result = await dispatchSweeps({
-      workspaces: async () => [workspace('acme')],
+      ...reads([workspace('acme')]),
       queue: {
         sendBatch: async () => {
           call += 1;
@@ -142,16 +147,69 @@ describe('dispatchSweeps', () => {
     expect(result).toEqual({ sent: 2, failed: 0 });
   });
 
-  it('reads the workspaces again when the read fails, and throws when it still fails', async () => {
-    const flaky = vi
-      .fn()
-      .mockRejectedValueOnce(new Error('connection refused'))
-      .mockResolvedValueOnce([workspace('acme')]);
+  it.each(['listIds', 'readPage'] as const)('reads again when %s fails, and throws when it still fails', async (name) => {
+    const good = reads([workspace('acme')]);
+    const flaky = vi.fn().mockRejectedValueOnce(new Error('connection refused')).mockImplementation(good[name]);
     const queue = { sendBatch: vi.fn(async () => undefined) };
-    const common = { queue, now: at('2026-12-21T05:07:00Z'), logger: logger(), sleep: async () => undefined };
-    expect(await dispatchSweeps({ ...common, workspaces: flaky })).toEqual({ sent: 2, failed: 0 });
+    const common = { ...good, queue, now: at('2026-12-21T05:07:00Z'), logger: logger(), sleep: async () => undefined };
+    expect(await dispatchSweeps({ ...common, [name]: flaky })).toEqual({ sent: 2, failed: 0 });
     const down = vi.fn(async () => Promise.reject(new Error('connection refused')));
-    await expect(dispatchSweeps({ ...common, workspaces: down })).rejects.toThrow('connection refused');
+    await expect(dispatchSweeps({ ...common, [name]: down })).rejects.toThrow('connection refused');
     expect(down).toHaveBeenCalledTimes(3);
+  });
+
+  describe('with many workspaces', () => {
+    const many = Array.from({ length: 250 }, (_, index) => workspace(`w${String(index).padStart(3, '0')}`));
+    const run = (more: Partial<Parameters<typeof dispatchSweeps>[0]>) => {
+      const log = logger();
+      const steps: string[] = [];
+      const base = reads(many);
+      const result = dispatchSweeps({
+        listIds: base.listIds,
+        readPage: async (ids) => {
+          steps.push(`read ${ids.length}`);
+          return base.readPage(ids);
+        },
+        queue: { sendBatch: async (messages) => void steps.push(`sent ${messages.length}`) },
+        now: at('2026-12-21T05:07:00Z'),
+        logger: log,
+        sleep: async () => undefined,
+        ...more,
+      });
+      return { result, steps, log };
+    };
+
+    it('queues each page before it reads the next one', async () => {
+      const { result, steps } = run({});
+      expect(await result).toEqual({ sent: 500, failed: 0 });
+      expect(steps).toEqual(['read 100', 'sent 100', 'sent 100', 'read 100', 'sent 100', 'sent 100', 'read 50', 'sent 100']);
+    });
+
+    it('queues the other pages when one cannot be read, and then fails', async () => {
+      const base = reads(many);
+      const readPage = async (ids: readonly string[]) => {
+        if (ids.includes('w000')) throw new Error('a row that does not open');
+        return base.readPage(ids);
+      };
+      const { result, steps, log } = run({ readPage });
+      await expect(result).rejects.toThrow('a row that does not open');
+      expect(steps).toEqual(['sent 100', 'sent 100', 'sent 100']);
+      expect(log.error).toHaveBeenCalledWith(expect.stringContaining('could not be read'), expect.objectContaining({ workspaces: 100 }));
+      const [, { workspaceIds }] = log.error.mock.calls.find(([, about]) => 'workspaceIds' in about)!;
+      expect([workspaceIds.length, workspaceIds[0]]).toEqual([100, 'w000']);
+    });
+
+    it('begins no page after ten minutes, says how many are left, and fails', async () => {
+      let time = 0;
+      const base = reads(many);
+      const readPage = async (ids: readonly string[]) => {
+        time += 6 * 60_000;
+        return base.readPage(ids);
+      };
+      const { result, steps, log } = run({ readPage, clock: () => time });
+      await expect(result).rejects.toThrow('The time for the read');
+      expect(steps).toEqual(['sent 100', 'sent 100', 'sent 100', 'sent 100']);
+      expect(log.error).toHaveBeenCalledWith(expect.any(String), expect.objectContaining({ workspaces: 50 }));
+    });
   });
 });

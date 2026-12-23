@@ -95,6 +95,15 @@ describe('keywords', () => {
     expect(ids).toEqual([{ label: 'Ad group ID', value: '300' }]);
   });
 
+  it('shows a match type and a budget type that Madison does not know as they are', () => {
+    const { fields } = read([set('keywords', [{ text: 'bike', matchType: 'BROAD_NEW' }])], { ...google, creates: true, keywordWrite: 'keyword', operation: 'addAdKeywords' });
+    expect(fields[0]!.kind).not.toBe('keywords');
+    expect(JSON.stringify(fields)).toContain('Match type: Broad new');
+    const budget = JSON.stringify(read([set('budgetAmount', 25), set('budgetType', 'weekly')], { ...google, creates: true }).fields);
+    expect(budget).toContain('weekly');
+    expect(budget).not.toContain('a day');
+  });
+
   it('reads an edit of a negative list as what it adds and removes', () => {
     const { fields } = read([set('add', [{ text: 'jobs', matchType: 'BROAD' }]), set('remove', [{ text: 'free', matchType: 'PHRASE' }])], { ...google, keywordWrite: 'negative_keyword', operation: 'editCampaignNegativeKeywords' });
     expect(fields.map((field) => [field.label, field.kind === 'keywords' && field.negative, fieldSummary(field)])).toEqual([
@@ -119,6 +128,8 @@ describe('keywords', () => {
       expect(other).not.toHaveProperty('warning');
       expect(other.label).toBe('Keywords');
     }
+    // Also for a list with a type of match that Madison does not know, which shows as it is.
+    expect(field({}, set('targeting.keywords', [{ text: 'a', matchType: 'near' }]))).toMatchObject({ kind: 'list', warning: 'Keywords not in this list are removed.' });
     // With the old list known, what it removes shows; whose list it is still needs a word.
     expect(field({}, edit('targeting.keywords', ['b'], ['a']))).toMatchObject({ label: 'Keywords', warning: 'Changes the keywords of the whole ad group, not only of this ad.' });
   });
@@ -169,6 +180,8 @@ describe('lists', () => {
     // The names say the same: the ids say that it is another interest.
     expect(texts(edit('targeting.interests', [{ id: '6003', name: 'Accounting' }], [{ id: '6999', name: 'Accounting' }]))).toEqual(['added Accounting (ID 6999)', 'removed Accounting (ID 6003)']);
     expect(texts(edit('targeting.cities', [{ key: '1', name: 'Madrid' }], [{ key: '1', name: 'Paris' }]))).toEqual(['kept Madrid (key 1)']);
+    const [renamed] = read([edit('targeting.cities', [{ key: '1', name: 'Madrid' }], [{ key: '1', name: 'Paris' }])], meta).fields;
+    expect(renamed).toMatchObject({ items: [{ text: 'Madrid (key 1)', detail: 'Name in the request: Paris' }] });
     expect(texts(set('targeting.regions', [{ key: 3, name: 'Bavaria' }]))).toEqual(['kept Bavaria (key 3)']);
   });
 
@@ -177,7 +190,9 @@ describe('lists', () => {
       const [field] = read([set('entries', [value])], { ...meta, creates: true }).fields;
       return field.kind === 'list' ? [field.items[0].text, field.items[0].detail] : null;
     };
-    expect(only({ key: '1', name: 'Madrid', radius: 25, distanceUnit: 'mile' })).toEqual(['Madrid (key 1)', 'Radius: 25, Distance unit: mile']);
+    expect(only({ key: '1', name: 'Madrid', radius: 25, distanceUnit: 'mile' })).toEqual(['Madrid (key 1)', 'Radius: 25 mi']);
+    expect(only({ key: '1', name: 'Madrid', radius: 25, distanceUnit: 'kilometer', country: 'ES' })).toEqual(['Madrid (key 1)', 'Radius: 25 km, Country: ES']);
+    expect(only({ key: '1', name: 'Madrid', radius: 25, distanceUnit: 'league' })).toEqual(['Madrid (key 1)', 'Radius: 25, Distance unit: league']);
     expect(only({ id: '7', key: '1', name: 'Madrid' })).toEqual(['Madrid (ID 7)', 'Key: 1']);
     expect(only({ header: 'Types', values: ['A'], status: 'paused' })).toEqual(['Types: A', 'Status: Paused']);
     expect(only({ dayOfWeek: 'MONDAY', startHour: 8, endHour: 18, bidModifier: 1.5 })).toEqual(['Monday 08:00 to 18:00', 'Bid modifier: +50%']);

@@ -19,7 +19,7 @@ import {
  * The steps that an adopted workspace has gone through already. Not the first, where its owner chooses its ad accounts again, and
  * not the brain, which counts by its content as in every workspace (`brainFilled`).
  */
-const ADOPTED_DONE: readonly Exclude<StoryStepId, 'done' | 'connect' | 'brain'>[] = ['claude', 'rules'];
+const ADOPTED_DONE: readonly Exclude<StoryStepId, 'done' | 'connect' | 'brain'>[] = ['rules'];
 
 /** Whether the workspace's brain has the company in it, not the starter's text. A brain that is not read counts as not filled. */
 async function brainFilled(): Promise<boolean> {
@@ -33,9 +33,9 @@ async function brainFilled(): Promise<boolean> {
 /**
  * The stored story. A workspace that the cloud adopted from an older Madison (its `workspace.adopted` audit row, cloud/adopt.ts)
  * was set up there: its steps after the first count as gone through, so the story stops only where something is not ready (the
- * ad accounts, which the adoption starts again, or a model key), and then at Done. Its owner never walks through what works.
+ * ad accounts, which the adoption starts again), and then at Done. Its owner never walks through what works.
  * In every workspace the brain step counts as done once the brain has the company in it, from an import, a build or the older
- * Madison: read only when the person is past the steps before it (not at each look of an earlier step), and not while a build of this
+ * Madison: read only when the person is past the steps before it (not at each look of the first), and not while a build of this
  * step runs, whose end the person sees in the step; once read as filled, it is stored, and the brain is not read again.
  */
 export async function readStoryRecord(): Promise<StoryRecord> {
@@ -56,7 +56,7 @@ export async function readStoryRecord(): Promise<StoryRecord> {
   const record = parseStoryRecord(row?.map);
   const outcomes = { ...record.outcomes };
   if (adopted.length > 0) for (const step of ADOPTED_DONE) outcomes[step] ??= 'done';
-  if (!outcomes.brain && outcomes.connect && outcomes.claude && !record.brainRun && (await brainFilled())) {
+  if (!outcomes.brain && outcomes.connect && !record.brainRun && (await brainFilled())) {
     outcomes.brain = 'done';
     // Stored once, so that a later look reads the story row only, not the whole brain again.
     await merge({ brain: 'done' }, { under: true }).catch(() => undefined);

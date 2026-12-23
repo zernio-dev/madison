@@ -46,16 +46,17 @@ async function readNextRuns(now = new Date()): Promise<NextRuns | null> {
 
 /**
  * The live state of the set-up steps, for the homepage and Settings: of a self-hosted install, or of the workspace of the request in
- * the cloud. The single hosted install has none (404). Only a self-hosted install has earlier data of `scripts/setup`.
+ * the cloud. The single hosted install has none (404). Only a self-hosted install has earlier data of `scripts/setup`. `?look=quick`: the
+ * first look of the set-up page, which does not wait long for Zernio (readSetup).
  */
-export const GET = withApiErrors('setup', async () => {
+export const GET = withApiErrors('setup', async (request: Request) => {
   await requireOnboardingApi();
   // First, so that the state below is the one of the key that is stored now.
   const zernioKey = await loadZernioKey(getDb).catch(() => {
     logger.warn('[setup] the stored Zernio key is not read');
     return null;
   });
-  const setup = await readSetup();
+  const setup = await readSetup(undefined, new URL(request.url).searchParams.get('look') === 'quick' ? 'quick' : 'all');
   const [story, nextRuns] = await Promise.all([readStory(setup), readNextRuns()]);
   const answer: SetupAnswer = {
     ...setup,

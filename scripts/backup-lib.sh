@@ -15,7 +15,17 @@ die() {
 # Two runs at the same time would start the services while the other one still reads.
 locked=
 lock() {
+  local container left
   mkdir -p backups
+  # A restore that was stopped left a container that can still write, and its name here (stay_off in scripts/restore).
+  if [ -s backups/.running/container ]; then
+    container="$(cat backups/.running/container)"
+    if ! left="$(docker ps -aq --filter "name=^/$container\$" < /dev/null)" || [ -n "$left" ]; then
+      die "a container of a restore that was stopped can still write. Remove it, then run this again: docker rm -f $container"
+    fi
+    rm -f backups/.running/container
+    rmdir backups/.running
+  fi
   mkdir backups/.running 2> /dev/null || die "another backup or restore runs. If that is not true, delete $root/backups/.running"
   locked=1
 }

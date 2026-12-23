@@ -41,7 +41,7 @@ describe('readCloudWorkspaces', () => {
       schedules: { timeZone: 'Europe/Madrid', daily: '0 8 * * *', weekly: 'off' },
     }));
     const warn = vi.fn();
-    expect(await readCloudWorkspaces({ warn }, { listIds: async () => ['acme'], readSettings })).toEqual([
+    expect(await readCloudWorkspaces(['acme'], { warn }, { readSettings })).toEqual([
       {
         id: 'acme',
         schedules: { timeZone: 'Europe/Madrid', hourly: '7 * * * *', daily: '0 8 * * *', weekly: null },
@@ -63,10 +63,7 @@ describe('readCloudWorkspaces', () => {
       fine: { accounts: [account('google', '2')] },
     };
     const warn = vi.fn();
-    const read = await readCloudWorkspaces(
-      { warn },
-      { listIds: async () => Object.keys(settings), readSettings: async (id) => settings[id] },
-    );
+    const read = await readCloudWorkspaces(Object.keys(settings), { warn }, { readSettings: async (id) => settings[id] });
     expect(read.map((workspace) => workspace.id)).toEqual(['fine']);
     expect(warn.mock.calls.map(([, context]) => context.workspaceId)).toEqual(['wrong']);
   });
@@ -77,7 +74,7 @@ describe('readCloudWorkspaces', () => {
       if (id === 'gone') throw new WorkspaceDeletedError();
       return { accounts: [account('google', '2')] };
     };
-    const read = await readCloudWorkspaces({ warn: vi.fn() }, { listIds: async () => ['gone', 'fine'], readSettings });
+    const read = await readCloudWorkspaces(['gone', 'fine'], { warn: vi.fn() }, { readSettings });
     expect(read.map((workspace) => workspace.id)).toEqual(['fine']);
   });
 
@@ -86,9 +83,7 @@ describe('readCloudWorkspaces', () => {
       if (id === 'b') throw new Error('withWorkspace: not held');
       return { accounts: [account('google', '2')] };
     });
-    await expect(readCloudWorkspaces({ warn: vi.fn() }, { listIds: async () => ['a', 'b', 'c'], readSettings })).rejects.toThrow(
-      'not held',
-    );
+    await expect(readCloudWorkspaces(['a', 'b', 'c'], { warn: vi.fn() }, { readSettings })).rejects.toThrow('not held');
   });
 });
 

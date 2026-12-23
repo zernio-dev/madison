@@ -270,6 +270,10 @@ test("the invited person opens the link, logs in with Google and joins the owner
   await page.goto(`${inviteLink!.pathname}${inviteLink!.search}`);
   await expect(page.getByText('You are invited to a workspace.', { exact: false })).toBeVisible();
   await signInWithGoogle(page, CLEO, `${inviteLink!.pathname}${inviteLink!.search}`);
+  // Nobody joins before they read whose workspace it is, and say yes.
+  await expect(page.getByText(/^Ana Example \(.+\) invited cleo@example\.org to /)).toBeVisible({ timeout: 60_000 });
+  expect(cloudSql(`SELECT count(*) FROM madison_members WHERE workspace_id = '${workspace}'`)).toBe('1');
+  await page.getByRole('button', { name: /^Join / }).click();
   await inTheApp(page);
   expect(
     cloudSql(

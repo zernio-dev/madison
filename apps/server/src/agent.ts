@@ -844,7 +844,10 @@ export class SessionManager {
     if (!live.subagents.isEmpty()) this.publishSubagents(live)
     live.ready.then(
       () => {
-        if (!live.closed && live.turnActive) live.proc.send(message)
+        if (live.closed || !live.turnActive) return
+        // Stopped while the process started: nothing is sent.
+        if (live.interrupted) this.finishTurn(live, 'interrupted')
+        else live.proc.send(message)
       },
       (err: Error) => {
         if (live.closed) return
@@ -1247,7 +1250,7 @@ export class SessionManager {
 
   /**
    * A scheduled run in a chat whose conversation is Claude's, on an install whose new work runs on Codex or Gemini, and
-   * Claude's sign-in is refused: nobody is there to sign in, so one plain line in place of the card (ZERNIO-4982).
+   * Claude's sign-in is refused: nobody is there to sign in, so one plain line in place of the card.
    */
   private claudeChatUnattended(sessionId: string): void {
     this.login?.refused()
@@ -1679,15 +1682,18 @@ export class SessionManager {
     const live = this.live.get(sessionId)
     if (!live || !live.turnActive) return
     live.interrupted = true
+    this.cfg.mcpProxy?.dropApprovals(sessionId)
     this.registry.cancelAll(sessionId, 'interrupted')
-    // If the CLI never reports the interrupted turn, close it out ourselves.
-    live.interruptTimer = setTimeout(() => {
-      if (!live.turnActive) return
-      this.log(`session ${sessionId}: no result after interrupt, closing CLI`)
-      this.finishTurn(live, 'interrupted')
-      this.closeLive(sessionId)
-    }, INTERRUPT_GRACE_MS)
-    live.interruptTimer.unref()
+    // If the CLI never reports the interrupted turn, close it out ourselves. A second Stop has no timer of its own: it would end the next turn.
+    if (!live.interruptTimer) {
+      live.interruptTimer = setTimeout(() => {
+        if (!live.turnActive) return
+        this.log(`session ${sessionId}: no result after interrupt, closing CLI`)
+        this.finishTurn(live, 'interrupted')
+        this.closeLive(sessionId)
+      }, INTERRUPT_GRACE_MS)
+      live.interruptTimer.unref()
+    }
     try {
       await live.proc.interrupt()
     } catch (err) {

@@ -2,11 +2,11 @@ import { expect, test } from '@playwright/test';
 
 import { fakeTurnstile, type Person, signInWithGoogle } from '../lib/google';
 import { shot } from '../lib/ui';
-import { skipSetup } from './people';
+import { KEY_MISSING, skipSetup, storeKeyThatDoesNotOpen } from './people';
 
 // A chat with more stored events than one socket of the workspace object gets (REPLAY_PART in infra/worker/src/config.ts), on real
-// sockets: the object closes each full one, and the page goes on with the next. The owner has no model key, so each message is stored
-// and answered at once, with no sandbox.
+// sockets: the object closes each full one, and the page goes on with the next. The owner's key does not open, so each message is
+// stored and answered at once, with no sandbox.
 
 const LOU: Person = { sub: 'g-lou', email: 'lou@example.org', email_verified: true, name: 'Lou Example' };
 const MESSAGES = 18;
@@ -19,6 +19,7 @@ test('a long chat opens in parts: each message is there once and in order, and a
   await signInWithGoogle(page, LOU);
   await page.waitForURL((url) => url.pathname === '/setup', { timeout: 60_000 });
   skipSetup(LOU);
+  storeKeyThatDoesNotOpen(LOU);
   await page.goto('/chat');
 
   const texts = Array.from({ length: MESSAGES }, (_, i) => `${start(i + 1)} `.padEnd(LENGTH, 'long words '));
@@ -97,6 +98,6 @@ test('a long chat opens in parts: each message is there once and in order, and a
   await box.fill('And one more question.');
   await page.getByRole('button', { name: 'Send' }).click();
   await expect(thread.getByText('And one more question.')).toHaveCount(1, { timeout: 60_000 });
-  await expect(thread.getByText('Add your Anthropic API key in Settings.')).toHaveCount(MESSAGES + 1, { timeout: 60_000 });
+  await expect(thread.getByText(KEY_MISSING)).toHaveCount(MESSAGES + 1, { timeout: 60_000 });
   await shot(page, 'long-chat');
 });

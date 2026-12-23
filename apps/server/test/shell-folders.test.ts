@@ -81,7 +81,7 @@ test('the CLI gets a list of variables, and those that the settings add', () => 
     MADISON_PROVIDER: 'claude',
     ACME_URL: 'https://acme.example',
   }
-  const own = { ENABLE_CLAUDEAI_MCP_SERVERS: 'false', CLAUDE_AGENT_SDK_CLIENT_APP: 'madison-agentd/0.1.2' }
+  const own = { ENABLE_CLAUDEAI_MCP_SERVERS: 'false', CLAUDE_AGENT_SDK_CLIENT_APP: 'madison-agentd/0.1.3' }
   assert.deepEqual(childEnv({ ...kept, ...left }), { ...kept, ...own })
   const added = childEnv({ ...kept, ...left, AGENT_ENV_PASS: 'ACME_URL, GH_TOKEN CODE_REPO_URL,ZERNIO_API_KEY', ZERNIO_API_KEY: 'x' })
   assert.deepEqual(added, { ...kept, ACME_URL: left.ACME_URL, GH_TOKEN: 'x', ...own })

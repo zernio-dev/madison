@@ -112,6 +112,8 @@ const CLOSED = [
   'stream/[id]/feedback',
   'stream/dismiss',
   'sweep',
+  'updates',
+  'updates/check',
   'workspace/invites',
 ];
 

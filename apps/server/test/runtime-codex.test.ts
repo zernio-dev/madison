@@ -412,7 +412,8 @@ test('resume and rewind: the stored thread is resumed, or forked at the kept tur
   }
   const resumed = codexProcess(server, { ...base, resume: { conversationId: 'codex:th-old', lastTurnId: null } })
   assert.equal(((await collect(resumed, (e) => e.type === 'init')).at(-1) as any).conversationId, 'codex:th-old')
-  assert.equal(fake.requests.find((r) => r.method === 'thread/resume')!.params.threadId, 'th-old')
+  const resume = fake.requests.find((r) => r.method === 'thread/resume')!
+  assert.deepEqual([resume.params.threadId, resume.params.excludeTurns], ['th-old', true])
   fake.notify('turn/started', { threadId: 'th-old', turn: { id: 'tu-9' } })
   await settle()
   await resumed.interrupt()
@@ -422,7 +423,7 @@ test('resume and rewind: the stored thread is resumed, or forked at the kept tur
   assert.equal(((await collect(forked, (e) => e.type === 'init')).at(-1) as any).conversationId, 'codex:th-fork')
   const fork = fake.requests.find((r) => r.method === 'thread/fork')!
   assert.equal(fork.params.threadId, 'th-old')
-  assert.equal(fork.params.lastTurnId, 'tu-3')
+  assert.deepEqual([fork.params.lastTurnId, fork.params.excludeTurns], ['tu-3', true])
   forked.close()
 })
 
@@ -1665,4 +1666,31 @@ test('codexOnce: a job turn that calls tools past maxToolCalls is interrupted an
     fake.requests.some((r) => r.method === 'thread/unsubscribe'),
     'and its thread closed',
   )
+})
+
+test('a line of Codex over the limit is dropped, not the process; a reply in it fails its request only', async () => {
+  const fake = new FakeCodex()
+  let id = 0
+  // The answers are written by hand.
+  fake.held.add('thread/read')
+  const log: string[] = []
+  const rpc = new CodexRpc(fake, { lineMax: 200, log: (line) => log.push(line) })
+  const write = (text: string) => fake.stdout.emit('data', text)
+  const ask = () => {
+    id++
+    return rpc.request('thread/read', {})
+  }
+  const lost = ask()
+  write(`{"id":${id},"result":"${'x'.repeat(300)}`)
+  await assert.rejects(lost, /over 200 characters/)
+  write('more of it"}\n')
+  const next = ask()
+  write(`{"id":${id},"result":"ok"}\n`)
+  assert.equal(await next, 'ok')
+  // A long message that is no reply fails nothing.
+  const other = ask()
+  write(`{"method":"item/completed","params":"${'x'.repeat(300)}`)
+  write(`"}\n{"id":${id},"result":"still"}\n`)
+  assert.equal(await other, 'still')
+  assert.deepEqual(log, Array(2).fill('codex: dropped a line over 200 characters'))
 })

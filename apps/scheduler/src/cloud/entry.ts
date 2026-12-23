@@ -15,6 +15,7 @@ import type { MadisonDb } from '@madison/core/madison/types';
 import type { WorkspaceChatRpc } from '@madison/core/madison/workspace-chat-rpc';
 import type { WorkspaceJobRpc } from '@madison/core/madison/workspace-job-rpc';
 import { sealKeys } from '@madison/core/madison/secrets/seal';
+import { readModelState } from '@madison/core/madison/setup/model-state';
 import { workspaceContext } from '@madison/core/madison/workspace-context';
 import { runInWorkspaceContext } from '@madison/core/madison/workspace-context-store';
 import { madisonWorkspace, withMadisonWorkspace } from '@madison/core/madison/workspaces';
@@ -53,7 +54,7 @@ export interface SchedulerBindings {
       name: string,
     ): WorkspaceLimitRpc &
       WorkspaceJobRpc &
-      Pick<WorkspaceChatRpc, 'brainRun' | 'sendMessage' | 'purgeChat' | 'savedHomes' | 'deleteOldHomes'>;
+      Pick<WorkspaceChatRpc, 'brainRun' | 'chatRuntime' | 'sendMessage' | 'purgeChat' | 'savedHomes' | 'deleteOldHomes'>;
   };
   /** The Workflow of the agent jobs (AgentJobWorkflow, worker/index.ts): one instance per job. */
   JOBS: AskedJobStarter;
@@ -65,7 +66,7 @@ export interface SchedulerBindings {
   ZERNIO_URL?: string;
   /**
    * A Worker secret: opens each workspace's sealed Zernio key (madison/secrets/seal.ts). The scheduler passes it only to
-   * `inWorkspaceContext`; the platform may also put it in `process.env` (nodejs_compat), as for the web app.
+   * `inWorkspaceContext`, and to the read of the workspace's choice of a model (setup/model-state.ts); the platform may also put it in `process.env` (nodejs_compat), as for the web app.
    */
   MADISON_SECRET_KEY?: string;
   /** Worker secrets: Madison's client at Zernio, which renews the token of a workspace's Zernio login. Not set: none has one. */
@@ -83,7 +84,12 @@ export interface SchedulerBindings {
  * not seal a workspace's key opens nothing there: that sweep is skipped with a warning (`resolveInContext`). With them goes the
  * client that renews a Zernio login's token.
  */
-function secretKeysOf(bindings: SchedulerBindings): { keys: Record<string, string | undefined>; malformed: readonly string[] } {
+function secretKeysOf(bindings: SchedulerBindings): {
+  keys: Record<string, string | undefined>;
+  /** Only what opens a sealed row: for the choice of a model. */
+  sealing: Record<string, string>;
+  malformed: readonly string[];
+} {
   const named: Record<string, string> = {};
   for (const [name, value] of Object.entries(bindings))
     if (name.startsWith('MADISON_SECRET_KEY') && typeof value === 'string') named[name] = value;
@@ -92,7 +98,7 @@ function secretKeysOf(bindings: SchedulerBindings): { keys: Record<string, strin
   const names = [checked.current.name, ...checked.older.map((key) => key.name)];
   const { ZERNIO_LOGIN_CLIENT_ID, ZERNIO_LOGIN_CLIENT_SECRET } = bindings;
   const opening = Object.fromEntries(names.map((name) => [name, named[name] ?? '']));
-  return { keys: { ...opening, ZERNIO_LOGIN_CLIENT_ID, ZERNIO_LOGIN_CLIENT_SECRET }, malformed: checked.malformed };
+  return { keys: { ...opening, ZERNIO_LOGIN_CLIENT_ID, ZERNIO_LOGIN_CLIENT_SECRET }, sealing: opening, malformed: checked.malformed };
 }
 
 /** The settings the core code reads: the Worker's vars, never its bindings or its secret. */
@@ -191,7 +197,7 @@ export function resolveInContext(settings: Record<string, string | undefined>, l
 export function cloudSweepDeps(bindings: SchedulerBindings, waitUntil: (work: Promise<unknown>) => void): CloudSweepDeps {
   const settings = settingsOf(bindings);
   // Without it no workspace's Zernio key opens, and every message would be dropped without a word.
-  const { keys: secretKeys } = secretKeysOf(bindings);
+  const { keys: secretKeys, sealing } = secretKeysOf(bindings);
   const runtime: SchedulerRuntime = {
     // Shadow mode off: a sweep's job request goes to the jobs' Workflow (`handOff`), never to madison-agentd, which the
     // cloud has none of (no MADISON_AGENT_URL). Routines have a cron of their own (runRoutineCron).
@@ -207,17 +213,22 @@ export function cloudSweepDeps(bindings: SchedulerBindings, waitUntil: (work: Pr
     inWorkspace: inWorkspaceContext(settings, secretKeys),
     resolve: resolveInContext(settings),
     limiter: durableObjectLimiter(bindings),
-    handOff: workflowJobHandOff({ workflow: bindings.JOBS }),
+    handOff: workflowJobHandOff({ workflow: bindings.JOBS, settings: { ...settings, ...sealing } }),
   };
 }
 
-/** A brain file of the workspace as text, by its path from the brain's root; null when it is not there or is no path. */
+const MAX_PROMPT_FILE_BYTES = 256 * 1024;
+
+/**
+ * The start of a brain file of the workspace as text, by its path from the brain's root; null when it is not there or is no path. A
+ * prompt names the files that are there, so a very large one is not read whole.
+ */
 export function brainFileReader(bucket: R2BucketLike, workspaceId: string): (path: string) => Promise<string | null> {
   const store = new R2BrainStore({ bucket, workspaceId });
   return async (path) => {
     let data: Uint8Array | null;
     try {
-      data = await store.get(path);
+      data = await store.getStart(path, MAX_PROMPT_FILE_BYTES);
     } catch (error) {
       // A path the store refuses is a file the brain cannot hold: the prompt goes on without it, as with a missing one.
       if (error instanceof BrainPathError) return null;
@@ -292,8 +303,10 @@ export function runCron(bindings: SchedulerBindings, now: Date): Promise<{ sent:
   // Once an hour, by name: the keys that one of them sealed do not open, and those sweeps are skipped.
   if (malformed.length > 0)
     logger.warn('Older keys of a rotation that are not 64 characters, 0-9 and a-f: they open nothing', { names: malformed.join(', ') });
+  const reads = poolWorkspaceReads(settings);
   return dispatchSweeps({
-    workspaces: () => readCloudWorkspaces(logger, poolWorkspaceReads(settings)),
+    listIds: () => reads.listIds(),
+    readPage: (ids) => readCloudWorkspaces(ids, logger, reads),
     queue: bindingSweepQueue(bindings.SWEEPS),
     now,
     logger,
@@ -312,6 +325,8 @@ export function runRoutineCron(bindings: SchedulerBindings, now: Date): Promise<
     // Without the secret keys: a run's message needs no Zernio key.
     inWorkspace: inWorkspaceContext(settings, {}),
     objectOf: (workspaceId) => bindings.WORKSPACE.getByName(workspaceId),
+    modelOf: (db, workspaceId, provider) =>
+      readModelState(db, workspaceId, { settings: { ...settings, ...secretKeysOf(bindings).sealing }, provider }),
     startJobs: (db, workspaceId) => startAskedJobs({ db, workflow: bindings.JOBS, workspaceId, now, logger: workerLogger() }),
     now,
     logger: workerLogger(),
@@ -319,17 +334,23 @@ export function runRoutineCron(bindings: SchedulerBindings, now: Date): Promise<
 }
 
 /**
- * The scheduled handler's work (worker/index.ts): the sweeps of the hour (`runCron`, in the handler's database scope,
- * the login madison_scheduler), then the global kill switch (`hourlyKillSwitch`, in a scope of its own with the staff
- * login), which runs even when the sweeps failed. The sweeps' error is thrown after.
+ * The scheduled handler's work (worker/index.ts): first the global kill switch (`hourlyKillSwitch`, in a scope of its own with
+ * the staff login), which does not wait for the read of all workspaces. Then the sweeps of the hour (`runCron`, in the handler's
+ * database scope, the login madison_scheduler), and the work of some hours. A part that fails does not hold back the next one: the
+ * first error is thrown at the end.
  */
 export async function runHourly(bindings: SchedulerBindings, now: Date): Promise<{ sent: number; failed: number }> {
-  const sweeps = await Promise.resolve()
-    .then(() => runCron(bindings, now))
-    .then(
-      (sent) => ({ sent }),
-      (error: unknown) => ({ error }),
-    );
+  const errors: unknown[] = [];
+  const attempt = async (work: () => Promise<unknown>) => {
+    try {
+      await work();
+    } catch (error) {
+      errors.push(error);
+      // Only the first one is thrown at the end.
+      if (errors.length > 1)
+        workerLogger().error('One more part of the hourly run failed', { error: error instanceof Error ? error.message : String(error) });
+    }
+  };
   // A scope of its own: only the kill switch gets the staff login, which row-level security does not hold.
   const killSwitch = (at: Date, dayEnded = false) =>
     withRequestDatabase(
@@ -348,21 +369,28 @@ export async function runHourly(bindings: SchedulerBindings, now: Date): Promise
       bindings.HYPERDRIVE_STAFF?.connectionString,
     );
   // The 00:00 run also checks the day that just ended: spend that passed the ceiling in its last hour is paged too.
-  if (now.getUTCHours() === 0) await killSwitch(new Date(now.getTime() - 3_600_000), true);
-  await killSwitch(now);
-  if (now.getUTCHours() === QUIET_LOGINS_HOUR && bindings.ZERNIO_LOGIN_CLIENT_ID) {
-    const logger = workerLogger();
-    const { renewed, failed } = await renewQuietLogins(poolQuietLogins(settingsOf(bindings), secretKeysOf(bindings).keys, logger), now);
-    if (renewed + failed > 0) logger.info('Quiet Zernio logins', { renewed, failed });
-  }
+  if (now.getUTCHours() === 0) await attempt(() => killSwitch(new Date(now.getTime() - 3_600_000), true));
+  await attempt(() => killSwitch(now));
+  let sweeps = { sent: 0, failed: 0 };
+  await attempt(async () => {
+    sweeps = await runCron(bindings, now);
+  });
+  if (now.getUTCHours() === QUIET_LOGINS_HOUR && bindings.ZERNIO_LOGIN_CLIENT_ID)
+    await attempt(async () => {
+      const logger = workerLogger();
+      const { renewed, failed } = await renewQuietLogins(poolQuietLogins(settingsOf(bindings), secretKeysOf(bindings).keys, logger), now);
+      if (renewed + failed > 0) logger.info('Quiet Zernio logins', { renewed, failed });
+    });
   if (now.getUTCHours() === PURGE_HOUR) {
     const deletes = purgesDeletedChats(bindings.PURGE_DELETED_CHATS);
-    await purgeDeleted(
-      poolPurge(settingsOf(bindings), bindings.BRAIN, (workspaceId) => bindings.WORKSPACE.getByName(workspaceId), workerLogger()),
-      deletes,
+    await attempt(() =>
+      purgeDeleted(
+        poolPurge(settingsOf(bindings), bindings.BRAIN, (workspaceId) => bindings.WORKSPACE.getByName(workspaceId), workerLogger()),
+        deletes,
+      ),
     );
-    if (deletes) await removeOldUploads({ listIds: allWorkspaceIds, bucket: bindings.BRAIN, logger: workerLogger() }, now);
+    if (deletes) await attempt(() => removeOldUploads({ listIds: allWorkspaceIds, bucket: bindings.BRAIN, logger: workerLogger() }, now));
   }
-  if ('error' in sweeps) throw sweeps.error;
-  return sweeps.sent;
+  if (errors.length > 0) throw errors[0];
+  return sweeps;
 }

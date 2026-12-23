@@ -3,6 +3,8 @@ import { type PlacedAdChange, zernioReads } from '@madison/core/ads/zernio-reads
 import { logger } from '@madison/core/logger';
 import type { MadisonStagedAdChange } from '@madison/core/madison';
 
+import { withUnseenShown } from '@/libs/unseen-signs';
+
 /**
  * The parent of an ad group or an ad when it was not read. Named, so the tree says the parent is unknown instead of
  * showing an "Unnamed campaign"; every change without a read parent shares this one node.
@@ -54,6 +56,18 @@ let warnedAt = -Infinity;
  * the names of the parents.
  */
 export async function placeStagedAdChanges<Change extends MadisonStagedAdChange>(changes: Change[]): Promise<PlacedAdChange<Change>[]> {
+  return (await placed(changes)).map(withSignsShown);
+}
+
+/** The same value, with each sign in its texts that nobody sees written out. */
+function withSignsShown<T>(value: T): T {
+  if (typeof value === 'string') return withUnseenShown(value) as T;
+  if (Array.isArray(value)) return value.map(withSignsShown) as T;
+  if (value === null || typeof value !== 'object' || value instanceof Date) return value;
+  return Object.fromEntries(Object.entries(value).map(([key, inner]) => [withUnseenShown(key), withSignsShown(inner)])) as T;
+}
+
+async function placed<Change extends MadisonStagedAdChange>(changes: Change[]): Promise<PlacedAdChange<Change>[]> {
   if (changes.length === 0) return [];
   try {
     return await withinTime(zernioReads().placeAdChanges(changes));

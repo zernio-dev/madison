@@ -36,6 +36,7 @@
   },
   "scripts": {
     "test": "node --test test/*.test.mjs",
+    "prepack": "node release-files.mjs",
     "prepublishOnly": "node -e \"if (process.env.MADISON_PUBLISH !== '1') { console.error('Publish with the workflow publish-cli (docs/operations/release.md).'); process.exit(1) }\""
   },
   "engines": {

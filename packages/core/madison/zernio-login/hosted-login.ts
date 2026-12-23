@@ -3,6 +3,7 @@ import { and, desc, eq, inArray, ne, sql } from 'drizzle-orm';
 import { withWorkspace } from '../../db/client';
 import { madisonAudit, madisonWorkspaces } from '../../db/schema/madison-tenancy';
 import { isWorkspaceDeleted } from '../../db/workspace-deleted';
+import { type MembersDb, MembersError, roleOf } from '../members/members';
 import { deleteSecret, findSecret } from '../repositories/secrets.repository';
 import { readWorkspaceKey } from '../secrets/workspace-key';
 import type { MadisonDb } from '../types';
@@ -86,8 +87,9 @@ export async function endZernioTokens(tokens: ZernioTokens, settings: Settings, 
 }
 
 /**
- * Gives a hosted workspace the login of its owner, whom the caller has checked. After this call no login is left at Zernio that
- * nobody keeps, but for one whose row cannot be read after an error (`connectZernioLogin`).
+ * Gives a hosted workspace the login of its owner. The caller has checked the person, and their role is read again where the login is
+ * stored: a person who is no owner any more gets `MembersError` `not-owner`. After this call no login is left at Zernio that nobody
+ * keeps, but for one whose row cannot be read after an error (`connectZernioLogin`), or whose end Zernio did not confirm.
  */
 export async function connectHostedLogin(options: {
   workspaceId: string;
@@ -118,7 +120,10 @@ export async function connectHostedLogin(options: {
       intent,
       login,
       replaceableKey: await keyOfSame(workspaceId, identity, settings, { fetch }),
-      mayTake: (db) => mayTakeWorkspace(db, workspaceId, given, settings),
+      mayTake: async (db) => {
+        if ((await roleOf(db as unknown as MembersDb, workspaceId, userId)) !== 'owner') throw new MembersError('not-owner');
+        return mayTakeWorkspace(db, workspaceId, given, settings);
+      },
       wasDisconnected: (db) => wasDisconnected(db, workspaceId),
       onStored: (db) => nameZernioWorkspace(db, workspaceId, identity.workspace?.id ?? null),
     };

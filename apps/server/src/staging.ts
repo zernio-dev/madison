@@ -52,6 +52,13 @@ export function largeDiff(err: unknown): string {
   throw err
 }
 
+/** The diff text of each of `count` changed files from one diff of them all; null when it has another number of parts. */
+export function diffsOf(all: string, count: number): string[] | null {
+  // Each line of a file has a sign before it, so no text in a file starts a part.
+  const parts = all.split(/(?<=\n)(?=diff --git )/)
+  return parts.length === count ? parts.map(clipDiff) : null
+}
+
 export type StagedStatus = 'modified' | 'added' | 'deleted'
 export type StagedFile = { path: string; status: StagedStatus; additions: number; deletions: number; diff: string }
 /** What a chat has staged. `version`: a person decides on the set that they saw, by it. */
@@ -440,12 +447,15 @@ export class Workspaces {
     // All of it from the one tree: the diffs are those of the version, whatever a command writes meanwhile.
     const diff = (...args: string[]) => this.exec(dir, ['diff', '--no-ext-diff', '--no-textconv', '--no-renames', ...args])
     const counts = raw === '' ? {} : parseNumstat(await diff('--numstat', '-z', 'HEAD', tree))
+    const changed = [...parseRaw(raw)]
+    // One command for all of them. More than its output may hold: one command for each file.
+    const texts = changed.length > 1 ? diffsOf(await diff('HEAD', tree).catch(largeDiff), changed.length) : null
     const files: StagedFile[] = []
-    for (const f of parseRaw(raw))
+    for (const [i, f] of changed.entries())
       files.push({
         ...f,
         ...(counts[f.path] ?? { additions: 0, deletions: 0 }),
-        diff: clipDiff(await diff('HEAD', tree, '--', `:(literal)${f.path}`).catch(largeDiff)),
+        diff: texts?.[i] ?? clipDiff(await diff('HEAD', tree, '--', `:(literal)${f.path}`).catch(largeDiff)),
       })
     return { files, version: versionOf(raw) }
   }

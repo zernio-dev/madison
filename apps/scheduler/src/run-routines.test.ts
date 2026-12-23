@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { MadisonChatRoutineRow } from '@madison/core/db/schema/madison-chat-routines';
 import type { MadisonChatSessionRow } from '@madison/core/db/schema/madison-chat-sessions';
 import type { DueChatRoutineCursor } from '@madison/core/madison/repositories/chat-routines.repository';
-import { FOLLOWUP_MISSED } from '@madison/core/madison/stored-errors';
+import { FOLLOWUP_MISSED, ROUTINE_WAITS } from '@madison/core/madison/stored-errors';
 import type { MadisonDb } from '@madison/core/madison/types';
 
 /** The two tables in memory: the claim compares the due time it read with the stored one, as the SQL does. */
@@ -13,20 +13,21 @@ const store = vi.hoisted(() => ({
   afterClaim: null as null | (() => void),
 }));
 const findSessionFails = vi.hoisted(() => ({ once: false }));
-const login = vi.hoisted(() => ({ needed: false, health: null as unknown }));
+const login = vi.hoisted(() => ({ needed: false, none: false, health: null as unknown }));
 const company = vi.hoisted(() => ({ allowedEmails: undefined as string[] | undefined }));
 vi.mock('@madison/core/madison/company-config', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@madison/core/madison/company-config')>();
   return { ...actual, companyConfig: () => ({ ...actual.companyConfig(), allowedEmails: company.allowedEmails }) };
 });
 // With a health answer set, the real rule of core decides, as on the agent service's GET /health.
-vi.mock('@madison/core/madison/agent-login', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('@madison/core/madison/agent-login')>();
-  return {
-    agentNeedsLogin: async () =>
-      login.health === null ? login.needed : actual.modelLoginOf(actual.agentGateSchema.parse(login.health)).needed,
-  };
-});
+vi.mock('@madison/core/madison/setup/model-state', () => ({
+  readModelState: async () => {
+    if (login.none) return 'none';
+    if (login.health === null) return login.needed ? 'lost' : 'ready';
+    const { agentGateSchema, modelLoginOf } = await import('@madison/core/madison/agent-login');
+    return modelLoginOf(agentGateSchema.parse(login.health)).needed ? 'lost' : 'ready';
+  },
+}));
 vi.mock('@madison/core/madison/repositories/chat-routines.repository', () => ({
   listDueChatRoutines: async (
     _db: unknown,
@@ -51,14 +52,23 @@ vi.mock('@madison/core/madison/repositories/chat-routines.repository', () => ({
       routineId,
       dueAt,
       nextRunAt,
+      userEmail,
       change,
-    }: { workspaceId: string; routineId: string; dueAt: Date; nextRunAt: Date | null; change?: Partial<MadisonChatRoutineRow> },
+    }: {
+      workspaceId: string;
+      routineId: string;
+      dueAt: Date;
+      nextRunAt: Date | null;
+      userEmail?: string;
+      change?: Partial<MadisonChatRoutineRow>;
+    },
   ) => {
     const found = store.routines.find(
       (one) =>
         one.workspaceId === workspaceId &&
         one.id === routineId &&
         one.enabled &&
+        (userEmail === undefined || one.userEmail === userEmail) &&
         one.nextRunAt?.getTime() === dueAt.getTime() &&
         !one.deletedAt,
     );
@@ -70,9 +80,20 @@ vi.mock('@madison/core/madison/repositories/chat-routines.repository', () => ({
   },
   updateChatRoutine: async (
     _db: unknown,
-    { workspaceId, routineId, change }: { workspaceId: string; routineId: string; change: Partial<MadisonChatRoutineRow> },
+    {
+      workspaceId,
+      routineId,
+      userEmail,
+      change,
+    }: { workspaceId: string; routineId: string; userEmail?: string; change: Partial<MadisonChatRoutineRow> },
   ) => {
-    const found = store.routines.find((one) => one.workspaceId === workspaceId && one.id === routineId && !one.deletedAt);
+    const found = store.routines.find(
+      (one) =>
+        one.workspaceId === workspaceId &&
+        one.id === routineId &&
+        !one.deletedAt &&
+        (userEmail === undefined || one.userEmail === userEmail),
+    );
     if (found) Object.assign(found, change);
     return found ?? null;
   },
@@ -143,7 +164,7 @@ const routine = (overrides: Partial<MadisonChatRoutineRow> = {}): MadisonChatRou
 const session = (id: string, status: MadisonChatSessionRow['status']) =>
   ({ workspaceId: 'zernio', id, status, deletedAt: null, userEmail: 'mia@example.com' }) as MadisonChatSessionRow;
 const run = (now = NOW, workspaceId = 'zernio') =>
-  runDueRoutines({ db, agent: agentdRoutines({ agent, workspaceId, logger }), workspaceId, now, logger });
+  runDueRoutines({ db, agent: agentdRoutines({ db, agent, workspaceId, logger }), workspaceId, now, logger });
 const requests = () =>
   fetchMock.mock.calls.map(([url, init]) => ({
     path: String(url).replace(agent.baseUrl, ''),
@@ -155,6 +176,7 @@ beforeEach(() => {
   vi.resetAllMocks();
   site.read.mockResolvedValue(null);
   login.needed = false;
+  login.none = false;
   login.health = null;
   company.allowedEmails = undefined;
   Object.assign(store, { routines: [], sessions: [], minted: 0, afterClaim: null });
@@ -170,7 +192,7 @@ describe('runDueRoutines', () => {
     store.routines = [routine()];
     await runDueRoutines({
       db,
-      agent: agentdRoutines({ agent: { ...agent, callbackApp: 'madison' }, workspaceId: 'zernio', logger }),
+      agent: agentdRoutines({ db, agent: { ...agent, callbackApp: 'madison' }, workspaceId: 'zernio', logger }),
       workspaceId: 'zernio',
       now: NOW,
       logger,
@@ -240,6 +262,87 @@ describe('runDueRoutines', () => {
     await run();
     expect(store.routines.map((one) => one.runCount)).toEqual([1, 1]);
     expect(store.sessions).toHaveLength(2);
+  });
+  it('claims nothing while Madison never had a model, says so once and with no warning, and runs each routine once after it', async () => {
+    store.routines = [routine(), routine({ id: '65f0000000000000000000d2' })];
+    const due = store.routines.map((one) => one.nextRunAt);
+    login.none = true;
+    await run();
+    await run(new Date(NOW.getTime() + 60_000));
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(store.sessions).toHaveLength(0);
+    expect(store.routines.map((one) => [one.enabled, one.runCount, one.lastError])).toEqual([
+      [true, 0, ROUTINE_WAITS.noModel],
+      [true, 0, ROUTINE_WAITS.noModel],
+    ]);
+    expect(store.routines.map((one) => one.nextRunAt)).toEqual(due);
+    expect(logger.warn).not.toHaveBeenCalled();
+    expect(logger.info).toHaveBeenCalledTimes(2);
+    login.none = false;
+    await run();
+    await run();
+    expect(store.routines.map((one) => [one.runCount, one.lastError])).toEqual([
+      [1, null],
+      [1, null],
+    ]);
+  });
+  describe('when the model depends on the chat', () => {
+    const asked: Array<string | null> = [];
+    /** No model for a new chat, a model for the chat THREAD_ID, as after the workspace chose another provider. */
+    const byChat = (over: Partial<RoutineAgent> = {}): RoutineAgent => ({
+      ...agentdRoutines({ db, agent, workspaceId: 'zernio', logger }),
+      hasNoModel: async (chat) => {
+        const id = await chat();
+        asked.push(id);
+        return id !== THREAD_ID;
+      },
+      ...over,
+    });
+    const runWith = (one: RoutineAgent) => runDueRoutines({ db, agent: one, workspaceId: 'zernio', now: NOW, logger });
+    beforeEach(() => {
+      asked.length = 0;
+    });
+
+    it('asks for the chat that the run writes in: one that is gone, or of another person, counts as a new one', async () => {
+      const inThread = { thread: 'same' as const, threadSessionId: THREAD_ID };
+      store.sessions = [session(THREAD_ID, 'idle')];
+      store.routines = [routine(inThread)];
+      await runWith(byChat());
+      expect(asked).toEqual([THREAD_ID]);
+      expect(stored()).toMatchObject({ runCount: 1, lastError: null });
+      const held: Array<[Partial<MadisonChatRoutineRow>, Partial<MadisonChatSessionRow>]> = [
+        [{ thread: 'new', lastSessionId: THREAD_ID }, {}],
+        [{ ...inThread, userEmail: 'ana@example.com' }, {}],
+        [inThread, { status: 'closed' }],
+        [inThread, { deletedAt: NOW }],
+      ];
+      for (const [change, chat] of held) {
+        store.sessions = [{ ...session(THREAD_ID, 'idle'), ...chat }];
+        store.routines = [routine(change)];
+        await runWith(byChat());
+        expect(asked.at(-1)).toBeNull();
+        expect(stored()).toMatchObject({ runCount: 0, lastError: ROUTINE_WAITS.noModel, nextRunAt: new Date('2026-10-30T07:00:00Z') });
+      }
+    });
+
+    it('goes on when nobody can say it, and leaves the routine due when the agent stopped answering at that question', async () => {
+      const fails = async () => Promise.reject(new Error('no answer'));
+      store.routines = [routine()];
+      await runWith(byChat({ hasNoModel: fails }));
+      expect(stored()).toMatchObject({ runCount: 1 });
+      store.routines = [routine()];
+      let silent = false;
+      await runWith(
+        byChat({
+          hasNoModel: async () => {
+            silent = true;
+            return fails();
+          },
+          mayGoOn: () => !silent,
+        }),
+      );
+      expect(stored()).toEqual(routine());
+    });
   });
   it('on a Codex install, holds the routines with no Codex key and no login, whatever the Claude login, and runs them with a key', async () => {
     store.routines = [routine()];
@@ -316,6 +419,20 @@ describe('runDueRoutines', () => {
     await run();
     expect(requests().map((one) => one.path)).toEqual(['/sessions', '/sessions/65f000000000000000000000/messages']);
     expect(stored()).toMatchObject({ deletedAt: deleted, enabled: false, nextRunAt: null, lastRunAt: null, runCount: 0 });
+  });
+  it('leaves the routine of another person as it is, when they took it over while a run in the name of the one before ends', async () => {
+    store.routines = [routine()];
+    fetchMock.mockImplementation(async (url) => {
+      // Their change keeps the schedule, so the next run is the same one.
+      if (String(url).endsWith('/messages')) {
+        Object.assign(store.routines[0], { userEmail: 'new@example.com', lastError: null });
+        return Response.json({ error: { message: 'no' } }, { status: 500 });
+      }
+      return Response.json({}, { status: 200 });
+    });
+    await run();
+    expect(stored()).toMatchObject({ userEmail: 'new@example.com', enabled: true, lastError: null });
+    expect(stored()?.lastSessionId).toBe('65f000000000000000000000');
   });
   it('runs a routine once when two crons overlap', async () => {
     store.routines = [routine()];

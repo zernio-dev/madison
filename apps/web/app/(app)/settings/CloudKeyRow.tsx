@@ -17,11 +17,13 @@ import { Input } from '@/components/ui/input';
 import { WaitStatus } from '@/components/ui/wait-status';
 import { PlatformTile } from '@/libs/platform-icons';
 
+import { useStopsRules } from '../rules/StopAutomatic';
 import { ConnectionRow } from '../setup/ConnectionRow';
 import type { StateText } from '../setup/connection-text';
-import { CLOUD_KEY_PLACEHOLDERS, GetKeyLink, REMOVED, useCloudKeyChange, ZERNIO_GOES_ON } from './CloudKeyField';
+import { CLOUD_KEY_PLACEHOLDERS, GetKeyLink, isLastWayToZernio, REMOVED, useCloudKeyChange } from './CloudKeyField';
 import { KEY_TEXT, needsFix } from './connection-states';
 import { Problem } from './Problem';
+import { RulesStayOn } from './RulesStayOn';
 
 /** The mark of a model provider, in the box that the other rows have for theirs. */
 export function ProviderTile({ provider }: { provider: Parameters<typeof ProviderLogo>[0]['provider'] }) {
@@ -116,6 +118,8 @@ export function CloudKeyRow({
   const provider = providerOf(name);
   const { state } = keys.keys[name];
   const { canChange, canStore } = keys;
+  const lastWay = isLastWayToZernio(name, keys);
+  const stopsRules = useStopsRules();
   // The form stays when keys cannot be saved for a moment: what is typed is not lost.
   const typing = open && canChange;
   const asks = asksRemove && !typing && state !== 'none';
@@ -206,8 +210,8 @@ export function CloudKeyRow({
             className="outline-none flex flex-wrap items-center gap-2"
           >
             <p className="text-sm text-foreground">Remove the key?</p>
-            {name === 'zernio' ? <p className="text-sm text-foreground">{ZERNIO_GOES_ON}</p> : null}
-            <Button type="button" size="sm" loading={busy} onClick={() => void remove()}>
+            {lastWay ? <RulesStayOn ended={false} problemClass="text-foreground" /> : null}
+            <Button type="button" size="sm" loading={busy} disabled={lastWay && stopsRules} onClick={() => void remove()}>
               {busy ? 'Removing…' : 'Remove'}
             </Button>
             <Button type="button" size="sm" variant="ghost" disabled={busy} onClick={() => (clear(), setAsksRemove(false))}>

@@ -107,13 +107,13 @@ export async function deleteCaller(
 export async function newWorkspaceAfter({ workspaceId, owner }: { workspaceId: string; owner: { userId: string } }): Promise<NewWorkspace> {
   const config = readAuthConfig();
   if (config.mode !== 'cloud') return 'now';
-  const { infraUsdPerMonth } = config.caps;
+  const { caps } = config;
   return withWorkspace(
     workspaceId,
     async (db) => {
       const s = madisonSignups;
       const [last] = await db.select().from(s).where(eq(s.userId, owner.userId)).limit(1);
-      return (await whenNewWorkspace(db, last, { infraUsdPerMonth })).when;
+      return (await whenNewWorkspace(db, last, { caps })).when;
     },
     undefined,
     { deleting: true },

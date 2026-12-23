@@ -41,43 +41,83 @@ async function withRetries<T>(work: () => Promise<T>, sleep: (ms: number) => Pro
   return work();
 }
 
+/** Workspaces that are read together: their messages are on the queue before the next ones are read. */
+const PAGE = 100;
+/** No page is begun after this. The run of an hourly cron may take 15 minutes at Cloudflare, and more work follows the sweeps. */
+const READ_LIMIT_MS = 10 * 60_000;
+
 /**
  * The hourly cron: puts on the queue one message per (workspace, ad account) with a sweep due in this hour, in batches.
- * The workspace read and each batch get three tries. A batch the queue still refuses is logged and the next one goes:
- * its accounts miss this hour (a daily or weekly sweep due in it too, until its next day or week). A read that still
- * fails throws, so the cron's run shows as failed. Returns how many messages went and how many did not.
+ * The workspaces are read page by page, and each page is queued at once. The list, each page and each batch get three tries. A batch
+ * the queue still refuses is logged and the next one goes: its accounts miss this hour (a daily or weekly sweep due in it too, until
+ * its next day or week). So does a page that still cannot be read, and what is left at the time limit: then it throws at the end, so
+ * the cron's run shows as failed. Returns how many messages went and how many did not.
  */
 export async function dispatchSweeps({
-  workspaces,
+  listIds,
+  readPage,
   queue,
   now,
   logger,
   sleep = realSleep,
+  clock = Date.now,
 }: {
-  workspaces: () => Promise<readonly CloudWorkspace[]>;
+  /** The ids of the workspaces that work now. */
+  listIds: () => Promise<readonly string[]>;
+  /** The schedules and the ad accounts of these workspaces. */
+  readPage: (ids: readonly string[]) => Promise<readonly CloudWorkspace[]>;
   queue: SweepQueue;
   now: Date;
   logger: DispatchLogger;
   sleep?: (ms: number) => Promise<void>;
+  clock?: () => number;
 }): Promise<{ sent: number; failed: number }> {
   const hour = hourStartOf(now);
-  const messages = sweepMessages(await withRetries(workspaces, sleep), hour);
+  const stopAt = clock() + READ_LIMIT_MS;
+  const ids = await withRetries(listIds, sleep);
   let sent = 0;
   let failed = 0;
-  for (let start = 0; start < messages.length; start += MAX_BATCH) {
-    const batch = messages.slice(start, start + MAX_BATCH);
+  let unread = 0;
+  let problem: unknown = null;
+  for (let first = 0; first < ids.length; first += PAGE) {
+    if (clock() >= stopAt) {
+      unread += ids.length - first;
+      problem ??= new Error('The time for the read of the workspaces is over');
+      break;
+    }
+    const page = ids.slice(first, first + PAGE);
+    let messages: SweepMessage[];
     try {
-      await withRetries(() => queue.sendBatch(batch), sleep);
-      sent += batch.length;
+      messages = sweepMessages(await withRetries(() => readPage(page), sleep), hour);
     } catch (error) {
-      failed += batch.length;
-      logger.error('Sweep messages not queued', {
+      unread += page.length;
+      problem ??= error;
+      logger.error('A page of workspaces was not read', {
         hour: hour.toISOString(),
-        messages: batch.length,
+        workspaceIds: page,
         error: error instanceof Error ? error.message : String(error),
       });
+      continue;
+    }
+    for (let start = 0; start < messages.length; start += MAX_BATCH) {
+      const batch = messages.slice(start, start + MAX_BATCH);
+      try {
+        await withRetries(() => queue.sendBatch(batch), sleep);
+        sent += batch.length;
+      } catch (error) {
+        failed += batch.length;
+        logger.error('Sweep messages not queued', {
+          hour: hour.toISOString(),
+          messages: batch.length,
+          error: error instanceof Error ? error.message : String(error),
+        });
+      }
     }
   }
   logger.info('Sweeps queued', { hour: hour.toISOString(), sent, failed });
+  if (unread > 0) {
+    logger.error('Workspaces without a check in this hour: they could not be read', { hour: hour.toISOString(), workspaces: unread });
+    throw problem;
+  }
   return { sent, failed };
 }

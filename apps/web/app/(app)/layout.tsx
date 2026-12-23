@@ -6,7 +6,7 @@ import { SupportChatProvider } from '@/components/shell/SupportChat';
 import { ownerEmail, withStaffWorkspace } from '@/libs/auth';
 import { isLocalAuth, readAuthConfig } from '@/libs/auth/config';
 import { isCloudMode } from '@/libs/auth/cloud-staff';
-import { hasSetup } from '@/libs/setup/self-hosted';
+import { hasSetup, isSelfHosted } from '@/libs/setup/self-hosted';
 import { publicSiteOf } from '@/libs/site-links';
 import { doesSetup } from '@/libs/setup/first-run';
 import { opensWithoutSetup } from '@/libs/setup/setup-done';
@@ -16,8 +16,10 @@ import { activeCompanyConfig } from '@madison/core/madison/active-workspace';
 import { madisonAccounts } from '@madison/core/madison/config';
 import { shownCompanyName } from '@madison/core/madison/setup/company-name';
 
+import { ModelNeedProvider } from './model-provider/model-need';
 import { AccountsProvider, AdsDashboardProvider } from './platform';
 import { AccountsBadge, SetupBadge } from './setup/SetupNotice';
+import { UpdateButton, UpdateNotice } from './updates/UpdateNotice';
 import { watchedAccounts } from './watched-accounts';
 
 /** The frame of the set-up too. */
@@ -37,26 +39,30 @@ export default async function AppLayout({ children }: { children: ReactNode }) {
     const auth = isCloudMode() ? readAuthConfig() : null;
     const signedOutTo = auth?.mode === 'cloud' ? publicSiteOf(auth.baseUrl) : '/';
     // In the cloud, the person who does the set-up is an owner of the workspace (`doesSetup`).
+    const updates = isSelfHosted() && doesTheSetup && !setupOnly;
     const chatRole = doesTheSetup ? 'owner' : 'member';
     return (
       <AppProviders>
         <AccountsProvider value={watchedAccounts({ accounts: madisonAccounts(), chosen: activeCompanyConfig().accounts })}>
           <AdsDashboardProvider value={activeCompanyConfig().adsDashboardUrl ?? null}>
             <SupportChatProvider websiteId={supportChatId()} person={{ userId: staff.userId, name: staff.name, email, role: chatRole }}>
-              <AppShell
-                user={{ name: staff.name, email, image: staff.image }}
-                settingsBadge={doesTheSetup ? <SetupBadge /> : null}
-                settingsTab={isCloudMode()}
-                accountsTab={hasSetup()}
-                accountsBadge={doesTheSetup ? <AccountsBadge /> : null}
-                signedOutTo={signedOutTo}
-                setupTab={setupTab}
-                setupOnly={setupOnly}
-                yourData={isCloudMode() && doesTheSetup}
-                companyName={shownCompanyName()}
-              >
-                {children}
-              </AppShell>
+              <UpdateNotice enabled={updates}>
+                <AppShell
+                  user={{ name: staff.name, email, image: staff.image }}
+                  settingsBadge={doesTheSetup ? <SetupBadge /> : null}
+                  settingsTab={isCloudMode()}
+                  accountsTab={hasSetup()}
+                  accountsBadge={doesTheSetup ? <AccountsBadge /> : null}
+                  signedOutTo={signedOutTo}
+                  setupTab={setupTab}
+                  setupOnly={setupOnly}
+                  yourData={isCloudMode() && doesTheSetup}
+                  companyName={shownCompanyName()}
+                  updateButton={updates ? <UpdateButton /> : null}
+                >
+                  <ModelNeedProvider>{children}</ModelNeedProvider>
+                </AppShell>
+              </UpdateNotice>
             </SupportChatProvider>
           </AdsDashboardProvider>
         </AccountsProvider>

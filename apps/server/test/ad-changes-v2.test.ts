@@ -888,3 +888,20 @@ test('a change that was edited to go to another account or object is not the one
   const { id, ...rest } = goal({})
   assert.equal(await seenOf({ ...rest, id }), seen)
 })
+
+test('a list of many entries is compared in little time, and only what Zernio does not show is added', async () => {
+  const ids = Array.from({ length: 60_000 }, (_, i) => `k${i}`)
+  const begin = process.cpuUsage()
+  const wire = await wireChangeOf(
+    {
+      ...change({ operation: 'createAdAccountKeywords' }),
+      input: { body: { keywords: [...ids, 'new'] } },
+      diff: [{ field: 'keywords', before: null, after: [...ids].reverse(), beforeAvailable: false }],
+    },
+    { readIds: async () => null, readBidding: async () => null },
+  )
+  const diff = wire.diff as { field: string; after: unknown }[]
+  const { user, system } = process.cpuUsage(begin)
+  assert.deepEqual(diff.at(-1)!.after, ['new'])
+  assert.ok((user + system) / 1000 < 5000)
+})

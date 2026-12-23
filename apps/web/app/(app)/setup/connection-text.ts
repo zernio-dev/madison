@@ -18,6 +18,8 @@ const ZERNIO_TEXT: Record<ZernioState, StateText> = {
   },
   unknown: { label: 'No answer', variant: 'neutral', help: 'Zernio does not answer. Madison tries again.' },
 };
+/** Zernio has not answered yet: the rows of the ad platforms say so. */
+export const ZERNIO_CHECKING: StateText = { label: 'Checking…', variant: 'neutral', help: null };
 
 /** With a key that a person can type in the page, the help says so in place of the settings. */
 export function zernioText(

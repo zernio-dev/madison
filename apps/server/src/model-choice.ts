@@ -1,4 +1,4 @@
-// The model provider and model that the owner of a self-hosted Madison chose in the web app (ZERNIO-4971, docs/user/model-providers.md).
+// The model provider and model that the owner of a self-hosted Madison chose in the web app (docs/user/model-providers.md).
 // The web app keeps the choice in its database, which this service cannot reach, and gives it over the callback route
 // (`api/internal/madison/model-choice`), the way it gives the Zernio key (zernio-key.ts). No key is in it.
 //

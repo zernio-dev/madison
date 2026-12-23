@@ -2606,7 +2606,7 @@ export class Workspace implements HookHost {
     run.stopLater?.();
   }
 
-  // ---- Web access (ZERNIO-5033): Madison's tools host and the web search budget ----
+  // ---- Web access: Madison's tools host and the web search budget ----
 
   /** A chat's sandbox reaches Madison's tools host (web-mcp.ts); a job's does not, so its requests there are refused. */
   private async interceptTools({ lane, scope }: Run): Promise<void> {
@@ -2884,7 +2884,7 @@ export class Workspace implements HookHost {
     if (Number.isSafeInteger(back)) run.searchesLeft += back;
   }
 
-  // ---- The agent's folder (ZERNIO-5033): Madison's instructions and skills with the workspace's brain; a chat's edits are staged ----
+  // ---- The agent's folder: Madison's instructions and skills with the workspace's brain; a chat's edits are staged ----
 
   /**
    * Before each run: the agent's folder, as self-hosted gives it (brain-copy.ts). A chat gets a fresh writable copy of the brain, with the

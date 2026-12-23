@@ -78,23 +78,42 @@ test('clones once, syncs to origin/main, lists new commits and resets stray edit
   }
 })
 
-test('a sync inside the interval is skipped unless forced', async () => {
+test('a sync inside the interval is skipped; a forced one has a short interval, also after a failure', async (t) => {
   const { root, upstream, dir } = setup()
   try {
     let fetches = 0
+    let isDown = false
     const counting = async (cwd: string | null, args: string[]) => {
-      if (args[0] === 'fetch') fetches += 1
+      if (args[0] === 'fetch') {
+        fetches += 1
+        if (isDown) throw new Error('no network')
+      }
       return exec(cwd, args)
     }
+    t.mock.timers.enable({ apis: ['Date'], now: Date.now() })
     const mirror = new CodeMirror(dir, upstream, { exec: counting, minIntervalMs: 60_000 })
     await mirror.ensure()
     const skipped = await mirror.sync()
     assert.equal(skipped.skipped, true)
     assert.equal(fetches, 0)
     assert.match(formatSync(skipped, 'App'), /not fetched again/)
-    const forced = await mirror.sync({ force: true })
-    assert.equal(forced.skipped, false)
+    t.mock.timers.tick(31_000)
+    assert.equal((await mirror.sync()).skipped, true)
+    const forced = await Promise.all([1, 2, 3].map(() => mirror.sync({ force: true })))
+    assert.deepEqual(
+      forced.map(({ skipped }) => skipped),
+      [false, true, true],
+    )
     assert.equal(fetches, 1)
+    // A failure is given to the calls behind it too, and the next try waits as long.
+    t.mock.timers.tick(31_000)
+    isDown = true
+    for (let i = 0; i < 3; i++) await assert.rejects(mirror.sync({ force: true }), /no network/)
+    assert.equal(fetches, 2)
+    isDown = false
+    t.mock.timers.tick(31_000)
+    assert.equal((await mirror.sync({ force: true })).skipped, false)
+    assert.equal(fetches, 3)
 
     const result = await runCodebaseTool(mirror)
     assert.equal(result.isError, undefined)
@@ -252,7 +271,10 @@ test('a git error that echoes the URL reaches no log, error or tool result with 
     )
     const result = await runCodebaseTool(mirror)
     assert.equal(result.isError, true)
-    assert.equal(textOf(result), 'Codebase sync failed (git_failed): *** rejected by https://***@git.example.test/org/App.git.')
+    assert.equal(
+      textOf(result),
+      'Codebase sync failed (git_failed): *** rejected by https://***@git.example.test/org/App.git. The next try is after 30 seconds.',
+    )
     assert.ok(
       logs.some((l) => l.startsWith('codebase: sync failed: ')),
       logs.join('\n'),
@@ -289,7 +311,10 @@ test('sync turns any other git error into a masked CodebaseError, for the tool a
     )
     const result = await runCodebaseTool(mirror)
     assert.equal(result.isError, true)
-    assert.equal(textOf(result), 'Codebase sync failed (git_failed): bad object near https://***@git.example.test/org/App.git.')
+    assert.equal(
+      textOf(result),
+      'Codebase sync failed (git_failed): bad object near https://***@git.example.test/org/App.git. The next try is after 30 seconds.',
+    )
   } finally {
     rmSync(root, { recursive: true, force: true })
   }

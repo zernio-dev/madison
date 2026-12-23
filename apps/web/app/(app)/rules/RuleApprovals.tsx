@@ -8,13 +8,14 @@ import { ConfirmDialog } from '@/components/ui/confirm-dialog';
 import { toast } from '@/components/ui/sonner';
 import { formatDateTime } from '@madison/core/madison/format';
 import type { ApprovalOutcome, RuleApproval } from '@madison/core/madison/user-rules/contract';
+import { withUnseenShown } from '@/libs/unseen-signs';
 import { browserTimeZone } from '../chat/chat-api';
 import { sameProblem } from '@/components/ui/wait-status';
 import { ErrorBanner, MADISON_QUERY_KEY, POLLING } from '../paged-list';
 import { useAccountCurrencies } from '../platform';
 import { RuleName } from './RuleName';
 import { decide, listApprovals } from './rules-api';
-import { changeText, reasonLabel } from './rule-words';
+import { approvalText, reasonLabel } from './rule-words';
 
 export const APPROVALS_KEY = [...MADISON_QUERY_KEY, 'rule-approvals'];
 
@@ -33,7 +34,7 @@ function showOutcome({ done, results }: ApprovalOutcome): void {
     .filter(({ status }) => status !== 'applied')
     .map(
       ({ name, status, reason }) =>
-        `${name}: ${status === 'unknown' ? 'the ad platform gave no clear answer, look there' : reason ? reasonLabel(reason) : status}`,
+        `${withUnseenShown(name)}: ${status === 'unknown' ? 'the ad platform gave no clear answer, look there' : reason ? reasonLabel(reason) : status}`,
     );
   if (others.length === 0) toast.success(made === 1 ? '1 change made' : `${made} changes made`);
   else toast.warning(`${made} of ${results.length} changes made. ${others.join('. ')}`, long);
@@ -71,7 +72,7 @@ export function RuleApprovals({
     decision.mutate({ approval, decision: made, requestId: crypto.randomUUID() });
   const currencyOf = useAccountCurrencies();
   const changeLine = ({ customerId }: RuleApproval, change: RuleApproval['changes'][number]) =>
-    `${change.name}: ${changeText({ ...change, currency: currencyOf(customerId) })}`;
+    withUnseenShown(`${change.name}: ${approvalText({ change, currency: currencyOf(customerId) })}`);
   const { items, unread, complete } = (asking && approvals.data) || { items: [], unread: [], complete: true };
   // The dialog stays outside the list: the request can leave the list while the dialog still has an error to show.
   return (
@@ -81,12 +82,12 @@ export function RuleApprovals({
       ) : null}
       {unread.length > 0 ? (
         <NoticeBar tone="warning" title="Not every change that waits for approval could be read.">
-          {`Look in Zernio for: ${unread.join(', ')}.`}
+          {`Look in Zernio for: ${unread.map(withUnseenShown).join(', ')}.`}
         </NoticeBar>
       ) : null}
       {complete ? null : (
-        <NoticeBar tone="warning" title="Zernio did not give all rules, so more changes can wait for approval.">
-          Reload the page to try again.
+        <NoticeBar tone="warning" title="Not every rule is read yet, so more changes can wait for approval.">
+          Reload the page, or look in Zernio.
         </NoticeBar>
       )}
       {items.length > 0 ? (
@@ -107,10 +108,12 @@ export function RuleApprovals({
                 className="flex flex-col gap-3 px-4 py-3 text-sm sm:flex-row sm:items-start sm:justify-between"
               >
                 <div className="min-w-0 space-y-1">
-                  <RuleName name={approval.ruleName} platform={approval.platform} />
+                  <RuleName name={withUnseenShown(approval.ruleName)} platform={approval.platform} />
                   <ul className="space-y-0.5 pl-7 text-muted-foreground">
                     {approval.changes.map((change) => (
-                      <li key={change.id}>{changeLine(approval, change)}</li>
+                      <li key={change.id} className="wrap-anywhere">
+                        {changeLine(approval, change)}
+                      </li>
                     ))}
                   </ul>
                   <p className="pl-7 text-xs text-muted-foreground">

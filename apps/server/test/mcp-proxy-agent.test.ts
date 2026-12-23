@@ -1,4 +1,4 @@
-// The MCP proxy for agent programs other than Claude Code (ZERNIO-4970): one key per process, the scope of each call
+// The MCP proxy for agent programs other than Claude Code: one key per process, the scope of each call
 // from its thread, `_meta` stripped, Madison's own tools over HTTP, and the call that waits in the proxy for its card.
 
 import '../../../scripts/checks/test-temp.mjs'
@@ -188,15 +188,18 @@ test('a call takes the scope of its thread; no thread or an unknown one is refus
 
     // The rules of the scope: an unstaged ad write is refused in a chat; a job is read-only even for a staged one.
     const n = up.seen.length
-    const unstaged = await send('zernio', call('ad_campaigns_update_ad_campaign', { campaign_id: 'c' }, { threadId: 'th-chat' }))
+    const unstaged = await send('zernio', call('ad_campaigns_update_ad_campaign', { campaign_id: '12' }, { threadId: 'th-chat' }))
     assert.match(unstaged.json.result.content[0].text, /staged/)
     const jobWrite = await send(
       'zernio',
-      call('ad_campaigns_update_ad_campaign', { campaign_id: 'c', stage: true }, { threadId: 'th-job' }),
+      call('ad_campaigns_update_ad_campaign', { campaign_id: '12', stage: true }, { threadId: 'th-job' }),
     )
     assert.match(jobWrite.json.result.content[0].text, /read-only/)
     assert.equal(up.seen.length, n)
-    const staged = await send('zernio', call('ad_campaigns_update_ad_campaign', { campaign_id: 'c', stage: true }, { threadId: 'th-chat' }))
+    const staged = await send(
+      'zernio',
+      call('ad_campaigns_update_ad_campaign', { campaign_id: '12', stage: true }, { threadId: 'th-chat' }),
+    )
     assert.equal(staged.status, 200)
     assert.equal(up.seen.length, n + 1)
 
@@ -236,7 +239,7 @@ test('a key with threadHeader: the thread comes from the x-madison-thread header
     // The header wins over what the model could put in _meta: a job thread stays read-only.
     const jobWrite = await t.send(
       'zernio',
-      call('ad_campaigns_update_ad_campaign', { campaign_id: 'c', stage: true }, { threadId: 'th-chat' }),
+      call('ad_campaigns_update_ad_campaign', { campaign_id: '12', stage: true }, { threadId: 'th-chat' }),
       {
         thread: 'th-job',
       },

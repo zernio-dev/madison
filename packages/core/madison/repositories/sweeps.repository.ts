@@ -1,4 +1,4 @@
-import { and, desc, eq, gte, isNotNull, lt, max, sql } from 'drizzle-orm';
+import { and, desc, eq, gte, isNotNull, lt, max, min, sql } from 'drizzle-orm';
 import { inCustomers, type CustomerScope } from './customer-scope';
 import { madisonSweeps } from '../../db/schema/madison-sweeps';
 import type { MadisonDb, SweepKind, SweepReport, SweepRow, SweepStatus, SweepSummary, SweepTrigger } from '../types';
@@ -160,6 +160,16 @@ export async function findLastGoodSweeps(
     )
     .groupBy(madisonSweeps.customerId);
   return new Map(rows.flatMap((row) => (row.finishedAt ? [[row.customerId, row.finishedAt] as const] : [])));
+}
+
+/** When the first sweep of any kind that ended well started, for each ad account of the workspace that has one, also one that was replaced. */
+export async function findFirstGoodSweeps(db: MadisonDb, { workspaceId }: { workspaceId: string }): Promise<Map<string, Date>> {
+  const rows = await db
+    .select({ customerId: madisonSweeps.customerId, startedAt: min(madisonSweeps.startedAt) })
+    .from(madisonSweeps)
+    .where(and(eq(madisonSweeps.workspaceId, workspaceId), eq(madisonSweeps.status, 'ok')))
+    .groupBy(madisonSweeps.customerId);
+  return new Map(rows.flatMap((row) => (row.startedAt ? [[row.customerId, row.startedAt] as const] : [])));
 }
 
 /** Per kind, the newest sweep (it may still be running) and the newest one that finished. */

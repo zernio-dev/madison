@@ -185,6 +185,9 @@ function moveInNew(source: string, target: string): void {
   }
 }
 
+/** The largest madison.yaml of a zip: it is read as YAML, which takes far more memory and time than its text. */
+const SETTINGS_BYTES = 256 * 1024
+
 /** A zip with every file under one folder, which has the settings or CLAUDE.md: that folder is the brain, as `zip -r x company` makes it. */
 function withoutTopFolder(paths: string[]): string | null {
   const tops = new Set(paths.map((path) => path.split('/')[0]))
@@ -496,6 +499,7 @@ export class BrainTransfer {
     for (const [path, entry] of take) {
       let bytes = entry.read()
       if (path === SETTINGS) {
+        if (bytes.length > SETTINGS_BYTES) throw new TransferError(`${SETTINGS} in the zip is over ${SETTINGS_BYTES / 1024} KB`)
         let text: string
         try {
           text = new TextDecoder('utf-8', { fatal: true }).decode(bytes)

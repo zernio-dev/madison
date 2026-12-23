@@ -1,4 +1,3 @@
-import { and, eq, sql } from 'drizzle-orm';
 import { ApiError } from '@madison/core/api/errors';
 import { ErrorCodes } from '@madison/core/api/error-codes';
 import { getDb } from '@madison/core/db';
@@ -6,10 +5,11 @@ import { momentText } from '../../limits/retry-time';
 import { activeCompanyConfig, activeWorkspaceId } from '../active-workspace';
 import type { MadisonPlatform } from '../config';
 import { nextSweepByHand } from '../repositories/ended-sweeps';
+import { giveSweepOrderBack, orderKey, readSweepOrders, sweepTurn, takeSweepOrder } from '../repositories/sweep-orders';
 import { findLatestSweepsPerKind } from '../repositories/sweeps.repository';
-import { madisonState } from '../../db/schema/madison-state';
 import { loginNeeded } from '../setup/contract';
 import { readModelLogin } from '../setup/read-setup';
+import { requireModel } from './require-model';
 import type { SweepKind } from '../types';
 import { requireActiveWorkspace } from '../workspace-active';
 
@@ -38,35 +38,20 @@ const HOUR_MS = 3_600_000;
 const KIND: Record<SweepKind, string> = { hourly: 'hourly', daily: 'daily', weekly: 'weekly' };
 const notNow = (message: string) => new ApiError({ code: ErrorCodes.INVALID_RESOURCE_STATE, status: 409, message });
 
-/** The row of `madison_state` with the last order of each kind and ad account (`hourly:123` → its hour). No ad account has this id. */
-const ORDERS = 'install:check-orders';
-const orders = sql`coalesce(${madisonState.pendingFindings}, '{}'::jsonb)`;
-
-/**
- * Takes the one order of this kind, ad account and hour: false when it is taken. One statement, so ten presses at once put one order on the
- * queue, which every workspace shares.
- */
-async function takeOrder(workspaceId: string, key: string, hour: string): Promise<boolean> {
-  const taken = await getDb()
-    .insert(madisonState)
-    .values({ workspaceId, customerId: ORDERS, pendingFindings: { [key]: hour } })
-    .onConflictDoUpdate({
-      target: [madisonState.workspaceId, madisonState.customerId],
-      set: { pendingFindings: sql`${orders} || ${JSON.stringify({ [key]: hour })}::jsonb`, updatedAt: new Date() },
-      setWhere: sql`${orders}->>${key} is distinct from ${hour}`,
-    })
-    .returning({ id: madisonState.customerId });
-  return taken.length > 0;
+/** The runs that a page waits for: on each platform the one that started at `since` or later. */
+export interface SweepsToWaitFor {
+  since: Partial<Record<MadisonPlatform, string>>;
 }
-const giveOrderBack = (workspaceId: string, key: string) =>
-  getDb()
-    .update(madisonState)
-    .set({ pendingFindings: sql`${orders} - ${key}::text` })
-    .where(and(eq(madisonState.workspaceId, workspaceId), eq(madisonState.customerId, ORDERS)));
+export const firstOf = (runs: ReadonlyArray<{ platform: MadisonPlatform; since: Date }>): SweepsToWaitFor => ({
+  since: Object.fromEntries(
+    [...runs].sort((a, b) => b.since.getTime() - a.since.getTime()).map(({ platform, since }) => [platform, since.toISOString()]),
+  ),
+});
 
 /**
- * Puts the check on the queue. `queuedAt`: the runs that these orders start begin after it, and `platforms` are the ones that got an
- * order, so a page can wait for those runs.
+ * Puts the check on the queue, and answers which runs the page waits for: those that these orders start. A check that runs or waits already,
+ * or that ended in this hour, gets no second order: it is the answer itself. So a press never starts more than the queue would run, and
+ * the person always sees the end of a check.
  */
 export async function queueSweep({
   kind,
@@ -76,7 +61,7 @@ export async function queueSweep({
   kind: SweepKind;
   platform?: MadisonPlatform;
   now?: Date;
-}): Promise<{ queuedAt: string; platforms: MadisonPlatform[] }> {
+}): Promise<SweepsToWaitFor> {
   if (!send)
     throw new ApiError({
       code: ErrorCodes.TEMPORARILY_UNAVAILABLE,
@@ -90,48 +75,47 @@ export async function queueSweep({
   // The consumer drops the order of a workspace that staff stopped: the person hears it here.
   await requireActiveWorkspace();
   // The daily and the weekly check end in Madison's review, which the workspace's own model writes.
-  if (kind !== 'hourly' && loginNeeded(await readModelLogin()))
-    throw notNow(`The ${KIND[kind]} check needs the API key of your model. Add it in Settings.`);
-
   const workspaceId = activeWorkspaceId();
-  const hour = Math.floor(now.getTime() / HOUR_MS) * HOUR_MS;
-  const free: Array<{ customerId: string; platform: MadisonPlatform }> = [];
-  let running = false;
-  const ran: Date[] = [];
+  if (kind !== 'hourly') {
+    await requireModel({ workspaceId });
+    if (loginNeeded(await readModelLogin())) throw notNow(`The ${KIND[kind]} check needs the API key of your model. Add it in Settings.`);
+  }
+
+  const db = getDb();
+  const orders = await readSweepOrders(db, workspaceId);
+  const free: Array<{ customerId: string; platform: MadisonPlatform; since: Date; order: string }> = [];
+  const known: Array<{ platform: MadisonPlatform; since: Date }> = [];
   const full: Date[] = [];
   for (const { customerId, platform: of } of on) {
-    const { latest } = await findLatestSweepsPerKind(getDb(), { workspaceId, customerId });
-    const last = latest[kind];
-    if (last?.status === 'running') running = true;
-    else {
-      const next = await nextSweepByHand(getDb(), { workspaceId, customerId, kind, now });
-      if (next) full.push(next);
-      // The consumer runs a kind once in an hour, and would drop this order without a word.
-      // One that died does not count there (ended-sweeps.ts).
-      else if (last && last.startedAt.getTime() >= hour && !last.error?.startsWith('abandoned:')) ran.push(last.startedAt);
-      else free.push({ customerId, platform: of });
+    const { latest } = await findLatestSweepsPerKind(db, { workspaceId, customerId });
+    const turn = sweepTurn({ last: latest[kind], order: orders[orderKey(kind, customerId)], now });
+    if (turn.state !== 'free') {
+      known.push({ platform: of, since: turn.since });
+      continue;
     }
+    const next = await nextSweepByHand(db, { workspaceId, customerId, kind, now });
+    if (next) full.push(next);
+    else free.push({ customerId, platform: of, since: turn.since, order: turn.order });
   }
   if (free.length === 0) {
-    if (running) throw notNow(`The ${KIND[kind]} check is already running.`);
-    if (full.length > 0 && ran.length === 0)
-      throw notNow(
-        `The ${KIND[kind]} check ran at least twice in the last 20 hours. You can start one again at ${momentText(full.sort((a, b) => a.getTime() - b.getTime())[0] ?? now)}, if no planned one runs before then.`,
-      );
+    if (known.length > 0) return firstOf(known);
     throw notNow(
-      `The ${KIND[kind]} check ran at ${momentText(ran.sort((a, b) => b.getTime() - a.getTime())[0] ?? now)}. The next one can start at ${momentText(new Date(hour + HOUR_MS))}.`,
+      `The ${KIND[kind]} check ran at least twice in the last 20 hours. You can start one again at ${momentText(full.sort((a, b) => a.getTime() - b.getTime())[0] ?? now)}, if no planned one runs before then.`,
     );
   }
-  const at = new Date(hour).toISOString();
+  const hour = new Date(Math.floor(now.getTime() / HOUR_MS) * HOUR_MS);
   const taken: typeof free = [];
   try {
-    for (const account of free) if (await takeOrder(workspaceId, `${kind}:${account.customerId}`, at)) taken.push(account);
-    if (taken.length === 0) throw notNow(`The ${KIND[kind]} check already waits for its turn.`);
-    await send(taken.map(({ customerId }) => ({ v: 1, workspaceId, customerId, hour: at, kinds: [kind] })));
+    for (const account of free)
+      if (await takeSweepOrder(db, { workspaceId, key: orderKey(kind, account.customerId), order: account.order })) taken.push(account);
+    // Another press was first: its order is the one that waits.
+    if (taken.length === 0) return firstOf(free);
+    await send(taken.map(({ customerId }) => ({ v: 1, workspaceId, customerId, hour: hour.toISOString(), kinds: [kind] })));
   } catch (error) {
     // Nothing is on the queue: another press may try again. The first error is the one to tell.
-    for (const { customerId } of taken) await giveOrderBack(workspaceId, `${kind}:${customerId}`).catch(() => undefined);
+    for (const { customerId } of taken)
+      await giveSweepOrderBack(db, { workspaceId, key: orderKey(kind, customerId) }).catch(() => undefined);
     throw error;
   }
-  return { queuedAt: now.toISOString(), platforms: [...new Set(taken.map(({ platform: of }) => of))] };
+  return firstOf(taken);
 }

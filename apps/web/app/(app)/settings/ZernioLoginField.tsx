@@ -22,6 +22,7 @@ import { useWait } from '@/hooks/use-wait';
 import { useStopsRules } from '../rules/StopAutomatic';
 import { CloudKeyField } from './CloudKeyField';
 import { disconnectZernio, startZernioConnect } from './cloud-keys-api';
+import { StoryAction } from '../setup/StoryAction';
 import { RulesStayOn } from './RulesStayOn';
 import { useWorkspacePeople } from './workspace-people';
 
@@ -119,6 +120,25 @@ function useConnectZernio(from: ZernioConnectFrom) {
       await new Promise((back) => window.addEventListener('pageshow', back, { once: true }));
     }, 'Madison could not open Zernio. Try again.');
   return { ...wait, connect };
+}
+
+/** What the right to change ads is for, where a person is asked for it. */
+export const CHANGES_WAIT =
+  'Madison makes its alerts in Zernio. It changes your ads only when you approve, or by a rule that you set to automatic.';
+
+/** The way to Zernio's page for a login that may only read. In a step of the set-up it is the main button (StoryAction). */
+export function AllowChanges({ from, size, disabled = false }: { from: ZernioConnectFrom; size: 'sm' | 'lg'; disabled?: boolean }) {
+  const { waiting, problem, connect } = useConnectZernio(from);
+  return (
+    <>
+      {problem ? <Callout tone="danger">{problem}</Callout> : null}
+      <StoryAction>
+        <Button type="button" size={size} loading={waiting} disabled={disabled} onClick={() => void connect()}>
+          Allow changes
+        </Button>
+      </StoryAction>
+    </>
+  );
 }
 
 /**

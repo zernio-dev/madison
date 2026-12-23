@@ -65,6 +65,16 @@ async function currencyOf({
 
 const text = (value: unknown): string | null => (typeof value === 'string' && value.trim() ? value.trim() : null);
 
+/** The one value that these fields give. Two that differ name no single object: none of them then says where a change goes. */
+function onlyOne(...values: unknown[]): string | null {
+  const said = new Set(values.map(text).filter((value) => value !== null));
+  return said.size === 1 ? [...said][0]! : null;
+}
+
+/** Where a create names its campaign: a new ad that makes its own ad set names that ad set's campaign as `existingCampaignId`. */
+const CAMPAIGN_IDS = ['campaignId', 'platformCampaignId', 'existingCampaignId'];
+const AD_GROUP_IDS = ['adSetId', 'adGroupId', 'platformAdSetId'];
+
 const unique = (ids: (string | null | undefined)[]) => [...new Set(ids.filter((id): id is string => typeof id === 'string'))];
 
 const byId = (objects: AdObject[]) => new Map(objects.map((object) => [object.id, object]));
@@ -83,9 +93,8 @@ const valuesOf = (change: PlaceableAdChange) => new Map((change.diff ?? []).map(
 function parentsOfCreate(change: PlaceableAdChange): { campaignId: string | null; adGroupId: string | null; name: string | null } {
   const after = change.creates ? valuesOf(change) : new Map<string, unknown>();
   return {
-    // A new ad that makes its own ad set names that ad set's campaign as `existingCampaignId`.
-    campaignId: text(after.get('campaignId')) ?? text(after.get('platformCampaignId')) ?? text(after.get('existingCampaignId')),
-    adGroupId: text(after.get('adSetId')) ?? text(after.get('adGroupId')) ?? text(after.get('platformAdSetId')),
+    campaignId: onlyOne(...CAMPAIGN_IDS.map((id) => after.get(id))),
+    adGroupId: onlyOne(...AD_GROUP_IDS.map((id) => after.get(id))),
     name: text(after.get('name')),
   };
 }
@@ -108,10 +117,15 @@ function parentsOfOther(change: PlaceableAdChange): { campaignId: string | null;
  */
 function madeWithAd(change: PlaceableAdChange): { campaign: AdChangeParent | null; adGroup: AdChangeParent | null } {
   const after = change.creates && change.type === 'ad_create' ? valuesOf(change) : new Map<string, unknown>();
-  const made = (name: string | null): AdChangeParent | null => (name ? { id: null, name, status: 'new' } : null);
+  const made = (name: string | null, ids: string[]): AdChangeParent | null =>
+    name && !ids.some((id) => text(after.get(id))) ? { id: null, name, status: 'new' } : null;
   return {
-    campaign: made(text(after.get('campaignName'))),
-    adGroup: made(text(after.get('adSetName')) ?? text(after.get('demandGen.adGroupName')) ?? text(after.get('assetGroup.name'))),
+    // An ad group is in a campaign already.
+    campaign: made(text(after.get('campaignName')), [...CAMPAIGN_IDS, ...AD_GROUP_IDS]),
+    adGroup: made(
+      text(after.get('adSetName')) ?? text(after.get('demandGen.adGroupName')) ?? text(after.get('assetGroup.name')),
+      AD_GROUP_IDS,
+    ),
   };
 }
 
@@ -149,7 +163,7 @@ async function placeInAccount<Change extends PlaceableAdChange>(
         ? seed.change.targetId
         : seed.level === 'ad'
           ? (ad?.adSetId ?? seed.create.adGroupId)
-          : (seed.inside?.adGroupId ?? ad?.adSetId ?? null);
+          : (ad?.adSetId ?? seed.inside?.adGroupId ?? null);
     return { ...seed, ad, adGroupId };
   });
   const adSets = byId(await readIds(reads.readAdSets, adAccountId, unique(withAd.map(({ adGroupId }) => adGroupId))));
@@ -158,7 +172,8 @@ async function placeInAccount<Change extends PlaceableAdChange>(
     const campaignId =
       seed.level === 'campaign'
         ? seed.change.targetId
-        : (seed.inside?.campaignId ?? seed.ad?.campaignId ?? fromAdGroup ?? seed.create.campaignId);
+        : // The parent that Zernio gives comes before the one that the request names.
+          (seed.ad?.campaignId ?? fromAdGroup ?? seed.inside?.campaignId ?? seed.create.campaignId);
     return { ...seed, campaignId };
   });
   const campaigns = byId(await readIds(reads.readCampaigns, adAccountId, unique(placed.map(({ campaignId }) => campaignId))));

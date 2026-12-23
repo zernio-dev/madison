@@ -59,7 +59,13 @@ const allowed = async (): Promise<LimitAnswer> => ({ allowed: true });
 /** A bucket with the brain files `files` of the workspace acme, by key. */
 const bucket = (files: Record<string, string> = {}) => ({
   get: vi.fn(async (key: string) =>
-    key in files ? { size: files[key]!.length, arrayBuffer: async () => new TextEncoder().encode(files[key]).buffer } : null,
+    key in files
+      ? {
+          size: files[key]!.length,
+          body: new Blob([files[key]!]).stream(),
+          arrayBuffer: async () => new TextEncoder().encode(files[key]).buffer,
+        }
+      : null,
   ),
   head: vi.fn(),
   put: vi.fn(),
@@ -77,6 +83,7 @@ const bindings = (startSweep = vi.fn(allowed), check = vi.fn(allowed)) => ({
       check,
       runJob,
       brainRun: vi.fn(),
+      chatRuntime: vi.fn(async () => ({ runtime: null, newChats: 'claude' as const })),
       sendMessage: vi.fn(),
       purgeChat,
       savedHomes: vi.fn(),
@@ -238,12 +245,15 @@ describe('the scheduler Worker entry', () => {
       for (const spy of spies) spy.mockRestore();
     }
     expect(h.dispatchSweeps).toHaveBeenCalledWith(
-      expect.objectContaining({ now, workspaces: expect.any(Function), queue: expect.anything() }),
+      expect.objectContaining({ now, listIds: expect.any(Function), readPage: expect.any(Function), queue: expect.anything() }),
     );
   });
 
-  it('each hour: the sweeps, then the kill switch with the staff login and the install caps; also when the sweeps fail', async () => {
-    h.dispatchSweeps.mockResolvedValue({ sent: 2, failed: 0 });
+  it('each hour: the kill switch with the staff login and the install caps, then the sweeps; each also when the other one fails', async () => {
+    h.dispatchSweeps.mockImplementation(async () => {
+      expect(h.hourlyKillSwitch).toHaveBeenCalled();
+      return { sent: 2, failed: 0 };
+    });
     h.hourlyKillSwitch.mockResolvedValue({ on: false, paged: false });
     h.getStaffDb.mockResolvedValue('staff-db');
     const now = new Date('2026-12-21T14:00:03Z');
@@ -258,10 +268,22 @@ describe('the scheduler Worker entry', () => {
     expect(args.caps().infraUsdPerDayTotal).toBe(250);
     const p = await args.ports();
     expect([p.ledger.db, p.audit.db]).toEqual(['staff-db', 'staff-db']);
-    // No secret key: the sweeps throw, the kill switch still runs, and the sweeps' error comes after.
+    // No secret key: the sweeps throw, the kill switch still runs, and the sweeps' error comes at the end.
     h.hourlyKillSwitch.mockClear();
     await expect(runHourly({ ...bindings(), MADISON_SECRET_KEY: undefined }, now)).rejects.toThrow('MADISON_SECRET_KEY');
     expect(h.hourlyKillSwitch).toHaveBeenCalledTimes(1);
+    // No staff login: the sweeps still go out, and the error comes after them.
+    h.dispatchSweeps.mockClear();
+    h.hourlyKillSwitch.mockRejectedValueOnce(new Error('no staff login'));
+    await expect(runHourly(b, now)).rejects.toThrow('no staff login');
+    expect(h.dispatchSweeps).toHaveBeenCalledTimes(1);
+    // Two parts fail: the first error is thrown, and the other one is in the log.
+    const logged = vi.spyOn(console, 'error').mockImplementation(() => {});
+    h.hourlyKillSwitch.mockRejectedValueOnce(new Error('no staff login'));
+    h.dispatchSweeps.mockRejectedValueOnce(new Error('the queue is away'));
+    await expect(runHourly(b, now)).rejects.toThrow('no staff login');
+    expect(JSON.stringify(logged.mock.calls)).toContain('the queue is away');
+    logged.mockRestore();
     // The 00:00 run checks the day that just ended first, then the new day.
     h.hourlyKillSwitch.mockClear();
     const midnight = new Date('2026-12-22T00:00:01Z');
@@ -329,6 +351,9 @@ describe('the scheduler Worker entry', () => {
     expect(await read('knowledge/logs.md')).toBe('the logs');
     expect(await read('knowledge/other.md')).toBeNull();
     expect(await read('../other-workspace/brain/x.md')).toBeNull();
+    // Of a very large file only the start is read: the prompt names the files that are there.
+    const large = brainFileReader(bucket({ 'ws/acme/brain/large.md': 'x'.repeat(300 * 1024) }) as never, 'acme');
+    expect(await large('large.md')).toHaveLength(256 * 1024);
   });
 
   it('reads the search words of the workspace of the sweep, and refuses a file that is too big', async () => {

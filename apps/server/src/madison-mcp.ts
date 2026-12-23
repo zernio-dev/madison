@@ -1,4 +1,4 @@
-// Madison's own tools as an HTTP MCP server (ZERNIO-4970), for agent programs other than Claude Code. Claude Code gets
+// Madison's own tools as an HTTP MCP server, for agent programs other than Claude Code. Claude Code gets
 // them in-process (tools.ts, madisonServer); another agent reaches them at `/mcp-proxy/madison` with its process key,
 // and the MCP proxy (mcp-proxy.ts) checks every message first, as it does for the other servers. The server is stateless:
 // each request gets a new server with the tools of the call's scope (one chat's tools, or a job's), so one connection

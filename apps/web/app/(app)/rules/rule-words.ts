@@ -1,6 +1,7 @@
-import { formatAmount, formatExactAmount } from '@madison/core/madison/format';
+import { formatExactAmount } from '@madison/core/madison/format';
 import {
   type ChangedValue,
+  type RuleApproval,
   type ChangeStep,
   type RuleChange,
   type RuleComparedTo,
@@ -150,7 +151,7 @@ export const changeLabel = (type: string) => CHANGES[type as keyof typeof CHANGE
 /** The metrics whose value is an amount of the ad account's money. */
 export const MONEY_METRICS: ReadonlySet<string> = new Set(['spend', 'cpc', 'cpm', 'cpa', 'daily_budget']);
 
-const exactMoney = (value: number, currency: string) => formatAmount({ value, currency });
+const exactMoney = (value: number, currency: string) => formatExactAmount({ value, currency });
 
 type ShownChange = ChangedValue & { type: string; currency?: string | null };
 const valueText = ({ value, money, currency }: { value: number | string; money: boolean; currency?: string | null }) =>
@@ -161,6 +162,27 @@ export function changeText({ type, from, to, money, currency }: ShownChange): st
   const shown = (value: number | string) => valueText({ value, money, currency });
   if (to === null) return from === null ? changeLabel(type) : `${changeLabel(type)}, was ${shown(from)}`;
   return `${changeLabel(type)}: ${from === null ? '' : `${shown(from)} to `}${shown(to)}`;
+}
+
+/** `dailyBudget` -> `daily budget`. */
+const wordsOf = (name: string) => spaced(name.replace(/([a-z])([A-Z])/g, '$1 $2').toLowerCase());
+
+/** All that a change does that waits for a person: the main value, and each other one under its name. */
+export function approvalText({
+  change: { others, ...change },
+  currency,
+}: {
+  change: RuleApproval['changes'][number];
+  currency?: string | null;
+}): string {
+  const shown = (value: number | string, money: boolean) => valueText({ value, money, currency });
+  const rest = others.map(({ name, from, to, money }) => {
+    // Zernio can leave a value that stays out of the new ones.
+    if (to === null) return `${wordsOf(name)} now: ${shown(from ?? 'none', money)}`;
+    if (from === to) return `${wordsOf(name)} stays ${shown(to, money)}`;
+    return `${wordsOf(name)}: ${from === null ? '' : `${shown(from, money)} to `}${shown(to, money)}`;
+  });
+  return [changeText({ ...change, currency }), ...rest].join(', ');
 }
 
 /** What an undo of this change does. */

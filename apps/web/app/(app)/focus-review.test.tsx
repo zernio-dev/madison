@@ -78,7 +78,7 @@ function screenOf(reviews: Map<string, ReviewRow>) {
       severity={null}
       total={problems.length}
       now={NOW.toISOString()}
-      nothing=""
+      empty={{ checked: true, only: null }}
       onOpenProblem={vi.fn()}
       onOpenReport={vi.fn()}
       onClearSeverity={vi.fn()}

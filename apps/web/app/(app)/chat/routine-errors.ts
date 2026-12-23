@@ -1,6 +1,7 @@
 import type { FormViewErrors } from '@/components/ui/form-view-types';
 import { ROUTINE_ISSUES } from '@madison/core/madison/chat/routine-issues';
 import { NoAnswerError } from '@/libs/timed-fetch';
+import { NoModelGiven } from '../model-provider/model-need';
 import { ChatApiError } from './chat-api';
 
 /** The fields of the routine, follow-up and run dialogs a refusal can point at. */
@@ -71,6 +72,8 @@ export async function saveOrExplain<V extends object>({
     await save();
     return undefined;
   } catch (error) {
+    // The person closed the panel of the model: the form stays as it is, and nothing went wrong.
+    if (error instanceof NoModelGiven) return { fieldErrors: {} };
     const issue = routineIssue({ error, gone });
     if (issue.field && issue.field in values) return { fieldErrors: { [issue.field]: issue.message } as FormViewErrors<V> };
     throw new Error(issue.message);

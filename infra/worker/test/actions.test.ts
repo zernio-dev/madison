@@ -1,4 +1,4 @@
-// The tools that read and change routines, alerts and chats (ZERNIO-5043), through the object and the hook: who a call is for, the
+// The tools that read and change routines, alerts and chats, through the object and the hook: who a call is for, the
 // Allow that each change needs, and what the chat and the model get. What core then does has its own tests in packages/core.
 
 import assert from 'node:assert/strict';

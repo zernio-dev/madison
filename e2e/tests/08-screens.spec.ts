@@ -35,7 +35,7 @@ test.afterAll(async () => {
 });
 
 /**
- * Chooses a model provider in the panel (Settings, or step 2 of the set-up) and waits until the page shows it: the choice saved
+ * Chooses a model provider in the panel of Settings and waits until the page shows it: the choice saved
  * (its note "Saved: …", for a screen reader), and `shown` visible.
  */
 async function chooseProvider(provider: 'Claude' | 'OpenAI' | 'Gemini', shown: Locator) {
@@ -87,38 +87,15 @@ test('set-up: the first view, the picker, the ad account chosen, and each step o
   await shot(page, 'setup-connect-ready');
   // The rest of the story, one screen per step.
   await press(1, 'Continue');
-  await expect(
-    page
-      .getByRole('group', { name: 'Claude', exact: true })
-      .or(page.getByRole('group', { name: 'Claude Code' }))
-      .first(),
-  ).toBeVisible({
-    timeout: 60_000,
-  });
-  await page.waitForLoadState('networkidle');
-  await shot(page, 'setup-claude');
-  // What a person who chooses another provider sees: step 2 names it. For OpenAI, its key and its endpoint, and under them the
-  // ChatGPT login. Gemini has its key only.
-  await chooseProvider('OpenAI', page.getByRole('heading', { name: 'Set up OpenAI' }));
-  await expect(page.locator('#provider-key-openai')).toBeVisible();
-  await shot(page, 'setup-openai');
-  await page.getByRole('button', { name: 'Use your ChatGPT subscription' }).click();
-  await expect(page.getByRole('button', { name: 'Log in with ChatGPT' })).toBeVisible();
-  await shot(page, 'setup-openai-subscription');
-  await chooseProvider('Gemini', page.getByRole('heading', { name: 'Set up Gemini' }));
-  await expect(page.locator('#provider-key-gemini')).toBeVisible();
-  await shot(page, 'setup-gemini');
-  await chooseProvider('Claude', page.getByRole('heading', { name: 'Log in to Claude' }));
-  await press(2, 'Continue');
   await expect(page.getByRole('radio', { name: 'Import' })).toBeVisible({ timeout: 60_000 });
   await shot(page, 'setup-brain');
-  await press(3, 'Skip');
+  await press(2, 'Skip');
   await expect(page.getByRole('region', { name: 'Suggested for your account' }).or(page.getByText(/No suggestions right now/))).toBeVisible(
     { timeout: 60_000 },
   );
   await page.waitForLoadState('networkidle');
   await shot(page, 'setup-rules');
-  await press(4, 'Continue');
+  await press(3, 'Continue');
   await expect(page.getByRole('button', { name: 'Open Madison' })).toBeEnabled({ timeout: 60_000 });
   await shot(page, 'setup-ready');
   await page.getByRole('button', { name: 'Open Madison' }).click();
@@ -131,9 +108,13 @@ test('set-up: the first view, the picker, the ad account chosen, and each step o
 
 test('Monitoring of a new workspace, with no problem found so far', async () => {
   await page.goto('/');
-  await expect(page.getByRole('heading', { level: 1, name: /^(No open problems|Madison has not checked your ads yet)$/ })).toBeVisible({
-    timeout: 60_000,
-  });
+  // The first check, which the end of the set-up started, may still run.
+  await expect(
+    page.getByRole('heading', {
+      level: 1,
+      name: /^(No open problems|Madison has not checked your ads yet|Your first check did not finish)$/,
+    }),
+  ).toBeVisible({ timeout: 120_000 });
   await page.waitForLoadState('networkidle');
   await shot(page, 'monitoring-new');
 });

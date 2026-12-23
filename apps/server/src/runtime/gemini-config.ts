@@ -1,5 +1,5 @@
-// The Gemini runtime's config (ZERNIO-4972): the home Madison writes for the Gemini CLI, and the CLI's environment.
-// Proved with Gemini CLI 0.74.1 against Madison's real MCP proxy (the spike of ZERNIO-4972; test/gemini-cli.test.ts):
+// The Gemini runtime's config: the home Madison writes for the Gemini CLI, and the CLI's environment.
+// Proved with Gemini CLI 0.74.1 against Madison's real MCP proxy (test/gemini-cli.test.ts):
 // - The settings are the USER settings in Madison's own GEMINI_CLI_HOME. The CLI skips a system settings file whose
 //   folder root does not own, so the system paths point at a file that does not exist. The CLI still reads admin
 //   policies in /etc/gemini-cli/policies: only root writes there, and the agent image has none.

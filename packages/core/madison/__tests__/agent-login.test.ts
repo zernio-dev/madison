@@ -96,15 +96,18 @@ describe('agentNeedsLogin', () => {
     });
     expect(modelLoginOf(agentGateSchema.parse(codex('chatgpt')))).not.toHaveProperty('refused');
   });
-  it('on a Codex install, names the login of codex login that was refused: the ChatGPT login or its saved key (ZERNIO-4989)', () => {
+  it('on a Codex install, names the login of codex login that was refused: the ChatGPT login or its saved key', () => {
     const of = (answer: Record<string, unknown>) => modelLoginOf(agentGateSchema.parse(answer));
     expect(of({ ...codex('refused'), codexKey: null, codexLoginRefused: 'api_key' })).toMatchObject({ needed: true, refused: 'login_key' });
     expect(of({ ...codex('refused'), codexKey: null, codexLoginRefused: 'chatgpt' })).toMatchObject({ needed: true, refused: 'login' });
     // A service from before the field: a refused login is the ChatGPT login, as before; a value it does not know is the same.
     expect(of({ ...codex('refused'), codexKey: null })).toMatchObject({ refused: 'login' });
     expect(of({ ...codex('refused'), codexKey: null, codexLoginRefused: 'other' })).toMatchObject({ refused: 'login' });
+    // No Codex program is not the same as no login: a login does not repair it.
+    expect(of(codex('missing'))).toMatchObject({ needed: true, programMissing: true });
+    for (const answer of [codex('none'), { ...codex('missing'), codexKey: 'app' }]) expect(of(answer)).not.toHaveProperty('programMissing');
   });
-  it('on a Codex install, an endpoint with no key is a key needed, never logged in with ChatGPT (ZERNIO-4989)', async () => {
+  it('on a Codex install, an endpoint with no key is a key needed, never logged in with ChatGPT', async () => {
     const of = (answer: Record<string, unknown>) => modelLoginOf(agentGateSchema.parse(answer));
     expect(of({ ...codex('chatgpt'), codexKey: null, codexEndpoint: true })).toEqual({
       runtime: 'codex',

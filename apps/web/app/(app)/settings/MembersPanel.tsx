@@ -56,8 +56,11 @@ function NewLink({ email, link, onDone }: { email: string; link: string; onDone:
   );
 }
 
-/** The people of a hosted workspace: its members and open invites. An owner invites, cancels an invite and removes a member. */
-export function MembersPanel() {
+/**
+ * The people of a hosted workspace: its members and open invites. An owner invites, cancels an invite and removes a member. `canInvite`
+ * false: during the set-up, when no person can join yet.
+ */
+export function MembersPanel({ canInvite = true }: { canInvite?: boolean }) {
   const queryClient = useQueryClient();
   const confirm = useConfirm();
   const { data, isPending, isError, refetch } = useWorkspacePeople();
@@ -114,7 +117,7 @@ export function MembersPanel() {
   return (
     <SettingsPanel title="Members">
       {created ? <NewLink {...created} onDone={() => setCreated(null)} /> : null}
-      {owner ? (
+      {owner && canInvite ? (
         <form onSubmit={onInvite} className="flex gap-2 border-b border-border px-4 py-3">
           <Input
             type="email"

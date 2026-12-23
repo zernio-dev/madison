@@ -88,15 +88,16 @@ curl --noproxy '*' -s -b jar.txt -X POST "$URL/api/setup/connect" -H 'content-ty
 
 The first-run page is one step at a time, in this order. `GET $URL/api/setup` (with the cookie above) answers `story.current`, the step to do now, and `story.steps`, each with its `outcome` (`done`, `skipped`, `no_ad_account` or null) and `ready` (Continue may be pressed).
 
-**Until step 5 is done the app is closed.** Every page leads to `/setup`, and a call that changes something answers 409 (`Finish the set-up of Madison first.`), but for the calls of these steps, and those that remove a member, cancel an invite or stop all automatic rules on the ad accounts that Madison has. So an agent finishes the set-up before it starts a chat. An install that was in use before this rule (a saved key, and a check or a chat) is open.
+**Until the step `done` is done the app is closed.** Every page leads to `/setup`, and a call that changes something answers 409 (`Finish the set-up of Madison first.`), but for the calls of these steps, and those that remove a member, cancel an invite or stop all automatic rules on the ad accounts that Madison has. So an agent finishes the set-up before it starts a chat. An install that was in use before this rule (a saved key, and a check or a chat) is open.
 
 1. `connect`: Zernio (a key, or the login of the person) and one ad account (above). Madison needs it. A person whose Zernio has no ad account goes on with the outcome `no_ad_account`: the chat and the brain work without one.
-2. `claude`: the login of the model: Claude's (`--claude-api-key-file` or `--claude-token-file`), or with `--provider codex|gemini`, Codex's or Gemini's (above). Madison needs it.
-3. `brain`, optional: import a zip, or build from a website (`--brain-zip`, `--brain-website`).
-4. `rules`, optional: accept or deny the starter rules (`--starter-rules accept-all|skip`).
-5. `done`: `POST $URL/api/setup/done` ends the set-up and opens the app. It answers 409 while Zernio or the model's login does not work, or while there is an ad account to choose and none is chosen. The first call starts the first hourly check, when an ad account is chosen. `nextRuns` of `GET /api/setup` has the times of the reports.
+2. `brain`, optional: import a zip, or build from a website (`--brain-zip`, `--brain-website`). It is a step only when Madison has a model.
+3. `rules`, optional: accept or deny the starter rules (`--starter-rules accept-all|skip`).
+4. `done`: `POST $URL/api/setup/done` ends the set-up and opens the app. It answers 409 while Zernio does not work, or while there is an ad account to choose and none is chosen. The first call starts the first hourly check, when an ad account is chosen. `nextRuns` of `GET /api/setup` has the times of the reports.
 
-`POST $URL/api/setup/story` with `{"step":"<id>","outcome":"done"|"skipped"|"no_ad_account"}` and the `Origin` of the login stores a step, as Continue and Skip do. Only `brain` and `rules` take `skipped`. `done` on `connect` or `claude` needs its live state to work, and `no_ad_account` is for `connect` only, with Zernio connected and no ad account there (else a 409). A step that was done and stops working (a key that Zernio refuses, a model login that ends) is the current step again.
+**The model is not a step.** Give its login with the install (`--claude-api-key-file` or `--claude-token-file`, or with `--provider codex|gemini`, Codex's or Gemini's, above). Without one the app opens, and a chat, a review and a routine wait for it: they answer 409 with `details.reason` = `model_needed`, and nothing is stored.
+
+`POST $URL/api/setup/story` with `{"step":"<id>","outcome":"done"|"skipped"|"no_ad_account"}` and the `Origin` of the login stores a step, as Continue and Skip do. Only `brain` and `rules` take `skipped`. `done` on `connect` needs its live state to work, and `no_ad_account` is for `connect` only, with Zernio connected and no ad account there (else a 409). A step that was done and stops working (a key that Zernio refuses) is the current step again.
 
 ## Export and import the brain (an agent)
 

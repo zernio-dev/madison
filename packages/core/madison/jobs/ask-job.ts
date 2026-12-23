@@ -7,13 +7,14 @@ import { logger } from '../../logger';
 import { cloudMode } from '../install-mode';
 import { insertJob } from '../repositories/agent-jobs.repository';
 import { requireSignedInAgent } from '../services/agent-client';
+import { requireModel } from '../services/require-model';
 import type { MadisonDb, MadisonQueries } from '../types';
 import { sendAgentJob, type JobRequest } from './send-job';
 
 /**
  * A job that a person asked for. Self-hosted: madison-agentd gets it now, and a 502 says that it did not take it. In the cloud only its
  * row is written here, in the workspace's transaction: the scheduler starts it within a minute (apps/scheduler/src/cloud/asked-jobs.ts).
- * `check` throws when the same is asked already; in the cloud it runs under a lock of the workspace, so two at once ask one job.
+ * With no model it is refused before anything is written (`requireModel`). `check` throws when the same is asked already; in the cloud it runs under a lock of the workspace, so two at once ask one job.
  */
 export async function askAgentJob({
   db,
@@ -30,6 +31,7 @@ export async function askAgentJob({
   request: Omit<JobRequest, 'reason'>;
   check: (db: MadisonQueries) => Promise<void>;
 }): Promise<{ jobId: string }> {
+  await requireModel({ workspaceId });
   const asked: JobRequest = { ...request, reason: 'requested' };
   if (cloudMode()) {
     const jobId = newDatabaseId();

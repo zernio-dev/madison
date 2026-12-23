@@ -20,7 +20,7 @@ import { readAgentProvider, tellAgentModelChoiceChanged } from '../services/agen
 import type { MadisonDb } from '../types';
 
 /**
- * The model provider, the model and the keys for them, as a signed-in owner sets them in the page (ZERNIO-4971). No error and no log
+ * The model provider, the model and the keys for them, as a signed-in owner sets them in the page. No error and no log
  * of this file holds a key: a refusal names the field, never what was in it.
  */
 

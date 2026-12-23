@@ -120,6 +120,8 @@ test('an ad account with no currency cannot be picked, and says why', async ({ p
   const choice = dialog.getByRole('option', { name: /Example New Account/ });
   await expect(choice).toHaveAttribute('aria-disabled', 'true');
   await expect(choice).toContainText('currency or time zone is not known yet');
+  // `force` does not wait until the panel has slid in.
+  await expect(choice).toBeInViewport({ ratio: 1 });
   await choice.click({ force: true });
   await expect(dialog).toBeVisible();
   await shot(page, 'setup-picker-not-usable');

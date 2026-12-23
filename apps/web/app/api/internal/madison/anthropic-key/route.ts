@@ -14,6 +14,7 @@ import { isSelfHosted } from '@/libs/setup/self-hosted';
  * The Anthropic API key that a person typed in the page, for the agent service: it has no database, and it puts the key in the
  * environment of Claude Code only, when its own settings have no Claude login. Null when there is none. Self-hosted
  * only: a hosted Madison reads its keys in another way. It is the one place that gives the key out, and only to the agent's callback token.
+ * The agent service reads the words of its 404 ("stores no key", apps/server/src/zernio-key.ts).
  */
 export const GET = selfHostedOnly(
   withServiceErrors('internal/madison/anthropic-key', async (request: Request) => {

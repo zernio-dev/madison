@@ -1,5 +1,5 @@
 /**
- * The model providers that a self-hosted Madison can run its agent on (ZERNIO-4956). Claude is the default. Each provider runs in its
+ * The model providers that a self-hosted Madison can run its agent on. Claude is the default. Each provider runs in its
  * own program (the Claude Agent SDK, then Codex, then the Gemini CLI), so the agent service says which of them it can run now: the
  * page offers the others only when the agent can start them (`canSwitch`), and the provider that ran before keeps running until a
  * new one passed its start check. Browser-safe: no Node import.
@@ -37,7 +37,7 @@ export const KEY_LABELS: Record<ProviderKeyName, string> = {
 export const SUGGESTED_MODELS: Record<ModelProvider, readonly string[]> = {
   claude: ['claude-opus-5-5', 'claude-sonnet-5-5', 'claude-haiku-5-5'],
   codex: ['gpt-5.2', 'gpt-5.2-codex'],
-  gemini: ['gemini-3-pro', 'gemini-3-flash'],
+  gemini: ['gemini-3.8-flash', 'gemini-3.1-pro-preview', 'gemini-3.5-flash-lite'],
 };
 
 /** A model id: letters, digits and . _ : / -, at most 100 characters. Nothing that a shell or a config file reads in another way. */

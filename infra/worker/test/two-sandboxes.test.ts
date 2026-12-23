@@ -1,4 +1,4 @@
-// A workspace with two sandboxes (ZERNIO-5046): its chats in the object's own container, its jobs in the container of another
+// A workspace with two sandboxes: its chats in the object's own container, its jobs in the container of another
 // object, so that a chat never waits for a job. Both share the workspace's caps, keys and brain; neither acts for the other.
 
 import './long-timers.ts';

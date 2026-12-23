@@ -1,4 +1,4 @@
-// The sandbox of one lane of a workspace (ZERNIO-5046): a Durable Object has one container, so each run beside the workspace
+// The sandbox of one lane of a workspace: a Durable Object has one container, so each run beside the workspace
 // object's own needs an object more. This one only holds a container. It decides nothing: the workspace object keeps the
 // chats, the limits and the run's token, and drives the container from there (sandbox-remote.ts) as it drives its own.
 //

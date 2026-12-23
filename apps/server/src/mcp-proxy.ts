@@ -1,4 +1,4 @@
-// The MCP auth proxy (ZERNIO-4215, AGENT_MCP_PROXY=on, with AGENT_USER: docs/user/agent-user.md). It keeps the real tokens of
+// The MCP auth proxy (AGENT_MCP_PROXY=on, with AGENT_USER: docs/user/agent-user.md). It keeps the real tokens of
 // the MCP servers in the service, so that every call passes the rules the service applies to tool calls. Each CLI
 // process gets the HTTP servers as `http://127.0.0.1:<port>/mcp-proxy/<server>` with a random key of its own. The
 // service adds the real token on the way out and checks every JSON-RPC message on the way in: only the methods the
@@ -10,7 +10,7 @@
 // checked, so the server cannot read a body differently from the check.
 // A stdio server would still get its token in its env: the proxy covers HTTP servers only.
 //
-// Agent programs other than Claude Code (ZERNIO-4970) have no hooks and no Allow card of their own, so for them the
+// Agent programs other than Claude Code have no hooks and no Allow card of their own, so for them the
 // proxy is the whole guard, and they run only with it (`proxyForRuntime`). One such program serves many chats and jobs
 // over one MCP connection, so its key (`processServers`) has no scope of its own: each call takes the scope of the
 // thread it names in `params._meta.threadId` (Codex), or in the request header THREAD_HEADER for a key that reads only
@@ -109,7 +109,7 @@ export const APPROVAL_MS = 15 * 60 * 1000
 export const HOLD_MS = 10 * 60 * 1000
 /**
  * The tool timeout an agent's MCP client must have, in seconds: a held call, then the call itself (fetch cuts an answer
- * after 300 s). The Codex spike waited for a held call with `tool_timeout_sec = 600`; Madison's Codex config sets this.
+ * after 300 s). Madison's Codex config sets it as `tool_timeout_sec`.
  */
 export const CLIENT_TOOL_TIMEOUT_SEC = 900
 /** At most this many calls of one thread wait for a card at once: a model cannot flood staff with cards. */
@@ -307,6 +307,11 @@ export class McpProxy {
   approve(sessionId: string, toolName: string, input: Record<string, unknown>): void {
     if (proxyDecision({ kind: 'chat', sessionId }, toolName, input).behavior !== 'ask') return
     this.approvals.set(sessionId, [...(this.approvals.get(sessionId) ?? []), { call: callKey(toolName, input), at: this.now() }])
+  }
+
+  /** The turn was stopped: a call that staff allowed and that did not run yet needs a new card. */
+  dropApprovals(sessionId: string): void {
+    this.approvals.delete(sessionId)
   }
 
   /** Uses up the approval of this call; false when there is none. */

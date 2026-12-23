@@ -7,7 +7,7 @@ import type { RunLogger } from '../run-scheduled';
 export type KillSwitchPorts = { ledger: SpendLedger; audit: AuditLog };
 
 /**
- * The hourly check of the global kill switch (packages/core/limits/kill-switch.ts), after the cron's sweeps. The first
+ * The hourly check of the global kill switch (packages/core/limits/kill-switch.ts), before the cron's sweeps. The first
  * time the switch is on in a UTC day, staff are paged: for now the page is one error line in the Worker's log, and the
  * audit row `limits.kill_switch_on` (the admin page shows it). A failure is logged and never fails the cron: the next
  * hour tries again, and while the spend cannot be read, jobs are held by the workspace object (it fails closed).

@@ -15,7 +15,7 @@ import { AnthropicKeyPanel } from '../claude-login/AnthropicKeyPanel';
 import { ClaudeSignInRow } from '../claude-login/ClaudeSignIn';
 import { signInOf } from '../claude-login/sign-in-steps';
 import { ModelProviderPanel } from '../model-provider/ModelProviderPanel';
-import { claudeText, codexText, zernioText } from './connection-text';
+import { claudeText, codexText, ZERNIO_CHECKING, zernioText } from './connection-text';
 import { useCloudKeys } from '../settings/cloud-keys-api';
 import { BLACK_AND_WHITE, OwnModel, OwnZernioRow, runsOnKey } from '../settings/OwnRows';
 import { ZernioConnectNotice, ZernioWorkspaceRow } from '../settings/ZernioLoginField';
@@ -76,8 +76,9 @@ function ClaudeCodeRow({ claudeCode }: { claudeCode: SetupAnswer['claudeCode'] }
 /**
  * The connections with their live state. In Settings of a self-hosted Madison (`guided` off): a row for the model, one for its login or key, and one for Zernio
  * (settings/OwnRows.tsx); the ad accounts have their own page.
- * On the first-run page (`guided`) one part of the story at a time, with no part that only says that something works: `connect` (the
- * company's name when it is asked, then Zernio until it works, then the ad accounts) or `claude` (the model provider, the sign-in, and Claude Code). `onHeld` says whether a
+ * With `guided` one part at a time, with no part that only says that something works: on the first-run page `connect` (the
+ * company's name when it is asked, then Zernio until it works, then the ad accounts), and in the panel of the model (ModelPanel) `claude`
+ * (the model provider, the sign-in, and Claude Code). `onHeld` says whether a
  * save runs or has a result that the person did not read yet. In the cloud (`setup.cloud`) the key and the model are the workspace's,
  * with the fields of Settings; its rows connect an ad platform through Zernio's login too. A platform connected in Zernio itself shows by
  * itself, because the page reads the set-up again (useSetup); only when that fails (`unread`, or no answer of Zernio, also for one platform) there is Check again.
@@ -89,6 +90,7 @@ export function Connections({
   guided = false,
   part,
   login = NO_LOGIN,
+  asksRight = false,
 }: {
   setup: SetupAnswer;
   /** The last look at the set-up failed, so `setup` is an older one. */
@@ -98,6 +100,8 @@ export function Connections({
   part?: 'connect' | 'claude';
   /** The way back from the login of an ad platform (useConnectReturn), which the page asks about. */
   login?: ConnectReturnState;
+  /** The main button of the step asks for the right to change ads, so the Zernio workspace has no second one. */
+  asksRight?: boolean;
 }) {
   const [holds, setHolds] = useState(0);
   const holdPage = useCallback(() => {
@@ -116,7 +120,11 @@ export function Connections({
   const cloudKeys = useCloudKeys({ enabled: setup.cloud === true });
   const zernioLogin = cloudKeys.data?.zernioLogin;
   const connects = zernioLogin !== undefined;
-  const keyText = zernioText(zernio, zernioKey, agentHasKey, { cloud: setup.cloud === true, login: connects });
+  const checking = ads.some((connection) => connection.checking);
+  const keyText =
+    zernio === 'unknown' && checking
+      ? ZERNIO_CHECKING
+      : zernioText(zernio, zernioKey, agentHasKey, { cloud: setup.cloud === true, login: connects });
   const canChoose = zernio === 'connected' || held;
   const rulePlatforms = chosenPlatforms(ads);
   // The server makes Madison's rules on an ad account that has none when it is chosen, and the scheduler tries again: the page only shows how it goes.
@@ -250,7 +258,7 @@ export function Connections({
 
           {keyWorks || held ? (
             <div role="group" aria-label="Choose your ad accounts" className="space-y-3">
-              {cloud && zernio === 'connected' && cloudKeys.data?.canChange && zernioLogin?.state === 'connected' ? (
+              {cloud && zernio === 'connected' && cloudKeys.data?.canChange && zernioLogin?.state === 'connected' && !asksRight ? (
                 <ZernioWorkspaceRow login={zernioLogin} mayPick={ads.every(({ customerId }) => customerId === null)} busy={held} />
               ) : null}
               {/* A login that this browser did not start: only Madison's server knows the platform. */}
@@ -268,10 +276,14 @@ export function Connections({
                     holdPage={holdPage}
                     login={login}
                     from="setup"
-                    rules={rulesStatus?.find(({ platform }) => platform === connection.platform) ?? null}
+                    // With the button "Allow changes" under the rows, the reason of a failed try is said once.
+                    rules={
+                      rulesStatus?.find(({ platform, state }) => platform === connection.platform && !(asksRight && state === 'failed')) ??
+                      null
+                    }
                   />
                 ))}
-                {cloud && (unread || zernio === 'unknown' || ads.some(({ state }) => state === 'unknown')) ? (
+                {cloud && !checking && (unread || zernio === 'unknown' || ads.some(({ state }) => state === 'unknown')) ? (
                   <CheckAgain onCheck={() => queryClient.refetchQueries({ queryKey: SETUP_KEY }, { throwOnError: true })} />
                 ) : null}
               </Card>

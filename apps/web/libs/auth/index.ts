@@ -145,7 +145,7 @@ export async function requireDeleteCaller(): Promise<{ workspaceId: string; user
  * checked by the cloud gate (`cloudMember`: an address that may use Madison, a member of that workspace, a workspace that is not
  * being deleted). Null with no session, for a person who is not, or no longer, a member, and when the membership database
  * cannot be read. Null on every other install too: it has its one workspace. For the one shared step that opens the
- * workspace of each request (`withMadisonWorkspace`, ZERNIO-4957). `cache`: one read per request of a page.
+ * workspace of each request (`withMadisonWorkspace`). `cache`: one read per request of a page.
  */
 export const workspaceOfRequest = cache(async (): Promise<string | null> => {
   const { auth, cloud } = getInstance();

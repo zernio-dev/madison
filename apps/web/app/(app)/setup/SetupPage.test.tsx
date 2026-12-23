@@ -21,6 +21,8 @@ const h = vi.hoisted(() => ({
   pathname: '/setup',
   toast: { success: vi.fn(), error: vi.fn(), warning: vi.fn(), info: vi.fn(), dismiss: vi.fn(), getToasts: () => [] },
   router: { push: vi.fn(), replace: vi.fn(), refresh: vi.fn() },
+  /** `window.location.replace`: a full load. */
+  load: vi.fn(),
 }));
 vi.mock('next/navigation', () => ({ usePathname: () => h.pathname, useRouter: () => h.router }));
 vi.mock('@/components/ui/sonner', () => ({ toast: h.toast }));
@@ -72,14 +74,9 @@ const overApp = () => (
     <p>Monitoring</p>
   </AppNotices>
 );
-/** The page went to Monitoring. */
-const leftFor = () => [...h.router.push.mock.calls, ...h.router.replace.mock.calls].map(([href]) => href);
+/** Where the page went. */
+const leftFor = () => [...h.router.push.mock.calls, ...h.router.replace.mock.calls, ...h.load.mock.calls].map(([href]) => href);
 const skipCookie = () => document.cookie.includes('madison-setup-skip=1');
-/** As a person opens the page from the nav: the address names no step. */
-const openFresh = () => {
-  window.history.replaceState(null, '', '/setup');
-  return open();
-};
 const open = (view = page(), client = new QueryClient()) => render(<QueryClientProvider client={client}>{view}</QueryClientProvider>);
 
 beforeEach(() => {
@@ -89,6 +86,10 @@ beforeEach(() => {
   document.cookie = 'madison-setup-skip=; path=/; expires=Thu, 01 Jan 1970 00:00:00 GMT';
   fetchMock.mockReset();
   vi.stubGlobal('fetch', fetchMock);
+  // jsdom loads no page. The rest of the address stays the real one.
+  const { location } = window;
+  const read = (_: object, key: string) => (key === 'replace' ? h.load : location[key as keyof Location]);
+  vi.stubGlobal('location', new Proxy({}, { get: read }));
 });
 afterEach(() => {
   cleanup();
@@ -196,117 +197,87 @@ describe('the data of an earlier Madison', () => {
   });
 });
 
-describe('the Claude step while the agent misses an answer', () => {
-  const claude = { state: 'needed', setup: 'docker', kind: 'login', setting: null, loginSource: null } as const;
-  /** A login that worked when the person went on, and ended since. */
-  const at = (over: Partial<SetupAnswer> = {}): SetupAnswer => {
-    const live = setup({ claude, model: { runtime: 'claude', needed: true } as SetupAnswer['model'], complete: false, ...over });
-    const record = { outcomes: { connect: 'done', claude: 'done' } as const, brainRun: null };
-    return { ...live, story: storyOf({ record, live }) };
+describe('the step of the brain while the agent misses an answer', () => {
+  const at = (
+    over: Partial<SetupAnswer> = {},
+    outcomes: Partial<Record<StoryStepId, 'done' | 'skipped'>> = { connect: 'done' },
+  ): SetupAnswer => {
+    const live = setup({ complete: false, ...over });
+    return { ...live, story: storyOf({ record: { outcomes, brainRun: null }, live }) };
   };
+  const DOWN = { agentDown: true, claude: null };
   /** The next look of the page, with its answer drawn. */
   const readAgain = (client: QueryClient) =>
     act(async () => {
       await client.refetchQueries({ queryKey: SETUP_KEY });
       await new Promise((resolve) => setTimeout(resolve, 20));
     });
-  it('keeps the step, and the login that is open in it', async () => {
-    let now = at();
-    const methods: string[] = [];
-    const url = 'https://claude.com/cai/oauth/authorize?redirect_uri=http%3A%2F%2Flocalhost%3A28471%2Fcallback';
+  let now: SetupAnswer;
+  const start = async () => {
+    now = at();
     fetchMock.mockImplementation(async (input, init) => {
       const path = String(input);
-      if (path.endsWith('/claude-login/sign-in')) {
-        methods.push(init?.method ?? 'GET');
-        return Response.json({ signIn: { state: 'waiting', url, expiresAt: '2026-12-22T15:00:00.000Z' } });
-      }
-      if (path.endsWith('/claude-login/api-key'))
-        return Response.json({ key: { source: 'none', last4: null, canStore: true, inSettings: false } });
-      if (path.includes('/api/claude-login')) return Response.json({ login: claude, command: 'scripts/setup --claude-login' });
-      if (path === '/api/setup') return Response.json(now);
-      return Response.json({ error: 'not in this test' }, { status: 500 });
-    });
-    vi.stubGlobal('open', () => null);
-    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-    open(page(), client);
-    fireEvent.click(await screen.findByRole('button', { name: 'Use your Claude subscription' }));
-    await screen.findByRole('link', { name: /Open Anthropic’s login/ });
-    now = at({ agentDown: true, claude: null });
-    expect(now.story?.current).toBe('brain');
-    await readAgain(client);
-    expect(screen.getByRole('link', { name: /Open Anthropic’s login/ })).toBeTruthy();
-    now = at();
-    await readAgain(client);
-    expect(screen.getByRole('link', { name: /Open Anthropic’s login/ })).toBeTruthy();
-    expect(methods).not.toContain('DELETE');
-  });
-  it('goes back to an earlier step that stopped working meanwhile', async () => {
-    let now = at();
-    fetchMock.mockImplementation(async (input) =>
-      String(input) === '/api/setup' ? Response.json(now) : Response.json({ error: 'not in this test' }, { status: 500 }),
-    );
-    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-    open(page(), client);
-    await screen.findByRole('region', { name: /Log in to Claude/ });
-    now = at({ agentDown: true, claude: null, zernio: 'wrong_key' });
-    expect(now.story?.current).toBe('connect');
-    await readAgain(client);
-    expect(await screen.findByRole('region', { name: /Connect your ads/ })).toBeTruthy();
-  });
-  it('goes on when the person presses the button meanwhile', async () => {
-    let now = at();
-    fetchMock.mockImplementation(async (input, init) => {
-      if (String(input).endsWith('/api/setup/story') && init?.method) {
-        const record = { outcomes: { connect: 'done', claude: 'done' } as const, brainRun: null };
-        now = { ...now, story: storyOf({ record, live: now }) };
+      if (path.endsWith('/api/setup/story') && init?.method) {
+        now = at(DOWN, { connect: 'done', brain: 'skipped' });
         return Response.json({ story: now.story });
       }
-      return String(input) === '/api/setup' ? Response.json(now) : Response.json({ error: 'not in this test' }, { status: 500 });
+      if (path === '/api/brain') return Response.json({ starter: true, nodes: [], edges: [] });
+      return path.replace('?look=quick', '') === '/api/setup'
+        ? Response.json(now)
+        : Response.json({ error: 'not in this test' }, { status: 500 });
     });
     const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     open(page(), client);
-    await screen.findByRole('region', { name: /Log in to Claude/ });
-    now = at({ agentDown: true, claude: null });
+    await screen.findByRole('region', { name: 'Step 2 of 4: Teach Madison your company' });
+    return client;
+  };
+  it('keeps the step, and goes on when the person skips it meanwhile', async () => {
+    const client = await start();
+    now = at(DOWN);
+    // The server knows of no model now, so its story has no step for the brain.
+    expect(now.story?.current).toBe('rules');
     await readAgain(client);
-    fireEvent.click(await screen.findByRole('button', { name: 'Continue' }));
-    await vi.waitFor(() => expect(screen.queryByRole('region', { name: /Log in to Claude/ })).toBeNull());
+    expect(screen.getByRole('region', { name: 'Step 2 of 4: Teach Madison your company' })).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Skip' }));
+    expect(await screen.findByRole('region', { name: /Choose your starter alerts/ })).toBeTruthy();
   });
-});
-
-describe('Claude Code on the first page', () => {
-  it('says nothing once Madison installed it', async () => {
-    answer(atStep(setup({ claudeCode: { installed: true, version: '2.1.346' } }), 'claude'));
-    open();
-    await screen.findByRole('region', { name: 'Step 2 of 5: Log in to Claude' });
-    expect(screen.queryByRole('group', { name: 'Claude Code' })).toBeNull();
-  });
-  it('says when it does not run yet, and shows nothing when the agent service does not say', async () => {
-    answer(atStep(setup({ claudeCode: { installed: false, version: null } }), 'claude'));
-    open();
-    expect((await screen.findByRole('group', { name: 'Claude Code' })).textContent).toContain('Not ready');
-    cleanup();
-    answer(atStep(setup({ claudeCode: null }), 'claude'));
-    open();
-    await screen.findByRole('region', { name: 'Step 2 of 5: Log in to Claude' });
-    expect(screen.queryByRole('group', { name: 'Claude Code' })).toBeNull();
+  it('goes back to an earlier step that stopped working meanwhile', async () => {
+    const client = await start();
+    now = at({ ...DOWN, zernio: 'wrong_key' });
+    await readAgain(client);
+    expect(await screen.findByRole('region', { name: /Connect your ads/ })).toBeTruthy();
   });
 });
 
 describe('SetupPage', () => {
-  it('stays on the set-up page when every step is done, and opens Monitoring only on "Open Madison"', async () => {
+  it('stays on the set-up page when every step is done, and opens Monitoring only on "Open Madison", with a full load', async () => {
     answer(atStep(setup(), 'done'));
     open();
     expect(await screen.findByText('Set up Madison')).toBeTruthy();
     expect(leftFor()).toEqual([]);
     await vi.waitFor(() => expect((screen.getByRole('button', { name: 'Open Madison' }) as HTMLButtonElement).disabled).toBe(false));
     fireEvent.click(screen.getByRole('button', { name: 'Open Madison' }));
-    await vi.waitFor(() => expect(h.router.replace).toHaveBeenCalledWith('/'));
-    // The layout is read again: the nav loses its Set up tab. No skip is needed: the end of the set-up is stored.
-    expect(h.router.refresh).toHaveBeenCalled();
+    await vi.waitFor(() => expect(h.load).toHaveBeenCalledExactlyOnceWith('/'));
+    // A move of the router would keep the frame of the set-up. No skip is needed: the end of the set-up is stored.
+    expect(h.router.replace).not.toHaveBeenCalled();
     expect(skipCookie()).toBe(false);
     const done = fetchMock.mock.calls.filter(([url]) => String(url).endsWith('/api/setup/done'));
     expect(done).toHaveLength(1);
     expect(done[0][1]?.method).toBe('POST');
+  });
+  it('opens the page asked for, and keeps the button off until the page leaves; it works again when the browser shows the page again', async () => {
+    answer(atStep(setup(), 'done'));
+    open(<SetupPage firstRun asked="/rules?from=a-mail" />);
+    await vi.waitFor(() => expect((screen.getByRole('button', { name: 'Open Madison' }) as HTMLButtonElement).disabled).toBe(false));
+    fireEvent.click(screen.getByRole('button', { name: 'Open Madison' }));
+    await vi.waitFor(() => expect(h.load).toHaveBeenCalledExactlyOnceWith('/rules?from=a-mail'));
+    await act(() => new Promise((done) => setTimeout(done, 50)));
+    const button = screen.getByRole('button', { name: 'Opening…' }) as HTMLButtonElement;
+    expect(button.disabled).toBe(true);
+    fireEvent.click(button);
+    expect(h.load).toHaveBeenCalledTimes(1);
+    act(() => void window.dispatchEvent(Object.assign(new Event('pageshow'), { persisted: true })));
+    await vi.waitFor(() => expect((screen.getByRole('button', { name: 'Open Madison' }) as HTMLButtonElement).disabled).toBe(false));
   });
   it('stays on the page, and says why, when the Done button is not stored', async () => {
     fetchMock.mockImplementation(async (url, init) =>
@@ -390,23 +361,6 @@ describe('SetupPage', () => {
     expect(screen.getByRole('button', { name: 'Connect Meta Ads' }).textContent).toBe('Connect');
     expect(screen.queryByRole('link', { name: /in Zernio$/ })).toBeNull();
     expect(screen.getByRole('group', { name: 'Google Ads' }).textContent).toContain('Google AdsAcme Ads123Connected');
-    // Claude's step asks for the sign-in.
-    cleanup();
-    answer(
-      atStep(
-        setup({
-          complete: false,
-          attention: true,
-          claude: { state: 'needed', setup: 'computer', kind: null, setting: null },
-          ads: [ads('google'), ads('meta', { state: 'missing', customerId: null, name: null, adAccountName: null })],
-        }),
-        'claude',
-      ),
-    );
-    openFresh();
-    expect((await screen.findByRole('group', { name: 'Claude' })).textContent).not.toContain('Login needed');
-    expect((screen.getByRole('button', { name: 'Continue' }) as HTMLButtonElement).disabled).toBe(true);
-    expect(screen.getByText('Log in to Claude first.')).toBeTruthy();
   });
   it('shows the steps at once on a state that it has, also when a new look hangs', () => {
     fetchMock.mockImplementation(() => new Promise(() => {}));
@@ -617,9 +571,9 @@ describe('SetupPage', () => {
     fetchMock.mockImplementation(async () => Response.json({ error: 'down' }, { status: 500 }));
     open();
     fireEvent.click(await screen.findByRole('button', { name: 'Open Monitoring' }, { timeout: 5000 }));
-    expect(h.router.push).toHaveBeenCalledWith('/');
-    // The frame of the app is read again: else it stays without its navigation.
-    expect(h.router.refresh).toHaveBeenCalled();
+    // A full load: else the frame of the set-up stays, without the menu.
+    expect(h.load).toHaveBeenCalledExactlyOnceWith('/');
+    expect(h.router.push).not.toHaveBeenCalled();
     expect(skipCookie()).toBe(true);
     // A session cookie: no expiry, so it ends when the browser closes.
     expect(document.cookie).not.toMatch(/expires|max-age/i);
@@ -654,7 +608,7 @@ describe('SetupPage', () => {
     expect(leftFor()).toEqual([]);
     expect(skipCookie()).toBe(false);
     fireEvent.click(screen.getByRole('button', { name: 'Open Monitoring' }));
-    expect(h.router.push).toHaveBeenCalledWith('/');
+    expect(h.load).toHaveBeenCalledWith('/');
     cleanup();
     open(page({ firstRun: false }));
     expect(await screen.findByText("Madison couldn't read its set-up.")).toBeTruthy();

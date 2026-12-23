@@ -6,6 +6,7 @@ import { Button } from '@/components/ui/button';
 import { ArrowLeft } from '@/components/ui/icons';
 import type { WorkspaceExit } from '@/libs/workspace-exit';
 
+import { MembersPanel } from '../../settings/MembersPanel';
 import { WorkspaceExitPanel } from '../../settings/WorkspaceExitPanel';
 
 export function YourData({ exit }: { exit: WorkspaceExit }) {
@@ -16,6 +17,7 @@ export function YourData({ exit }: { exit: WorkspaceExit }) {
           <ArrowLeft aria-hidden /> Back to the set-up
         </Link>
       </Button>
+      <MembersPanel canInvite={false} />
       <WorkspaceExitPanel exit={exit} />
     </div>
   );

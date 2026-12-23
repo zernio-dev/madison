@@ -1,8 +1,9 @@
 import { and, eq, inArray, ne, sql } from 'drizzle-orm';
 
 import { newDatabaseId } from '../../api/database-id';
-import { type Database, madisonMembers, madisonSignups, madisonUsage, madisonWorkspaces } from '../../db';
+import { type Database, madisonMembers, madisonSignups, madisonUsage, madisonWorkspaceLimits, madisonWorkspaces } from '../../db';
 import { WORKSPACE_SETTING } from '../../db/workspace-setting';
+import { recordAudit } from '../audit-log';
 import { PERSON_LOCK } from '../members/members';
 import { waitingInvites } from '../members/waiting-invites';
 import { windowKey } from '../../limits/counters';
@@ -12,8 +13,8 @@ import type { Caps } from '../../limits/policy';
 import { type NewWorkspace, whenNewWorkspace } from './new-workspace';
 
 // The abuse filter of a hosted Madison's sign-up (MADISON_MODE=cloud): Google accounts
-// only, with Turnstile before the sign-in starts (apps/web/libs/auth/cloud-auth.ts); no disposable email domain; one free
-// workspace per Google account; at most a number of new workspaces per day, then a waitlist.
+// and Zernio logins only, Google with Turnstile before it starts (apps/web/libs/auth/cloud-auth.ts); no disposable email domain; one free
+// workspace per account; at most a number of new workspaces per day, then a waitlist.
 
 /** Who signs in: a better-auth user and the Google account behind them. */
 export interface CloudPerson {
@@ -146,6 +147,8 @@ export type AdmitOptions = {
   now?: Date;
   /** The person saw the invites that wait for them, and wants a workspace of their own. */
   declinedInvites?: boolean;
+  /** The person came with the link of an invite that lets them in (members.ts `checkInvite`). */
+  opensInvite?: boolean;
 };
 
 /**
@@ -162,11 +165,11 @@ export type AdmitOptions = {
 export async function admitCloudPerson(
   db: Database,
   person: CloudPerson,
-  { caps, killSwitchOn, now = new Date(), declinedInvites = false }: AdmitOptions,
+  { caps, killSwitchOn, now = new Date(), declinedInvites = false, opensInvite = false }: AdmitOptions,
 ): Promise<Admission> {
   const member = await workspaceOf(db, person.userId);
   if (member) return { kind: 'member', workspaceId: member };
-  if (!declinedInvites && (await waitingInvites(db, person.userId)).length > 0) {
+  if (!declinedInvites && (opensInvite || (await waitingInvites(db, person.userId)).length > 0)) {
     // First the delete that the person began: nothing else would lead them back to it.
     const unfinished = await unfinishedDeleteOf(db, person.userId);
     return unfinished ? { kind: 'deleting', workspaceId: unfinished.workspaceId } : { kind: 'invited' };
@@ -183,7 +186,7 @@ export async function admitCloudPerson(
     const unfinished = await unfinishedDeleteOf(tx, person.userId);
     if (unfinished) return { kind: 'deleting', workspaceId: unfinished.workspaceId } as const;
     const [earlier] = await tx.select().from(madisonSignups).where(eq(madisonSignups.googleSubject, person.googleSubject)).limit(1);
-    const { when, spentUsd } = await whenNewWorkspace(tx, earlier, { infraUsdPerMonth: caps.infraUsdPerMonth, now });
+    const { when, spentUsd, limits } = await whenNewWorkspace(tx, earlier, { caps, now });
     if (when !== 'now') return { kind: 'used', why: when } as const;
 
     // The transaction only reads here, as the pool would (madison_workspaces has no row-level security).
@@ -209,6 +212,11 @@ export async function admitCloudPerson(
     // For the rule above at the next delete, not for the new workspace's own limit. On the month's first day, because the kill switch
     // adds up the rows of today: only on that day it counts this spend twice.
     if (spentUsd > 0) await tx.insert(madisonUsage).values({ workspaceId, day: `${windowKey('month', now)}-01`, costUsd: spentUsd });
+    if (Object.keys(limits).length > 0) {
+      await tx.insert(madisonWorkspaceLimits).values({ workspaceId, caps: limits as Record<string, number> });
+      // The next one after a delete reads them here.
+      await recordAudit(tx, { workspaceId, action: 'limits.caps_set', actorUserId: null, detail: { before: {}, after: limits } });
+    }
     const made = { userId: person.userId, email: person.email, freeWorkspaceId: workspaceId, workspaceAt: now, updatedAt: now };
     await tx
       .insert(madisonSignups)

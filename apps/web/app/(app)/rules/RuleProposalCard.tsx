@@ -6,6 +6,7 @@ import { useMemo, useState } from 'react';
 import { Button } from '@/components/ui/button';
 import { ListChecks } from '@/components/ui/icons';
 import { earlierCopy, proposedRule, type RuleAccount, type RuleDraft, type UserRule } from '@madison/core/madison/user-rules/contract';
+import { SETTING_UP } from '../unwatched';
 import { RuleDialog } from './RuleDialog';
 import { RuleFacts } from './RuleFacts';
 import { OWNER_CHANGES_ADS } from './rule-words';
@@ -67,9 +68,9 @@ export function RuleProposalCard({ input }: { input: Record<string, unknown> }) 
       const copy = earlierCopy({ draft: proposed, rules: rules.items });
       if (copy) return { state: 'copy', name: copy.name, accounts, canChangeAds };
       // One of the rules that the list leaves out can be the earlier copy.
-      return rules.notShown
-        ? { state: 'unread', notShown: rules.notShown, accounts, canChangeAds }
-        : { state: 'form', accounts, canChangeAds };
+      const hidden = rules.unchecked.some((account) => account.rules > 0) ? `${SETTING_UP}, so some rules are in no list yet.` : null;
+      const notShown = [rules.notShown, hidden].filter(Boolean).join(' ');
+      return notShown ? { state: 'unread', notShown, accounts, canChangeAds } : { state: 'form', accounts, canChangeAds };
     } catch (error) {
       return { state: 'problem', message: error instanceof Error ? error.message : 'The rules could not be read. Try again.' };
     }

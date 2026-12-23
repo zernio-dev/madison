@@ -84,6 +84,14 @@ export async function countLiveChatRoutines(db: MadisonQueries, { workspaceId }:
   return row?.found ?? 0;
 }
 
+export async function countDeletedChatRoutines(db: MadisonQueries, { workspaceId }: { workspaceId: string }): Promise<number> {
+  const [row] = await db
+    .select({ found: count() })
+    .from(t)
+    .where(and(eq(t.workspaceId, workspaceId), isNotNull(t.deletedAt)));
+  return row?.found ?? 0;
+}
+
 export async function insertChatRoutine(db: MadisonQueries, routine: ChatRoutineInsert): Promise<MadisonChatRoutineRow> {
   const [row] = await db.insert(t).values(routine).returning();
   return row;
@@ -91,24 +99,26 @@ export async function insertChatRoutine(db: MadisonQueries, routine: ChatRoutine
 
 /**
  * Null when there is no such routine, or it is in Deleted. So a run that ends after its routine was deleted records
- * nothing, and cannot schedule it again.
+ * nothing, and cannot schedule it again. With `userEmail`, also null when it runs in the name of another person by now.
  */
 export async function updateChatRoutine(
   db: MadisonQueries,
   {
     workspaceId,
     routineId,
+    userEmail,
     change,
   }: {
     workspaceId: string;
     routineId: string;
+    userEmail?: string;
     change: (Partial<ChatRoutineFields> & { userEmail?: string; lastError?: null }) | ChatRoutineRunState;
   },
 ): Promise<MadisonChatRoutineRow | null> {
   const [row] = await db
     .update(t)
     .set(change)
-    .where(and(eq(t.workspaceId, workspaceId), eq(t.id, routineId), live))
+    .where(and(eq(t.workspaceId, workspaceId), eq(t.id, routineId), userEmail === undefined ? undefined : eq(t.userEmail, userEmail), live))
     .returning();
   return row ?? null;
 }
@@ -246,19 +256,31 @@ export async function claimChatRoutine(
     routineId,
     dueAt,
     nextRunAt,
+    userEmail,
     change = {},
   }: {
     workspaceId: string;
     routineId: string;
     dueAt: Date;
     nextRunAt: Date | null;
+    /** Only while it runs in the name of this person. */
+    userEmail?: string;
     change?: Omit<ChatRoutineRunState, 'nextRunAt'>;
   },
 ): Promise<MadisonChatRoutineRow | null> {
   const [row] = await db
     .update(t)
     .set({ ...change, nextRunAt })
-    .where(and(eq(t.workspaceId, workspaceId), eq(t.id, routineId), eq(t.enabled, true), eq(t.nextRunAt, dueAt), live))
+    .where(
+      and(
+        eq(t.workspaceId, workspaceId),
+        eq(t.id, routineId),
+        eq(t.enabled, true),
+        eq(t.nextRunAt, dueAt),
+        userEmail === undefined ? undefined : eq(t.userEmail, userEmail),
+        live,
+      ),
+    )
     .returning();
   return row ?? null;
 }

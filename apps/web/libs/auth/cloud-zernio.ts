@@ -187,6 +187,7 @@ export function cloudZernio({
         const { pathname } = new URL(request.url);
         if (pathname === SIGN_OUT) {
           const answer = await inner(request);
+          if (!answer.ok) return answer;
           const headers = new Headers(answer.headers);
           headers.append('set-cookie', knownBrowserCookie(false, { secure }));
           return new Response(answer.body, { status: answer.status, headers });

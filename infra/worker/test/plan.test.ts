@@ -1,4 +1,4 @@
-// Plan mode of a cloud chat (ZERNIO-5043): the model hands its plan over with propose_plan, whatever its CLI. The chat gets the plan card
+// Plan mode of a cloud chat: the model hands its plan over with propose_plan, whatever its CLI. The chat gets the plan card
 // of a self-hosted chat; before staff approve the plan, no call of the chat changes ads, routines, alerts, chats or the brain. A report may
 // be published: it is an answer in the chat.
 

@@ -99,7 +99,7 @@ jobs:
         run: pnpm lint
       - name: Format
         run: pnpm fmt:check
-      # Unused files, exports and dependencies (knip, ZERNIO-4778). `pnpm knip` runs the same by hand.
+      # Unused files, exports and dependencies (knip). `pnpm knip` runs the same by hand.
       - name: Unused code
         run: pnpm knip
 
@@ -341,9 +341,7 @@ jobs:
       - name: Pack the launcher
         run: |
           version=$(grep -oE 'MADISON_VERSION:-[^}]*' compose.yaml | sort -u | sed 's/^MADISON_VERSION:-//')
-          mkdir "$RUNNER_TEMP/pack"
-          cp -R apps/cli/. "$RUNNER_TEMP/pack/"
-          (cd "$RUNNER_TEMP/pack" && npm pkg set version="$version" && npm pack --pack-destination "$RUNNER_TEMP")
+          (cd apps/cli && npm pkg set version="$version" && npm pack --pack-destination "$RUNNER_TEMP")
           echo "MADISON_CLI_TARBALL=$RUNNER_TEMP/zernio-madison-$version.tgz" >> "$GITHUB_ENV"
       - name: Install as an agent
         env:

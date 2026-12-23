@@ -21,6 +21,11 @@ export interface MadisonJobCandidate {
   severity: MadisonSeverity;
   evidence: MadisonFindingEvidence;
   why: MadisonJobCandidateWhy;
+  /**
+   * Not shown to Madison: the job is the first review of its account, and stands for all the old problems
+   * (decide-triage.ts). The evidence is kept, so that the problem comes back when it moves.
+   */
+  leftOut?: true;
 }
 
 export interface MadisonJobOutcome {

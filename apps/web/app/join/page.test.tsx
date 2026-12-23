@@ -52,4 +52,21 @@ describe('/join, where every login of a hosted Madison lands', () => {
     h.offer.mockResolvedValue(null);
     await expect(open({ next: '/settings' })).rejects.toThrow('redirect /?error=signed_out&next=%2Fsettings');
   });
+
+  it('keeps the invite of the link for the next login, also when the last one was more than a day ago', async () => {
+    const invite = 'i'.repeat(43);
+    const login = `redirect /?error=signed_out&invite=${invite}&next=%2Fsettings`;
+    h.offer.mockResolvedValue(null);
+    await expect(open({ invite, next: '/settings' })).rejects.toThrow(login);
+    h.offer.mockResolvedValue({ person: { recent: false }, invites: [], own: null, hasWorkspace: false });
+    await expect(open({ invite, next: '/settings' })).rejects.toThrow(login);
+    // Also for a person with a workspace, while the invite is open; else the app opens as always.
+    h.offer.mockResolvedValue({ person: { recent: false }, invites: [], own: null, hasWorkspace: true, oldLogin: true });
+    await expect(open({ invite, next: '/settings' })).rejects.toThrow(login);
+    await expect(open({ next: '/settings' })).rejects.toThrow(/^redirect \/settings$/);
+    h.offer.mockResolvedValue({ person: { recent: false }, invites: [], own: null, hasWorkspace: true, oldLogin: false });
+    await expect(open({ invite, next: '/settings' })).rejects.toThrow(/^redirect \/settings$/);
+    h.offer.mockResolvedValue({ person: { recent: false }, invites: [], own: null, hasWorkspace: false, oldLogin: false });
+    await expect(open({ invite: 'no-token' })).rejects.toThrow(/^redirect \/\?error=signed_out$/);
+  });
 });

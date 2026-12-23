@@ -126,6 +126,28 @@ export function withoutAdAccount(text: string, platform: AdPlatform, alsoLast = 
   return doc.toString({ lineWidth: 0 })
 }
 
+/** The entry of `platform` in `text`, with its limits, checks and comments. Null when there is none. */
+function entryOf(text: string, platform: AdPlatform): YAMLMap | null {
+  const accounts = accountsOf(parseDocument(text))
+  return (accounts.items[indexOfPlatform(accounts, platform)] as YAMLMap | undefined) ?? null
+}
+
+/** A person who got no answer presses again within this time. */
+const SAME_TRY_MS = 10 * 60 * 1000
+
+/** An ad account over one Zernio connection. */
+type Choice = Pick<AdAccount, 'customerId' | 'socialAccountId'>
+const isOf = (entry: YAMLMap | null, { customerId, socialAccountId }: Choice): boolean =>
+  entry !== null && String(entry.get('customerId')) === customerId && entry.get('socialAccountId') === socialAccountId
+
+/** `text` with `entry` in the place of the account of `platform`. */
+function withEntry(text: string, platform: AdPlatform, entry: YAMLMap): string {
+  const doc = parseDocument(text)
+  const accounts = accountsOf(doc)
+  accounts.items[indexOfPlatform(accounts, platform)] = entry
+  return doc.toString({ lineWidth: 0 })
+}
+
 const ACCOUNTS_HEAD = /^\|\s*platform\s*\|\s*account id\s*\|\s*currency\s*\|\s*time zone\s*\|/i
 const cellsOf = (row = ''): string[] =>
   row
@@ -231,6 +253,8 @@ export class CompanyAccounts {
   private log: (msg: string) => void
   private exclusive: Exclusive
   private local: boolean
+  /** The last choice of each platform, and the entry that it replaced: for `undo`. It is gone after a restart. */
+  private lastChoice = new Map<AdPlatform, { choice: Choice; before: YAMLMap | null; at: number }>()
 
   /** `local`: the folder has no remote, so the commit on its own `main` is all. Else each change is pushed to its origin. */
   constructor(
@@ -246,12 +270,28 @@ export class CompanyAccounts {
   }
 
   /** False when the settings are saved but the agent's own list could not change: a person does that by hand. */
-  save(account: AdAccount): Promise<boolean> {
-    return this.change(
-      (text) => withAdAccount(text, account),
-      `settings: work on ${account.platform} ad account ${account.customerId}`,
-      (git) => this.agentFile(git, account.platform, account),
-    )
+  async save(account: AdAccount): Promise<boolean> {
+    let reached = false
+    try {
+      return await this.change(
+        (text) => {
+          const after = withAdAccount(text, account)
+          const now = entryOf(text, account.platform)
+          const last = this.lastChoice.get(account.platform)
+          reached = true
+          // A second try of the same choice keeps what was there before the first one.
+          const again = last && isOf(now, last.choice) && isOf(now, account) && Date.now() - last.at < SAME_TRY_MS
+          this.lastChoice.set(account.platform, { choice: account, before: again ? last.before : now, at: Date.now() })
+          return after
+        },
+        `settings: work on ${account.platform} ad account ${account.customerId}`,
+        (git) => this.agentFile(git, account.platform, account),
+      )
+    } catch (err) {
+      // What is noted is then of an older choice, and not of this one.
+      if (!reached) this.lastChoice.delete(account.platform)
+      throw err
+    }
   }
 
   remove(platform: AdPlatform, alsoLast = false): Promise<boolean> {
@@ -260,6 +300,36 @@ export class CompanyAccounts {
       `settings: stop work on the ${platform} ad account`,
       (git) => this.agentFile(git, platform, null),
     )
+  }
+
+  /**
+   * Takes back `choice`: the entry of before comes back as it was. Another ad account that a person chose since stays, and so does the
+   * same one over another connection.
+   * `undone` is false when this process does not know what was there before: then nothing changes.
+   */
+  async undo(platform: AdPlatform, choice: Choice): Promise<{ undone: boolean; agentKnows: boolean }> {
+    let undone = true
+    /** What the agent's own list gets. Undefined: it stays. */
+    let row: AdAccount | null | undefined
+    const agentKnows = await this.change(
+      (text) => {
+        if (!isOf(entryOf(text, platform), choice)) return text
+        const last = this.lastChoice.get(platform)
+        undone =
+          last !== undefined && last.choice.customerId === choice.customerId && last.choice.socialAccountId === choice.socialAccountId
+        if (!last || !undone) return text
+        // A person can write the id with no quotes.
+        const before =
+          last.before && readAdAccount(platform, { ...last.before.toJSON(), customerId: String(last.before.get('customerId')) })
+        row = typeof before === 'string' ? null : before
+        return last.before ? withEntry(text, platform, last.before) : withoutAdAccount(text, platform, true)
+      },
+      `settings: take back the ${platform} ad account ${choice.customerId}`,
+      async (git) => (row === undefined ? null : this.agentFile(git, platform, row)),
+    )
+    // Taken back now, so the note is used. A choice that stays keeps its own.
+    if (row !== undefined) this.lastChoice.delete(platform)
+    return { undone, agentKnows }
   }
 
   /** The company's name. Its id stays (`withWorkspaceName`). Returns the workspace that the file has after the change. */

@@ -1,4 +1,4 @@
-// The ChatGPT sign-in of Codex (ZERNIO-4971, ZERNIO-4978, docs/user/model-providers.md). Codex signs in with its own device flow: from
+// The ChatGPT sign-in of Codex (docs/user/model-providers.md). Codex signs in with its own device flow: from
 // the page's button, which this service runs (`CodexDeviceSignIn` below), or in a terminal (`signInCommand`). Codex runs as this
 // service's user, also with AGENT_USER, and keeps its sign-in in Madison's own folder (CODEX_HOME=<data folder>/codex, mode 0700):
 // the agent user, which runs Claude Code and its file tools, cannot read it. `codex login status` gives the kind of sign-in only:
@@ -219,7 +219,7 @@ export class CodexLoginWatch {
   }
 }
 
-// ---- The device sign-in from the page (ZERNIO-4978): a button in place of the terminal command.
+// ---- The device sign-in from the page: a button in place of the terminal command.
 // This service runs `codex login --device-auth` itself, as the user that Codex runs as, with Madison's CODEX_HOME and the same few
 // settings as `codex login status`. It reads what Codex prints in memory, only until it has the link and the one-time code, and keeps
 // those two: the rest of the text is dropped, and none of it goes to a log. Codex writes its login into CODEX_HOME itself; this service

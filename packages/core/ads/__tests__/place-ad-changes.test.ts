@@ -141,6 +141,31 @@ describe('placeAdChangesWith', () => {
     ]);
   });
 
+  it('shows a write under the campaign that its ad group is in, also when the request names another one', async () => {
+    const diff = [
+      { field: 'campaignId', after: '200' },
+      { field: 'adSetId', after: '300' },
+    ];
+    const [placed] = await placeAdChangesWith({
+      changes: [change({ id: '1', type: 'operation', request: { operation: 'addAdKeywords' }, diff } as never)],
+      reads: readsOf(),
+    });
+    expect(placed).toMatchObject({ level: 'other', campaign: { id: '100' }, adGroup: { id: '300' } });
+  });
+
+  it('gives a new object no place when its request names two different parents', async () => {
+    const parentOf = async (...fields: [string, string][]) => {
+      const diff = fields.map(([field, after]) => ({ field, after }));
+      const [placed] = await placeAdChangesWith({
+        changes: [change({ id: '1', type: 'ad_set_create', creates: true, diff } as never)],
+        reads: readsOf(),
+      });
+      return placed!.campaign?.id ?? null;
+    };
+    expect(await parentOf(['campaignId', '100'], ['platformCampaignId', '100'])).toBe('100');
+    expect(await parentOf(['campaignId', '100'], ['platformCampaignId', '200'])).toBeNull();
+  });
+
   it('places a new ad that makes its own ad set under the campaign it names as existingCampaignId', async () => {
     const [placed] = await placeAdChangesWith({
       reads: readsOf(),
@@ -210,6 +235,24 @@ describe('placeAdChangesWith', () => {
       },
       { level: 'other', adAccountName: 'Acme', campaign: null, adGroup: null, ad: null },
     ]);
+  });
+
+  it('takes the ad group that the ad is in, also when the request names another one', async () => {
+    const [placed] = await placeAdChangesWith({
+      reads: readsOf(),
+      changes: [
+        change({
+          id: 'labels',
+          type: 'operation',
+          request: { operation: 'updateAdLabels' },
+          diff: [
+            { field: 'adId', after: '900' },
+            { field: 'adSetId', after: '310' },
+          ],
+        }),
+      ],
+    });
+    expect([placed!.ad?.id, placed!.adGroup?.id]).toEqual(['900', '300']);
   });
 
   it('gives a copy no place: its source and its destination can be in two campaigns', async () => {
@@ -300,6 +343,31 @@ describe('placeAdChangesWith', () => {
       adGroup: { id: null, name: 'Receipts', status: 'new' },
     });
     expect(existing).toMatchObject({ campaign: { id: '100' }, adGroup: { id: '301', name: 'Helmets' } });
+  });
+
+  it.each([
+    ['campaigns and ad groups', ['100', '200']],
+    ['ad groups only', [undefined, undefined]],
+  ])('says no new campaign or ad group for an ad that names two of them by id: %s', async (_, [one, two]) => {
+    const [placed] = await placeAdChangesWith({
+      reads: readsOf(),
+      changes: [
+        change({
+          id: 'two',
+          type: 'ad_create',
+          creates: true,
+          diff: [
+            { field: 'campaignId', after: one },
+            { field: 'platformCampaignId', after: two },
+            { field: 'campaignName', after: 'Ignored' },
+            { field: 'adSetId', after: '300' },
+            { field: 'adGroupId', after: '301' },
+            { field: 'adSetName', after: 'Ignored' },
+          ],
+        }),
+      ],
+    });
+    expect(placed).toMatchObject({ campaign: null, adGroup: null });
   });
 
   it('places a staged delete under the parents of what it deletes', async () => {

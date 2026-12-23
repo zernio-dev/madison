@@ -2,11 +2,14 @@ import { ApiError } from '@madison/core/api/errors';
 import { ErrorCodes } from '@madison/core/api/error-codes';
 import { hasErrorId, reportError } from '@madison/errors';
 import { logger } from '@madison/core/logger';
-import { activeCompanyConfig } from '../active-workspace';
+import { getDb } from '@madison/core/db';
+import { activeCompanyConfig, activeWorkspaceId } from '../active-workspace';
 import { cloudMode } from '../install-mode';
 import type { MadisonPlatform } from '../config';
 import type { SweepKind } from '../types';
-import { queueSweep } from './sweep-queue';
+import { findLatestSweepsPerKind } from '../repositories/sweeps.repository';
+import { requireModel } from './require-model';
+import { firstOf, queueSweep, type SweepsToWaitFor } from './sweep-queue';
 
 interface SweepRequestResult {
   sweepId: string;
@@ -24,10 +27,10 @@ const told = (error: unknown, text: string): string =>
 const SWEEP_RELAY_TIMEOUT_MS = 4.5 * 60_000;
 
 /**
- * Asks the madison-scheduler worker to run a sweep now, of one platform's account or of every account; its 409 (a sweep
- * of that kind is running) is relayed as a 409. It asks the scheduler for nothing, and answers 409, when no ad account is chosen
- * (of that platform, or at all) or, for "every account", none is switched on. A switched-off account is swept when its platform is named.
- * In the cloud the check goes on the queue instead (sweep-queue.ts), and the answer comes before it has run.
+ * Asks the madison-scheduler worker to run a sweep now, of one platform's account or of every account. At its 409 (a sweep of that kind is
+ * running) the answer is that run, for the page to wait for. It asks the scheduler for nothing, and answers 409, when no ad account is
+ * chosen (of that platform, or at all) or, for "every account", none is switched on. A switched-off account is swept when its platform is
+ * named. In the cloud the check goes on the queue instead (sweep-queue.ts), and the answer comes before it has run.
  */
 export async function requestSweep({
   kind,
@@ -35,7 +38,7 @@ export async function requestSweep({
 }: {
   kind: SweepKind;
   platform?: MadisonPlatform;
-}): Promise<SweepRequestResult | Awaited<ReturnType<typeof queueSweep>>> {
+}): Promise<SweepRequestResult | SweepsToWaitFor> {
   if (cloudMode()) return queueSweep({ kind, platform });
   // A new install has no ad account until a person chooses one: the two of config.ts stand for none. An account that is chosen
   // and switched off is still swept by hand when its platform is named, as the scheduler lets it; "every account" is the switched-on ones.
@@ -44,6 +47,8 @@ export async function requestSweep({
     throw new ApiError({ code: ErrorCodes.INVALID_RESOURCE_STATE, status: 409, message: 'Choose an ad account first.' });
   if (!platform && chosen.every(({ enabled }) => enabled === false))
     throw new ApiError({ code: ErrorCodes.INVALID_RESOURCE_STATE, status: 409, message: 'No ad account is switched on.' });
+  // The daily and the weekly check end in Madison's review.
+  if (kind !== 'hourly') await requireModel({ workspaceId: activeWorkspaceId() });
   const baseUrl = process.env.MADISON_SCHEDULER_URL;
   const secret = process.env.CRON_SECRET;
   if (!baseUrl || !secret) {
@@ -69,6 +74,14 @@ export async function requestSweep({
     throw new ApiError({ code: ErrorCodes.INTERNAL_ERROR, status: 502, message: told(error, SCHEDULER_SILENT) });
   });
   if (response.status === 409) {
+    const asked = platform ? chosen.slice(0, 1) : chosen.filter(({ enabled }) => enabled !== false);
+    const last = await Promise.all(
+      asked.map(async (account) => {
+        const { latest } = await findLatestSweepsPerKind(getDb(), { workspaceId: activeWorkspaceId(), customerId: account.customerId });
+        return latest[kind] ? [{ platform: account.platform, since: latest[kind].startedAt }] : [];
+      }),
+    );
+    if (last.flat().length > 0) return firstOf(last.flat());
     throw new ApiError({ code: ErrorCodes.TEMPORARILY_UNAVAILABLE, status: 409, message: `A ${kind} sweep is already running` });
   }
   if (!response.ok) {

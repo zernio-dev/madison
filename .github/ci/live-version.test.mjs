@@ -9,7 +9,7 @@ import { test } from 'node:test';
 import { isOfAnother, mayDeploy, readLiveVersion } from './live-version.mjs';
 
 const WORKFLOW = readFileSync(new URL('../workflows/cloud-deploy.yml', import.meta.url), 'utf8');
-const DEV = 'zernio-dev/madison-dev';
+const DEV = 'zernio-dev/private';
 const PUBLIC = 'zernio-dev/madison';
 const OLD = 'a'.repeat(40);
 const NEW = 'b'.repeat(40);
@@ -63,7 +63,7 @@ test('an answer that cannot be read is tried again, and is never taken for "no v
     httpError(404, 7003),
     httpError(404),
     {},
-    marked('madison-dev'),
+    marked('madison'),
     marked(`${DEV}@abc`),
     marked(`${DEV}@${OLD}\n`),
     marked(undefined),
@@ -106,11 +106,11 @@ test('a re-run of a take-over or a way back that was red after the app Worker go
   stops({ repository: PUBLIC, live: { repository: DEV, commit: NEW }, replaces: OTHER }, /names another commit/);
 });
 
-test("whose app it is: without the marker it is of the repository that deployed before, and no app is nobody's", () => {
+test("whose app it is: without the marker it is another's for each repository, and no app is nobody's", () => {
   const of = (repository) => ({ repository, commit: OLD });
   assert.deepEqual(
     [of(DEV), of(PUBLIC), null, undefined].map((live) => isOfAnother(live, DEV)),
-    [false, true, false, false],
+    [false, true, true, false],
   );
   assert.deepEqual(
     [of(DEV), of(PUBLIC), null, undefined].map((live) => isOfAnother(live, PUBLIC)),
@@ -185,10 +185,15 @@ test('the script without it: a version that is not in the history stops, and the
   assert.equal(run(noWorker, DEV).status, 0);
 });
 
-test('without the marker only the repository that deployed before goes on', () => {
-  goes({ live: null });
-  stops({ live: null, repository: PUBLIC }, /must deploy once more first/);
-  stops({ live: null, repository: PUBLIC, replaces: OLD }, /cannot be checked/);
+test('without the marker nobody goes on, with `replaces` too', () => {
+  for (const repository of [DEV, PUBLIC, 'someone/madison'])
+    for (const replaces of ['', OLD]) stops({ live: null, repository, replaces }, /does not say where it came from/);
+  const unmarked = { status: 200, body: { success: true, result: { bindings: [] } } };
+  const stopped = run(unmarked, DEV);
+  assert.equal(stopped.status, 1);
+  assert.match(stopped.stdout, /^::error::Nothing was changed: the live version does not say where it came from/);
+  // cloud-db-setup.yml then brings no new migration.
+  assert.equal(run(unmarked, DEV, '--owner').output, 'other=true\n');
 });
 
 test('the first deploy ever goes on, and has nothing to replace', () => {

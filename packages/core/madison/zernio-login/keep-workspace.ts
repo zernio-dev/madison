@@ -1,4 +1,5 @@
 import { eq } from 'drizzle-orm';
+import { z } from 'zod';
 
 import { madisonWorkspaceSettings } from '../../db/schema/madison-tenancy';
 import { zernioV2Url } from '../../zernio-api/client';
@@ -71,7 +72,10 @@ export function keepsWorkspace(use: ZernioUse, known: string | null, given: Give
   return hasAccounts ? use.connections.every(sees) : use.rules.some(sees);
 }
 
-/** Whether this token sees it. Zernio answers 404 for something of another workspace. No clear answer throws: the person tries again. */
+/**
+ * Whether this token sees it. Zernio answers 404 for something of another workspace, and 403 with a code of `KNOWN_REFUSALS` for
+ * something that this token may not see. No clear answer throws: the person tries again.
+ */
 async function sees(path: string, token: string, settings: Settings, deps: OAuthDeps): Promise<boolean> {
   const answer = await send(
     new URL(`${zernioV2Url(settings)}/${path}`),
@@ -79,9 +83,17 @@ async function sees(path: string, token: string, settings: Settings, deps: OAuth
     deps,
   );
   if (answer?.status === 200) return true;
-  if (answer?.status === 404 || answer?.status === 403) return false;
+  if (answer?.status === 404 || (answer?.status === 403 && KNOWN_REFUSALS.has(refusalCode(answer.body)))) return false;
   throw new NoClearAnswer('Zernio did not say what this login sees');
 }
+
+/**
+ * The 403 codes that Zernio gives to a key or a login that it knows, and that may not do this (Zernio docs: "insufficient_permissions",
+ * "workspace_forbidden"). A 401 is one that it does not know. Any other 403, such as one of a firewall, proves nothing.
+ */
+export const KNOWN_REFUSALS: ReadonlySet<string> = new Set(['insufficient_permissions', 'workspace_forbidden']);
+const refusal = z.object({ error: z.object({ code: z.string() }) });
+const refusalCode = (body: unknown): string => refusal.safeParse(body).data?.error.code ?? '';
 
 /** What of these it sees, one after the other. `until`: it stops at the first one that it sees, or that it does not see. */
 async function reachedOf(ids: readonly string[], look: (id: string) => Promise<boolean>, until: boolean): Promise<string[]> {

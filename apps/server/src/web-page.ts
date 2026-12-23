@@ -1,4 +1,4 @@
-// web_fetch (ZERNIO-5033): the parts of a web page read that need no network and no Node API, so the agent service and the
+// web_fetch: the parts of a web page read that need no network and no Node API, so the agent service and the
 // cloud Worker (infra/worker/src/web-fetch.ts) share them. Which addresses may be fetched, how a page becomes text with
 // its title and links, what the model gets back, and the one log line of each call. The fetch itself runs in the agent
 // service (web-fetch.ts) or in the Worker, never in the agent's sandbox.
@@ -16,6 +16,9 @@ export const WEB_FETCH_MAX_REDIRECTS = 5
 const WEB_TEXT_MAX = 64 * 1024
 /** The most links listed after the text. */
 const WEB_LINKS_MAX = 100
+/** The `<a href>` of a page that are looked at, and the longest address that is listed. */
+const WEB_ANCHORS_MAX = 2000
+const WEB_LINK_CHARS = 500
 /** The fixed user agent of every request: it names Madison, and nothing of the workspace. */
 export const WEB_USER_AGENT = 'Madison-web-fetch/1 (+https://github.com/zernio-dev/madison)'
 /** What the request accepts: text types only. */
@@ -269,13 +272,15 @@ export function htmlTitle(html: string): string {
 
 /**
  * The page's links (`<a href>`), as full http(s) addresses against the page's own, each once, at most `max`. Each
- * attribute list is read up to 1000 characters, so a page of many unclosed `<a` costs no more than its length.
+ * attribute list is read up to 1000 characters, so a page of many unclosed `<a` costs no more than its length. A very
+ * long address is left out.
  */
 export function htmlLinks(html: string, pageUrl: string, max = WEB_LINKS_MAX): string[] {
   const links = new Set<string>()
   const anchor = /<a\s[^<>]{0,1000}?\bhref\s*=\s*(?:"([^"<>]{0,2048})"|'([^'<>]{0,2048})'|([^\s"'<>`]{1,2048}))/gi
+  let left = WEB_ANCHORS_MAX
   for (const m of html.matchAll(anchor)) {
-    if (links.size >= max) break
+    if (links.size >= max || left-- <= 0) break
     const raw = decodeEntities((m[1] ?? m[2] ?? m[3] ?? '').trim())
     if (raw === '' || raw.startsWith('#')) continue
     let url: URL
@@ -286,7 +291,7 @@ export function htmlLinks(html: string, pageUrl: string, max = WEB_LINKS_MAX): s
     }
     if (url.protocol !== 'https:' && url.protocol !== 'http:') continue
     url.hash = ''
-    links.add(url.href)
+    if (url.href.length <= WEB_LINK_CHARS) links.add(url.href)
   }
   return [...links]
 }

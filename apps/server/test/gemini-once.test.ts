@@ -1,4 +1,4 @@
-// One-turn answers on Gemini (ZERNIO-4972): chat titles and rule drafts on a Gemini install run as one turn in a session
+// One-turn answers on Gemini: chat titles and rule drafts on a Gemini install run as one turn in a session
 // with no tools, closed after it; a rule draft's answer is read as JSON and checked as Claude's and Codex's are.
 
 import '../../../scripts/checks/test-temp.mjs'
@@ -7,14 +7,14 @@ import { existsSync, mkdirSync, mkdtempSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { mock, test } from 'node:test'
-import { JobRunner } from '../src/jobs.ts'
+import { JOB_RUNTIME, JobRunner } from '../src/jobs.ts'
 import { McpProxy } from '../src/mcp-proxy.ts'
 import { Store } from '../src/store.ts'
 import { NO_GEMINI_LINE, ruleDraftWriter } from '../src/rule-draft.ts'
 import { type AcpMcpServer, GeminiHost, geminiOnce, geminiProcess, GeminiOnceError } from '../src/runtime/gemini.ts'
 import { jsonAnswer } from '../src/runtime/job-answer.ts'
 import { titleWriter } from '../src/titles.ts'
-import { FakeAcpAgent, type FakeStep, text } from './gemini-fake-acp.ts'
+import { FakeAcpAgent, type FakeStep, text, toolCall, toolDone } from './gemini-fake-acp.ts'
 
 function host(agent: FakeAcpAgent, apiKey: string | null = 'fake-gemini-key', root = mkdtempSync(join(tmpdir(), 'madison-gemini-once-'))) {
   return new GeminiHost({
@@ -287,6 +287,8 @@ async function geminiJob(
     calls?: { name: string; args: Record<string, unknown> }[]
     end?: 'hang' | 'crash'
     timeoutMs?: number
+    /** Steps of the CLI before its answer. */
+    before?: FakeStep[]
   } = {},
 ) {
   const sent: string[] = []
@@ -323,7 +325,7 @@ async function geminiJob(
       : opts.end === 'crash'
         ? [{ run: async () => agent.crash() }]
         : [text(answer), { end: { stopReason: 'end_turn' } }]
-  agent.prompts = [[...steps, ...ending]]
+  agent.prompts = [[...(opts.before ?? []), ...steps, ...ending]]
   const h = host(agent)
   const store = new Store(':memory:')
   const id = 'e'.repeat(24)
@@ -370,7 +372,7 @@ test('a job on Gemini: its own key and thread bound to the job (reads only), JSO
   const t = await geminiJob('```json\n' + JSON.stringify(AUDIT_RESULT) + '\n```', {
     loginNeeded: true,
     calls: [
-      { name: 'ad_campaigns_update_ad_campaign', args: { campaign_id: 'c', stage: true } },
+      { name: 'ad_campaigns_update_ad_campaign', args: { campaign_id: '12', stage: true } },
       { name: 'ad_campaigns_list_ad_campaigns', args: {} },
     ],
   })
@@ -402,6 +404,19 @@ test('a job on Gemini: an answer that is not JSON or off the schema fails the jo
   const off = await geminiJob(JSON.stringify({ summary: 'x' }))
   assert.equal(off.job.error?.code, 'invalid_result')
   assert.match(off.job.error?.message ?? '', /^Madison's answer did not have the shape the app expects, .+ \(Error ID: [A-Z0-9]{8}\)$/)
+})
+
+test('a job on Gemini has the tool calls of its kind, as on Codex: one more fails it', async () => {
+  const { maxTurns } = JOB_RUNTIME['keyword-audit']!
+  const calls = (n: number, name = 'posts_list (zernio MCP Server)', id = 'c') =>
+    Array.from({ length: n }, (_, i) => [toolCall(`${id}${i}`, name), toolDone(`${id}${i}`, 'ok')]).flat()
+  // Madison's own reads of the brain do not count.
+  const reads = calls(3, 'read_file (madison MCP Server)', 'r')
+  const last = await geminiJob(JSON.stringify(AUDIT_RESULT), { before: [...reads, ...calls(maxTurns)] })
+  assert.equal(last.job.status, 'succeeded', JSON.stringify(last.job.error))
+  const over = await geminiJob(JSON.stringify(AUDIT_RESULT), { before: calls(maxTurns + 1) })
+  assert.equal(over.job.status, 'failed')
+  assert.equal(over.proxy.liveKeys, 0)
 })
 
 test('a job on Gemini that times out or whose CLI ends fails, and its key is released', async () => {

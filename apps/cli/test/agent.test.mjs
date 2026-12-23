@@ -92,7 +92,7 @@ test('the secrets come from a file first, then the environment', (t) => {
   assert.throws(() => readSecrets({}, { ZERNIO_API_KEY: 'has spaces in it' }), /one value/)
 })
 
-test('a Claude value of the terminal goes to setup as it is, which decides by the provider; one in a file is checked here (ZERNIO-4989)', (t) => {
+test('a Claude value of the terminal goes to setup as it is, which decides by the provider; one in a file is checked here', (t) => {
   const bad = { CLAUDE_CODE_OAUTH_TOKEN: 'not a token', ANTHROPIC_API_KEY: 'short' }
   // Setup reads the provider also from .env, which this program never reads: it leaves the value out on codex or gemini, or stops.
   for (const opts of [{}, { provider: 'claude' }, { provider: 'codex' }])
@@ -174,7 +174,7 @@ test('the model provider and its key: a file first, then the environment, and a 
     GEMINI_API_KEY: 'gemini-from-env-abcdefghijklmnopqrstu',
   }
   // The keys go to scripts/setup, which uses each only for its own provider (it knows the provider of .env too): the OpenAI key for
-  // codex, the Gemini key for gemini. With --yes the CLI passes on only these, so GEMINI_API_KEY must be one (ZERNIO-4989).
+  // codex, the Gemini key for gemini. With --yes the CLI passes on only these, so GEMINI_API_KEY must be one.
   assert.deepEqual(readProviderSecrets({}, env), {
     provider: 'claude',
     openaiKey: 'sk-from-env-abcdefghijklmnop',

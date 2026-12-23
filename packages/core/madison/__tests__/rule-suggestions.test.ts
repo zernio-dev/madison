@@ -4,6 +4,7 @@ import type { ScorecardRow } from '../types';
 
 const h = vi.hoisted(() => ({
   findOwnRuleIds: vi.fn(),
+  findRulesSetup: async () => null,
   listLatestScorecards: vi.fn(),
   denied: new Map<string, Set<string>>(),
   insertDeniedSuggestion: vi.fn(),
@@ -11,7 +12,8 @@ const h = vi.hoisted(() => ({
 vi.mock('@madison/core/db', () => ({ getDb: () => ({}) }));
 // The wait for a lagging copy of Zernio's database: none in the tests.
 vi.mock('node:timers/promises', () => ({ setTimeout: async () => undefined }));
-vi.mock('../repositories/own-rules.repository', () => ({ findOwnRuleIds: h.findOwnRuleIds }));
+vi.mock('../repositories/rules-setup.repository', () => ({ findRulesSetup: h.findRulesSetup }));
+vi.mock('../repositories/own-rules.repository', () => ({ findOwnRuleIds: h.findOwnRuleIds, isMissingTable: () => false }));
 vi.mock('../repositories/scorecards.repository', () => ({ listLatestScorecards: h.listLatestScorecards }));
 vi.mock('../repositories/rule-suggestion-denials.repository', () => ({
   findDeniedSuggestions: async () => h.denied,

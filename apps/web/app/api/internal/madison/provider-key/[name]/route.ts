@@ -17,6 +17,7 @@ import { isSelfHosted } from '@/libs/setup/self-hosted';
  * it only to the environment of the provider's program, when its own settings have none. Null when there is none. With the
  * Anthropic key route, the one place that gives a key out, and only to the agent's callback token. The endpoint key comes with the
  * address that it was checked at (`url`): the agent sends it there only.
+ * The agent service reads the words of its 404 ("stores no key", apps/server/src/zernio-key.ts).
  */
 export const GET = selfHostedOnly(
   withServiceErrors('internal/madison/provider-key', async (request: Request, segment: Segment<{ name: string }>) => {

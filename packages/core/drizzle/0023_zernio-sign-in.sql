@@ -1,4 +1,4 @@
--- ZERNIO-5051: the sign-in with Zernio beside Google. It changes no row.
+-- The sign-in with Zernio beside Google. It changes no row.
 -- One Zernio account belongs to one person, and a person has at most one: the two unique indexes hold that also between two sign-ins
 -- at the same moment. If the table already breaks the rule, the index is not made, the migration stops as a whole and the deploy
 -- keeps the version before.

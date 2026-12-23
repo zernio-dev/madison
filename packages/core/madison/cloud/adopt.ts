@@ -109,7 +109,7 @@ export async function adoptWorkspace(
   const problem = peopleProblem(users, allowedEmails);
   if (problem)
     throw new AdoptError(
-      `${problem}: put the address of each person who may join on the list, delete everyone else and everyone with no verified address from madison_auth_users (their logins go with them; invite them after the adoption), and start again with the new number of rows`,
+      `${problem}: put the address of each person who may join on the list. Delete everyone else from madison_auth_users: their logins go with them. A person on the list with no verified address verifies it in Zernio and logs in to the older Madison once more, which the owner must do; or delete them too, and invite them after the adoption. Then start again with the new number of rows`,
     );
 
   await tx.insert(madisonWorkspaces).values({ id: workspaceId, name: name.trim(), slug: workspaceId, createdAt: now, updatedAt: now });

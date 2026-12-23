@@ -1,4 +1,4 @@
-// The agent's folder of a run (ZERNIO-5033), as a self-hosted chat or job gets it (apps/server/src/overlay.ts): the workspace's brain at
+// The agent's folder of a run, as a self-hosted chat or job gets it (apps/server/src/overlay.ts): the workspace's brain at
 // the agent's paths, with Madison's defaults under it. And the edits of a chat in it. The sandbox's side, with no import of core (the
 // object's tests run in Node; index.ts wires core's side, chat-staged.ts):
 // - Before a run, the read-only R2 mount is copied to the CLIs' folder (WORK_DIR). A chat's own staged files go on top. Then a script of

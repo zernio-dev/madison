@@ -74,7 +74,7 @@ afterEach(() => {
 });
 
 describe('madison agent client', () => {
-  it('reads what /health says of the Codex login: the refused access, a refused key and an endpoint (ZERNIO-4989)', async () => {
+  it('reads what /health says of the Codex login: the refused access, a refused key and an endpoint', async () => {
     fetchMock.mockResolvedValueOnce(
       Response.json({ codexLogin: 'refused', codexLoginRefused: 'api_key', codexKeyRefused: true, codexEndpoint: true, codexKey: null }),
     );

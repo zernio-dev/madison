@@ -8,7 +8,7 @@
  *                                                       The stored key cannot be read, because MADISON_SECRET_KEY is another one, so
  *                                                       nobody signs in until the key is in .env as ZERNIO_API_KEY
  *   node .github/backup-check/check.mjs kept <file>     the same, in a new folder with the .env and the company folder of the Madison
- *                                                       that made <file>, on its volumes: the stored key opens (.github/workflows/restore-old.yml)
+ *                                                       that made <file>, on its volumes: the stored key opens
  *
  * FAKE_ZERNIO_KEY is the key that the fake Zernio takes.
  */
@@ -179,7 +179,16 @@ if (mode === 'before') {
   // A note of a Madison from before the set-up page has no steps.
   if (story && mode === 'kept') {
     const { story: kept } = await readSetup();
-    check('the set-up is as far as it was', isDeepStrictEqual(kept, story), `${JSON.stringify(kept)}, before ${JSON.stringify(story)}`);
+    // Up to 0.1.2 the set-up had a step for the model, `claude`, before `brain`. A later version has every other step as it was. After an
+    // update that broke, the old version is back, and its step with it.
+    const expected = kept.steps.some(({ id: step }) => step === 'claude')
+      ? story
+      : {
+          ...story,
+          steps: story.steps.filter(({ id: step }) => step !== 'claude'),
+          current: story.current === 'claude' ? 'brain' : story.current,
+        };
+    check('the set-up is as far as it was', isDeepStrictEqual(kept, expected), `${JSON.stringify(kept)}, before ${JSON.stringify(story)}`);
   }
   check('the chat is in the list', (await call('/api/chat/sessions')).text.includes(id));
   const now = await events(id);

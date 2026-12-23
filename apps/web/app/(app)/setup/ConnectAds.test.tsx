@@ -245,7 +245,7 @@ describe('connect ads: the steps', () => {
     await press('Connect Meta Ads');
     await vi.waitFor(() => expect(assign).toHaveBeenCalledWith('https://login.example/start'));
     expect(calls).toEqual([{ method: 'POST', path: '/connect', body: { platform: 'meta', from: 'setup' } }]);
-    const button = screen.getByRole('button', { name: 'Opening Meta…' }) as HTMLButtonElement;
+    const button = screen.getByRole('button', { name: 'Connecting…' }) as HTMLButtonElement;
     expect(button.disabled).toBe(true);
     expect(button.getAttribute('aria-busy')).toBe('true');
   });
@@ -277,11 +277,35 @@ describe('connect ads: the steps', () => {
     await vi.waitFor(() => expect(assign).toHaveBeenCalledOnce());
     expect(screen.queryByRole('alert')).toBeNull();
   });
+  it('sends the person to the one page of Zernio that solves it, and the button of the row connects again', async () => {
+    const assign = vi.fn();
+    vi.stubGlobal('location', { ...window.location, assign });
+    const refusal = (zernioPage: string) => () =>
+      Response.json({ error: 'Your Zernio plan does not include Ads.', details: { zernioPage } }, { status: 409 });
+    answers['POST /connect'] = refusal('billing');
+    open({ state: 'missing' });
+    await press('Connect Google Ads');
+    const problem = within(await screen.findByRole('alert'));
+    expect(problem.getByText('Your Zernio plan does not include Ads.')).toBeTruthy();
+    expect(problem.queryAllByRole('button')).toEqual([]);
+    const links = problem.getAllByRole('link');
+    expect(links.map((link) => [link.textContent, link.getAttribute('href'), link.getAttribute('target')])).toEqual([
+      ['Open Zernio billing', 'https://zernio.com/dashboard/billing', '_blank'],
+    ]);
+    // Never an address that the answer brings.
+    answers['POST /connect'] = refusal('https://other.example');
+    await press('Connect Google Ads');
+    expect((await screen.findByRole('link', { name: 'Contact support' })).getAttribute('href')).not.toContain('other.example');
+    answers['POST /connect'] = () => ({ url: 'https://login.example/start', state: 'a'.repeat(32) });
+    await press('Connect Google Ads');
+    await vi.waitFor(() => expect(assign).toHaveBeenCalledOnce());
+    expect(screen.queryByRole('alert')).toBeNull();
+  });
   it('a second press while the login opens starts no second login', async () => {
     answers['POST /connect'] = () => new Promise(() => {});
     open({ state: 'missing' });
     await press('Connect Google Ads');
-    fireEvent.click(await screen.findByRole('button', { name: 'Opening Google…' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Connecting…' }));
     expect(calls).toHaveLength(1);
   });
   it('says so when the login page does not open, and lets the person try again', async () => {

@@ -9,13 +9,20 @@ import { activeWorkspaceId } from '../active-workspace';
 import type { MadisonPlatform } from '../config';
 import { cloudMode } from '../install-mode';
 import { loadZernioKey } from '../secrets/zernio-key';
-import { removeCompanyAdAccount, saveCompanyAdAccount, type ChosenAdAccount, type SavedAdAccount } from '../services/agent-client';
+import {
+  removeCompanyAdAccount,
+  saveCompanyAdAccount,
+  undoCompanyAdAccount,
+  type ChosenAdAccount,
+  type SavedAdAccount,
+} from '../services/agent-client';
+import { requestSweep } from '../services/request-sweep';
 import { noteOwnAlerts } from '../services/update-own-alerts';
 import { requireActiveWorkspace } from '../workspace-active';
 import type { ZernioSource } from '../workspace-chat-rpc';
 import { workspaceContext } from '../workspace-context';
 import { changeWorkspaceSettings, withoutSettingsAdAccount, withSettingsAdAccount } from '../workspace-settings-write';
-import { isReadyToChoose, isUsable, type AdAccountChoice } from './connect-contract';
+import { isReadyToChoose, isUsable, type AdAccountChoice, type MissingAdAccounts } from './connect-contract';
 import type { AdsConnection } from './contract';
 import { readZernioSource } from '../zernio-login/known-workspace';
 import { type LockingDb, takeLoginLock } from '../zernio-login/lock';
@@ -25,6 +32,7 @@ import { lookForAlertsBehind, withRulesTimes } from './check-settings';
 import { withNotedSpend } from './follow-spend';
 import { adoptRulesAfterChoice, readRulesStatus, startRulesAfterChoice } from './setup-rules';
 import { chosenAccounts } from './setup-access';
+import { wasSetupDone } from './setup-done';
 import { ask } from './zernio-ask';
 
 /**
@@ -53,10 +61,15 @@ const accountsSchema = z.object({ data: z.array(accountSchema), pagination });
  * Every ad account that the key reaches on one platform, for the person to pick from. A connection that gives no list, such as one
  * whose login has ended, does not hide the ad accounts of the others: the list fails only when it would be empty.
  */
-export function listAdAccounts(platform: MadisonPlatform): Promise<AdAccountChoice[]> {
+export function readAdAccountList(platform: MadisonPlatform): Promise<{ adAccounts: AdAccountChoice[]; missing: MissingAdAccounts }> {
   return ask(async (zernio) => {
-    const connections = await pages((cursor) =>
-      zernio.get('/account-health', { platform: CONNECTION_PLATFORM[platform], limit: PAGE, cursor }, accountsSchema),
+    let missing: MissingAdAccounts = null;
+    const cut = () => {
+      missing = 'some';
+    };
+    const connections = await pages(
+      (cursor) => zernio.get('/account-health', { platform: CONNECTION_PLATFORM[platform], limit: PAGE, cursor }, accountsSchema),
+      cut,
     );
     // An ad account that two connections reach is listed once, with a connection that works.
     connections.sort((a, b) => Number(a.needsReconnect) - Number(b.needsReconnect));
@@ -65,19 +78,28 @@ export function listAdAccounts(platform: MadisonPlatform): Promise<AdAccountChoi
     let failure: unknown;
     for (const { id, needsReconnect } of connections) {
       try {
-        const accounts = await adAccountsOf(zernio, platform, id);
+        const accounts = await adAccountsOf(zernio, platform, id, cut);
         found.push(...(needsReconnect ? accounts.map((account) => ({ ...account, loginEnded: true as const })) : accounts));
       } catch (error) {
         failure ??= error;
         const status = statusOf(error);
         logger.warn('[madison/setup] the ad accounts of a connection not read', { platform, status });
+        if (needsReconnect && isOfOneConnection(status)) missing ??= 'ended';
+        else missing = 'some';
         if (!isOfOneConnection(status)) break;
       }
     }
     if (failure && found.length === 0) throw failure;
-    return found.filter(({ customerId }, index) => found.findIndex((other) => other.customerId === customerId) === index);
+    return {
+      adAccounts: found.filter(({ customerId }, index) => found.findIndex((other) => other.customerId === customerId) === index),
+      missing,
+    };
   });
 }
+
+/** The same list, for a caller that takes what is there. */
+export const listAdAccounts = async (platform: MadisonPlatform): Promise<AdAccountChoice[]> =>
+  (await readAdAccountList(platform)).adAccounts;
 
 /**
  * Whether the person has an ad account to choose, on a platform that is connected. One that Madison cannot work on, one behind a login
@@ -129,8 +151,8 @@ const installSource = async (): Promise<ZernioSource | null> =>
 
 /**
  * The same check as `sameZernioAsRead`, self-hosted. The agent service can take minutes for the save, so no lock of the login is held:
- * the login is compared before the save and after it. When another Zernio workspace came in between, the ad account of before is put
- * back, if there was one.
+ * the login is compared before the save and after it, also after a save that gave no answer in time, because the service can still finish
+ * it. When another Zernio workspace came in between, the ad account of before is put back, if there was one.
  */
 async function saveInstallAdAccount(
   platform: MadisonPlatform,
@@ -143,12 +165,31 @@ async function saveInstallAdAccount(
   };
   if (!(await isStill())) throw zernioChanged();
   const before = chosenAccounts().find((one) => one.platform === platform);
-  const saved = await saveCompanyAdAccount(platform, account);
+  let saved: SavedAdAccount;
+  try {
+    saved = await saveCompanyAdAccount(platform, account);
+  } catch (error) {
+    // The reason of the save is the one to show, whatever comes of the look at the login and of the undo.
+    if (!(await isStill().catch(() => true))) await undoCompanyAdAccount(platform, account).catch(() => false);
+    throw error;
+  }
   if (await isStill()) return saved;
-  if (before) {
-    const { customerId, socialAccountId, profileId, currency, timeZone } = before;
-    await saveCompanyAdAccount(platform, { customerId, socialAccountId, profileId, currency, timeZone });
-  } else await removeCompanyAdAccount(platform, { undo: true });
+  try {
+    if (!(await undoCompanyAdAccount(platform, account))) {
+      if (before) {
+        const { customerId, socialAccountId, profileId, currency, timeZone } = before;
+        await saveCompanyAdAccount(platform, { customerId, socialAccountId, profileId, currency, timeZone });
+      } else await removeCompanyAdAccount(platform, { undo: true });
+    }
+  } catch (error) {
+    logger.error('[madison/setup] an ad account of another Zernio login was not taken back', { platform, error });
+    throw new ApiError({
+      code: ErrorCodes.INVALID_RESOURCE_STATE,
+      status: 409,
+      message:
+        'The Zernio connection changed meanwhile, and Madison could not take this ad account out again. Reload the page and choose your ad account',
+    });
+  }
   throw zernioChanged();
 }
 
@@ -231,14 +272,28 @@ function keepAfterAnswer(done: Promise<void>): void {
 
 /**
  * An owner just gave Madison the right to change ads and rules at Zernio: the rules that a try before could not make are tried again
- * now, after the answer, so that the page does not ask for a right that Madison has. A suspended workspace throws, as at the choice.
+ * now, after the answer, so that the page does not ask for a right that Madison has. Then the hourly check reads them: at once when none
+ * ended in this hour, else at the next hour, as the page says. A suspended workspace throws, as at the choice.
  */
 export async function tryFailedRulesAgain(): Promise<void> {
   await requireActiveWorkspace();
   for (const { platform, customerId, state } of await readRulesStatus()) {
     if (state !== 'failed') continue;
     const started = await startRulesAfterChoice({ platform, customerId });
-    if (started) keepAfterAnswer(started.done);
+    if (started) keepAfterAnswer(started.done.then(() => checkNewRules({ platform, customerId })));
+  }
+}
+
+/**
+ * Asks for one hourly check of an ad account whose rules were just made. The end of the set-up starts the first one, so there is none
+ * before it. A check that runs, waits or ended in this hour is the answer itself, and no second one starts. Never throws.
+ */
+async function checkNewRules({ platform, customerId }: { platform: MadisonPlatform; customerId: string }): Promise<void> {
+  try {
+    const made = (await readRulesStatus()).some((rules) => rules.customerId === customerId && rules.state === 'ready');
+    if (made && (await wasSetupDone())) await requestSweep({ kind: 'hourly', platform });
+  } catch (error) {
+    logger.warn('[setup] no check started for the new rules: the next hour runs it', { platform, error: String(error) });
   }
 }
 

@@ -30,7 +30,7 @@ const cookie = signedIn.headers
 
 const manual = () => Number(sql("select count(*) from madison_sweeps where trigger = 'manual'"));
 const before = manual();
-// The scheduler's own timer may be in the middle of an hourly sweep: that answers 409, and the button is pressed again.
+// The scheduler's own timer may be in the middle of an hourly sweep: the answer is then that sweep (`since`), and the button is pressed again.
 let answered;
 for (const end = Date.now() + WAIT_MS; Date.now() < end; await sleep(5_000)) {
   const response = await fetch(`${WEB}/api/sweep`, {
@@ -40,7 +40,7 @@ for (const end = Date.now() + WAIT_MS; Date.now() < end; await sleep(5_000)) {
   });
   const text = await response.text();
   console.log(`Run check answered ${response.status}: ${text.slice(0, 300)}`);
-  if (response.status !== 409) {
+  if (response.status !== 409 && !(response.ok && 'since' in JSON.parse(text))) {
     answered = { status: response.status, text };
     break;
   }

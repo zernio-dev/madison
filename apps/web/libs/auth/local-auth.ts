@@ -24,6 +24,7 @@ import {
   lookupOwnerProfile,
   readTypedZernioKey,
   safeImageUrl,
+  shortName,
   zernioKeyOfOtherWorkspace,
 } from '@madison/core/madison';
 import { isKeyWithoutAccounts } from '@madison/core/madison/setup/change-zernio-key';
@@ -46,6 +47,7 @@ import { isLoopbackHost, localRefusal } from './local-request';
 import { zernioLoginEndpoints } from './local-zernio-login';
 import { sharedAuthOptions } from './madison-auth';
 import {
+  KEY_ENDED,
   KEY_NOT_CHECKED,
   LOCAL_SIGN_IN_FAILED,
   NO_KEY_ON_FILE,
@@ -73,7 +75,9 @@ const WINDOW_MS = 60 * 1000;
  * At most `WRONG_TRIES` wrong keys in `WINDOW_MS`, for the whole process: there is one owner, and the sign-in answers only
  * this computer, so a count per address would add nothing. Once it is full, a wrong key gets "too many tries" (the compare
  * still runs, and the first run does not call Zernio). Once a key is on file, the right key always gets in: a program that
- * sends wrong keys must not be able to lock the owner out. The first run is the exception: with the count full, it waits. Used inside `oneAtATime`, so a burst cannot pass the check before the first one is counted.
+ * sends wrong keys must not be able to lock the owner out. Beside a Zernio login no key is on file: there the key that got in last is
+ * still asked about. The first run, and another key of the owner, wait while the count is full. Used inside `oneAtATime`, so a burst
+ * cannot pass the check before the first one is counted.
  * It slows nothing down by itself: a Zernio key is long and random, and this is what makes a guess visible and cheap to refuse.
  */
 function wrongKeyLimit(now: () => number = () => Date.now()) {
@@ -186,11 +190,9 @@ export function signInKeyOfSettings(env: Record<string, string | undefined> = pr
   return env.ZERNIO_RULES_API_KEY?.trim() || envZernioKey(env)?.trim() || undefined;
 }
 
+const digestOf = (key: string) => createHash('sha256').update(key).digest();
 /** Equal when the typed key is the key on file. Digests of equal length, so that the compare takes the same time for every key. */
-function sameKey(typed: string, onFile: string): boolean {
-  const digest = (key: string) => createHash('sha256').update(key).digest();
-  return timingSafeEqual(digest(typed), digest(onFile));
-}
+const sameKey = (typed: string, onFile: string): boolean => timingSafeEqual(digestOf(typed), digestOf(onFile));
 
 const CODE_OF_REFUSAL: Record<KeyRefusal, string> = {
   not_owner: NOT_OWNER_ACCOUNT,
@@ -210,8 +212,9 @@ const refuse = (status: ConstructorParameters<typeof APIError>[0], code: string,
  * computer too), so the key is asked at every sign-in.
  * - A key is on file (`ZERNIO_RULES_API_KEY`, else `ZERNIO_API_KEY`, which win, else the stored one): the typed key must be it.
  *   No call to Zernio to check the key (a call for the name of the owner follows: `refreshOwnerName`).
- *   One exception: a key of the settings, on an install that knows its owner (they connected with their Zernio login), must be of
- *   that Zernio user too. Who can write the settings runs the install, but a session of the owner is only for the owner.
+ *   Two exceptions, on an install that knows its owner (they connected with their Zernio login). A key of the settings must be of
+ *   that Zernio user too: who can write the settings runs the install, but a session of the owner is only for the owner. A stored
+ *   key that Zernio refuses is over: the owner logs in with Zernio. Where nobody knows the owner, that key is their only way back.
  * - No key on file, no user and no stored key of any kind (the first run): Zernio must accept the key. Madison stores it sealed,
  *   then makes the owner.
  * - No key on file, and the install knows its owner (they connected with their Zernio login, `local-zernio-login.ts`): a key of that
@@ -224,6 +227,8 @@ const refuse = (status: ConstructorParameters<typeof APIError>[0], code: string,
  */
 function localSignIn(db: Database) {
   const limit = wrongKeyLimit();
+  /** The digest of the key that got in last beside a Zernio login (`checkOwnersKey`). */
+  let ownersKey: Buffer | null = null;
   const alone = oneAtATime();
   const dbOf = () => db;
   /** A user is there, and nobody gave the install free for another one (scripts/new-owner). */
@@ -233,8 +238,11 @@ function localSignIn(db: Database) {
   const endOtherSessions = async (sessionId: string | null) =>
     void (await db.delete(madisonAuthSessions).where(sessionId === null ? undefined : ne(madisonAuthSessions.id, sessionId)));
 
-  /** The key of a person who signs in at an install that has no key on file: the first run, or the owner of the Zernio login. */
-  async function takeKey(typed: string, seen: InstallLook, wrongKey: () => APIError): Promise<void> {
+  /**
+   * The key of a person who signs in at an install that has no key on file: the first run, or the owner of the Zernio login. Gives the
+   * install that the key was checked against.
+   */
+  async function takeKey(typed: string, seen: InstallLook, wrongKey: () => APIError): Promise<InstallLook> {
     const installOwner = await readInstallOwner(db, activeWorkspaceId(), process.env);
     const { source, canStore } = await loadZernioKey(dbOf);
     // The first run is only a Madison with no user, no stored key and no key in the settings. A key that Madison cannot
@@ -250,8 +258,13 @@ function localSignIn(db: Database) {
       }
       throw refuse('FORBIDDEN', NO_KEY_ON_FILE);
     }
-    if (limit.isFull()) throw refuse('TOO_MANY_REQUESTS', TOO_MANY_TRIES);
-    if (source === 'login') return checkOwnersKey(typed, installOwner, wrongKey);
+    const gotInLast = source === 'login' && ownersKey !== null && timingSafeEqual(digestOf(typed), ownersKey);
+    if (limit.isFull() && !gotInLast) throw refuse('TOO_MANY_REQUESTS', TOO_MANY_TRIES);
+    if (source === 'login') {
+      await checkOwnersKey(typed, installOwner, wrongKey);
+      ownersKey = digestOf(typed);
+      return seen;
+    }
     try {
       await switchToKey(db, { key: typed }, { canStore, settings: process.env, seen, signsIn: true });
     } catch (error) {
@@ -269,6 +282,13 @@ function localSignIn(db: Database) {
         error instanceof ApiError ? error.message : signInErrorMessage(KEY_NOT_CHECKED)!,
       );
     }
+    return lookAtInstall(db);
+  }
+
+  /** The stored key, which was compared with the owner when it was stored (`switchToKey`). No answer of Zernio is no refusal. */
+  async function checkStoredKey(typed: string): Promise<void> {
+    if ((await readInstallOwner(db, activeWorkspaceId(), process.env)).state !== 'known') return;
+    if ((await readTypedKey(zernioSite(process.env), typed)) === 'no-key') throw no(KEY_ENDED);
   }
 
   /** Whose this key is, as Zernio says it, for an install that knows its owner. No answer is a no, and each no counts as a try. */
@@ -330,17 +350,19 @@ function localSignIn(db: Database) {
         const { owner, created, after } = await alone(async () => {
           const seen = await lookAtInstall(db);
           const onFile = signInKeyOfSettings() ?? (await readTypedZernioKey(dbOf)) ?? undefined;
-          if (onFile === undefined) await takeKey(typed, seen, wrongKey);
+          // The install that this key was checked against: `openSession` sees what changed since.
+          let after = seen;
+          if (onFile === undefined) after = await takeKey(typed, seen, wrongKey);
           else if (!typed || !sameKey(typed, onFile)) throw wrongKey(signInKeyOfSettings() ? NOT_THE_KEY_IN_ENV : NOT_THE_KEY_ON_FILE);
-          // A typed key on file was compared with the owner when it was stored (`switchToKey`).
           else if (signInKeyOfSettings()) {
             await checkSettingsKey(typed, wrongKey);
             // scripts/new-owner ran meanwhile, or somebody connected.
             if (!(await endTakeover(db, seen))) throw refuse('SERVICE_UNAVAILABLE', LOCAL_SIGN_IN_FAILED);
-          }
+            after = await lookAtInstall(db);
+          } else await checkStoredKey(typed);
           // As in `finish` of local-zernio-login.ts: the old owner has no session any more.
           if (seen.takeover) await endOtherSessions(null);
-          return { ...(await ownerOf(ctx, db, () => lookupOwnerProfile(typed))), after: await lookAtInstall(db) };
+          return { ...(await ownerOf(ctx, db, () => lookupOwnerProfile(typed))), after };
         });
         // At every later sign-in too, outside `alone` (it can take a few seconds): a person renamed at Zernio shows up as they are now.
         if (!created) await refreshOwnerName(db, typed, { timeoutMs: SIGN_IN_NAME_TIMEOUT_MS });
@@ -354,7 +376,7 @@ function localSignIn(db: Database) {
         usedBefore: async () =>
           (await hasUser()) || (await loadZernioKey(dbOf)).source !== 'none' || (await zernioKeyOfOtherWorkspace(dbOf)) !== null,
         ownerOf: async (ctx, { name, picture }) => {
-          const profile = { name: name?.trim().slice(0, 80) || null, image: safeImageUrl(picture) };
+          const profile = { name: shortName(name?.trim() ?? '') || null, image: safeImageUrl(picture) };
           const { owner, created } = await ownerOf(ctx, db, async () => profile);
           if (!created) await saveOwnerProfile(db, profile);
           return owner;

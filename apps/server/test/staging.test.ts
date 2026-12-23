@@ -386,6 +386,32 @@ test("only too much output makes a file's diff too large to show: git run both w
   assert.throws(() => largeDiff(other), /git failed/)
 })
 
+test('the diffs of several files come from one command, also with the start of a diff in a text', async () => {
+  const { repo, root, cleanup } = setup()
+  try {
+    const calls: string[][] = []
+    const ws = new Workspaces(repo, join(root, 'worktrees'), {
+      transcriptsRoot: join(root, 'claude-projects'),
+      exec: async (cwd, args) => {
+        calls.push([...args])
+        return git(cwd, ...args)
+      },
+    })
+    const dir = ws.ensure('s1')
+    const text = 'one\rdiff --git a/x b/x\ndiff --git a/y b/y\n'
+    for (const name of ['b.md', 'c.md', 'd é.md']) writeFileSync(join(dir, 'knowledge', name), `${name}\n${text}`)
+    const files = await ws.status('s1')
+    assert.deepEqual(
+      files.map((f) => f.path),
+      ['knowledge/b.md', 'knowledge/c.md', 'knowledge/d é.md'],
+    )
+    for (const [i, name] of ['b.md', 'c.md', 'd é.md'].entries()) assert.ok(files[i]!.diff.includes(`+${name}\n`), files[i]!.diff)
+    assert.equal(calls.filter((args) => args.includes('diff') && !args.includes('--numstat')).length, 1)
+  } finally {
+    cleanup()
+  }
+})
+
 test('a file whose diff is too large to show stays in the list with its name, and the change can be published', async () => {
   const { origin, ws, cleanup } = setup()
   try {

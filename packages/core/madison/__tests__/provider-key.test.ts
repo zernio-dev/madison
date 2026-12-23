@@ -411,7 +411,7 @@ describe('changeProviderKey', () => {
     expect(h.rows.size).toBe(0);
   });
 
-  it('says the reason of a Gemini 400 in the page: a word in capitals of the body, never its text nor the key (ZERNIO-4989)', async () => {
+  it('says the reason of a Gemini 400 in the page: a word in capitals of the body, never its text nor the key', async () => {
     const google = (body: unknown) =>
       vi.fn(
         async (..._args: Parameters<typeof fetch>) => new Response(typeof body === 'string' ? body : JSON.stringify(body), { status: 400 }),

@@ -1,4 +1,4 @@
-// web_fetch in the cloud (ZERNIO-5033): the Worker reads a public page for a chat; the sandbox never reaches the Internet.
+// web_fetch in the cloud: the Worker reads a public page for a chat; the sandbox never reaches the Internet.
 // The address rules, the text and the answer are the agent service's own (apps/server/src/web-page.ts), so both modes
 // fetch the same pages the same way. Before each request, also each redirect (5 at most), the host's addresses are read
 // over DNS over HTTPS (A and AAAA) and the request is refused when one of them is private (web-page.ts isPrivateIp). An

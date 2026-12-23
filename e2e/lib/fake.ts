@@ -39,6 +39,13 @@ export interface FakeAdAccount {
   currency?: string | null;
   timezone?: string | null;
 }
+export interface Billing {
+  reason: 'free_tier_exceeded' | 'card_verification_required' | 'workspace_billing_required' | 'enterprise_required';
+  /** The person may change the billing of the Zernio workspace. False: they ask its owner. */
+  mayChange: boolean;
+  at: 'start' | 'return';
+  freeAccounts?: number;
+}
 export interface Scenario {
   keys?: Record<string, string | { name: string; email?: string; image?: string } | null> | null;
   down?: boolean;
@@ -48,8 +55,14 @@ export interface Scenario {
   keep?: boolean;
   /** How the fake's login page ends a login that Madison started: `denied` sends the person back with an error. Not set: connected. */
   connectLogin?: 'connected' | 'denied';
+  /** The next answers of `POST /v2/connections`, each used once: a refusal (`status`), or a wait before the login opens. */
+  nextConnects?: { delayMs?: number; status?: number; code?: string; message?: string; details?: Record<string, unknown> }[];
+  /** A Zernio account that has no profile yet. `refused`: and Zernio does not let Madison make one. */
+  noProfile?: boolean | 'refused';
   /** Who is at Zernio's page of "Log in with Zernio", and what they say there. Not set: `PERSON`, who allows all. */
   login?: { person: string; workspace?: string; readOnly?: boolean; refuse?: boolean; accessSeconds?: number } | null;
+  /** Zernio refuses a login of an ad platform for its billing, at its start or after it (.github/fake-zernio/billing.mjs). */
+  billing?: Billing | null;
   /** The rules that people made in Zernio (`GET /v2/automations`). */
   userRules?: Record<string, unknown>[] | null;
   /** What the v1 lists of campaigns, ad sets and ads give, by ad account id (the form picks from them by name). */

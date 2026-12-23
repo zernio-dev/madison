@@ -9,7 +9,7 @@ Plus 7 more fixes and improvements.
 ## How to update
 
 ```sh
-npx @zernio/madison update
+npx @zernio/madison@latest update
 ```
 
 It backs up first, and prints the name of the backup. In a clone, follow [the steps](https://github.com/zernio-dev/madison/blob/vX.Y.Z/docs/user/self-hosting.md#update).

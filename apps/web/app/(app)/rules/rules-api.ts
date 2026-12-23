@@ -94,14 +94,19 @@ export const turnOnReviewed = ({ rule }: RuleReview) =>
 export const stopAutomaticRules = () => post<StoppedRules>({ url: '/api/rules/stop-automatic', method: 'POST', body: {} });
 export const listApprovals = () => getJson<RuleApprovals>('/api/rules/approvals');
 export const decide = ({
-  approval: { ruleId, id, customerId },
+  approval: { ruleId, id, customerId, version },
   decision,
   requestId,
 }: {
   approval: RuleApproval;
   decision: 'approve' | 'reject';
   requestId: string;
-}) => post<ApprovalOutcome>({ url: `/api/rules/${ruleId}/approvals/${id}`, method: 'POST', body: { customerId, decision, requestId } });
+}) =>
+  post<ApprovalOutcome>({
+    url: `/api/rules/${ruleId}/approvals/${id}`,
+    method: 'POST',
+    body: { customerId, decision, requestId, version },
+  });
 export const listChanges = (cursor: string | null) =>
   getJson<RuleLog>(`/api/rules/changes${cursor ? `?cursor=${encodeURIComponent(cursor)}` : ''}`);
 export const undoChange = ({ id, ruleId, createdAt }: RuleLogEntry) =>

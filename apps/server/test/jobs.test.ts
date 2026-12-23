@@ -615,7 +615,7 @@ async function callTool(options: Record<string, any>, tool: string, toolInput: R
   return (await options.canUseTool(tool, toolInput)).behavior
 }
 
-test('a job whose read was refused for a wrong name and never retried says so in its result (ZERNIO-4628)', async () => {
+test('a job whose read was refused for a wrong name and never retried says so in its result', async () => {
   const input = { audit: { id: 'a'.repeat(24) }, campaigns: [], items: [] }
   const result = { summary: 'Nothing worth an ad.', lostAmount: null, items: [], proposals: [], notes: [] }
   const missed = await runJob('keyword-audit', input, result, async (options) => {

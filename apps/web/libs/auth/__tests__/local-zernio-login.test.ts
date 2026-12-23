@@ -458,6 +458,59 @@ describe('the owner who only logs in', () => {
   });
 });
 
+it('leads back to the login page when the database does not answer on the way back from Zernio', async () => {
+  const started = await press();
+  const { url } = (await started.json()) as { url: string };
+  const select = vi.spyOn(db, 'select').mockImplementation(() => {
+    throw new Error('no database');
+  });
+  try {
+    expect(landing(await comeBack(sayYes(url, { person: ANA }), cookieHeader(started)))).toBe('/?error=local_sign_in_failed');
+  } finally {
+    select.mockRestore();
+  }
+});
+
+describe('a key of the owner who connected with their login', () => {
+  const codeOf = async (answer: Response) => [answer.status, ((await answer.json()) as { code?: string }).code];
+
+  it('that logged in before still does after five wrong keys, and is looked at each time', async () => {
+    await connect({ person: ANA });
+    expect((await typeKey(ANAS_KEY)).status).toBe(200);
+    for (let n = 0; n < 5; n++) expect((await typeKey(`zk_a_wrong_key_number_000${n}`)).status).toBe(403);
+    expect(await codeOf(await typeKey('zk_a_wrong_key_number_0009'))).toEqual([429, 'too_many_tries']);
+    expect((await typeKey(ANAS_KEY)).status).toBe(200);
+    zernio.keys.delete(ANAS_KEY);
+    expect((await codeOf(await typeKey(ANAS_KEY)))[0]).toBe(429);
+  });
+
+  it('does not log in any more once Zernio refuses it, and the login does', async () => {
+    const { session } = await connect({ person: ANA });
+    await expect(call(session)).resolves.toBeTruthy();
+    await changeKey(ANAS_KEY);
+    expect((await typeKey(ANAS_KEY)).status).toBe(200);
+    zernio.keys.delete(ANAS_KEY);
+    expect(await codeOf(await typeKey(ANAS_KEY))).toEqual([403, 'key_ended']);
+    expect((await connect({ person: ANA })).to).toBe('/');
+    // No answer of Zernio is no refusal.
+    zernio.down = true;
+    expect((await typeKey(ANAS_KEY)).status).toBe(200);
+  });
+
+  it('opens no session when another key took its place meanwhile', async () => {
+    await connect({ person: ANA });
+    await changeKey(ANAS_KEY);
+    await typeKey(ANAS_KEY);
+    await db.delete(madisonAuthSessions);
+    const next = 'zk_a_new_key_of_ana_0001';
+    zernio.keys.set(next, ANA);
+    zernio.meanwhile = { asked: ANAS_KEY, run: () => changeKey(next) };
+    expect((await typeKey(ANAS_KEY)).status).toBe(503);
+    expect(await db.select().from(madisonAuthSessions)).toHaveLength(0);
+    expect((await typeKey(next)).status).toBe(200);
+  });
+});
+
 describe('a key of the settings for the rules only, next to a login', () => {
   it('opens a session only when it may do what the login may do', async () => {
     await connect({ person: ANA });
@@ -603,6 +656,23 @@ describe('another person takes over with scripts/new-owner', () => {
     zernio.meanwhile = { asked: ANAS_KEY, run: newOwner };
     await expect(changeKey(ANAS_KEY)).rejects.toMatchObject({ status: 409 });
     expect(await rows()).toEqual(['zernio-install-client', 'zernio-owner-open']);
+  });
+
+  it('takes no switch of a session that ended while Zernio gave its login', async () => {
+    const session = cookieHeader(await typeKey(ANAS_KEY));
+    const started = await press('settings', session);
+    const { url } = (await started.json()) as { url: string };
+    // The new owner came between the look at the session and the answer of Zernio, which then knows their key no more.
+    vi.mocked(fetch).mockImplementationOnce(async (input, init) => {
+      await newOwner();
+      expect((await typeKey(BENS_KEY)).status).toBe(200);
+      zernio.keys.delete(BENS_KEY);
+      return answer(new Request(input, init));
+    });
+    const late = await comeBack(sayYes(url, { person: ANA }), [session, cookieHeader(started)].join('; '));
+    expect(landing(late)).toBe('/settings?zernio=login_timed_out');
+    expect(inUse()).toBe(BENS_KEY);
+    expect(await rows()).not.toContain('zernio-login');
   });
 
   it('keeps the key of the new owner when a slow change of the old one ends after it', async () => {

@@ -30,7 +30,14 @@ const ANSWERS: Record<string, unknown> = {
 };
 
 /** The card of one call, with what it sends. */
-function show(tool: string, input: Record<string, unknown>, outcome: RequestOutcome | null = null, status = 404, answers = ANSWERS) {
+function show(
+  tool: string,
+  input: Record<string, unknown>,
+  outcome: RequestOutcome | null = null,
+  status = 404,
+  answers = ANSWERS,
+  askedBy: string | null = 'mia@example.com',
+) {
   vi.stubGlobal(
     'fetch',
     vi.fn(async (url: string) => (answers[url] ? Response.json(answers[url]) : Response.json({ error: { message: 'No' } }, { status }))),
@@ -41,7 +48,7 @@ function show(tool: string, input: Record<string, unknown>, outcome: RequestOutc
   const { container } = render(
     <QueryClientProvider client={client}>
       <AccountsProvider value={[{ customerId: '1234567890', platform: 'google', currency: 'EUR' }]}>
-        <RequestCard askedBy="mia@example.com" request={request} outcome={outcome} pending={false} onRespond={onRespond} />
+        <RequestCard askedBy={askedBy} request={request} outcome={outcome} pending={false} onRespond={onRespond} />
       </AccountsProvider>
     </QueryClientProvider>,
   );
@@ -69,6 +76,7 @@ describe('permission card', () => {
     expect(text()).toContain('Google Ads');
     expect(text()).toContain('last 7 days');
     expect(text()).toContain('Each run uses your AI model');
+    expect(text()).toContain('Runs formia@example.com');
     expect(text()).not.toMatch(/wants to use|weekdays|timeZone|\{/);
   });
 
@@ -92,6 +100,14 @@ describe('permission card', () => {
     show('mcp__madison__edit_routine', input, null, 404, { '/api/chat/routines': { items: [saved] } });
     expect((await screen.findByText('Brand (Google Ads, 11)')).className).toContain('line-through');
     expect(screen.getByText('Brand (Google Ads, 22)')).toBeTruthy();
+  });
+
+  it('says for whom a new chat runs', () => {
+    const { text } = show('mcp__madison__launch_chat', { message: 'Audit the brand campaign' });
+    expect(text()).toContain('Runs formia@example.com');
+    cleanup();
+    const nobody = show('mcp__madison__launch_chat', { message: 'Audit the brand campaign' }, null, 404, ANSWERS, null);
+    expect(nobody.text()).toContain('Runs forthe owner of this chat');
   });
 
   it('shows every line of a long text', () => {

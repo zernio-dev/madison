@@ -10,8 +10,8 @@ import { YourData } from './YourData';
 export const metadata = { title: 'Your data' };
 
 /**
- * The export and the delete of a hosted workspace before its set-up is finished, for an owner: a person who signed up and wants to leave
- * does not have to finish it first. After the end they are in Settings, and this address leads there.
+ * The members, the export and the delete of a hosted workspace before its set-up is finished, for an owner: a person who signed up and
+ * wants to leave, or to take a member out, does not have to finish it first. After the end they are in Settings, and this address leads there.
  */
 export default async function YourDataPage() {
   return withStaffWorkspace(

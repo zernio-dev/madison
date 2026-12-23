@@ -76,15 +76,20 @@ export function ContactSupport({ problem = '', leave }: { problem?: string; leav
   );
 }
 
-/** A wait that ended with no result: what happened, then Try again and Contact support. It stays until the person does something. */
+/**
+ * A wait that ended with no result: what happened, then Try again and Contact support. It stays until the person does something. `way`: the
+ * one page where the person does what is missing; it is then the only button.
+ */
 export function WaitProblem({
   children,
   onRetry,
+  way,
   leave,
   tone = 'danger',
 }: {
   children: string;
   onRetry?: () => void;
+  way?: { text: string; href: string };
   leave?: () => void;
   tone?: 'danger' | 'info';
 }) {
@@ -95,12 +100,22 @@ export function WaitProblem({
       actionBelow
       action={
         <div className="flex flex-wrap items-center gap-x-3 gap-y-2 pt-1">
-          {onRetry ? (
-            <Button type="button" size="sm" variant="outline" onClick={onRetry}>
-              Try again
+          {way ? (
+            <Button asChild size="sm" variant="outline">
+              <a href={way.href} target="_blank" rel="noopener noreferrer">
+                {way.text}
+              </a>
             </Button>
-          ) : null}
-          <ContactSupport problem={children} leave={leave} />
+          ) : (
+            <>
+              {onRetry ? (
+                <Button type="button" size="sm" variant="outline" onClick={onRetry}>
+                  Try again
+                </Button>
+              ) : null}
+              <ContactSupport problem={children} leave={leave} />
+            </>
+          )}
         </div>
       }
     >

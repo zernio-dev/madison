@@ -1,4 +1,4 @@
-// Tools for agent programs other than Claude Code (ZERNIO-4970). Such an agent runs with no shell and no file tools of
+// Tools for agent programs other than Claude Code. Such an agent runs with no shell and no file tools of
 // its own, so Madison gives it these, on its madison server (madison-mcp.ts, through the MCP proxy):
 //   - load_skill: a skill's SKILL.md (Claude Code has its Skill tool);
 //   - read_file: a file of the brain, or the names in a folder of it;

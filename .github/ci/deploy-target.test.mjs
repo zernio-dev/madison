@@ -5,9 +5,11 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { after, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { runInNewContext } from 'node:vm';
 
 const script = fileURLToPath(new URL('./deploy-target.sh', import.meta.url));
-const workflow = readFileSync(new URL('../workflows/cloud-deploy.yml', import.meta.url), 'utf8');
+const read = (name) => readFileSync(new URL(`../workflows/${name}.yml`, import.meta.url), 'utf8');
+const workflow = read('cloud-deploy');
 
 // A repository with a commit on main and one that is not, and a clone of it, as the checkout of the job is.
 const dir = mkdtempSync(path.join(tmpdir(), 'deploy-target-'));
@@ -36,13 +38,14 @@ function target(settings) {
   return { status: run.status, output: readFileSync(output, 'utf8'), text: run.stdout + run.stderr };
 }
 function expectOutput(settings, line) {
-  const run = target(settings);
+  // The private repository has its variable, unless a test says something else.
+  const run = target({ ...(settings.REPOSITORY === DEV && { DEV_REPOSITORY: 'true' }), ...settings });
   assert.deepEqual([run.status, run.output], [0, line], JSON.stringify(settings));
 }
 const deploys = (settings) => expectOutput(settings, 'environment=production\n');
 const buildsOnly = (settings) => expectOutput(settings, 'environment=\n');
 
-const DEV = 'zernio-dev/madison-dev';
+const DEV = 'zernio-dev/private';
 const PUBLIC = 'zernio-dev/madison';
 const MAIN = 'refs/heads/main';
 const TAG = 'refs/tags/v1.2.3';
@@ -91,10 +94,63 @@ test('a tag whose commit is not on main stops the run, with no environment', () 
   assert.match(run.text, /v1\.2\.3 is not on main/);
 });
 
-test('a fork never deploys, with its own switch too', () => {
-  for (const REPOSITORY of ['someone/madison', 'someone/madison-dev'])
+test('a fork never deploys, with its own switch and variable too', () => {
+  // The last ones: the short name of the private repository, and owners that only look like ours.
+  for (const REPOSITORY of ['someone/madison', 'someone/private', 'zernio-dev-2/private', 'someone/zernio-dev'])
     for (const EVENT of ['push', 'release', 'workflow_dispatch'])
-      for (const REF of [MAIN, TAG]) buildsOnly({ REPOSITORY, EVENT, REF, SWITCH: 'on' });
+      for (const REF of [MAIN, TAG])
+        for (const DEV_REPOSITORY of ['', 'true']) buildsOnly({ REPOSITORY, EVENT, REF, SWITCH: 'on', DEV_REPOSITORY });
+});
+
+test('a repository of zernio-dev without the variable, or with another value, never deploys', () => {
+  for (const DEV_REPOSITORY of [undefined, '', 'false', 'True', 'true ', 'on', '1'])
+    for (const SWITCH of ['', 'on'])
+      for (const REF of [MAIN, TAG])
+        for (const EVENT of ['push', 'workflow_dispatch']) buildsOnly({ REPOSITORY: DEV, EVENT, REF, SWITCH, DEV_REPOSITORY });
+});
+
+test('the variable of the private repository gives the public one nothing', () => {
+  const settings = { REPOSITORY: PUBLIC, DEV_REPOSITORY: 'true' };
+  for (const SWITCH of ['', 'on']) for (const EVENT of ['push', 'workflow_dispatch']) buildsOnly({ ...settings, EVENT, REF: MAIN, SWITCH });
+  buildsOnly({ ...settings, EVENT: 'workflow_dispatch', REF: TAG });
+  deploys({ ...settings, EVENT: 'workflow_dispatch', REF: TAG, SWITCH: 'on' });
+});
+
+// The guards that are written in the workflow files. GitHub's `==`, `!=` and `&&` mean the same in JavaScript for these texts.
+const IS_DEV =
+  "github.repository_owner == 'zernio-dev' && github.repository != 'zernio-dev/madison' && vars.CLOUD_DEV_REPOSITORY == 'true'";
+
+test('the guard in the workflow files is true for the private repository only', () => {
+  const guard = (repository, CLOUD_DEV_REPOSITORY = '') =>
+    runInNewContext(IS_DEV, { github: { repository, repository_owner: repository.split('/')[0] }, vars: { CLOUD_DEV_REPOSITORY } });
+  assert.equal(guard(DEV, 'true'), true);
+  for (const value of ['', 'false', 'on']) assert.equal(guard(DEV, value), false);
+  for (const repository of [PUBLIC, 'someone/madison', 'someone/private'])
+    for (const value of ['', 'true']) assert.equal(guard(repository, value), false, repository);
+});
+
+test('cloud-deploy.yml: every step that says or keeps more in the private repository has the whole guard', () => {
+  const values = (name) => [...workflow.matchAll(new RegExp(`^ +${name}: (.+)$`, 'gm'))].map((match) => match[1]);
+  assert.deepEqual(
+    values('PRINT_ERRORS'),
+    Array.from({ length: 5 }, () => `\${{ ${IS_DEV} }}`),
+  );
+  assert.deepEqual(values('PRINT_COUNTS'), [`\${{ ${IS_DEV} }}`]);
+  assert.deepEqual(values('IS_DEV'), [`\${{ ${IS_DEV} }}`]);
+  assert.deepEqual(values('DEV_REPOSITORY'), ['${{ vars.CLOUD_DEV_REPOSITORY }}']);
+  assert.ok(workflow.includes(`- name: Keep the smoke test's screenshots\n        if: failure() && ${IS_DEV}\n`));
+  // No guard of another form.
+  assert.equal(workflow.match(/github\.repository [!=]=/g).length, 8);
+  assert.equal(workflow.split(IS_DEV).length - 1, 8);
+});
+
+test('the workflows that are started by hand run in the private repository only, on main', () => {
+  for (const name of ['cloud-db-setup', 'cloud-stop', 'cloud-token-check']) {
+    const jobs = read(name).split('\njobs:\n')[1];
+    assert.equal(jobs.match(/^ {2}[\w-]+:$/gm).length, 1, name);
+    const guards = [...jobs.matchAll(/^ {4}if: (.+)$/gm)].map((match) => match[1]);
+    assert.deepEqual(guards, [`${IS_DEV} && github.ref == 'refs/heads/main'`], name);
+  }
 });
 
 test('cloud-deploy.yml takes the environment from this script only', () => {

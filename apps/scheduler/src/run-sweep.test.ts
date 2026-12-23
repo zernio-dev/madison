@@ -26,6 +26,7 @@ const h = vi.hoisted(() => ({
   replaceAudit: vi.fn(),
   listSweepFindingChanges: vi.fn(),
   listRecentJobs: vi.fn(),
+  hadHourlyReview: vi.fn(),
   listRecentlyResolvedFindings: vi.fn(),
   listRuleFollows: vi.fn(),
   listEvents: vi.fn(),
@@ -52,7 +53,10 @@ vi.mock('@madison/core/madison/repositories/events.repository', () => ({
   listSweepFindingChanges: h.listSweepFindingChanges,
   listEvents: h.listEvents,
 }));
-vi.mock('@madison/core/madison/repositories/agent-jobs.repository', () => ({ listRecentJobs: h.listRecentJobs }));
+vi.mock('@madison/core/madison/repositories/agent-jobs.repository', () => ({
+  listRecentJobs: h.listRecentJobs,
+  hadHourlyReview: h.hadHourlyReview,
+}));
 vi.mock('@madison/core/madison/repositories/retention.repository', () => ({ pruneHistory: h.pruneHistory }));
 vi.mock('@madison/core/madison/repositories/keyword-audits.repository', () => ({ replaceAudit: h.replaceAudit }));
 vi.mock('@madison/core/madison/ask-search-intents', () => ({ askSearchIntents: h.askSearchIntents }));
@@ -204,6 +208,7 @@ beforeEach(() => {
   h.listEvents.mockResolvedValue([]);
   h.listSweepFindingChanges.mockResolvedValue([]);
   h.listRecentJobs.mockResolvedValue([]);
+  h.hadHourlyReview.mockResolvedValue(true);
   h.pruneHistory.mockResolvedValue(PRUNED);
   h.upsertScorecards.mockImplementation(async (_db: MadisonDb, rows: unknown[]) => rows.length);
   vi.mocked(client.get).mockResolvedValue({ hourlyWindows: true } as never);
@@ -874,7 +879,15 @@ describe('runSweep', () => {
     ]);
     await run({ requestJob });
     const request = requestJob.mock.calls[0][0];
-    expect(request.candidates).toHaveLength(config.triage.maxCandidates);
+    const { maxCandidates } = config.triage;
+    expect(request.candidates).toHaveLength(maxCandidates);
+    // The first review of the account: the row keeps the problems that did not fit as looked at, and the job does not show them.
+    h.hadHourlyReview.mockResolvedValue(false);
+    await run({ requestJob });
+    expect(h.hadHourlyReview).toHaveBeenCalledWith(db, { workspaceId: config.workspaceId, customerId: config.customerId });
+    expect(requestJob.mock.calls[1][0].candidates.map(({ leftOut }: { leftOut?: true }) => leftOut ?? false)).toEqual(
+      Array.from({ length: 46 }, (_, index) => index >= maxCandidates),
+    );
     expect(request.candidates[0]).toMatchObject({ findingId: 'crit', severity: 'critical' });
     expect(request).not.toHaveProperty('omitted');
   });

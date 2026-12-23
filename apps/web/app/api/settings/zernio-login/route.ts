@@ -10,13 +10,13 @@ import { disconnectHostedLogin } from '@madison/core/madison/zernio-login/hosted
 import { requireStaffApi } from '@/libs/auth';
 import { NO_STORE, readJsonBody, withoutWorkspace, zodToApiError } from '@/libs/api/route';
 import { cloudKeysAnswer, requireCloudKeys } from '@/libs/setup/cloud-keys-api';
-import { requireSettingsChange } from '@/libs/setup/require-setup-api';
+import { requireOwnerChange } from '@/libs/setup/require-setup-api';
 import { zernioConnectOf } from '@/libs/setup/zernio-connect-config';
 import { startZernioConnect } from '@/libs/setup/zernio-connect';
 
 export const maxDuration = 60;
 
-const startSchema = z.strictObject({ from: z.enum(['setup', 'settings']) });
+const startSchema = z.strictObject({ from: z.enum(['setup', 'settings', 'monitoring', 'rules']) });
 
 /**
  * The address of Zernio's page where the owner connects this workspace, or connects it again. Only an owner, from a page of this app.
@@ -24,8 +24,7 @@ const startSchema = z.strictObject({ from: z.enum(['setup', 'settings']) });
  */
 export const POST = withoutWorkspace('settings/zernio-login', async (request: Request) => {
   requireCloudKeys();
-  await requireSettingsChange(request);
-  const { workspaceId, userId } = await requireStaffApi();
+  const { workspaceId, userId } = await requireOwnerChange(request);
   const input = await readJsonBody(request);
   const parsed = startSchema.safeParse(input);
   if (!parsed.success) throw zodToApiError(parsed.error, { input });
@@ -49,8 +48,7 @@ export const GET = withoutWorkspace('settings/zernio-login', async () => {
  */
 export const DELETE = withoutWorkspace('settings/zernio-login', async (request: Request) => {
   requireCloudKeys();
-  await requireSettingsChange(request);
-  const { workspaceId, userId } = await requireStaffApi();
+  const { workspaceId, userId } = await requireOwnerChange(request);
   const outcome = await disconnectHostedLogin({ workspaceId, userId, settings: process.env });
   const keys = await withMadisonRequest(workspaceId, cloudKeysAnswer, process.env, userId);
   return NextResponse.json({ ...keys, ended: outcome !== 'not-confirmed' }, { headers: NO_STORE });

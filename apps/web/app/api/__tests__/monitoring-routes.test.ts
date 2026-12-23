@@ -27,6 +27,13 @@ const h = vi.hoisted(() => ({
   readReportCampaigns: vi.fn(),
 }));
 vi.mock('@/libs/auth', () => ({ requireStaffApi: h.requireStaffApi }));
+/** The last weekly run, which a press while it runs answers with. */
+const weekly = vi.hoisted(() => ({ latest: {} as { weekly?: { startedAt: Date } } }));
+vi.mock('@madison/core/db', async (original) => ({ ...(await original<object>()), getDb: () => ({}) }));
+vi.mock('@madison/core/madison/repositories/sweeps.repository', async (original) => ({
+  ...(await original<object>()),
+  findLatestSweepsPerKind: async () => weekly,
+}));
 vi.mock('@madison/core/madison', async () => {
   const { requireStaffApi: _guard, ...services } = h;
   return {
@@ -523,11 +530,15 @@ describe('POST /api/sweep', () => {
     expect(await response.json()).toMatchObject({ code: 'temporarily_unavailable' });
     expect(fetchMock).not.toHaveBeenCalled();
   });
-  it('relays a 409 while a sweep of that kind runs, and 502s another error or no answer', async () => {
+  it('answers with the run while a sweep of that kind runs, relays a 409 with none, and 502s another error or no answer', async () => {
     fetchMock.mockResolvedValue(Response.json({ error: 'running' }, { status: 409 }));
     const running = await sweep(json('/sweep', { kind: 'weekly' }));
     expect(running.status).toBe(409);
     expect(await running.json()).toMatchObject({ code: 'temporarily_unavailable' });
+    weekly.latest = { weekly: { startedAt: new Date('2026-12-21T14:07:00Z') } };
+    fetchMock.mockResolvedValue(Response.json({ error: 'running' }, { status: 409 }));
+    const known = await sweep(json('/sweep', { kind: 'weekly', platform: 'google' }));
+    expect([known.status, await known.json()]).toEqual([200, { since: { google: '2026-12-21T14:07:00.000Z' } }]);
     fetchMock.mockResolvedValue(Response.json({ error: 'boom' }, { status: 500 }));
     const failed = await sweep(json('/sweep', { kind: 'hourly' }));
     expect(failed.status).toBe(502);

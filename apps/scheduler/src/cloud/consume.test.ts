@@ -1,10 +1,18 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-const h = vi.hoisted(() => ({ sweep: vi.fn(), countSweeps: vi.fn(), nextPlace: vi.fn(), retryRules: vi.fn(), followSpend: vi.fn() }));
+const h = vi.hoisted(() => ({
+  sweep: vi.fn(),
+  countSweeps: vi.fn(),
+  nextPlace: vi.fn(),
+  retryRules: vi.fn(),
+  followSpend: vi.fn(),
+  forget: vi.fn(),
+}));
 vi.mock('../run-scheduled', () => ({ sweep: h.sweep }));
 vi.mock('@madison/core/madison/setup/setup-rules', () => ({ retryMissingRules: h.retryRules }));
 vi.mock('@madison/core/madison/setup/follow-spend', () => ({ followSpend: h.followSpend }));
 vi.mock('@madison/core/madison/repositories/ended-sweeps', () => ({ countEndedSweeps: h.countSweeps, nextSweepPlace: h.nextPlace }));
+vi.mock('@madison/core/madison/repositories/sweep-orders', () => ({ dropSweepOrders: h.forget }));
 
 const { consumeSweeps, MAX_ATTEMPTS, MESSAGE_MS, NEXT_KIND_MS } = await import('./consume');
 const { WorkspaceDeletedError } = await import('@madison/core/db/workspace-deleted');
@@ -41,6 +49,7 @@ beforeEach(() => {
   vi.resetAllMocks();
   logs = [];
   h.countSweeps.mockResolvedValue(0);
+  h.forget.mockResolvedValue(undefined);
   h.nextPlace.mockResolvedValue(null);
   h.retryRules.mockResolvedValue(undefined);
   h.followSpend.mockResolvedValue({ again: false });
@@ -96,6 +105,27 @@ describe('consumeSweeps', () => {
     const off = deps({ resolve: vi.fn(async () => ({ config: { ...config, enabled: false } as never, client: {} as never })) });
     expect(await consumeSweeps([message()], off)).toEqual(['dropped']);
     expect(h.sweep).not.toHaveBeenCalled();
+    // The page does not go on saying that this check runs.
+    expect(h.forget.mock.calls).toEqual([
+      [{ workspaceId: 'acme' }, BODY],
+      [{ workspaceId: 'acme' }, BODY],
+    ]);
+  });
+
+  it('acks a dropped message also when its order cannot be removed, and removes none of a message that ran or comes again', async () => {
+    h.forget.mockRejectedValue(new Error('database down'));
+    const one = message();
+    expect(await consumeSweeps([one], deps({ resolve: vi.fn(async () => null) }))).toEqual(['dropped']);
+    expect(one.ack).toHaveBeenCalledTimes(1);
+    expect(logs.map(([, text]) => text)).toContain('The order of a dropped sweep message was not removed');
+    h.forget.mockClear();
+    expect(await consumeSweeps([message()], deps())).toEqual(['done']);
+    expect(await consumeSweeps([message()], deps({ resolve: vi.fn(async () => Promise.reject(new Error('down'))) }))).toEqual(['retry']);
+    expect(h.forget).not.toHaveBeenCalled();
+    expect(
+      await consumeSweeps([message(BODY, MAX_ATTEMPTS)], deps({ resolve: vi.fn(async () => Promise.reject(new Error('down'))) })),
+    ).toEqual(['dropped']);
+    expect(h.forget).toHaveBeenCalledTimes(1);
   });
 
   it("asks the caps once per message, for the workspace's run of the message's hour, before the first sweep that runs", async () => {
@@ -171,6 +201,25 @@ describe('consumeSweeps', () => {
     const last = message(BODY, 4);
     expect(await consumeSweeps([last], run)).toEqual(['done']);
     expect(last.ack).toHaveBeenCalledTimes(1);
+  });
+  it('follows no usual spend while the daily check has no place yet', async () => {
+    h.nextPlace.mockImplementation(async (_db: unknown, { kind }: { kind: string }) =>
+      kind === 'daily' ? new Date(NOW.getTime() + 3_600_000) : null,
+    );
+    const one = message();
+    expect(await consumeSweeps([one], deps())).toEqual(['retry']);
+    expect(one.retry).toHaveBeenCalledWith({ delaySeconds: 3600 });
+    expect(h.followSpend).not.toHaveBeenCalled();
+  });
+  it('comes again for the kind with no place yet, not 20 minutes later for the alerts', async () => {
+    h.followSpend.mockResolvedValue({ again: true });
+    h.nextPlace.mockImplementation(async (_db: unknown, { kind }: { kind: string }) =>
+      kind === 'weekly' ? new Date(NOW.getTime() + 3_600_000) : null,
+    );
+    const one = message({ ...BODY, kinds: ['daily', 'weekly'] });
+    expect(await consumeSweeps([one], deps())).toEqual(['retry']);
+    expect(h.followSpend).toHaveBeenCalledTimes(1);
+    expect(one.retry).toHaveBeenCalledWith({ delaySeconds: 3600 });
   });
   it('says in one line that the usual spend was not followed, and the message is done', async () => {
     h.followSpend.mockRejectedValue(new Error('Zernio 500'));

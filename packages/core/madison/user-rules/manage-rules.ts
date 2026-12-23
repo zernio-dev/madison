@@ -7,8 +7,18 @@ import { logger } from '../../logger';
 import type { MadisonConfig } from '../config';
 import { findAllOwnRuleIds, findOwnRuleIds, isMissingTable } from '../repositories/own-rules.repository';
 import { listRuleFollows } from '../repositories/rule-follows.repository';
+import { findRulesSetup } from '../repositories/rules-setup.repository';
 import { madisonWorkspace } from '../workspaces';
-import { type Automation, automationSchema, changeSteps, fieldsOf, newRuleBody, ruleBuilderUrl, toUserRule } from './automation-body';
+import {
+  asksFirst,
+  type Automation,
+  automationSchema,
+  changeSteps,
+  fieldsOf,
+  newRuleBody,
+  ruleBuilderUrl,
+  toUserRule,
+} from './automation-body';
 import type {
   createRuleSchema,
   RuleDraft,
@@ -16,6 +26,7 @@ import type {
   RuleReview,
   ruleStatusSchema,
   RulesElsewhere,
+  UncheckedAccount,
   RulesOn,
   StoppedRules,
   updateRuleSchema,
@@ -74,7 +85,7 @@ const isOn = (automation: OnAccounts, { customerId, socialAccountId }: MadisonCo
 /** The accounts the sweeps read. One that is switched off has no stored rule ids, so its rules cannot be told apart. */
 const accountsOf = (workspaceId: string) => madisonWorkspace(workspaceId).accounts.filter(({ enabled }) => enabled);
 
-/** Madison's own rules must never look like a person's: while their ids are not stored yet, the page shows no rule at all. */
+/** Madison's own rules must never look like a person's: while their ids are not stored yet, nobody changes a rule of the account here. */
 export async function ownIdsOf({ workspaceId, customerId }: MadisonConfig): Promise<ReadonlySet<string>> {
   const ids = await findOwnRuleIds(getDb(), { workspaceId, customerId });
   if (!ids) throw refused('Madison has not taken the rules of this ad account as its own yet. It tries again in its next hourly run.');
@@ -96,10 +107,20 @@ export interface AccountRules {
   own: Automation[];
   /** How many rules the key sees on the same ad account through another connection: the sweeps read none of them. */
   elsewhere: number;
+  /** Whether Madison ever made a rule here. */
+  madeOwn: boolean;
+}
+
+interface UnsortedAccount {
+  account: MadisonConfig;
+  rules: Automation[];
+  elsewhere: number;
 }
 
 interface RulesByAccount {
   accounts: AccountRules[];
+  /** The accounts where Madison has not found its own rules yet, or makes them now. */
+  finding: UnsortedAccount[];
   /** Every rule that Zernio gave, on any ad account. */
   all: ReadRule[];
   /** The rules on these accounts that Madison cannot read. */
@@ -108,41 +129,53 @@ interface RulesByAccount {
   complete: boolean;
 }
 
+/** Whether Madison makes its rules on the ad account now: it stores the id of each one only after Zernio made it. */
+async function makesRules(account: MadisonConfig): Promise<boolean> {
+  const row = await findRulesSetup(getDb(), account).catch((error: unknown) => {
+    if (isMissingTable(error)) return null;
+    throw error;
+  });
+  return row?.state === 'making' && row.lockedUntil !== null && row.lockedUntil > new Date();
+}
+
 /**
- * One read of Zernio's rules, sorted per account the sweeps read. A rule that Madison cannot read holds back none of the others. With
- * `skipUnknown`, an account whose own rules are not stored yet is left out; without it, it refuses the whole read (`ownIdsOf`).
+ * One read of Zernio's rules, sorted per account the sweeps read. A rule that Madison cannot read holds back none of the others. The
+ * rules of an account whose own rules are not stored yet are not sorted (`finding`): a rule of Madison's must never look like a person's.
  */
-async function readRulesByAccount({
-  workspaceId,
-  skipUnknown = false,
-}: {
-  workspaceId: string;
-  skipUnknown?: boolean;
-}): Promise<RulesByAccount> {
+async function readRulesByAccount({ workspaceId }: { workspaceId: string }): Promise<RulesByAccount> {
   const accounts = accountsOf(workspaceId);
-  const idsOf = async (account: MadisonConfig) =>
-    skipUnknown ? findOwnRuleIds(getDb(), account).then((ids) => (ids ? new Set(Object.keys(ids)) : null)) : ownIdsOf(account);
-  const [{ rules: all, complete }, ownIds] = await Promise.all([
-    readAllRules({ api: zernioRulesApi(), until: Date.now() + PAGE_READ_MS }),
-    Promise.all(accounts.map(idsOf)),
-  ]);
+  // One after the other: a rule that Madison made during the read of Zernio has its id stored once nobody makes rules any more.
+  const { rules: all, complete } = await readAllRules({ api: zernioRulesApi(), until: Date.now() + PAGE_READ_MS });
+  const ownIds = await Promise.all(
+    accounts.map(async (account) => {
+      if (await makesRules(account)) return null;
+      const ids = await findOwnRuleIds(getDb(), account);
+      return ids && new Set(Object.keys(ids));
+    }),
+  );
   const rules = all.flatMap(({ rule }) => (rule ? [rule] : []));
   const notRead = all.flatMap(({ seen, rule }) =>
     !rule && (!seen.allAccounts || accounts.some((account) => onAdAccount(placeOf(seen), account))) ? [seen] : [],
   );
+  const finding: RulesByAccount['finding'] = [];
   const byAccount = accounts.flatMap((account, index) => {
     const mine = ownIds[index];
-    if (!mine) return [];
     const here = rules.filter((rule) => isOn(rule, account));
+    // An old check of Madison's on a connection it had before is not a person's rule.
+    const elsewhere = rules.filter((rule) => onAdAccount(rule, account) && !isOn(rule, account) && !mine?.has(rule.id)).length;
+    if (!mine) {
+      finding.push({ account, rules: here, elsewhere });
+      return [];
+    }
     return {
       account,
       people: here.filter((rule) => !mine.has(rule.id)),
       own: here.filter((rule) => mine.has(rule.id)),
-      // An old check of Madison's on a connection it had before is not a person's rule.
-      elsewhere: rules.filter((rule) => onAdAccount(rule, account) && !isOn(rule, account) && !mine.has(rule.id)).length,
+      elsewhere,
+      madeOwn: mine.size > 0,
     };
   });
-  return { accounts: byAccount, all, notRead, complete };
+  return { accounts: byAccount, finding, all, notRead, complete };
 }
 
 /**
@@ -154,22 +187,28 @@ export async function readKnownRulesByAccount({
 }: {
   workspaceId: string;
 }): Promise<{ accounts: AccountRules[]; unread: string[] }> {
-  const { accounts, notRead, complete } = await readRulesByAccount({ workspaceId, skipUnknown: true });
+  const { accounts, notRead, complete } = await readRulesByAccount({ workspaceId });
   if (!complete) throw new ApiError({ code: ErrorCodes.PROVIDER_UNAVAILABLE, message: 'Zernio did not give all rules' });
   return { accounts, unread: namesOf(notRead) };
 }
 
 /**
- * Every rule that a person made on the accounts the sweeps read. `notRead`: the ones that Madison cannot read. `complete` is false when
- * Zernio did not give all rules.
+ * Every rule that a person made on the accounts the sweeps read. `notRead`: the ones that Madison cannot read. `unsorted`: the ones on an
+ * account where Madison has not found its own yet. `complete` is false when Zernio did not give all rules.
  */
-export async function readUserRules({
-  workspaceId,
-}: {
-  workspaceId: string;
-}): Promise<{ rules: Array<{ automation: Automation; account: MadisonConfig }>; notRead: RuleForStop[]; complete: boolean }> {
-  const { accounts, notRead, complete } = await readRulesByAccount({ workspaceId });
-  return { rules: accounts.flatMap(({ account, people }) => people.map((automation) => ({ automation, account }))), notRead, complete };
+export async function readUserRules({ workspaceId }: { workspaceId: string }): Promise<{
+  rules: Array<{ automation: Automation; account: MadisonConfig }>;
+  notRead: RuleForStop[];
+  unsorted: Automation[];
+  complete: boolean;
+}> {
+  const { accounts, finding, notRead, complete } = await readRulesByAccount({ workspaceId });
+  return {
+    rules: accounts.flatMap(({ account, people }) => people.map((automation) => ({ automation, account }))),
+    notRead,
+    unsorted: finding.flatMap(({ rules }) => rules),
+    complete,
+  };
 }
 
 /** The list shows also when Zernio does not say what the key may do. Then the page makes and turns on nothing, and says why. A rule can still be paused. */
@@ -241,7 +280,7 @@ const ACCOUNT_LABEL: Record<MadisonConfig['platform'], string> = { google: 'Goog
  * connection of the same ad account. So an empty list says why: on an account where every rule is Madison's, the page would otherwise look broken.
  */
 export async function listUserRules({ workspaceId }: { workspaceId: string }): Promise<UserRulesPage> {
-  const [{ accounts: byAccount, all, notRead, complete }, access, unfollowed] = await Promise.all([
+  const [{ accounts: byAccount, finding, all, notRead, complete }, access, unfollowed] = await Promise.all([
     readRulesByAccount({ workspaceId }),
     readAccess(),
     unfollowedRules(workspaceId),
@@ -256,23 +295,36 @@ export async function listUserRules({ workspaceId }: { workspaceId: string }): P
   const own = byAccount.flatMap(({ account, own: checks }) =>
     checks.map((automation) => ({ ...toUserRule({ automation, account }), madison: true as const })),
   );
-  const elsewhere: RulesElsewhere[] = byAccount.flatMap(({ account: { customerId, platform }, elsewhere: count }) =>
+  const elsewhere: RulesElsewhere[] = [...byAccount, ...finding].flatMap(({ account: { customerId, platform }, elsewhere: count }) =>
     count > 0 ? [{ customerId, platform, count }] : [],
   );
+  const unchecked: UncheckedAccount[] = [
+    ...finding.map(({ account: { platform }, rules }) => ({
+      platform,
+      state: 'finding' as const,
+      rules: rules.length,
+      asks: rules.some(asksFirst),
+    })),
+    ...byAccount
+      .filter(({ madeOwn }) => !madeOwn)
+      .map(({ account: { platform } }) => ({ platform, state: 'none' as const, rules: 0, asks: false })),
+  ];
   // No clear answer says nothing here: the rules that Madison did read are on the page.
   const { gone } = await accountsNotSeen(
     zernioRulesApi(),
     accountsOf(workspaceId),
     all.map(({ seen }) => placeOf(seen)),
   );
-  const readOnlyBecause = gone ? notReachedText(gone) : access.readOnlyBecause;
+  const notReached = gone ? notReachedText(gone) : null;
   return {
     items: items.sort(byName),
     own: own.sort(byName),
     elsewhere,
+    unchecked,
     newRuleUrl: ruleBuilderUrl(),
     ...access,
-    readOnlyBecause,
+    readOnlyBecause: notReached ?? access.readOnlyBecause,
+    notReached,
     notShown: notShownText({ unread: namesOf(notRead), complete }),
   };
 }
