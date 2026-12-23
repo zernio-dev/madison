@@ -1,0 +1,38 @@
+# Sets the label `cloud` or `self-hosted` on a new bug report, and asks once for a needed fact that is missing.
+#
+# Anyone can open an issue, so its text is never in an expression here or in a shell: the script reads it as data. The script comes
+# from `main` of this repository. The token can write on issues only. No secret, no cache, no install.
+# .github/ci/issue-help.test.mjs holds this file to that.
+name: issue-help
+
+on:
+  issues:
+    types: [opened, edited]
+
+permissions: {}
+
+concurrency:
+  # One run at a time for each issue, and none is stopped halfway.
+  group: ${{ github.workflow }}-${{ github.event.issue.number }}
+  cancel-in-progress: false
+
+jobs:
+  help:
+    if: github.repository == 'zernio-dev/madison' && github.event.sender.type != 'Bot'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+          persist-credentials: false
+          sparse-checkout: .github
+      - name: Read the report
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          # Only `true` changes something. Without it the log says what the run would do.
+          ACTS: ${{ vars.MADISON_CONTRIBUTOR_BOT }}
+        run: node .github/ci/issue-help.mjs

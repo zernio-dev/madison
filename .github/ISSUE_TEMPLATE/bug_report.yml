@@ -6,12 +6,24 @@ body:
     attributes:
       value: |
         Do not report a security problem here. Read [SECURITY.md](https://github.com/zernio-dev/madison/blob/main/SECURITY.md).
-        Remove keys, tokens and customer data from everything that you paste.
+        **This page is public. Do not paste keys, tokens, a `.env` file or data of a customer.** Look through your logs and pictures first.
+  - type: dropdown
+    id: place
+    attributes:
+      label: Where does Madison run?
+      options:
+        - Cloud
+        - "Self-hosted: one-command install (npx @zernio/madison or install.sh)"
+        - "Self-hosted: Docker Compose (scripts/setup)"
+        - "Self-hosted: by hand with pnpm"
+        - "Self-hosted: another way"
+    validations:
+      required: true
   - type: input
     id: version
     attributes:
       label: Version or commit
-      description: The commit that you run (`git rev-parse HEAD`), or the image tag.
+      description: One-command install - the number in the file `.madison-release` of Madison's folder. A clone - the commit (`git rev-parse HEAD`). Else the image tag. In the cloud, write "cloud".
     validations:
       required: true
   - type: input
@@ -19,16 +31,6 @@ body:
     attributes:
       label: Operating system
       placeholder: macOS 15, Ubuntu 24.04, Windows 11 with WSL
-    validations:
-      required: true
-  - type: dropdown
-    id: install
-    attributes:
-      label: How you run Madison
-      options:
-        - Docker compose (scripts/setup)
-        - pnpm (each part by hand)
-        - Other
     validations:
       required: true
   - type: textarea
@@ -56,5 +58,5 @@ body:
     id: logs
     attributes:
       label: Logs
-      description: Remove keys, tokens and customer data first.
+      description: No keys, no tokens, no `.env` file, no data of a customer.
       render: shell

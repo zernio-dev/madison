@@ -2,7 +2,7 @@
 
 ## Report a problem
 
-Send an email to **support@zernio.com**. Do not open a public issue for a security problem.
+Send an email to **support@zernio.com**. Do not open a public issue or discussion for a security problem.
 
 Say what you found, how to repeat it, and which version or commit you used. Do not send real keys, tokens or customer data.
 

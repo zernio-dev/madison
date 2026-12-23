@@ -8,45 +8,19 @@
 #   publish    pushes the images to ghcr.io and makes the GitHub release, with the three files of `assets`
 #
 # OFF BY DEFAULT: `publish` runs only for a tag, and only when the repository variable MADISON_PUBLISH_IMAGES is exactly
-# `true`. Without it, and on a pull request or a start by hand, everything else runs and nothing goes to a registry. Each
+# `true`. Without it, and on a start by hand, everything else runs and nothing goes to a registry. Each
 # run keeps its images for three days as files of the run, and who can read this repository can download them.
 # The switch is read once, at the start: images that were made while it was off are never published, also not by a re-run
 # of one job. Only `publish` may write, and it runs no code of a dependency. Every action has a commit, because a tag of an
 # action can move.
 #
-# A pull request that changes only the app (apps/web/, apps/server/, packages/ ...) does not start this. So before a new tag, start it
-# by hand on `main`, and read what the scans report.
+# Nothing else starts it: no push to `main` and no pull request. So before a new tag, start it by hand on `main`, and read what the
+# scans report.
 name: release
 
 on:
   push:
     tags: ["v*"]
-  pull_request:
-    paths:
-      - ".github/workflows/release.yml"
-      - ".github/compose-check/**"
-      - ".github/actions/free-disk/**"
-      - "scripts/setup"
-      - "scripts/backup*"
-      - "scripts/restore"
-      - "scripts/new-owner*"
-      - "docs/user/**"
-      - "Dockerfile"
-      - ".dockerignore"
-      - "infra/docker/**"
-      - "compose*.yaml"
-      - "docs/releases/**"
-      - "LICENSE"
-      - "NOTICE"
-      - "THIRD_PARTY_NOTICES.md"
-      - "scripts/release/image-scan*"
-      - "scripts/checks/secret-scan*"
-      - "scripts/checks/private-*"
-      - "scripts/release/private-paths.txt"
-      - "scripts/release/publish-images"
-      - "scripts/install.sh"
-      - "scripts/install.test.mjs"
-      - "scripts/release/release-assets"
   workflow_dispatch:
 
 permissions: {}
@@ -56,9 +30,9 @@ defaults:
     shell: bash
 
 concurrency:
-  # Never two runs for one tag, and a run that publishes is not stopped halfway.
+  # Never two runs for one tag, and no run is stopped halfway.
   group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  cancel-in-progress: false
 
 jobs:
   version:
@@ -216,28 +190,20 @@ jobs:
             echo "| madison-$name | \`$digest\` | $size MB |" | tee -a "$GITHUB_STEP_SUMMARY"
           done
 
-      # Strict in every run that has the company's words, not only in one that publishes. A run that can publish is always
-      # strict: without the words it stops.
+      # Always strict, with the company's words from this secret. A run without them stops.
       - name: Scan every layer
         env:
-          STRICT: ${{ needs.version.outputs.publish == 'true' && '--strict' || '' }}
-          # The company's words are in this secret. A pull request without it (from a fork it never has it) looks only for the
-          # words of scripts/checks/private-words.txt, and they only report. Any other run without the secret stops.
           WORDS: ${{ secrets.MADISON_PRIVATE_WORDS }}
-          EVENT: ${{ github.event_name }}
         run: |
-          if [ -z "$WORDS" ] && [ "$EVENT" != pull_request ]; then
+          if [ -z "$WORDS" ]; then
             echo "::error::the secret MADISON_PRIVATE_WORDS is empty or not set: the image scan needs it"
             exit 1
           fi
-          if [ -n "$WORDS" ]; then
-            export MADISON_PRIVATE_WORDS="$RUNNER_TEMP/private-words.txt"
-            trap 'rm -f "$MADISON_PRIVATE_WORDS"' EXIT
-            (umask 077 && printf '%s\n' "$WORDS" > "$MADISON_PRIVATE_WORDS")
-          fi
+          export MADISON_PRIVATE_WORDS="$RUNNER_TEMP/private-words.txt"
+          trap 'rm -f "$MADISON_PRIVATE_WORDS"' EXIT
+          (umask 077 && printf '%s\n' "$WORDS" > "$MADISON_PRIVATE_WORDS")
           unset WORDS
-          if [ -n "${MADISON_PRIVATE_WORDS:-}" ]; then STRICT=--strict; fi
-          node scripts/release/image-scan.mjs $STRICT "$LAYOUTS/web" "$LAYOUTS/agent"
+          node scripts/release/image-scan.mjs --strict "$LAYOUTS/web" "$LAYOUTS/agent"
 
       - name: Known vulnerabilities (a report only)
         if: success() || failure()

@@ -104,8 +104,8 @@ Madison works from a company folder: who you are, what you sell, who buys, your 
 - [`docs/user/check-defaults.md`](docs/user/check-defaults.md): each check, its default, and the setting that changes it.
 - [`AGENTS.md`](AGENTS.md): the folders, how to run the parts without Docker, how to test. For people and for agents.
 - [`docs/internals/building-on-zernio.md`](docs/internals/building-on-zernio.md): build your own on Zernio, with a small working example.
-- [`CONTRIBUTING.md`](CONTRIBUTING.md): how to run the tests and send a change.
-- [`SECURITY.md`](SECURITY.md): how to report a security problem. Do not open an issue for it.
+- [`CONTRIBUTING.md`](CONTRIBUTING.md): how to run the tests, send a change, report a bug, bring an idea or ask a question.
+- [`SECURITY.md`](SECURITY.md): how to report a security problem. Do not open an issue or a discussion for it.
 - [`LICENSE`](LICENSE) and [`TRADEMARK.md`](TRADEMARK.md): the licence of the code, and what you may do with the names and logos.
 
 ## Security

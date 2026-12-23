@@ -1,0 +1,2 @@
+# People outside the team who may send a pull request for a new feature: one GitHub login on each line.
+# The maintainers keep this list in the development repository. The export writes it here, so a change made here does not stay.

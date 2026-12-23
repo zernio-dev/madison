@@ -1,5 +1,11 @@
 blank_issues_enabled: false
 contact_links:
+  - name: Idea or feature request
+    url: https://github.com/zernio-dev/madison/discussions/categories/ideas
+    about: Say what Madison should do that it does not do today.
+  - name: Question
+    url: https://github.com/zernio-dev/madison/discussions/categories/q-a
+    about: Ask how to install, set up or use Madison.
   - name: Security report
     url: https://github.com/zernio-dev/madison/blob/main/SECURITY.md
-    about: Do not open an issue for a security problem. Read the policy and send a report as it says.
+    about: Do not open an issue or a discussion for a security problem. Read the policy and send a report as it says.

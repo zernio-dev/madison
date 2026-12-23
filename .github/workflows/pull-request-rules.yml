@@ -1,0 +1,43 @@
+# Checks a pull request from outside the team against the rules of CONTRIBUTING.md ("What we take"). One that breaks a rule gets a
+# comment with the reason and the way forward, and is closed. When its author corrects the text, it opens again.
+#
+# pull_request_target gives this job a token that can write on pull requests, also for a pull request from a fork. So it never gets,
+# reads or runs a file of the pull request: the script and the list come from `main` of this repository. What the author wrote is
+# never in an expression here or in a shell: the script reads it as data. No secret, no cache, no install.
+# .github/ci/pull-request-rules.test.mjs holds this file to that.
+name: pull-request-rules
+
+on:
+  pull_request_target:
+    types: [opened, reopened, edited]
+
+permissions: {}
+
+concurrency:
+  # One run at a time for each pull request, and none is stopped halfway. A newer run takes the place of one that waits, so an edit
+  # does not wait in the line of "opened again": it would take its place, and that check would be lost.
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number }}-${{ github.event.action == 'reopened' }}
+  cancel-in-progress: false
+
+jobs:
+  rules:
+    # The script reads the state itself: an edit while the first run still works must count.
+    if: github.repository == 'zernio-dev/madison' && github.event.sender.type != 'Bot'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      issues: read
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+          persist-credentials: false
+          sparse-checkout: .github
+      - name: Check the rules
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          # Only `true` changes something. Without it the log says what the run would do.
+          ACTS: ${{ vars.MADISON_CONTRIBUTOR_BOT }}
+        run: node .github/ci/pull-request-rules.mjs
