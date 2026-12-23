@@ -117,9 +117,10 @@ describe('the count at the top', () => {
     show(at('/api/problems', { items, total: 150, live: matching, matching }));
 
     expect(await heading('You have 150 open problems')).toBeTruthy();
-    expect(screen.getByText('120 critical ones need a fix now. Start there.')).toBeTruthy();
     await screen.findByRole('button', { name: 'List the critical problems (120)' });
+    expect((await screen.findByTestId('ring-middle')).textContent).toBe('Fix now 120 critical');
     await userEvent.click(screen.getByRole('button', { name: 'List the warning problems (30)' }));
+    // None of the 30 is among the 100 loaded: Signals reads them.
     expect(screen.getByRole('tab', { name: 'Signals' }).getAttribute('aria-selected')).toBe('true');
     await userEvent.click(await screen.findByRole('button', { name: 'List the zero-delivery problems (30 warning)' }));
     const asked = vi.mocked(fetch).mock.calls.map(([url]) => String(url));
@@ -133,6 +134,64 @@ describe('the count at the top', () => {
     expect(await heading('You have 1 open problem')).toBeTruthy();
     expect(screen.getByRole('button', { name: 'Spend is three times the usual' })).toBeTruthy();
     expect(screen.queryByText('Nothing to fix right now.')).toBeNull();
+  });
+});
+
+describe('the actions beside the ring', () => {
+  const matching: LiveCount[] = [
+    { checkKey: 'spend-pace', severity: 'critical', state: 'open', count: 7 },
+    { checkKey: 'spend-pace', severity: 'info', state: 'open', count: 1 },
+  ];
+  const items = [
+    ...Array.from({ length: 7 }, (_, index) => critical({ id: `p${index}`, headline: `Problem ${index}` })),
+    critical({ id: 'i', severity: 'info', headline: 'Only to know' }),
+  ];
+  const listed = () => screen.getAllByRole('button', { name: /^(Problem \d|Only to know)$/ }).map(({ textContent }) => textContent);
+
+  it('come four at a time', async () => {
+    show(at('/api/problems', { items, total: 8, live: matching, matching }));
+    await screen.findByRole('button', { name: 'Problem 0' });
+    expect(listed()).toHaveLength(4);
+    await userEvent.click(screen.getByRole('button', { name: 'Next page' }));
+    expect(listed()).toEqual(['Problem 4', 'Problem 5', 'Problem 6']);
+  });
+
+  it('are the problems of the severity picked, from its first page, and all actions again after', async () => {
+    show(at('/api/problems', { items, total: 8, live: matching, matching }));
+    await userEvent.click(await screen.findByRole('button', { name: 'Next page' }));
+    await userEvent.click(screen.getByRole('button', { name: 'List the info problems (1)' }));
+    // In place: Signals is one click further.
+    expect(screen.getByRole('tab', { name: 'Feed' }).getAttribute('aria-selected')).toBe('true');
+    expect(screen.getByRole('button', { name: 'Open in Signals' })).toBeTruthy();
+    expect(listed()).toEqual(['Only to know']);
+    await userEvent.click(screen.getByRole('button', { name: 'Show all actions' }));
+    expect(listed()[0]).toBe('Problem 0');
+    await userEvent.click(await screen.findByTestId('ring-middle'));
+    expect(screen.getByRole('button', { name: 'List the critical problems (7)' }).getAttribute('aria-pressed')).toBe('true');
+  });
+
+  it('are all of them again when a new read no longer has every problem of the severity picked', async () => {
+    let body = { items, total: 8, live: matching, matching };
+    show((url) => (url.pathname === '/api/problems' ? Response.json(body) : undefined));
+    await userEvent.click(await screen.findByRole('button', { name: 'List the info problems (1)' }));
+    expect(listed()).toEqual(['Only to know']);
+    // The problem of this severity is now past the ones loaded, and there is a second.
+    const more = [matching[0]!, { ...matching[1]!, count: 2 }];
+    body = { items: items.slice(0, 7), total: 9, live: more, matching: more };
+    await userEvent.click(screen.getByRole('button', { name: 'Refresh' }));
+    await screen.findByRole('button', { name: 'List the info problems (2)' });
+    expect(listed()[0]).toBe('Problem 0');
+    expect(screen.queryByText('Nothing to fix right now.')).toBeNull();
+  });
+});
+
+describe('the problems by check beside the feed', () => {
+  it('lists the problems of a check in Signals', async () => {
+    const matching: LiveCount[] = [{ checkKey: 'spend-pace', severity: 'critical', state: 'open', count: 2 }];
+    show(at('/api/problems', { items: [critical({})], total: 2, live: matching, matching }));
+    await userEvent.click(await screen.findByRole('button', { name: /^List the .* problems \(2 critical\)$/ }));
+    expect(screen.getByRole('tab', { name: 'Signals' }).getAttribute('aria-selected')).toBe('true');
+    expect(screen.getByRole('button', { name: /^Filters/ }).textContent).toContain('1');
   });
 });
 

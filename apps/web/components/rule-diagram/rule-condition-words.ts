@@ -3,12 +3,15 @@ import { formatExactAmount } from '@madison/core/madison/format';
 import type { ViewFilter, ViewGroup, ViewItem, ViewLeaf, ViewUnknown } from '@madison/core/madison/setup/rule-view';
 import { isConditionGroup, type RuleConditionGroup, type RuleOperator } from '@madison/core/madison/user-rules/contract';
 import {
+  ADDS_UP,
   COMPARISONS,
   filterFieldLabel,
   FILTER_OPS,
+  inSentence,
   levelLabel,
   metricLabel,
   MONEY_METRICS,
+  PLURAL_METRICS,
   windowLabel,
 } from '@/app/(app)/rules/rule-words';
 
@@ -38,9 +41,6 @@ export function viewFilterText({ field, op, value }: ViewFilter, level: string):
   return `${things} whose ${filterFieldLabel(field).toLowerCase()} ${filterOp(op)} ${value}`;
 }
 
-/** A name of a metric inside a sentence: `spend`, but `CPC` stays as it is. */
-const inSentence = (label: string) => (/^[A-Z]{2}/.test(label) ? label : label.toLowerCase());
-
 /** `Over the last 3 days`, `Yesterday`, `Today so far`: where the sentence of a condition begins. */
 function leadIn(window: string): string {
   const label = windowLabel(window);
@@ -60,16 +60,11 @@ function comparedTo(value: number, compareTo: string): string {
   return `${value}× its value ${atThatTime(compareTo)}`;
 }
 
-/** What adds up over days. None of it can be below 0. A result of the customer's own can: it can be a loss. */
-const ADDS_UP = new Set(['spend', 'impressions', 'clicks', 'conversions', 'reach']);
-
 const isWindow = (name: string) =>
   ([...AD_RULE_WINDOWS, ...AD_RULE_HOURLY_WINDOWS] as string[]).includes(name) || customWindowDays(name) !== null;
 
 /** Zernio compares what adds up as the average of a day, on both sides, when the other side is a time of its own: 3 days against 7. */
 const isPerDay = ({ metric, compareTo }: ViewLeaf) => compareTo !== undefined && isWindow(compareTo) && ADDS_UP.has(metric);
-
-const PLURAL_METRICS = new Set(['clicks', 'impressions', 'conversions']);
 
 /**
  * `Over the last 3 days, spend is above 100 USD`; `Yesterday, CPC is at least 2× its usual`; `Today, CPC is at least 2× its value

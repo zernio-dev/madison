@@ -9,7 +9,7 @@ import { cloudMode } from '@madison/core/madison/install-mode';
 import { type MembersDb, roleOf } from '@madison/core/madison/members/members';
 
 import { withApiErrors, zodToApiError } from '@/libs/api/route';
-import { requireStaffApi } from '@/libs/auth';
+import { openSessionLook, requireStaffApi } from '@/libs/auth';
 import { closeAfter } from '@/libs/chat/close-after';
 import { type IdSegment, parseSessionId, requireChatSession } from '@/libs/chat/params';
 
@@ -25,17 +25,17 @@ const CLIENT_CLOSED = 499;
 export const maxDuration = 300;
 const RELAY_MS = 285_000;
 
+/** The answer of a look, true when it fails: that ends no chat, and the log says so when none works. */
+const lookAt = (what: string, look: Promise<boolean>) =>
+  look.catch((error: unknown) => {
+    if (isWorkspaceDeleted(error)) return false;
+    logger.warn(`[chat/stream] could not check the ${what}`, { error: error instanceof Error ? error.name : 'unknown' });
+    return true;
+  });
+
 /** Whether the person is still in the hosted workspace: the answer began before they were taken out, or before its delete. */
-const staysMember = ({ workspaceId, userId }: { workspaceId: string; userId: string }) =>
-  roleOf(getDb() as unknown as MembersDb, workspaceId, userId).then(
-    (role) => role !== null,
-    (error: unknown) => {
-      if (isWorkspaceDeleted(error)) return false;
-      // One look that fails ends no chat; the log says so when none works.
-      logger.warn('[chat/stream] could not check the member', { error: error instanceof Error ? error.name : 'unknown' });
-      return true;
-    },
-  );
+const isMember = ({ workspaceId, userId }: { workspaceId: string; userId: string }) =>
+  roleOf(getDb() as unknown as MembersDb, workspaceId, userId).then((role) => role !== null);
 
 /**
  * The chat's event stream, relayed as is: every stored event after `after`, then live ones. madison-agentd's, or in the cloud
@@ -50,6 +50,7 @@ export const GET = withApiErrors('chat/stream', async (req: NextRequest, segment
   const parsed = chatStreamQuerySchema.safeParse(input);
   if (!parsed.success) throw zodToApiError(parsed.error, { input });
   await requireChatSession({ workspaceId: staff.workspaceId, sessionId });
+  const isOpen = await openSessionLook(req.headers);
   let upstream: Response;
   try {
     upstream = await agentBackend().openEventStream({ sessionId, after: parsed.data.after, signal: req.signal, userId: staff.userId });
@@ -58,7 +59,9 @@ export const GET = withApiErrors('chat/stream', async (req: NextRequest, segment
     if (req.signal.aborted) return new Response(null, { status: CLIENT_CLOSED });
     throw error;
   }
-  const stays = cloudMode() ? () => staysMember(staff) : undefined;
+  // The answer outlives a log out in the same browser or another one, and in the cloud also a membership.
+  const stays = async () =>
+    isOpen !== null && (await lookAt('session', isOpen())) && (!cloudMode() || (await lookAt('member', isMember(staff))));
   return new NextResponse(upstream.body ? closeAfter(upstream.body, deadline - Date.now(), stays) : null, {
     headers: { 'Content-Type': 'text/event-stream; charset=utf-8', 'Cache-Control': 'no-cache, no-transform', 'X-Accel-Buffering': 'no' },
   });

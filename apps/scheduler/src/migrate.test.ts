@@ -127,8 +127,8 @@ describe.skipIf(!SERVER_URL && !process.env.CI)('the newest migration on a datab
     );
     const before = { state: await read('select * from madison_state'), secrets: await read('select * from madison_secrets') };
 
-    expect(await migrateDatabase(settings)).toEqual({ applied: 1, total: journal.entries.length });
-    expect(await migrateDatabase(settings)).toEqual({ applied: 0, total: journal.entries.length });
+    expect(await migrateDatabase(settings)).toEqual({ applied: 1, total: journal.entries.length, unknown: 0 });
+    expect(await migrateDatabase(settings)).toEqual({ applied: 0, total: journal.entries.length, unknown: 0 });
 
     expect(await read('select * from madison_state')).toEqual(before.state);
     expect(await read('select * from madison_secrets')).toEqual(before.secrets);
@@ -179,7 +179,7 @@ describe.skipIf(!SERVER_URL && !process.env.CI)('a migration that is older than 
       { tag: '0000_first', when: 100 },
       { tag: '0001_future', when: 300 },
     ]);
-    expect(await migrateDatabase(settings, folder)).toEqual({ applied: 2, total: 2 });
+    expect(await migrateDatabase(settings, folder)).toEqual({ applied: 2, total: 2, unknown: 0 });
     write([
       { tag: '0000_first', when: 100 },
       { tag: '0001_future', when: 300 },
@@ -200,6 +200,12 @@ describe.skipIf(!SERVER_URL && !process.env.CI)('a migration that is older than 
       { tag: '0001_future', when: 300 },
       { tag: '0002_skipped', when: 400 },
     ]);
-    expect(await migrateDatabase(settings, folder)).toEqual({ applied: 1, total: 3 });
+    // A run that may not bring a new one stops, and leaves it for a run that may.
+    await expect(migrateDatabase(settings, folder, { noNew: true })).rejects.toThrow(/^Nothing was changed: 1 migrations/);
+    expect(await migrateDatabase(settings, folder)).toEqual({ applied: 1, total: 3, unknown: 0 });
+    expect(await migrateDatabase(settings, folder, { noNew: true })).toEqual({ applied: 0, total: 3, unknown: 0 });
+    // An older version on this database, as after a way back: it changes nothing, and counts what it does not know.
+    write([{ tag: '0000_first', when: 100 }]);
+    expect(await migrateDatabase(settings, folder)).toEqual({ applied: 0, total: 1, unknown: 2 });
   });
 });

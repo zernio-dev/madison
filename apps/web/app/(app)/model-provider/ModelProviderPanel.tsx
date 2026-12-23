@@ -11,6 +11,7 @@ import {
   PROVIDER_LABELS,
   SUGGESTED_MODELS,
   type ModelProvider,
+  type ProviderKeyName,
 } from '@madison/core/madison/providers/providers';
 
 import { ProviderLogo } from '@/components/shell/AgentLogo';
@@ -22,12 +23,12 @@ import { Label } from '@/components/ui/label';
 import { SavedMark } from '@/components/ui/saved-mark';
 import { Skeleton } from '@/components/ui/skeleton';
 import { WaitStatus } from '@/components/ui/wait-status';
-import { cn } from '@/libs/utils/cn';
 
 import { SETUP_KEY } from '../setup/use-setup';
 
 import { MODEL_KEY, type ModelStatus, providerState, saveModelChoice, useModelStatus } from './model-api';
 import { DeviceSignIn } from './DeviceSignIn';
+import { codexLoginOf } from './codex-login';
 import { ProviderKeyField } from './ProviderKeyField';
 import { SubscriptionWay } from './SubscriptionWay';
 
@@ -52,9 +53,12 @@ function CustomEndpoint({
   model,
   save,
   busy,
+  keyMarked,
   onChange,
 }: {
   model: ModelStatus;
+  /** Whether a saved key has its check mark here: not when it is refused, or when a row says its state. */
+  keyMarked: boolean;
   save: (endpointUrl: string | null) => Promise<unknown>;
   busy: boolean;
   onChange: (model: ModelStatus) => void;
@@ -120,7 +124,7 @@ function CustomEndpoint({
         </div>
       </form>
       {current && !inSettings ? (
-        <ProviderKeyField name="endpoint" status={model.keys.endpoint} inSettings={false} onChange={onChange} />
+        <ProviderKeyField name="endpoint" status={model.keys.endpoint} inSettings={false} marked={keyMarked} onChange={onChange} />
       ) : null}
     </Section>
   );
@@ -140,9 +144,52 @@ const LOOK_SLOW_MS = 15_000;
  * (`canSwitch`): when it cannot, both are turned off, with the agent's reason. A chosen provider that does not run leaves the one
  * that ran before running, and the page says so. A setting in `.env` wins over the page, and the page says that too.
  */
-export function ModelProviderPanel({ className }: { className?: string }) {
+export function ModelProviderPanel() {
+  const { instead, choice, login } = useModelPanel();
+  if (instead) return instead;
+  return (
+    <Card padding="md" className="space-y-3" role="group" aria-label="Model provider">
+      {choice}
+      {login ? <div className="space-y-3 border-t border-border pt-3">{login}</div> : null}
+    </Card>
+  );
+}
+
+interface ModelPanel {
+  /** What the agent and the page know of the model; undefined before the first answer. */
+  model: ModelStatus | undefined;
+  /** The agent gave no answer at the last read: `model` then has what it said before, when it said something. */
+  silent: boolean;
+  /** In place of the parts, while there is nothing to choose from. */
+  instead: ReactNode;
+  /** The provider and the model. */
+  choice: ReactNode;
+  /** The key or the sign-in of OpenAI or Gemini; null for Claude. */
+  login: ReactNode;
+}
+
+/**
+ * The parts of the panel. In Settings (`inRow`) they are under two rows (settings/OwnRows.tsx): the row of the login names what the provider
+ * runs on, and says its state and what is wrong with it. The fields then say nothing of it again.
+ */
+export function useModelPanel({ inRow = false }: { inRow?: boolean } = {}): ModelPanel {
   const queryClient = useQueryClient();
-  const { data: model, isPending, isError, refetch } = useModelStatus();
+  const { data: read, isPending, refetch } = useModelStatus();
+  // In Settings one missed answer of the agent takes nothing away: a key that was refused still is, and a field that is open stays.
+  const [heard, setHeard] = useState<ModelStatus | null>(null);
+  if (inRow && read?.agent && read !== heard) setHeard(read);
+  const silent = Boolean(read && !read.agent);
+  const model =
+    inRow && read && silent && heard
+      ? {
+          ...heard,
+          choice: read.choice,
+          stored: read.stored,
+          keys: read.keys,
+          // The login of Codex has a question of its own, which can have its answer.
+          codexLogin: read.codexLogin ?? heard.codexLogin,
+        }
+      : read;
   const [busy, setBusy] = useState(false);
   const [note, setNote] = useState<Note>(null);
   // After a switch to OpenAI or Gemini, the agent checks the new runtime first (up to 300 s), and then it runs or the one before
@@ -151,18 +198,25 @@ export function ModelProviderPanel({ className }: { className?: string }) {
   // run (a failed check, which the agent tries again by itself). An agent from before `starting` names a provider in `running`
   // already while it checks it, also when it tries a failed one again, so the page goes on looking, slowly, while one runs.
   const [lookUntil, setLookUntil] = useState(0);
-  const watched = model?.agent;
+  const watched = read?.agent;
   const startingNow = Boolean(watched?.starting);
   const notRunning = Boolean(
     watched &&
     watched.chosenFrom !== 'settings' &&
     watched.canSwitch !== false &&
+    model &&
     model.choice.provider !== 'claude' &&
     watched.available.includes(model.choice.provider) &&
     (watched.running !== model.choice.provider || watched.starting === undefined),
   );
   const fast = Boolean(lookUntil) || startingNow;
-  const lookEvery = fast ? LOOK_MS : notRunning ? LOOK_SLOW_MS : 0;
+  // The agent takes a key that it missed by itself, and then the row says so.
+  const notTaken = Boolean(
+    model &&
+    ((model.codexSendsNoKey && (model.keys.openai.source === 'stored' || model.keys.endpoint.source === 'stored')) ||
+      (model.geminiSendsNoKey && model.keys.gemini.source === 'stored')),
+  );
+  const lookEvery = fast ? LOOK_MS : notRunning || (inRow && (silent || notTaken)) ? LOOK_SLOW_MS : 0;
   useEffect(() => {
     if (!lookEvery) return;
     const look = setInterval(() => {
@@ -178,7 +232,7 @@ export function ModelProviderPanel({ className }: { className?: string }) {
   // What runs changed: the steps of the set-up page read it again. The first answer is the baseline, not a change; a save reads
   // the set-up answer itself (show, below) and moves the baseline, so the steps are read once.
   // `null`: the agent gave no answer (a change too, when it comes back); NOT_YET: no model answer at all yet.
-  const runningNow = model ? (watched?.running ?? null) : NOT_YET;
+  const runningNow = read ? (watched?.running ?? null) : NOT_YET;
   const ranBefore = useRef(runningNow);
   useEffect(() => {
     if (ranBefore.current === runningNow) return;
@@ -187,20 +241,25 @@ export function ModelProviderPanel({ className }: { className?: string }) {
     if (!first) void queryClient.invalidateQueries({ queryKey: SETUP_KEY });
   }, [runningNow, queryClient]);
 
-  if (isPending) return <Skeleton className="h-24 w-full" aria-label="Loading the model provider" />;
-  if (isError || !model)
-    return (
-      <Callout
-        tone="danger"
-        action={
-          <Button size="sm" variant="outline" onClick={() => void refetch()}>
-            Try again
-          </Button>
-        }
-      >
-        Madison could not read its model provider.
-      </Callout>
-    );
+  const nothing = { model, silent, choice: null, login: null };
+  if (isPending) return { ...nothing, instead: <Skeleton className="h-24 w-full" aria-label="Loading the model provider" /> };
+  // A later read that fails changes nothing: a key that is typed here stays.
+  if (!model)
+    return {
+      ...nothing,
+      instead: (
+        <Callout
+          tone="danger"
+          action={
+            <Button size="sm" variant="outline" onClick={() => void refetch()}>
+              Try again
+            </Button>
+          }
+        >
+          Madison could not read its model provider.
+        </Callout>
+      ),
+    };
 
   const show = (next: ModelStatus) => {
     ranBefore.current = next.agent?.running ?? null;
@@ -208,44 +267,41 @@ export function ModelProviderPanel({ className }: { className?: string }) {
     // The steps of the set-up page read what runs and its sign-in from there: they follow at once, not at their next look.
     void queryClient.invalidateQueries({ queryKey: SETUP_KEY });
   };
+  // What the agent said of a key or of the endpoint is of the one before this change, until it answers again.
+  const showChanged = (what: ProviderKeyName | 'address') => (next: ModelStatus) => {
+    if (!next.agent)
+      setHeard((last) => {
+        if (!last) return last;
+        if (what === 'gemini') return { ...last, geminiSendsNoKey: null };
+        const inUse = what === 'address' || (what === 'endpoint') === codexLoginOf(last).onEndpoint;
+        return {
+          ...last,
+          codexSendsNoKey: null,
+          codexKeyRefused: last.codexKeyRefused && !inUse,
+          codexEndpoint: what === 'address' ? null : last.codexEndpoint,
+        };
+      });
+    show(next);
+  };
   const agent = model.agent;
   const { chosen, running, fromSettings: providerInSettings } = providerState(model);
   // Only the agent can say what runs: with no answer, the page claims nothing.
   // `starting` and `startFailed` come from an agent that reports its start check; one from before reports neither.
-  const starting = agent?.starting && agent.starting === chosen ? agent.starting : null;
+  const starting = !silent && agent?.starting && agent.starting === chosen ? agent.starting : null;
   // While the agent tries a failed one again, it gives both: the page shows both. Once the chosen one runs, no failure line shows.
-  const startFailed = chosen === 'claude' || running === chosen ? null : (agent?.startFailed ?? null);
-  const standsIn = Boolean(agent) && !starting && !startFailed && chosen !== 'claude' && running !== chosen;
+  const startFailed = silent || chosen === 'claude' || running === chosen ? null : (agent?.startFailed ?? null);
+  const standsIn = !silent && Boolean(agent) && !starting && !startFailed && chosen !== 'claude' && running !== chosen;
   // An agent from before `canSwitch` gives none: then the choice stays open, as before.
   const cannotSwitch = !providerInSettings && agent?.canSwitch === false;
-  // A key or an endpoint, here or in .env: Codex uses it before a ChatGPT sign-in.
-  const codexHasKey =
-    model.keys.openai.source === 'stored' ||
-    Boolean(model.choice.endpointUrl) ||
-    Boolean(agent?.keysInSettings.openai) ||
-    Boolean(agent?.keysInSettings.endpoint);
-  // Where Codex sends its key: as the agent says; else an endpoint of .env, or one of the page that OPENAI_API_KEY of .env does
-  // not override (codex-keys.ts).
-  const onEndpoint =
-    model.codexEndpoint ??
-    (Boolean(agent?.keysInSettings.endpoint) || (Boolean(model.choice.endpointUrl) && !agent?.keysInSettings.openai));
-  // An endpoint with no key is refused on each turn too. One of the page: its own section asks for the key, so no line says a key
-  // was refused. One of .env (OPENAI_BASE_URL): the page has no field for its key, so a line says where it goes.
-  // Whether Codex sends no key: as the agent says (a key stored for another address than the one Codex goes to is not sent); else
-  // from the keys of the page and of .env.
-  const sendsNoKey = model.codexSendsNoKey ?? (model.keys.endpoint.source === 'none' && !agent?.keysInSettings.openai);
-  const endpointKeyless = onEndpoint && sendsNoKey;
-  const envEndpointKeyless = model.codexKeyRefused && endpointKeyless && Boolean(agent?.keysInSettings.endpoint);
-  const codexKeyRefused = model.codexKeyRefused && !endpointKeyless;
-  // The subscription is open under the key field when Codex has no key and its ChatGPT sign-in is what it uses, or ran out
-  // (`refused`: the person signs in again there).
-  const onChatGpt = model.codexLogin === 'chatgpt' || (model.codexLogin === 'refused' && model.codexLoginRefused !== 'api_key');
+  const codex = codexLoginOf(model);
 
   const save = async (change: Partial<ModelStatus['choice']>, said: string): Promise<boolean> => {
     setBusy(true);
     setNote(null);
     try {
-      show(await saveModelChoice({ ...model.choice, ...change }));
+      const next = await saveModelChoice({ ...model.choice, ...change });
+      if (next.choice.endpointUrl === model.choice.endpointUrl) show(next);
+      else showChanged('address')(next);
       setNote({ tone: 'ok', text: said });
       return true;
     } catch (error) {
@@ -274,8 +330,8 @@ export function ModelProviderPanel({ className }: { className?: string }) {
     void save({ model: typed || null }, typed ? `Saved: model ${typed}.` : 'Saved: the default model.');
   };
 
-  return (
-    <Card padding="md" className={cn('space-y-3', className)} role="group" aria-label="Model provider">
+  const choice = (
+    <>
       <p className="text-sm font-medium text-foreground">Model provider</p>
 
       <div role="radiogroup" aria-label="Provider" className="flex flex-wrap gap-2">
@@ -369,68 +425,77 @@ export function ModelProviderPanel({ className }: { className?: string }) {
           </p>
         ) : null}
       </form>
-
-      {chosen === 'codex' ? (
-        <>
-          <div className="space-y-3 border-t border-border pt-3">
-            <div className="space-y-2">
-              <ProviderKeyField
-                name="openai"
-                status={model.keys.openai}
-                inSettings={agent?.keysInSettings.openai ?? false}
-                otherLogin={model.codexLogin === 'chatgpt' && !codexHasKey}
-                onChange={show}
-              />
-              {model.codexLogin === 'refused' && model.codexLoginRefused === 'api_key' && !codexHasKey ? (
+    </>
+  );
+  const login =
+    chosen === 'codex' ? (
+      <>
+        <div className="space-y-2">
+          <ProviderKeyField
+            name="openai"
+            status={model.keys.openai}
+            inSettings={codex.envKey}
+            otherLogin={!codex.hasKey && (model.codexLogin === 'chatgpt' || (inRow && model.codexLogin === 'api_key'))}
+            // OPENAI_API_KEY of .env is the key of the endpoint too.
+            marked={!(codex.keyRefused && (!codex.onEndpoint || codex.envKey))}
+            titled={!(inRow && (codex.uses === 'openai' || (codex.uses === 'endpoint' && codex.envKey)))}
+            onChange={showChanged('openai')}
+          />
+          {inRow ? null : (
+            <>
+              {codex.loginKeyRefused && !codex.hasKey ? (
                 <p className="text-sm text-foreground">
                   OpenAI refused the API key of Codex&apos;s own login (codex login). Type a key here that works.
                 </p>
               ) : null}
-              {envEndpointKeyless ? (
+              {codex.envEndpointKeyless ? (
                 <p className="text-sm text-foreground" role="status">
                   The endpoint of .env (OPENAI_BASE_URL) has no key: set OPENAI_API_KEY next to it in .env.
                 </p>
               ) : null}
-              {codexKeyRefused ? (
+              {codex.keyRefused ? (
                 <p className="text-sm text-foreground" role="status">
-                  {onEndpoint ? 'The endpoint' : 'OpenAI'} refused the API key that Codex uses now. Replace it with a key that works.
+                  {codex.onEndpoint ? 'The endpoint' : 'OpenAI'} refused the API key that Codex uses now. Replace it with a key that works.
                 </p>
               ) : null}
-            </div>
-            <CustomEndpoint
-              model={model}
-              busy={busy}
-              onChange={show}
-              // The section shows for Codex, also when MADISON_PROVIDER=codex chose it and the page still holds Claude: the
-              // endpoint is kept for Codex only, so it is saved with Codex (a model of another provider is not carried over).
-              save={(endpointUrl) =>
-                save(
-                  { provider: 'codex', endpointUrl, ...(model.choice.provider === 'codex' ? {} : { model: null }) },
-                  endpointUrl ? 'Saved: the endpoint address.' : 'Removed: the endpoint.',
-                )
-              }
-            />
-            <SubscriptionWay label="Use your ChatGPT subscription" startsOpen={onChatGpt && !codexHasKey}>
-              {codexHasKey ? (
-                <p className="text-sm text-foreground">
-                  {agent?.keysInSettings.openai || agent?.keysInSettings.endpoint
-                    ? 'The OpenAI settings in .env are used. Take them out to use your subscription.'
-                    : model.keys.openai.source === 'stored'
-                      ? 'Your API key is used. Remove it to use your subscription.'
-                      : 'Your endpoint is used. Remove it to use your subscription.'}
-                </p>
-              ) : null}
-              <DeviceSignIn model={model} onChange={show} />
-            </SubscriptionWay>
-          </div>
-        </>
-      ) : null}
-
-      {chosen === 'gemini' ? (
-        <div className="border-t border-border pt-3">
-          <ProviderKeyField name="gemini" status={model.keys.gemini} inSettings={agent?.keysInSettings.gemini ?? false} onChange={show} />
+            </>
+          )}
         </div>
-      ) : null}
-    </Card>
-  );
+        <CustomEndpoint
+          model={model}
+          keyMarked={!(codex.uses === 'endpoint' && (inRow || codex.keyRefused))}
+          busy={busy}
+          onChange={showChanged('endpoint')}
+          // The section shows for Codex, also when MADISON_PROVIDER=codex chose it and the page still holds Claude: the
+          // endpoint is kept for Codex only, so it is saved with Codex (a model of another provider is not carried over).
+          save={(endpointUrl) =>
+            save(
+              { provider: 'codex', endpointUrl, ...(model.choice.provider === 'codex' ? {} : { model: null }) },
+              endpointUrl ? 'Saved: the endpoint address.' : 'Removed: the endpoint.',
+            )
+          }
+        />
+        <SubscriptionWay label="Use your ChatGPT subscription" startsOpen={codex.onChatGpt && !codex.hasKey}>
+          {codex.hasKey ? (
+            <p className="text-sm text-foreground">
+              {agent?.keysInSettings.openai || agent?.keysInSettings.endpoint
+                ? 'The OpenAI settings in .env are used. Take them out to use your subscription.'
+                : codex.onEndpoint
+                  ? 'Your endpoint is used. Remove it to use your subscription.'
+                  : 'Your API key is used. Remove it to use your subscription.'}
+            </p>
+          ) : null}
+          <DeviceSignIn model={model} stated={inRow && (codex.uses === 'chatgpt' || codex.uses === 'codex_login')} onChange={show} />
+        </SubscriptionWay>
+      </>
+    ) : chosen === 'gemini' ? (
+      <ProviderKeyField
+        name="gemini"
+        status={model.keys.gemini}
+        inSettings={agent?.keysInSettings.gemini ?? false}
+        titled={!inRow}
+        onChange={showChanged('gemini')}
+      />
+    ) : null;
+  return { model, silent, instead: null, choice, login };
 }

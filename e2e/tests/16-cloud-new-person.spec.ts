@@ -159,7 +159,7 @@ test('(d) the invited person joins by the link, reads who the owner is, and sees
   await expect(note).toBeVisible({ timeout: 30_000 });
   await expect(note).toContainText(`Its owner, ${NINA.name} (${NINA.email}), sets it up`);
   // The keys show their state only, and nothing of the set-up is offered.
-  await expect(page.getByRole('button', { name: /^(Save key|Change|Remove)$/ })).toHaveCount(0);
+  await expect(page.getByRole('button', { name: /^(Save key|Add key|Change|Remove)\b/ })).toHaveCount(0);
   await expect(page.locator('#app-content').getByRole('link', { name: 'Open the set-up' })).toHaveCount(0);
   await expect(page.getByRole('region', { name: 'Members' }).getByRole('textbox', { name: 'Email address to invite' })).toHaveCount(0);
   await shot(page, 'member-settings');

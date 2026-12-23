@@ -27,6 +27,9 @@ import { AccountsProvider, type WatchedAccount } from '../platform';
 import { RULES_ON_KEY } from '../settings/cloud-keys-api';
 import { RulesView } from './RulesView';
 
+/** A notice is one paragraph: its headline, then the rest. */
+const notice = (text: RegExp) => (_: string, node: Element | null) => node?.tagName === 'P' && text.test(node.textContent ?? '');
+
 // The form is long, and a test that fills it in takes seconds on a busy machine.
 vi.setConfig({ testTimeout: 15_000 });
 
@@ -1447,7 +1450,9 @@ describe('the changes that wait for a person', () => {
     show();
     expect(await screen.findByText(/more changes can wait for approval/)).toBeTruthy();
     expect(await screen.findByText('Waiting for approval')).toBeTruthy();
-    expect(screen.getByText(/Not every change that waits for approval could be read\. Look in Zernio for: Other rule/)).toBeTruthy();
+    expect(
+      screen.getByText(notice(/Not every change that waits for approval could be read\. Look in Zernio for: Other rule/)),
+    ).toBeTruthy();
     expect(screen.getByText('Zernio did not answer')).toBeTruthy();
     // The rules are read again, slowly: the changes stay.
     let reads = 0;

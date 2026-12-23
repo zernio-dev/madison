@@ -372,25 +372,43 @@ async function update(ctx, opts) {
       `${dir} was not made by this program, so it may be a git clone, and an update would write over your files. Update it with git: docs/user/self-hosting.md ("Update").`,
     )
   const have = installedVersion(dir)
+  const start = () => runSetup(ctx, { ...opts, yes: true, web: false, fresh: false }, dir, null)
   // `--from` (the tests) stands for the download of the newest release: it is applied as it is.
   const latest = opts.from ? 'the archive' : await latestVersion({ fetch: ctx.fetch })
   if (!opts.from && have && compare(parts(have), parts(latest)) >= 0) {
     ctx.out(`Madison ${have} is the newest release.`)
     // An update that stopped in its last step has the new files already, and only this starts them. It starts a Madison that was stopped, too, and can write the login command of the page in .env again.
-    runSetup(ctx, { ...opts, yes: true, web: false, fresh: false }, dir, null)
+    start()
     return
   }
   // The archive is downloaded and its list is checked first: a backup stops Madison for a while, and a download that fails must not cost that.
   const archive = await getArchive(ctx, opts, latest)
   inspect(archive)
   // An update can change the database, and there is no way back without a backup (docs/user/self-hosting.md). The files of this folder are the old ones still.
-  if (has(dir, '.env')) {
+  const backsUp = has(dir, '.env')
+  if (backsUp) {
     ctx.out('Backing up first ...')
     if (ctx.show('bash', ['scripts/backup'], { cwd: dir, env: withoutSecrets(ctx.env) }) !== 0)
       throw new Stop('The backup failed, so Madison was not updated. The lines above say why.')
   }
   const now = putRelease(archive, dir)
-  runSetup(ctx, { ...opts, yes: true, web: false, fresh: false }, dir, null)
+  try {
+    start()
+  } catch (error) {
+    // The names have the time in them, so the last one is the one of this update. Above 128: a person stopped it (Ctrl-C).
+    const backup =
+      backsUp &&
+      has(dir, 'backups') &&
+      readdirSync(join(dir, 'backups'))
+        .filter((name) => /^madison-\d{4}-.*\.tar\.gz$/.test(name))
+        .sort()
+        .at(-1)
+    if (!(error instanceof Stop) || error.code > 128 || !backup) throw error
+    throw new Stop(
+      `${error.message}\nIf it fails again, you can go back to ${have ? `Madison ${have}` : 'the version before'} with the backup backups/${backup}. That takes away all that happened after the backup: https://github.com/zernio-dev/madison/blob/main/docs/user/self-hosting.md#go-back`,
+      error.code,
+    )
+  }
   ctx.out(`Madison is now ${now}. Your company folder was not changed, and the settings in .env that were there are the same.`)
   openIt(ctx, opts, webAddress(ctx, dir))
 }

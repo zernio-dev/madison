@@ -93,8 +93,26 @@ describe('the connections in the cloud Settings', () => {
     show();
 
     expect((await row('Zernio')).getByRole('link').getAttribute('href')).toBe('/settings#key-zernio');
-    expect((await row('Claude')).getByRole('link', { name: 'Add the key' }).getAttribute('href')).toBe('/settings#key-anthropic');
+    expect((await row('Claude')).getByRole('link', { name: 'Add key' }).getAttribute('href')).toBe('/settings#key-anthropic');
     expect((await row('Google Ads')).getByRole('link', { name: 'Open Ad accounts' }).getAttribute('href')).toBe('/ad-accounts');
+  });
+
+  it('marks a problem by its word, a mark and weight, with no colour for any state', async () => {
+    setup = setupOf({ zernio: 'wrong_key', ads: [google, { ...google, platform: 'meta', state: 'reconnect' }] });
+    keys = keysOf({ keys: { zernio: set, anthropic: none, openai: none, gemini: none } });
+    show();
+
+    for (const [name, word] of [
+      ['Zernio', 'Key refused'],
+      ['Claude', 'No key'],
+      ['Meta Ads', 'Login ended'],
+    ] as const) {
+      const pill = (await row(name)).getByText(word);
+      expect(pill.querySelector('svg')).toBeTruthy();
+      expect(pill.className).toContain('font-semibold');
+    }
+    expect((await row('Google Ads')).getByText('Connected').className).not.toContain('font-semibold');
+    expect(document.body.innerHTML).not.toMatch(/\b(text|bg|border)-(danger|warning|success)/);
   });
 
   it('offers no way to fix a state that Madison does not know', async () => {
@@ -109,9 +127,25 @@ describe('the connections in the cloud Settings', () => {
     keys = keysOf({ zernioLogin: { state: 'reconnect', workspaceName: 'Acme', mayWrite: true, connectedBy: 'u1' } });
     show();
 
+    expect((await row('Zernio')).getByText('Login ended')).toBeTruthy();
+    expect((await row('Zernio')).getByRole('link', { name: 'Connect again' }).getAttribute('href')).toBe('/settings#zernio-login');
+    cleanup();
+    const none = { state: 'none', last4: null } as const;
+    keys = keysOf({
+      keys: { zernio: none, anthropic: set, openai: none, gemini: none },
+      zernioLogin: { state: 'none', workspaceName: null, mayWrite: false, connectedBy: null },
+    });
+    show();
     const connect = (await row('Zernio')).getByRole('link', { name: 'Connect Zernio' });
     expect(connect.getAttribute('href')).toBe('/settings#zernio-login');
     expect(connect.textContent).toBe('Connect');
+  });
+
+  it('goes to the key of a workspace that works with one and has no login', async () => {
+    setup = setupOf({ zernio: 'wrong_key' });
+    keys = keysOf({ zernioLogin: { state: 'none', workspaceName: null, mayWrite: false, connectedBy: null } });
+    show();
+    expect((await row('Zernio')).getByRole('link', { name: 'Change key' }).getAttribute('href')).toBe('/settings#key-zernio');
   });
 
   it('shows a member the same states, and no way to change them', async () => {

@@ -11,6 +11,7 @@ import { comparisonOf } from './comparison';
 import { ComparisonBars } from './ComparisonBars';
 import { ErrorBanner } from './paged-list';
 import { ruledOut, stateNote, VERDICT } from './problem-notes';
+import { problemWords } from './problem-words';
 import { SEVERITY_TAG } from './severity-tag';
 import { Tag } from './tone';
 import { useClearSignal } from './use-clear-signal';
@@ -74,6 +75,7 @@ function MadisonReview({ problem }: { problem: Problem }) {
 /** What happened, what Madison makes of it and the fix she suggests, with what a person can do about it. */
 export function ProblemDetail({ problem, checkLabel }: { problem: Problem; checkLabel: string }) {
   const moment = useMoment();
+  const words = problemWords(problem);
   const severity = SEVERITY_TAG[problem.severity];
   const verdict = ruledOut(problem);
   const comparison = comparisonOf(problem);
@@ -127,14 +129,14 @@ export function ProblemDetail({ problem, checkLabel }: { problem: Problem; check
         <ErrorBanner message={`Review failed: ${withLocalMoments(request.error ?? 'Madison could not review it')}`} />
       ) : null}
       <div className="space-y-2">
-        <h3 className="text-xl font-medium leading-snug text-foreground">{problem.headline}</h3>
+        <h3 className="text-xl font-medium leading-snug text-foreground">{words.headline}</h3>
         <p className="text-sm text-muted-foreground">{stateNote(problem, moment)}</p>
       </div>
       {comparison ? <ComparisonBars comparison={comparison} tone={verdict ? 'neutral' : severity.tone} /> : null}
-      {problem.detail ? (
+      {words.detail ? (
         <section aria-label="What happened" className="space-y-3">
           <SectionTitle icon={Activity}>What happened</SectionTitle>
-          <p className="max-w-prose text-sm leading-relaxed text-foreground">{problem.detail}</p>
+          <p className="max-w-prose text-sm leading-relaxed text-foreground">{words.detail}</p>
         </section>
       ) : null}
       <MadisonReview problem={problem} />

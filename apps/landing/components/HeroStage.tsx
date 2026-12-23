@@ -4,7 +4,7 @@ import { ArrowRight, ChartLineUp, Info } from '@phosphor-icons/react/dist/ssr';
 import { useCallback, useEffect, useRef, useState } from 'react';
 
 import { HeroCat } from '@/components/HeroCat';
-import { COLORS, PlatformLogo, figure, progress, reveal, typed } from '@/components/mocks/parts';
+import { Bone, COLORS, PlatformLogo, figure, progress, reveal, typed } from '@/components/mocks/parts';
 import type { CatPhase } from '@/components/useLiveCat';
 
 /** The checks with the most problems, as in the Track screen of "What it does": [label, count, [colour, width]]. */
@@ -35,7 +35,7 @@ const CHECKS: [string, number, [string, number][]][] = [
   ],
 ];
 
-const ALERT = 'Brand search spent 2.1× its usual today. The pause I suggest waits for your yes.';
+const ALERT = 'Brand search spent 2.1× its usual';
 
 /**
  * When each card comes in, in seconds from the start of the cat's intro: one at a time, once the cat has opened its eyes.
@@ -142,6 +142,9 @@ export function HeroStage() {
             {typed(ALERT, t, AT.alert + 0.4, 60)}
             {/* The whole message holds its place from the start, so the card does not grow while it is written. */}
             <span className="hero-card__rest">{ALERT.slice(typed(ALERT, t, AT.alert + 0.4, 60).length)}</span>
+            <span className="hero-card__more" style={reveal(t, AT.alert + 1.1)}>
+              <Bone width={13} />
+            </span>
           </p>
           <span className="hero-card__action" style={reveal(t, AT.alert + 1.9)}>
             Review the change

@@ -12,8 +12,12 @@
     "ppc",
     "self-hosted"
   ],
-  "homepage": "https://github.com/zernio-dev/madison",
+  "homepage": "https://www.madison.sh",
+  "bugs": {
+    "url": "https://github.com/zernio-dev/madison/issues"
+  },
   "license": "Apache-2.0",
+  "author": "Zernio",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/zernio-dev/madison.git",

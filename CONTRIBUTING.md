@@ -48,7 +48,7 @@ A workflow checks these rules. When a pull request breaks one, it says why in a 
 - One change for each pull request. A small pull request is easier to read.
 - Say what the change does and why. Say how you tested it.
 - Add or change a test when the behavior changes.
-- Madison is developed in a private repository, and this one is an export of it: each push there becomes one commit here, `Export <sha>`. So we do not merge a pull request here. A maintainer applies its diff there, with the trailer `Public-PR: zernio-dev/madison#<number> <the full 40-character head sha>` and a `Co-authored-by` line with your name. The next export names your pull request in its message, and the maintainer closes the pull request with a link to it. You stay an author of the change.
+- Madison is developed in a private repository, and this one is an export of it: each release becomes one commit here, `Export <sha>`. So we do not merge a pull request here. A maintainer applies its diff there, with the trailer `Public-PR: zernio-dev/madison#<number> <the full 40-character head sha>` and a `Co-authored-by` line with your name. The next export names your pull request in its message, and the maintainer closes the pull request with a link to it. You stay an author of the change.
 
 Madison does not ask for a DCO sign-off. When you send a change, you agree that it has the licence of this repository, [Apache-2.0](LICENSE).
 

@@ -100,7 +100,7 @@ export default async function LandingPage({
           {message ? (
             <>
               {' '}
-              <Link href={loginAddress({ next })} className="underline underline-offset-2">
+              <Link href={loginAddress({ next })} className="underline underline-offset-2 hover:text-foreground">
                 Log in without the invite
               </Link>
               .
@@ -123,7 +123,7 @@ export default async function LandingPage({
         {elsewhere ? (
           <p className="text-base text-foreground">
             Madison answers only on the computer that it runs on:{' '}
-            <a href={elsewhere} className="underline underline-offset-2">
+            <a href={elsewhere} className="underline underline-offset-2 hover:text-muted-foreground">
               {elsewhere}
             </a>
           </p>
@@ -145,7 +145,7 @@ export default async function LandingPage({
       </div>
       {join ? (
         <p className="mt-4 text-sm">
-          <Link href={loginAddress({ invite, next })} className="underline underline-offset-2">
+          <Link href={loginAddress({ invite, next })} className="underline underline-offset-2 hover:text-muted-foreground">
             Back to the login with Zernio
           </Link>
         </p>

@@ -11,7 +11,7 @@ import {
 } from '@madison/core/madison/setup/cloud-keys-contract';
 
 import { Button } from '@/components/ui/button';
-import { Callout } from '@/components/ui/callout';
+import { NoticeBar } from '@/components/shell/NoticeBar';
 
 import { useSetup } from '../setup/use-setup';
 import { keyHref, useCloudKeys } from './cloud-keys-api';
@@ -73,9 +73,9 @@ export function CloudKeysNotice() {
       </Button>
     );
     return (
-      <Callout tone="warning" className="mb-3" action={keys.canChange ? connect : undefined}>
-        {text} {keys.canChange ? null : <WhoDoes what="connects it" />}
-      </Callout>
+      <NoticeBar tone="warning" title={text} action={keys.canChange ? connect : undefined}>
+        {keys.canChange ? null : <WhoDoes what="connects it" />}
+      </NoticeBar>
     );
   }
   const what = `your ${listed(missing.map((name) => CLOUD_KEY_PROVIDERS[name]))} API key${missing.length > 1 ? 's' : ''}`;
@@ -84,12 +84,10 @@ export function CloudKeysNotice() {
       ? 'before it can chat and run jobs.'
       : `before it can chat and run jobs on ${CLOUD_PROVIDER_LABELS[keys.model.provider]}.`;
   return keys.canChange ? (
-    <Callout tone="warning" className="mb-3" action={<AddKey first={first} />}>
-      Madison needs {what} {why}
-    </Callout>
+    <NoticeBar tone="warning" title={`Madison needs ${what} ${why}`} action={<AddKey first={first} />} />
   ) : (
-    <Callout tone="warning" className="mb-3">
-      Madison needs {what} {why} <WhoDoes what={missing.length > 1 ? 'adds them' : 'adds it'} />
-    </Callout>
+    <NoticeBar tone="warning" title={`Madison needs ${what} ${why}`}>
+      <WhoDoes what={missing.length > 1 ? 'adds them' : 'adds it'} />
+    </NoticeBar>
   );
 }

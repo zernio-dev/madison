@@ -10,9 +10,10 @@ const GO_ON = 'Rules that are on go on in Zernio after you disconnect.';
 
 /**
  * In the question before Zernio is disconnected: how many rules go on in Zernio, and the way to stop the ones that change ads without
- * asking, which Madison cannot do any more after that. `ended`: the login ended already, so Madison cannot stop a rule now.
+ * asking, which Madison cannot do any more after that. `ended`: the login ended already, so Madison cannot stop a rule now. `problemClass`: the colour of
+ * what went wrong, which Settings shows in black and white.
  */
-export function RulesStayOn({ ended }: { ended: boolean }) {
+export function RulesStayOn({ ended, problemClass = 'text-danger' }: { ended: boolean; problemClass?: string }) {
   const { data: counted, error, isFetching } = useRulesOn(true);
   const { stop, left } = useStop();
   // Also a stop that the Rules page started.
@@ -22,8 +23,8 @@ export function RulesStayOn({ ended }: { ended: boolean }) {
   return (
     <div className="w-full space-y-2 text-sm">
       {isFetching && !data ? <WaitStatus text={`Checking which rules are on… ${GO_ON}`} /> : null}
-      {error && !isFetching ? <p className="text-danger">{`Madison cannot read which rules are on. ${GO_ON}`}</p> : null}
-      {data && !error && !data.complete ? <p className="text-danger">{`Madison cannot read all rules. ${GO_ON}`}</p> : null}
+      {error && !isFetching ? <p className={problemClass}>{`Madison cannot read which rules are on. ${GO_ON}`}</p> : null}
+      {data && !error && !data.complete ? <p className={problemClass}>{`Madison cannot read all rules. ${GO_ON}`}</p> : null}
       {data && !error && data.on > 0 ? (
         <p className="text-foreground">
           {`${data.on === 1 ? '1 rule stays' : `${data.on} rules stay`} on in Zernio.`}
@@ -32,7 +33,7 @@ export function RulesStayOn({ ended }: { ended: boolean }) {
       ) : null}
       <p className="text-foreground">Automations that boost posts stay on.</p>
       {left ? (
-        <p className="text-danger">
+        <p className={problemClass}>
           <WhatIsLeft {...left} />
         </p>
       ) : null}

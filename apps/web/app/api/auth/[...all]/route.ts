@@ -6,7 +6,7 @@ import { logger } from '@madison/core/logger';
 import { reportError } from '@madison/errors';
 
 import { BODY_LIMITS, readBytes } from '@/libs/api/body';
-import { getAuth } from '@/libs/auth';
+import { getAuth, openSessionLook } from '@/libs/auth';
 import { SIGN_IN_BROKE } from '@/libs/auth/sign-in-errors';
 
 /** The same request, with its body read already and counted (libs/api/body.ts). */
@@ -17,10 +17,23 @@ async function withSmallBody(request: Request): Promise<Request> {
   return new Request(url, { method, headers, signal, body });
 }
 
+/**
+ * The log out. better-auth answers "success" and clears the cookie also when the database did not delete the session. So this looks for it
+ * after the answer: while it is there, the person gets an error and keeps the cookie, and can press "Log out" again.
+ */
+async function signOut(request: Request): Promise<Response> {
+  const isOpen = await openSessionLook(request.headers);
+  const answered = await getAuth().handler(request);
+  if (answered.ok && isOpen && (await isOpen())) throw new Error('the log out did not end the session');
+  return answered;
+}
+
 /** better-auth answers its own refusals; any other error (no database) ends here: one masked line in the log, and plain words. */
 async function answer(request: Request, method: 'GET' | 'POST'): Promise<Response> {
   try {
-    return await toNextJsHandler(getAuth())[method](await withSmallBody(request));
+    const small = await withSmallBody(request);
+    if (method === 'POST' && new URL(request.url).pathname === '/api/auth/sign-out') return await signOut(small);
+    return await toNextJsHandler(getAuth())[method](small);
   } catch (error) {
     if (error instanceof ApiError && error.code === ErrorCodes.PAYLOAD_TOO_LARGE)
       return Response.json({ message: error.message }, { status: error.status, headers: { 'Cache-Control': 'no-store' } });

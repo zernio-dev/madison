@@ -38,7 +38,7 @@ test('a chat stages an ad change with the login of its owner, and the owner conf
     `INSERT INTO madison_state (customer_id, created_at, updated_at, workspace_id) VALUES ('install:setup-done', now(), now(), '${workspace}')`,
   );
   await page.goto('/settings');
-  await expect(page.getByRole('group', { name: 'Zernio connection' })).toContainText('Connected to Zernio', { timeout: 60_000 });
+  await expect(page.getByRole('group', { name: 'Zernio connection' })).toContainText('Connected', { timeout: 60_000 });
   await saveKey(page, 'Anthropic', KEYS.anthropic);
 
   const before = await renewals();
@@ -62,9 +62,9 @@ test('a login that ended says so in Settings, and one press connects it again', 
   await fake.endLogins();
   await page.goto('/settings');
   const card = page.getByRole('group', { name: 'Zernio connection' });
-  await expect(card).toContainText('The connection has ended.', { timeout: 60_000 });
+  await expect(card).toContainText('Login ended', { timeout: 60_000 });
   await card.getByRole('button', { name: 'Connect again' }).click();
-  await expect(card).toContainText('Connected to Zernio', { timeout: 60_000 });
+  await expect(card).toContainText('Connected', { timeout: 60_000 });
 });
 
 test('a delete of a workspace with a login: the only write to Zernio is the end of that login', async ({ page }) => {
@@ -75,7 +75,7 @@ test('a delete of a workspace with a login: the only write to Zernio is the end 
   await continueWithZernio(page, VERA, { accessSeconds: 60 });
   await inTheApp(page);
   await page.goto('/settings');
-  await expect(page.getByRole('group', { name: 'Zernio connection' })).toContainText('Connected to Zernio', { timeout: 60_000 });
+  await expect(page.getByRole('group', { name: 'Zernio connection' })).toContainText('Connected', { timeout: 60_000 });
   const workspace = workspaceOfVera();
   const before = await zernioNow();
   expect(before.holds.adChanges).not.toEqual([]);

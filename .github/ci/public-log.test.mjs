@@ -49,11 +49,13 @@ test('status words, counts and errors stay', () => {
   assert.equal(shown(text), text);
 });
 
-test('cloud-deploy.yml prints wrangler deploy and the Hyperdrive ids through the filter only', () => {
+test('cloud-deploy.yml prints wrangler deploy, hyperdrive.mjs and the live version through the filter only', () => {
   // A command can go on over lines that end in a backslash.
   const lines = WORKFLOW.replaceAll(/\\\n\s*/g, '').split('\n');
-  const printed = lines.filter((line) => !/^\s*#/.test(line) && /wrangler deploy |hyperdrive\.mjs fill/.test(line));
-  assert.equal(printed.length, 6);
+  const printed = lines.filter(
+    (line) => !/^\s*#/.test(line) && /wrangler deploy |hyperdrive\.mjs (?!missing-classes)|node .*live-version\.mjs/.test(line),
+  );
+  assert.equal(printed.length, 9);
   for (const line of printed) assert.match(line, /2>&1 \| sed -u -E -f "\$GITHUB_WORKSPACE\/\.github\/ci\/public-log\.sed"$/, line);
 });
 
@@ -73,7 +75,7 @@ test('a command that fails still fails its step, and its error is shown', () => 
 
 test('each step of cloud-deploy.yml with the filter stops on a command that fails', () => {
   const steps = WORKFLOW.split(/\n(?= {6}- )/).filter((step) => step.includes('public-log.sed"'));
-  assert.equal(steps.length, 4);
+  assert.equal(steps.length, 7);
   for (const step of steps) assert.match(step, /run: \|\n\s+set -euo pipefail\n/, step.split('\n')[0]);
 });
 

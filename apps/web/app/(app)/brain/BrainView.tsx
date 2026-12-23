@@ -5,7 +5,8 @@ import dynamic from 'next/dynamic';
 import { useQuery } from '@tanstack/react-query';
 import { Clock, HelpCircle, Link2Off, Sparkles, Unlink } from '@/components/ui/icons';
 import { Button } from '@/components/ui/button';
-import { Callout, RetryCallout } from '@/components/ui/callout';
+import { NoticeBar } from '@/components/shell/NoticeBar';
+import { RetryCallout } from '@/components/ui/callout';
 import { DisabledReason } from '@/components/ui/disabled-reason';
 import { FilterDropdown } from '@/components/ui/filter-dropdown';
 import { SearchInput } from '@/components/ui/search-input';
@@ -214,7 +215,9 @@ export function BrainView({
         <RetryCallout onRetry={() => void files.refetch()}>The files of the brain did not load.</RetryCallout>
       ) : null}
       {full?.leftOut ? (
-        <Callout tone="warning">This brain has more than the map can show. Some texts, links or learnings are left out.</Callout>
+        <NoticeBar tone="warning" title="This brain has more than the map can show.">
+          Some texts, links or learnings are left out.
+        </NoticeBar>
       ) : null}
       {demo ? null : <BrainWaiting />}
       {brain.isPending ? <Skeleton className="h-20 w-full" /> : null}

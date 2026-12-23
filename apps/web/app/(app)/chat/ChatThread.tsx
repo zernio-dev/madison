@@ -5,7 +5,7 @@ import { useEffect, useState } from 'react';
 import type { LucideIcon } from 'lucide-react';
 import { AlertCircle, CircleStop, ListChecks, Pencil } from '@/components/ui/icons';
 import { MessageCircleQuestion } from '@/components/shell/madison-icons';
-import { TabIcon } from '@/components/shell/MadisonMark';
+import { LiveCat } from '@/components/shell/LiveCat';
 import { Button } from '@/components/ui/button';
 import { CalendarClock } from '@/components/ui/icons';
 import type { ChatContentBlock, ChatResolution } from '@madison/core/madison';
@@ -377,7 +377,7 @@ function Working({
   return (
     <div className={cn('space-y-1', ENTERS, className)} role="status">
       <div className="flex h-5 items-center gap-2 text-xs text-muted-foreground">
-        <WorkingMark className="size-4" />
+        <WorkingMark className="size-5" />
         <Shimmer as="span" className="shrink-0">
           {STATE_LABELS.working}
         </Shimmer>
@@ -471,7 +471,7 @@ export function ChatThread({
   // Only while the turn runs: a list the log left behind (a turn that never ended) is not shown on an idle chat.
   const subagents = state === 'working' || state === 'waiting' ? transcript.subagents : null;
   if (entries.length === 0 && !state) {
-    return <ConversationEmptyState icon={<TabIcon className="size-8" />} title="Start a conversation with Madison" description="" />;
+    return <ConversationEmptyState icon={<LiveCat className="size-14" />} title="Start a conversation with Madison" description="" />;
   }
 
   return (

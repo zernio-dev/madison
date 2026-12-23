@@ -255,6 +255,54 @@ describe('the model provider of the first-run page and of Settings', () => {
     expect(screen.queryByText(/login has expired/)).toBeNull();
   });
 
+  it('names what is used in place of the subscription: the endpoint wins over a saved OpenAI key', async () => {
+    const stored = { source: 'stored', last4: null, canStore: true };
+    status = statusOf({
+      choice: { provider: 'codex', model: null, endpointUrl: 'https://gw.example.com/v1' },
+      keys: { openai: stored, gemini: none, endpoint: stored },
+      codexLogin: 'none',
+    });
+    show();
+    fireEvent.click(await screen.findByRole('button', { name: 'Use your ChatGPT subscription' }));
+    expect(screen.getByText('Your endpoint is used. Remove it to use your subscription.')).toBeTruthy();
+  });
+
+  it('has a check mark beside a saved key, and none beside one that is refused', async () => {
+    const stored = { source: 'stored', last4: null, canStore: true };
+    const choice = { provider: 'codex', model: null, endpointUrl: null };
+    const mark = (name: string) => within(screen.getByRole('group', { name })).queryByRole('img', { name: 'Saved' });
+    for (const [codexKeyRefused, marks] of [
+      [false, true],
+      [true, false],
+    ]) {
+      status = statusOf({ choice, keys: { openai: stored, gemini: none, endpoint: none }, codexLogin: 'none', codexKeyRefused });
+      show();
+      await screen.findByRole('group', { name: 'OpenAI API key' });
+      expect(Boolean(mark('OpenAI API key'))).toBe(marks);
+      cleanup();
+      status = statusOf({
+        choice: { ...choice, endpointUrl: 'https://gw.example.com/v1' },
+        keys: { openai: none, gemini: none, endpoint: stored },
+        codexLogin: 'none',
+        codexKeyRefused,
+      });
+      show();
+      await screen.findByRole('group', { name: 'Endpoint key' });
+      expect(Boolean(mark('Endpoint key'))).toBe(marks);
+      cleanup();
+      // OPENAI_API_KEY of .env, which goes to the endpoint of .env.
+      status = statusOf({
+        choice,
+        agent: agentOf({ chosen: 'codex', keysInSettings: { openai: true, gemini: false, endpoint: true } }),
+        codexLogin: 'none',
+        codexKeyRefused,
+      });
+      show();
+      expect((await screen.findByText('Set in .env')).className.includes('success')).toBe(marks);
+      cleanup();
+    }
+  });
+
   it('says when Codex refused the key in use: OpenAI, or the endpoint (ZERNIO-4989)', async () => {
     const stored = { source: 'stored', last4: 'wxyz', canStore: true };
     status = statusOf({

@@ -32,7 +32,7 @@ function answerOf({ picked, other }: { picked: string[]; other: string }): strin
 
 const OPTION = 'flex w-full items-start gap-3 px-3.5 py-2.5 text-left transition-colors disabled:cursor-not-allowed disabled:opacity-50';
 const OPTION_CHOSEN = 'bg-foreground/[0.05]';
-const OPTION_IDLE = 'hover:bg-accent/50';
+const OPTION_IDLE = 'hover:bg-accent';
 
 function Mark({ chosen, multiple }: { chosen: boolean; multiple: boolean }) {
   const shape = multiple ? 'rounded-[4px]' : 'rounded-full';

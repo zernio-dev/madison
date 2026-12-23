@@ -1,16 +1,14 @@
 'use client';
 
-import { useEffect, useRef, useState, type PointerEvent } from 'react';
+import { useEffect, useRef, useState } from 'react';
 
 /**
- * The clock of a set of slides that play one after the other: What it does, Built on Zernio. The open slide plays for its
- * `seconds`, then the next one opens; a click (`open`) plays a slide from the start. The clock waits while the section is
- * off screen and while the browser tab is hidden. While the mouse is over the section, a slide that ended stays. With
- * reduced motion, `time` gives each slide its end at once, and the slides still move on.
+ * The clock of a set of slides that play one after the other: What it does. The open slide plays for its `seconds`, then
+ * the next one opens; a click (`open`) plays a slide from the start. The clock waits while the section is off screen and
+ * while the browser tab is hidden. With reduced motion, `time` gives each slide its end at once, and the slides still move on.
  */
 export function useSlides<T extends HTMLElement>(durations: readonly number[]) {
   const [active, setActive] = useState(0);
-  const [hovered, setHovered] = useState(false);
   // The first slide plays when the section comes into view, not before.
   const [visible, setVisible] = useState(false);
   const [reduced, setReduced] = useState(false);
@@ -57,10 +55,10 @@ export function useSlides<T extends HTMLElement>(durations: readonly number[]) {
 
   const seconds = durations[active] ?? 0;
   useEffect(() => {
-    if (hovered || clock < seconds) return;
+    if (clock < seconds) return;
     setActive((index) => (index + 1) % durations.length);
     setClock(0);
-  }, [clock, hovered, seconds, durations.length]);
+  }, [clock, seconds, durations.length]);
 
   function open(index: number) {
     setActive(index);
@@ -75,10 +73,5 @@ export function useSlides<T extends HTMLElement>(durations: readonly number[]) {
     time: (index: number) => (index === active && !reduced ? clock : Infinity),
     /** How far the open slide has played, from 0 to 1. */
     played: Math.min(clock / (seconds || 1), 1),
-    /** For the section: the mouse over it holds a slide that ended. */
-    hold: {
-      onPointerEnter: (event: PointerEvent) => event.pointerType === 'mouse' && setHovered(true),
-      onPointerLeave: () => setHovered(false),
-    },
   };
 }

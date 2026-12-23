@@ -507,6 +507,7 @@ export function MadisonChat({
             staged={transcript.staged}
             lastDecision={transcript.lastDecision}
             published={transcript.published}
+            loading={connection === 'loading'}
             busy={isBusy(transcript)}
             deciding={decide.isPending}
             decisionError={decisionError?.sessionId === sessionId ? decisionError.message : null}

@@ -58,14 +58,9 @@ jobs:
           TAG: ${{ github.event_name == 'push' && github.ref_type == 'tag' && github.ref_name || '' }}
           SWITCH: ${{ vars.MADISON_PUBLISH_IMAGES }}
         run: |
-          # The release that compose.yaml starts when nobody sets MADISON_VERSION. A tag must be that one.
-          version=$(grep -oE 'MADISON_VERSION:-[^}]*' compose.yaml | sort -u | sed 's/^MADISON_VERSION:-//')
-          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::compose.yaml must have one version such as 0.1.0, not: $version"; exit 1; }
-          # An update with npx can be undone with the version that a backup names, which is the one of apps/server/package.json.
-          server=$(jq -r .version apps/server/package.json)
-          [ "$server" = "$version" ] || { echo "::error::apps/server/package.json has the version $server, and compose.yaml starts $version"; exit 1; }
-          [ -z "$TAG" ] || [ "$TAG" = "v$version" ] || { echo "::error::The tag is $TAG, and compose.yaml starts $version"; exit 1; }
-          test -s "docs/releases/v$version.md" || { echo "::error::docs/releases/v$version.md has the notes of the release, and is not there"; exit 1; }
+          # The release that compose.yaml starts when nobody sets MADISON_VERSION. The tag, every other place that names it and the notes
+          # must agree with it.
+          version=$(node scripts/release/version-check.mjs "$TAG")
           if [ -n "$TAG" ] && ! git merge-base --is-ancestor "$GITHUB_SHA" origin/main; then echo "::error::The commit of $TAG is not on main"; exit 1; fi
           publish=false
           if [ -n "$TAG" ] && [ "$SWITCH" = true ]; then publish=true; fi

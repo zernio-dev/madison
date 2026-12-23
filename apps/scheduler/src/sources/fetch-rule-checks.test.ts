@@ -129,8 +129,8 @@ describe('fetchRuleChecks', () => {
             campaignName: 'Brand',
             matched: true,
             conditions: [
-              { metric: 'impressions', window: 'last_3h', actual: 0 },
-              { metric: 'impressions', window: 'last_3h', of: 'usual', actual: 310 },
+              { metric: 'impressions', window: 'last_3h', actual: 0, met: true },
+              { metric: 'impressions', window: 'last_3h', of: 'usual', actual: 310, met: true },
             ],
           },
         ],
@@ -213,7 +213,7 @@ describe('fetchRuleChecks', () => {
         name: 'Brand',
         campaignId: 'c1',
         campaignName: null,
-        conditions: [{ metric: 'cpc', window: 'last_complete_hour', actual: 7 }],
+        conditions: [{ metric: 'cpc', window: 'last_complete_hour', actual: 7, met: true }],
         today: '2026-11-12',
         hourlyThrough: '2026-11-12T09:00:00.000Z',
       },
@@ -260,7 +260,7 @@ describe('fetchRuleChecks', () => {
             campaignId: 'c1',
             campaignName: 'Brand',
             conditions: [
-              { metric: 'spend', window: '29_to_2_days_ago', actual: 180 },
+              { metric: 'spend', window: '29_to_2_days_ago', actual: 180, met: true },
               { metric: 'clicks', window: '29_to_2_days_ago', actual: 30 },
             ],
           },

@@ -12,7 +12,7 @@ import { OWNER_CHANGES_ADS } from './rule-words';
 import { listRules, OPTIONS_QUERY, RULES_KEY } from './rules-api';
 
 const RulesLink = () => (
-  <Link href="/rules" className="underline underline-offset-2">
+  <Link href="/rules" className="underline underline-offset-2 hover:text-foreground">
     Rules page
   </Link>
 );
@@ -120,7 +120,7 @@ export function RuleProposalCard({ input }: { input: Record<string, unknown> }) 
             {attempt?.state === 'copy' ? (
               <p role="alert" className="text-xs text-warning">
                 {`This ad account already has a rule like this one: ${attempt.name}. Look at it`} on the <RulesLink />, or{' '}
-                <button type="button" className="underline underline-offset-2" onClick={() => another(attempt)}>
+                <button type="button" className="underline underline-offset-2 hover:text-foreground" onClick={() => another(attempt)}>
                   make another one
                 </button>
                 .
@@ -129,7 +129,7 @@ export function RuleProposalCard({ input }: { input: Record<string, unknown> }) 
             {attempt?.state === 'unread' ? (
               <p role="alert" className="text-xs text-warning">
                 {attempt.notShown} One of them can be this rule.{' '}
-                <button type="button" className="underline underline-offset-2" onClick={() => another(attempt)}>
+                <button type="button" className="underline underline-offset-2 hover:text-foreground" onClick={() => another(attempt)}>
                   Open the form
                 </button>
               </p>

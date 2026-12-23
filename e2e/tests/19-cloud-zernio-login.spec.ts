@@ -136,7 +136,7 @@ test('both: a person who came with Google keeps the user and workspace: Zernio, 
   await expect(page.getByText('Your team already uses Madison')).toHaveCount(0);
   finished(GINA.email);
   await page.goto('/settings');
-  await expect(card()).toContainText('Connected to Zernio: Example workspace', { timeout: 60_000 });
+  await expect(card()).toContainText('Example workspace', { timeout: 60_000 });
   await shot(page, 'settings-connected');
   // The workspace's audit log keeps that she has a second way to log in.
   expect(count("madison_audit WHERE action = 'member.sign_in_added'")).toBe(1);
@@ -155,7 +155,7 @@ test('both: the known browser is asked for less the next time, and the workspace
   await inTheApp(page);
   expect(askedRights.at(-1)).toEqual(['accounts:read', 'email']);
   await page.goto('/settings');
-  await expect(card()).toContainText('Connected to Zernio: Example workspace', { timeout: 60_000 });
+  await expect(card()).toContainText('Example workspace', { timeout: 60_000 });
   await expect(card().getByRole('button', { name: 'Allow changes' })).toHaveCount(0);
 });
 
@@ -276,7 +276,7 @@ test('both: a token that ends is renewed, and the ad accounts stay', async () =>
   await expect.poll(() => calls('POST /api/oauth/token'), { timeout: 30_000 }).toBeGreaterThan(before);
   finished(HUGO_EMAIL);
   await page.goto('/settings');
-  await expect(card()).toContainText('Connected to Zernio', { timeout: 60_000 });
+  await expect(card()).toContainText('Connected', { timeout: 60_000 });
 });
 
 test('zernio: one button, and a small line with Google for the last person who has no Zernio login', async ({ browser }) => {
@@ -330,7 +330,7 @@ test('zernio: a person whose address at Zernio is another one gets a new workspa
   await page.goto('/settings');
   await card().getByRole('button', { name: 'Connect Zernio' }).click();
   await expect(page.getByText('Zernio is connected.')).toBeVisible({ timeout: 60_000 });
-  await expect(card()).toContainText('Connected to Zernio: Example workspace');
+  await expect(card()).toContainText('Example workspace');
   await shot(page, 'zernio-old-workspace-connected');
   expect(loginsOf(IDA.email)).toBe(1);
 });
@@ -365,17 +365,18 @@ test('zernio: a login that ended says so, and one press connects it again', asyn
   await inTheApp(page);
   await fake.endLogins();
   await page.goto('/settings');
-  await expect(card()).toContainText('The connection has ended.', { timeout: 60_000 });
+  await expect(card()).toContainText('Login ended', { timeout: 60_000 });
   await shot(page, 'login-ended');
   await fake.scenario({ login: { person: HUGO, readOnly: true } });
   await card().getByRole('button', { name: 'Connect again' }).click();
   await expect(page.getByText('Zernio is connected.')).toBeVisible({ timeout: 60_000 });
-  await expect(card()).toContainText('Madison can read your ads, and cannot change them.');
+  await expect(card()).toContainText('Can only read', { timeout: 60_000 });
   await shot(page, 'read-only');
   await fake.scenario({ login: { person: HUGO } });
   await card().getByRole('button', { name: 'Allow changes' }).click();
-  await expect(card()).not.toContainText('cannot change them', { timeout: 60_000 });
-  await expect(card()).toContainText('Connected to Zernio');
+  // "Connecting" on the way to Zernio is no "Connected".
+  await expect(card()).toContainText('Connected', { timeout: 60_000 });
+  await expect(card()).not.toContainText('Can only read');
 });
 
 test('google: the way back. The page is as before, the person keeps the workspace, and its connection works', async ({ browser }) => {
@@ -390,11 +391,11 @@ test('google: the way back. The page is as before, the person keeps the workspac
   expect(workspaceOf(GINA.email)).toBe(ginasWorkspace);
   await page.goto('/settings');
   // Her login of before is still there. It ended at Zernio (above), which Madison sees when its token of an hour is due.
-  await expect(card()).toContainText('Connected to Zernio: Example workspace', { timeout: 60_000 });
+  await expect(card()).toContainText('Example workspace', { timeout: 60_000 });
   await fake.scenario({ login: { person: GINA_AT_ZERNIO } });
   await card().getByRole('button', { name: 'Connect again' }).click();
   await expect(page.getByText('Zernio is connected.')).toBeVisible({ timeout: 60_000 });
-  await expect(card()).toContainText('Connected to Zernio: Example workspace');
+  await expect(card()).toContainText('Example workspace');
   // Once Madison made a rule there, another Zernio workspace is refused, and the connection of now works on.
   cloudSql(
     `INSERT INTO madison_own_rules (workspace_id, customer_id, rule_checks, created_at, updated_at) VALUES ('${ginasWorkspace}', '1234567890', '{"rule-1": "cpc-drift"}', now(), now())`,
@@ -402,7 +403,7 @@ test('google: the way back. The page is as before, the person keeps the workspac
   await fake.scenario({ login: { person: GINA_AT_ZERNIO, workspace: 'Another shop' } });
   await card().getByRole('button', { name: 'Connect again' }).click();
   await expect(page.getByText('contact support to change the workspace', { exact: false })).toBeVisible({ timeout: 60_000 });
-  await expect(card()).toContainText('Connected to Zernio: Example workspace');
+  await expect(card()).toContainText('Example workspace');
   await shot(page, 'other-workspace');
   await card().getByRole('button', { name: 'Disconnect' }).click();
   await shot(page, 'disconnect-question');

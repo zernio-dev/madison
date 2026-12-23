@@ -102,5 +102,5 @@ test('cloud-deploy.yml takes the environment from this script only', () => {
   assert.match(workflow, /run: \.github\/ci\/deploy-target\.sh/);
   assert.match(workflow, /if: needs\.build\.outputs\.environment != ''/);
   const environments = [...workflow.matchAll(/^ {4}environment: (.+)$/gm)].map((match) => match[1]);
-  assert.deepEqual(environments, ['${{ needs.build.outputs.environment }}', '${{ needs.build.outputs.environment }}']);
+  assert.deepEqual(environments, ['${{ needs.build.outputs.environment }}']);
 });

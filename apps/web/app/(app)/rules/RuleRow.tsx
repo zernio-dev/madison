@@ -35,7 +35,7 @@ export function RuleRow({
   const timeZone = browserTimeZone();
   const summary = ruleSummary(rule.diagram);
   return (
-    <li className="rounded-lg border border-border bg-card text-card-foreground transition-colors hover:bg-muted/50">
+    <li className="rounded-lg border border-border bg-card text-card-foreground transition-colors hover:bg-accent">
       <button
         type="button"
         onClick={onOpen}

@@ -120,9 +120,12 @@ function ScheduleRow({
     (check) => ({ name: check.label }),
   );
   return (
-    <div className="flex items-center gap-3 py-1.5" aria-busy={running}>
-      <span className="w-16 shrink-0 text-[13px] text-foreground">{schedule.label}</span>
-      <div className="flex min-w-0 flex-1 items-center gap-1.5">
+    <div
+      className="grid grid-cols-[minmax(0,1fr)_auto_auto] items-center gap-x-3 gap-y-1.5 py-3 @md:grid-cols-[4rem_minmax(0,1fr)_auto_auto] @md:py-1.5"
+      aria-busy={running}
+    >
+      <span className="text-sm text-foreground">{schedule.label}</span>
+      <div className="flex min-w-0 flex-wrap items-center gap-1.5 @max-md:col-span-2 @max-md:col-start-1 @max-md:row-start-2">
         {checks.map((check, index) => {
           const tooltip = checkTooltip({ check, now: generatedAt, timeZone });
           return (
@@ -138,7 +141,7 @@ function ScheduleRow({
         })}
         <ReviewDot job={info.lastJob} label={schedule.label} now={generatedAt} timeZone={timeZone} />
       </div>
-      <span className="relative w-[4.5rem] shrink-0 text-right text-[11px] tabular-nums" role={running ? 'status' : undefined}>
+      <span className="relative w-[4.5rem] shrink-0 text-right text-xs tabular-nums" role={running ? 'status' : undefined}>
         <span className={`text-muted-foreground transition-opacity duration-300 ${running ? 'opacity-0' : 'opacity-100'}`}>
           {info.nextAt ? `next ${formatClock({ iso: info.nextAt, timeZone })}` : 'off'}
         </span>
@@ -153,7 +156,7 @@ function ScheduleRow({
         <Button
           size="icon"
           variant="outline"
-          className="h-7 w-7 shrink-0 disabled:opacity-100"
+          className="h-7 w-7 shrink-0 disabled:opacity-100 @max-md:row-span-2"
           disabled={forcing !== null || running}
           onClick={() => onForce(schedule.kind)}
           aria-label={`Run the ${schedule.kind} checks now`}
@@ -280,7 +283,7 @@ export function HealthCard({
           <Callout className="mb-2">{`Not available on this ad account: ${notAvailable}. Zernio does not keep its hourly numbers.`}</Callout>
         ) : null}
         {view === 'schedule' ? (
-          <div className="flex flex-1 flex-col justify-center divide-y divide-border">
+          <div className="@container flex flex-1 flex-col justify-center divide-y divide-border">
             {SCHEDULES.map((schedule) => (
               <ScheduleRow
                 key={schedule.kind}

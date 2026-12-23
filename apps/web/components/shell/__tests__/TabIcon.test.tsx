@@ -3,21 +3,17 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { cleanup, render } from '@testing-library/react';
-import { CAT_VIEW_BOX, CatMark, TabIcon, TAB_ICON_PATH } from '../MadisonMark';
+import { CAT_EYES, CAT_HEAD, CAT_VIEW_BOX, CatMark, TAB_ICON_PATH } from '../MadisonMark';
 
 afterEach(cleanup);
 
 const icon = readFileSync(join(__dirname, '../../../app/icon.svg'), 'utf8');
 
-describe('TabIcon', () => {
-  it('draws the browser tab icon: the same path bytes, tile and colours as app/icon.svg', () => {
+describe('the cat in its parts', () => {
+  it('is the head and two eyes of the tab icon, with no byte changed', () => {
     expect(icon).toContain(` d="${TAB_ICON_PATH}"`);
-    const { container } = render(<TabIcon />);
-    expect(container.querySelector('path')?.getAttribute('d')).toBe(TAB_ICON_PATH);
-    expect(container.querySelector('path')?.getAttribute('fill')).toBe('#fff');
-    expect(container.querySelector('rect')?.getAttribute('fill')).toBe('#1a1a1a');
-    expect(container.querySelector('svg')?.getAttribute('viewBox')).toBe('0 0 611.59 611.59');
-    expect(icon).toContain('viewBox="0 0 611.59 611.59"');
+    expect(CAT_EYES).toHaveLength(2);
+    expect([CAT_HEAD, ...CAT_EYES].join('')).toBe(TAB_ICON_PATH);
   });
 });
 

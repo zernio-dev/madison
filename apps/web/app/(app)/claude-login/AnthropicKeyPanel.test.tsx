@@ -113,6 +113,16 @@ describe('the Anthropic API key of the first-run page and of Settings', () => {
     expect(screen.queryByLabelText('Anthropic API key', { selector: 'input' })).toBeNull();
   });
 
+  it('has a check mark beside a saved key, and none beside one that Anthropic refuses', async () => {
+    key = { source: 'stored', last4: null, canStore: true, inSettings: false };
+    show({ subscription: true });
+    expect(await screen.findByRole('img', { name: 'Saved' })).toBeTruthy();
+    cleanup();
+    show({ subscription: true, refused: true });
+    expect(await screen.findByRole('button', { name: 'Change' })).toBeTruthy();
+    expect(screen.queryByRole('img', { name: 'Saved' })).toBeNull();
+  });
+
   it('says so when Anthropic did not answer the check: the key is saved, and its first use shows whether it works', async () => {
     fetchMock.mockImplementation(async (url, init) => {
       if (init?.method === 'PUT')

@@ -87,6 +87,15 @@ describe('madison agent client', () => {
     });
     fetchMock.mockResolvedValueOnce(Response.json({ codexLogin: 'none', codexKey: 'app' }));
     expect((await readAgentProvider()).codexSendsNoKey).toBe(false);
+    for (const [geminiKey, none] of [
+      [null, true],
+      ['app', false],
+      ['settings', false],
+      [undefined, null],
+    ] as const) {
+      fetchMock.mockResolvedValueOnce(Response.json({ geminiKey }));
+      expect((await readAgentProvider()).geminiSendsNoKey).toBe(none);
+    }
     // An agent from before the fields, or values it does not know: nothing is claimed.
     fetchMock.mockResolvedValueOnce(Response.json({ codexLogin: 'chatgpt', codexLoginRefused: 'api_key', codexEndpoint: 'yes' }));
     expect(await readAgentProvider()).toMatchObject({

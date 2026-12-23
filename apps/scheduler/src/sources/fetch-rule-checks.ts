@@ -33,6 +33,7 @@ const objectSchema = z.object({
       of: z.string().optional(),
       compareTo: z.unknown().optional(),
       actual: z.number().nullable(),
+      met: z.boolean().optional().catch(undefined),
     }),
   ),
   readings: z.array(z.object({ metric: z.string(), window: z.string(), actual: z.number().nullable() })).optional(),

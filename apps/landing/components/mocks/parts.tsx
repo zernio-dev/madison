@@ -26,17 +26,29 @@ export function Dot({ color, size = 4.92 }: { color: string; size?: number }) {
   return <span className="m-dot" style={{ background: color, width: size, height: size }} />;
 }
 
-export function PlatformLogo({ platform }: { platform: 'google' | 'meta' }) {
+/** A grey bar in the place of a text that nobody needs to read. It is as high as a line of the text; `width` is in em. */
+export function Bone({ width }: { width: number }) {
+  return <span className="bone" style={{ width: `${width}em` }} />;
+}
+
+export function PlatformLogo({ platform, size }: { platform: 'google' | 'meta'; size?: number }) {
   return (
-    <img className="m-logo" src={platform === 'google' ? '/landing/google-ads.webp' : '/landing/meta.webp'} alt="" width={12} height={12} />
+    <img
+      className="m-logo"
+      src={platform === 'google' ? '/landing/google-ads.webp' : '/landing/meta.webp'}
+      alt=""
+      width={12}
+      height={12}
+      style={size ? { width: size, height: size } : undefined}
+    />
   );
 }
 
 /** The colours of the product's charts and severities. */
 export const COLORS = {
-  critical: '#e05c5c',
-  warning: '#f2b84b',
-  info: '#4f8ef7',
+  critical: '#f1555a',
+  warning: '#ffb833',
+  info: '#3d98ff',
   ok: '#2ec4a6',
 };
 

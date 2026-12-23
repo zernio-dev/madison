@@ -7,6 +7,7 @@ import { type ChangeNarrowing, ChangeFilters, ChangesList, NO_CHANGE_FILTERS } f
 import { clearAllAction, FilterButton, ListActions } from './filters';
 import { HistoryFilters, HistoryList } from './HistoryList';
 import { JobsTable } from './JobsTable';
+import { CARD_BESIDE_LIST, LIST_BESIDE_CARD } from './list-table';
 import { ALL, ErrorBanner, isNarrowed, ListSkeleton, usePagedList } from './paged-list';
 import { ProblemsByCheck } from './ProblemsByCheck';
 import { IMPORTANT, OPEN_ONLY, ProblemFilters, ProblemsPanel } from './ProblemsPanel';
@@ -62,7 +63,7 @@ export function MonitoringTab({
   data: FeedResponse;
   view: MonitorView;
   state: MonitorState;
-  /** The card of the checks, over the runs they started. */
+  /** The card of the checks, beside the runs they started. */
   checks: ReactNode;
   onChange: (patch: Partial<MonitorState>) => void;
 }) {
@@ -108,7 +109,7 @@ export function MonitoringTab({
   const scopeFields = <ScopeFields scopes={data.scopes} value={scope} adGroups onChange={onChange} />;
   const setCount = (...values: string[]) => [state.campaignId, state.adGroupId, ...values].filter((value) => value !== ALL).length;
   return (
-    <div className="space-y-5">
+    <div className="space-y-(--size-page-gutter)">
       {view === 'signals' ? (
         <div className={`flex flex-wrap items-center justify-between gap-2 ${mediumControlsInRow}`}>
           <div className="flex flex-wrap items-center gap-2" role="group" aria-label="Filters">
@@ -176,12 +177,7 @@ export function MonitoringTab({
           />
         </div>
       ) : null}
-      {view === 'runs' ? (
-        <>
-          {checks}
-          {days}
-        </>
-      ) : null}
+      {view === 'runs' ? <div className={mediumControlsInRow}>{days}</div> : null}
       {error ? <ErrorBanner message={error.message} /> : null}
       {view === 'signals' ? (
         state.showHistory ? (
@@ -220,11 +216,14 @@ export function MonitoringTab({
         ) : null
       ) : null}
       {view === 'runs' ? (
-        jobs.data ? (
-          <JobsTable page={jobs.data} pager={jobs.pager} days={state.days} />
-        ) : jobs.isPending ? (
-          <ListSkeleton shape="rows" />
-        ) : null
+        <div className={LIST_BESIDE_CARD}>
+          <div className={CARD_BESIDE_LIST}>{checks}</div>
+          {jobs.data ? (
+            <JobsTable page={jobs.data} pager={jobs.pager} days={state.days} />
+          ) : jobs.isPending ? (
+            <ListSkeleton shape="rows" />
+          ) : null}
+        </div>
       ) : null}
     </div>
   );

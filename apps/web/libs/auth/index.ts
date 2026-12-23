@@ -1,7 +1,7 @@
 import { errorForLog } from '@madison/errors';
 import { headers } from 'next/headers';
 import { redirect } from 'next/navigation';
-import { and, eq, ne } from 'drizzle-orm';
+import { and, eq, gt, ne } from 'drizzle-orm';
 import { cache } from 'react';
 
 import { ErrorCodes } from '@madison/core/api/error-codes';
@@ -225,6 +225,23 @@ export async function requireStaffApi(): Promise<StaffCaller> {
   const { id, email, name, image } = session.user;
   const staff = { userId: id, email, name, image: image ?? null };
   return { ...staff, workspaceId: staffWorkspaceId(staff) };
+}
+
+/**
+ * A look whether the session of these headers is still open, for what outlives its own request (a stream) or ends the session (the log
+ * out). Null without a session. The look reads the row by its id, so it needs no request, and it throws when the database does not answer.
+ */
+export async function openSessionLook(requestHeaders: Headers): Promise<(() => Promise<boolean>) | null> {
+  const found = await getAuth().api.getSession({ headers: requestHeaders });
+  if (!found) return null;
+  const { id } = found.session;
+  return async () => {
+    const rows = await getDb()
+      .select({ id: madisonAuthSessions.id })
+      .from(madisonAuthSessions)
+      .where(and(eq(madisonAuthSessions.id, id), gt(madisonAuthSessions.expiresAt, new Date())));
+    return rows.length > 0;
+  };
 }
 
 /**

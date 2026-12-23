@@ -298,6 +298,8 @@ interface RuleConditionRead {
   of?: string;
   compareTo?: unknown;
   actual: number | null;
+  /** Whether the condition held: a rule of which one condition is enough also gives those that did not. */
+  met?: boolean;
 }
 
 /** What one of Madison's ad rules last saw: its latest run and the campaigns it holds an open alert on. */
@@ -368,6 +370,8 @@ export interface UserRuleState {
   level: string;
   /** What the rule does besides notify (`pause`, `adjust_budget`); empty for a monitoring rule. */
   changes: string[];
+  /** The account day that the rule's last run judged: what `yesterday` in its conditions counts from. */
+  today?: string | null;
   openAlerts: UserRuleAlert[];
 }
 

@@ -54,7 +54,7 @@ export function cloudflareApi({ token, accountId, fetchImpl = fetch }) {
       const errors = (json.errors ?? []).map((error) => `${error.code}: ${error.message}`).join('; ');
       throw Object.assign(
         new Error(`${method} ${path.replace(/[0-9a-f]{32}/g, '<id>')}: HTTP ${response.status}${errors ? ` (${errors})` : ''}`),
-        { status: response.status },
+        { status: response.status, codes: (json.errors ?? []).map((error) => error.code) },
       );
     }
     return json.result;

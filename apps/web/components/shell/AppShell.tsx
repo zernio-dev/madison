@@ -22,6 +22,7 @@ import { toast } from '@/components/ui/sonner';
 import { SIGN_OUT_FAILED, signOutHere } from '@/libs/auth/leave';
 import { cn } from '@/libs/utils/cn';
 
+import { NoticeSlotProvider } from './NoticeBar';
 import { CatMark, MadisonLogo } from './MadisonMark';
 import { ACCOUNTS_NAV, APP_NAV, appTrail, isNavActive, SETUP_NAV, type AppNavLabel } from './nav';
 import { Breadcrumb, TopBarFrame } from './TopBar';
@@ -98,6 +99,7 @@ export function AppShell({
 }) {
   const pathname = usePathname();
   const [signingOut, setSigningOut] = useState(false);
+  const [notices, setNotices] = useState<HTMLElement | null>(null);
   const trail = appTrail(pathname);
   const signOut = async () => {
     setSigningOut(true);
@@ -116,71 +118,81 @@ export function AppShell({
     <SidebarProvider
       data-surface="dashboard"
       data-page-canvas="background"
-      className="h-dvh min-h-0 overflow-hidden bg-background font-sans text-foreground [--size-sidebar:200px]"
+      className="h-dvh min-h-0 flex-col overflow-hidden bg-background font-sans text-foreground [--size-sidebar:200px]"
     >
-      <Sidebar collapsible="icon" className="border-r border-border">
-        <SidebarHeader>
-          <NavLink href="/" aria-label="Madison" className={cn('flex items-center px-2', companyName ? 'h-5' : 'h-8')}>
-            {/* Folded to icons, the wordmark would spill over the top bar's toggle: the cat of the tab icon stands in for it, so the
+      {/* The notices of a page (NoticeBar), over the sidebar and the top bar. */}
+      <div ref={setNotices} className="relative z-20 max-h-1/2 shrink-0 overflow-y-auto bg-background" />
+      <div className="relative flex min-h-0 flex-1">
+        {/* The sidebar fills what the notices leave, not the window. */}
+        <Sidebar collapsible="icon" className="absolute h-full border-r border-border">
+          <SidebarHeader>
+            <NavLink href="/" aria-label="Madison" className={cn('flex items-center px-2', companyName ? 'h-5' : 'h-8')}>
+              {/* Folded to icons, the wordmark would spill over the top bar's toggle: the cat of the tab icon stands in for it, so the
                 link is never an invisible spot. */}
-            <MadisonLogo className="h-3.5 group-data-[collapsible=icon]:hidden" />
-            <CatMark className="hidden size-4 group-data-[collapsible=icon]:block" />
-          </NavLink>
-          {/* Under the name, as text of its own: the link keeps its one name. Folded to icons, there is no room for it. */}
-          {companyName ? (
-            <p
-              data-testid="company-name"
-              title={companyName}
-              className="-mt-1.5 truncate px-2 text-xs leading-4 text-muted-foreground group-data-[collapsible=icon]:hidden"
-            >
-              {companyName}
-            </p>
-          ) : null}
-        </SidebarHeader>
-        <SidebarContent className="overflow-x-hidden">
-          <SidebarGroup className="overflow-x-hidden p-0">
-            <SidebarMenu>
-              {(setupOnly ? [] : [...(setupTab ? [SETUP_NAV] : []), ...APP_NAV, ...(accountsTab ? [ACCOUNTS_NAV] : [])]).map(
-                ({ href, label }) => {
-                  const Icon = NAV_ICONS[label];
-                  const active = isNavActive(pathname, href);
-                  return (
-                    <SidebarMenuItem key={href}>
-                      <SidebarMenuButton asChild isActive={active} tooltip={label} className={cn(NAV_ROW, active ? ACTIVE_ROW : IDLE_ROW)}>
-                        <NavLink href={href} aria-current={active ? 'page' : undefined}>
-                          <Icon aria-hidden className="size-4 shrink-0" />
-                          <span>{label}</span>
-                          {href === ACCOUNTS_NAV.href ? accountsBadge : null}
-                        </NavLink>
-                      </SidebarMenuButton>
-                    </SidebarMenuItem>
-                  );
-                },
-              )}
-            </SidebarMenu>
-          </SidebarGroup>
-        </SidebarContent>
-        <SidebarFooter>
-          <UserMenu
-            user={user}
-            settings={!setupOnly && Boolean(settingsBadge || settingsTab)}
-            settingsBadge={setupOnly ? null : settingsBadge}
-            yourData={setupOnly && yourData}
-            support={setupOnly}
-            signingOut={signingOut}
-            onSignOut={() => void signOut()}
-          />
-        </SidebarFooter>
-      </Sidebar>
-      <CloseMobileNavOnMove pathname={pathname} />
-      <SidebarInset className="min-h-0 overflow-hidden">
-        <TopBarFrame>
-          <Breadcrumb trail={trail} badge={setupOnly ? null : settingsBadge} />
-        </TopBarFrame>
-        <div id="app-content" className="min-h-0 flex-1 overflow-y-auto bg-sidebar p-(--size-page-gutter)">
-          {children}
-        </div>
-      </SidebarInset>
+              <MadisonLogo className="h-3.5 group-data-[collapsible=icon]:hidden" />
+              <CatMark className="hidden size-4 group-data-[collapsible=icon]:block" />
+            </NavLink>
+            {/* Under the name, as text of its own: the link keeps its one name. Folded to icons, there is no room for it. */}
+            {companyName ? (
+              <p
+                data-testid="company-name"
+                title={companyName}
+                className="-mt-1.5 truncate px-2 text-xs leading-4 text-muted-foreground group-data-[collapsible=icon]:hidden"
+              >
+                {companyName}
+              </p>
+            ) : null}
+          </SidebarHeader>
+          <SidebarContent className="overflow-x-hidden">
+            <SidebarGroup className="overflow-x-hidden p-0">
+              <SidebarMenu>
+                {(setupOnly ? [] : [...(setupTab ? [SETUP_NAV] : []), ...APP_NAV, ...(accountsTab ? [ACCOUNTS_NAV] : [])]).map(
+                  ({ href, label }) => {
+                    const Icon = NAV_ICONS[label];
+                    const active = isNavActive(pathname, href);
+                    return (
+                      <SidebarMenuItem key={href}>
+                        <SidebarMenuButton
+                          asChild
+                          isActive={active}
+                          tooltip={label}
+                          className={cn(NAV_ROW, active ? ACTIVE_ROW : IDLE_ROW)}
+                        >
+                          <NavLink href={href} aria-current={active ? 'page' : undefined}>
+                            <Icon aria-hidden className="size-4 shrink-0" />
+                            <span>{label}</span>
+                            {href === ACCOUNTS_NAV.href ? accountsBadge : null}
+                          </NavLink>
+                        </SidebarMenuButton>
+                      </SidebarMenuItem>
+                    );
+                  },
+                )}
+              </SidebarMenu>
+            </SidebarGroup>
+          </SidebarContent>
+          <SidebarFooter>
+            <UserMenu
+              user={user}
+              settings={!setupOnly && Boolean(settingsBadge || settingsTab)}
+              settingsBadge={setupOnly ? null : settingsBadge}
+              yourData={setupOnly && yourData}
+              support={setupOnly}
+              signingOut={signingOut}
+              onSignOut={() => void signOut()}
+            />
+          </SidebarFooter>
+        </Sidebar>
+        <CloseMobileNavOnMove pathname={pathname} />
+        <SidebarInset className="min-h-0 overflow-hidden">
+          <TopBarFrame>
+            <Breadcrumb trail={trail} badge={setupOnly ? null : settingsBadge} />
+          </TopBarFrame>
+          <div id="app-content" className="min-h-0 flex-1 overflow-y-auto bg-sidebar p-(--size-page-gutter)">
+            <NoticeSlotProvider value={notices}>{children}</NoticeSlotProvider>
+          </div>
+        </SidebarInset>
+      </div>
     </SidebarProvider>
   );
 }

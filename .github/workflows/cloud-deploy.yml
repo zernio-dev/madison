@@ -19,8 +19,10 @@
 # MADISON_CAP_SIGNUPS_PER_DAY (new workspaces per day; not set means 200, policy.ts's default; 0 closes sign-ups), which
 # become Worker vars. No step prints a secret, wrangler's output goes through .github/ci/public-log.sed (no account name, no email, no id of Cloudflare), and the
 # public repository does not print a failed migration's message (it
-# can name the database host). Without CLOUDFLARE_API_TOKEN, CLOUDFLARE_ACCOUNT_ID or MADISON_MIGRATIONS_URL the deploy stops with a notice
-# ("waiting for CI token") and the run stays green.
+# can name the database host). A secret or a variable that is missing stops the deploy before it changes anything.
+#
+# Two repositories, one app: each deploy notes its repository and commit on the app Worker, and a run that would replace a version of the
+# other repository, or a newer one, stops (.github/ci/live-version.mjs). By hand, with the live commit as `replaces`, it goes on.
 name: cloud-deploy
 
 on:
@@ -29,10 +31,16 @@ on:
   release:
     types: [published]
   workflow_dispatch:
+    inputs:
+      replaces:
+        description: "Only for a change of the repository that deploys, or a way back to an older version: the full commit that is live now"
+        required: false
+        default: ""
 
-# No wrangler telemetry from CI, in any step.
+# No wrangler telemetry from CI, in any step, and no log of wrangler on the disk.
 env:
   WRANGLER_SEND_METRICS: "false"
+  WRANGLER_WRITE_LOGS: "false"
 
 permissions:
   contents: read
@@ -90,54 +98,75 @@ jobs:
           retention-days: 1
 
   # One job and one runner for both Workers, in this order: the checks, the database, the workspace Worker (whose
-  # Durable Object class the app binds), the app Worker, the scheduler Worker, the health check. So one approval of the
-  # environment covers it. The smoke test in a browser is the next job.
+  # Durable Object class the app binds), the app Worker, the scheduler Worker, the health check, the smoke test in a
+  # browser. So one approval of the environment covers all of it.
   deploy:
     needs: build
     if: needs.build.outputs.environment != ''
-    runs-on: ubuntu-latest
-    outputs:
-      # The address that answered the health check, for the smoke job: empty when nothing was deployed.
-      url: ${{ steps.health.outputs.url }}
+    # As e2e.yml: Playwright 1.57 has no Chromium for a newer Ubuntu.
+    runs-on: ubuntu-24.04
     # The workspace Worker's container image is built here with Docker.
-    timeout-minutes: 40
+    timeout-minutes: 60
     environment: ${{ needs.build.outputs.environment }}
     # One deploy at a time per environment, also across refs; a newer one waits instead of cutting one off halfway.
     concurrency:
       group: cloud-deploy-${{ needs.build.outputs.environment }}
       cancel-in-progress: false
     steps:
-      - name: Check for the CI token
-        id: token
+      # Before anything changes. A deploy that goes on without one of them would leave a Worker behind, or empty a list.
+      - name: Check the environment's secrets and variables
         env:
-          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-          HAS_MIGRATIONS_URL: ${{ secrets.MADISON_MIGRATIONS_URL != '' }}
+          HAS_CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN != '' }}
+          HAS_CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID != '' }}
+          HAS_MADISON_MIGRATIONS_URL: ${{ secrets.MADISON_MIGRATIONS_URL != '' }}
+          HAS_MADISON_SECRET_KEY: ${{ secrets.MADISON_SECRET_KEY != '' }}
+          HAS_BETTER_AUTH_SECRET: ${{ secrets.BETTER_AUTH_SECRET != '' }}
+          HAS_R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID != '' }}
+          HAS_R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY != '' }}
+          HAS_AI_GATEWAY_TOKEN: ${{ secrets.AI_GATEWAY_TOKEN != '' }}
+          HAS_TURNSTILE_SECRET_KEY: ${{ secrets.TURNSTILE_SECRET_KEY != '' }}
+          # `-` is a list with nobody.
+          HAS_MADISON_STAFF_EMAILS: ${{ secrets.MADISON_STAFF_EMAILS != '' }}
+          HAS_MADISON_STAFF_ZERNIO_IDS: ${{ secrets.MADISON_STAFF_ZERNIO_IDS != '' }}
+          HAS_CLOUD_URL: ${{ vars.CLOUD_URL != '' }}
+          HAS_TURNSTILE_SITE_KEY: ${{ vars.TURNSTILE_SITE_KEY != '' }}
         run: |
-          if [ -z "$CLOUDFLARE_API_TOKEN" ] || [ -z "$CLOUDFLARE_ACCOUNT_ID" ] || [ "$HAS_MIGRATIONS_URL" != "true" ]; then
-            echo "::notice::waiting for CI token: the environment lacks CLOUDFLARE_API_TOKEN, CLOUDFLARE_ACCOUNT_ID or MADISON_MIGRATIONS_URL, so nothing was deployed"
-            echo "ready=false" >> "$GITHUB_OUTPUT"
-          else
-            echo "ready=true" >> "$GITHUB_OUTPUT"
+          set -euo pipefail
+          missing=()
+          for name in CLOUDFLARE_API_TOKEN CLOUDFLARE_ACCOUNT_ID MADISON_MIGRATIONS_URL MADISON_SECRET_KEY BETTER_AUTH_SECRET \
+            R2_ACCESS_KEY_ID R2_SECRET_ACCESS_KEY AI_GATEWAY_TOKEN TURNSTILE_SECRET_KEY MADISON_STAFF_EMAILS \
+            MADISON_STAFF_ZERNIO_IDS CLOUD_URL TURNSTILE_SITE_KEY; do
+            has="HAS_$name"
+            if [ "${!has}" != "true" ]; then missing+=("$name"); fi
+          done
+          if [ "${#missing[@]}" -gt 0 ]; then
+            echo "::error::Nothing was changed: this environment has no ${missing[*]}"
+            exit 1
           fi
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-        if: steps.token.outputs.ready == 'true'
         with:
           persist-credentials: false
+          # The whole history, for the check that the live version is in it.
+          fetch-depth: 0
       # The install gives wrangler (apps/web's, at the version of the lock file) and the workspace Worker's packages.
       - uses: ./.github/actions/setup
-        if: steps.token.outputs.ready == 'true'
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        if: steps.token.outputs.ready == 'true'
         with:
           name: cloud-web
           path: apps/web
+      - name: Check the live version
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          REPLACES: ${{ inputs.replaces }}
+        run: |
+          set -euo pipefail
+          node .github/ci/live-version.mjs 2>&1 | sed -u -E -f "$GITHUB_WORKSPACE/.github/ci/public-log.sed"
       # Each wrangler.jsonc gives a Hyperdrive id as `hyperdrive:<config name>` (cloud-db-setup.yml makes the configs):
       # the id of that config replaces it. The workspace Worker's config is written as JSON next to its wrangler.jsonc,
       # so its relative paths (main, the Dockerfile) stay right.
       # A config of that name that points to another database than MADISON_MIGRATIONS_URL's is refused.
       - name: Set the Hyperdrive ids
-        if: steps.token.outputs.ready == 'true'
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
@@ -150,10 +179,8 @@ jobs:
           node scripts/cloud/hyperdrive.mjs fill infra/worker/wrangler.jsonc infra/worker/wrangler.deploy.json 2>&1 | sed -u -E -f "$GITHUB_WORKSPACE/.github/ci/public-log.sed"
       # Settings checked before anything changes, the database included.
       - name: Refuse ids and settings that are not set yet
-        if: steps.token.outputs.ready == 'true'
         env:
           CLOUD_URL: ${{ vars.CLOUD_URL }}
-          HAS_SECRET_KEY: ${{ secrets.MADISON_SECRET_KEY != '' }}
           HAS_ZERNIO_LOGIN: ${{ secrets.ZERNIO_LOGIN_CLIENT_ID != '' && secrets.ZERNIO_LOGIN_CLIENT_SECRET != '' }}
           # A lower-case DNS name of two labels or more, after https://.
           ORIGIN_ONLY: '^https://[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$'
@@ -173,11 +200,6 @@ jobs:
             echo "::error::A Worker config still has an id that is not set (not-provisioned-yet or hyperdrive:<name>), or could not be read"
             exit 1
           fi
-          # The app and the scheduler open the workspaces' stored keys with it: stop before the database changes.
-          if [ "$HAS_SECRET_KEY" != "true" ]; then
-            echo "::error::Set the secret MADISON_SECRET_KEY of this environment"
-            exit 1
-          fi
           # Who signs people in (apps/web/wrangler.jsonc). With Zernio it needs Madison's client there: without it the app would fall
           # back to Google (libs/auth/config.ts), and nobody would see why.
           sign_in="$(jq -rs 'map(.vars.MADISON_SIGN_IN // empty) | first // "google"' "${configs[@]}")"
@@ -195,11 +217,6 @@ jobs:
               ;;
           esac
           echo "People sign in with: $sign_in"
-          # Unlike a secret, a var that a deploy leaves out is deleted from the Worker, and sign-in needs BETTER_AUTH_URL.
-          if [ -z "$CLOUD_URL" ]; then
-            echo "::error::Set the variable CLOUD_URL of this environment: the app's address, the Worker's BETTER_AUTH_URL"
-            exit 1
-          fi
           # Only `https://<host>`: no path, port, query or end slash. better-auth adds /api/auth to it (Google's redirect is
           # CLOUD_URL/api/auth/callback/google, so the Google client must list exactly that), Turnstile accepts only its
           # host, and the app Worker's custom domain is its host.
@@ -219,7 +236,6 @@ jobs:
       # from it. It waits for a free slot (about 2 minutes) when the database is full.
       - name: Read the database's connections
         id: room
-        if: steps.token.outputs.ready == 'true'
         env:
           MADISON_MIGRATIONS_URL: ${{ secrets.MADISON_MIGRATIONS_URL }}
           PRINT_ERRORS: ${{ github.repository == 'zernio-dev/madison-dev' }}
@@ -241,15 +257,15 @@ jobs:
       # Each Hyperdrive config may open only its share of the database (scripts/cloud/hyperdrive.mjs sizeOriginLimits), so the
       # app's pools never take the slots that the migrations and the deploy's checks need. Only that field changes.
       - name: Set the Hyperdrive connection limits
-        if: steps.token.outputs.ready == 'true'
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
           MAX_CONNECTIONS: ${{ steps.room.outputs.max_connections }}
           RESERVED: ${{ steps.room.outputs.reserved }}
-        run: node scripts/cloud/hyperdrive.mjs limit "$MAX_CONNECTIONS" "$RESERVED"
+        run: |
+          set -euo pipefail
+          node scripts/cloud/hyperdrive.mjs limit "$MAX_CONNECTIONS" "$RESERVED" 2>&1 | sed -u -E -f "$GITHUB_WORKSPACE/.github/ci/public-log.sed"
       - name: Migrate the database
-        if: steps.token.outputs.ready == 'true'
         env:
           DATABASE_URL: ${{ secrets.MADISON_MIGRATIONS_URL }}
           MADISON_MIGRATIONS_URL: ${{ secrets.MADISON_MIGRATIONS_URL }}
@@ -290,7 +306,6 @@ jobs:
       # The Worker gets this secret in the next step. A bad one stops every model call of the cloud, but not the deploy: that can
       # bring other fixes. The smoke test's check 6 turns red then.
       - name: Check the AI Gateway token
-        if: steps.token.outputs.ready == 'true'
         env:
           AI_GATEWAY_TOKEN: ${{ secrets.AI_GATEWAY_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
@@ -299,10 +314,8 @@ jobs:
           echo "::warning title=AI Gateway token::${said:-the check did not run}"
       # The workspace Worker (infra/worker): the Workspace Durable Object and its sandbox container. wrangler builds the
       # container image with Docker, which the runner has. Its Worker secrets come from the environment secrets of the
-      # same names; until all of them are set it deploys nothing, names the missing ones, and the app Worker goes out
-      # without the WORKSPACE binding (next step).
+      # same names.
       - name: Deploy the workspace Worker
-        if: steps.token.outputs.ready == 'true'
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
@@ -318,18 +331,12 @@ jobs:
           WORKER_SECRET_ZERNIO_LOGIN_CLIENT_SECRET: ${{ secrets.ZERNIO_LOGIN_CLIENT_SECRET }}
         run: |
           set -euo pipefail
-          missing=()
-          for name in R2_ACCESS_KEY_ID R2_SECRET_ACCESS_KEY AI_GATEWAY_TOKEN MADISON_SECRET_KEY; do
-            value_name="WORKER_SECRET_$name"
-            if [ -z "${!value_name}" ]; then missing+=("$name"); fi
-          done
-          if [ "${#missing[@]}" -gt 0 ]; then
-            echo "::warning::the workspace Worker was not deployed: the environment has no ${missing[*]}"
-            exit 0
-          fi
           umask 077
           secrets_file="$(mktemp "$RUNNER_TEMP/workspace-secrets.XXXXXX")"
-          trap 'rm -f -- "$secrets_file"' EXIT
+          # wrangler logs Docker in to Cloudflare's image store. The login goes into a folder of this step, and goes away with it.
+          DOCKER_CONFIG="$(mktemp -d "$RUNNER_TEMP/docker-login.XXXXXX")"
+          export DOCKER_CONFIG
+          trap 'rm -f -- "$secrets_file"; rm -rf -- "$DOCKER_CONFIG"' EXIT
           # jq reads the values from its environment; they never pass through a command line or the log.
           jq -n 'env | with_entries(select((.key | startswith("WORKER_SECRET_")) and .value != "") | .key |= ltrimstr("WORKER_SECRET_"))' > "$secrets_file"
           echo "Worker secrets set by this deploy: $(jq -r 'keys | join(", ")' "$secrets_file")"
@@ -339,20 +346,18 @@ jobs:
             --secrets-file "$secrets_file" \
             --var "R2_ENDPOINT:https://$CLOUDFLARE_ACCOUNT_ID.r2.cloudflarestorage.com" \
             --var "AI_GATEWAY_ACCOUNT_ID:$CLOUDFLARE_ACCOUNT_ID" 2>&1 | sed -u -E -f "$GITHUB_WORKSPACE/.github/ci/public-log.sed"
-      # Cloudflare refuses a binding to a class in a Worker that does not exist: while the workspace Worker waits for
-      # its secrets, the app goes out without WORKSPACE (no app code reads it yet), with a warning.
+      # Cloudflare refuses a binding to a class in a Worker that does not exist: such a binding is left out, with a warning.
       - name: Leave out a binding to a Worker that is not deployed yet
-        if: steps.token.outputs.ready == 'true'
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
         run: |
           set -euo pipefail
           find apps/web/dist -name wrangler.json -print0 | while IFS= read -r -d '' config; do
-            node scripts/cloud/hyperdrive.mjs drop-undeployed "$config"
+            node scripts/cloud/hyperdrive.mjs drop-undeployed "$config" 2>&1 | sed -u -E -f "$GITHUB_WORKSPACE/.github/ci/public-log.sed"
           done
       - name: Deploy the app Worker
-        if: steps.token.outputs.ready == 'true'
+        id: app
         working-directory: apps/web
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
@@ -375,7 +380,7 @@ jobs:
           WORKER_SECRET_MADISON_STAFF_EMAILS: ${{ secrets.MADISON_STAFF_EMAILS || '-' }}
           WORKER_SECRET_MADISON_STAFF_ZERNIO_IDS: ${{ secrets.MADISON_STAFF_ZERNIO_IDS || '-' }}
           # Public values, from the environment's variables: vars of the Worker (wrangler deploy --var). Unlike a secret, a
-          # var that a deploy leaves out is deleted from the Worker: an earlier step requires CLOUD_URL.
+          # var that a deploy leaves out is deleted from the Worker: the first step requires CLOUD_URL and TURNSTILE_SITE_KEY.
           # BETTER_AUTH_URL is the app's own address (Google sends people back to it; Turnstile checks its host).
           VAR_BETTER_AUTH_URL: ${{ vars.CLOUD_URL }}
           VAR_TURNSTILE_SITE_KEY: ${{ vars.TURNSTILE_SITE_KEY }}
@@ -384,6 +389,10 @@ jobs:
           # New workspaces per UTC day (packages/core/limits/policy.ts). Empty means 200, policy.ts's default. 0 closes
           # sign-ups: members and invite links still get in; anyone else gets /waitlist.
           VAR_MADISON_CAP_SIGNUPS_PER_DAY: ${{ vars.MADISON_CAP_SIGNUPS_PER_DAY }}
+          # What is live after this deploy, for the next one (.github/ci/live-version.mjs). The app does not read it.
+          VAR_MADISON_DEPLOYED_FROM: ${{ github.repository }}@${{ github.sha }}
+          # How many people are staff is not for a public log.
+          PRINT_COUNTS: ${{ github.repository == 'zernio-dev/madison-dev' }}
         run: |
           set -euo pipefail
           umask 077
@@ -396,7 +405,7 @@ jobs:
           entries() { jq -r --arg list "$1" --arg rule "$2" '[.[$list] | splits(",") | gsub("^\\s+|\\s+$"; "") | select(test($rule; "i"))] | length' "$secrets_file"; }
           staff_emails="$(entries MADISON_STAFF_EMAILS '^[^@\s]+@[^@\s]+$')"
           staff_ids="$(entries MADISON_STAFF_ZERNIO_IDS '^[0-9a-f]{24}$')"
-          echo "Who may open the staff page (/admin): $staff_emails Google addresses and $staff_ids Zernio ids"
+          if [ "$PRINT_COUNTS" = "true" ]; then echo "Who may open the staff page (/admin): $staff_emails Google addresses and $staff_ids Zernio ids"; fi
           if [ "$staff_emails" = 0 ] && [ "$staff_ids" = 0 ]; then
             echo "::notice::Nobody can open the staff page (/admin): set the secret MADISON_STAFF_EMAILS of this environment, then deploy again"
           fi
@@ -409,7 +418,7 @@ jobs:
           echo "New workspaces per day: $VAR_MADISON_CAP_SIGNUPS_PER_DAY"
           vars=()
           var_names=()
-          for name in BETTER_AUTH_URL TURNSTILE_SITE_KEY CRISP_WEBSITE_ID MADISON_CAP_SIGNUPS_PER_DAY; do
+          for name in BETTER_AUTH_URL TURNSTILE_SITE_KEY CRISP_WEBSITE_ID MADISON_CAP_SIGNUPS_PER_DAY MADISON_DEPLOYED_FROM; do
             value_name="VAR_$name"
             if [ -n "${!value_name}" ]; then
               vars+=(--var "$name:${!value_name}")
@@ -427,7 +436,6 @@ jobs:
       # The scheduler's Worker (apps/scheduler/wrangler.jsonc): the hourly cron and the sweeps' queue consumer, after the
       # database and the app. Its config, with the Hyperdrive ids set, is written as JSON beside its wrangler.jsonc.
       - name: Deploy the scheduler Worker
-        if: steps.token.outputs.ready == 'true'
         working-directory: apps/scheduler
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
@@ -444,8 +452,7 @@ jobs:
           set -euo pipefail
           node ../../scripts/cloud/hyperdrive.mjs fill wrangler.jsonc wrangler.deploy.json 2>&1 | sed -u -E -f "$GITHUB_WORKSPACE/.github/ci/public-log.sed"
           unset MADISON_MIGRATIONS_URL
-          # The scheduler needs the workspace Worker's class (WORKSPACE): while that Worker waits for its secrets, the
-          # scheduler is not deployed either.
+          # The scheduler needs the workspace Worker's class (WORKSPACE): without that Worker it is not deployed either.
           missing="$(node ../../scripts/cloud/hyperdrive.mjs missing-classes wrangler.deploy.json)"
           if [ -n "$missing" ]; then
             echo "::warning::the scheduler Worker was not deployed: $missing"
@@ -470,7 +477,6 @@ jobs:
           pnpm exec wrangler deploy --config wrangler.deploy.json --secrets-file "$secrets_file" 2>&1 | sed -u -E -f "$GITHUB_WORKSPACE/.github/ci/public-log.sed"
       - name: Smoke check
         id: health
-        if: steps.token.outputs.ready == 'true'
         env:
           # The app's own address, through its custom domain.
           CLOUD_URL: ${{ vars.CLOUD_URL }}
@@ -497,7 +503,7 @@ jobs:
             done
             return 1
           }
-          # The address that answered, for the smoke job.
+          # The address that answered, for the smoke test.
           if healthy CLOUD_URL "$CLOUD_URL"; then
             echo "url=$CLOUD_URL" >> "$GITHUB_OUTPUT"
             exit 0
@@ -511,39 +517,29 @@ jobs:
       # Madison's Workers have no address on workers.dev: Cloudflare's setting of each one, and the old address itself. It prints
       # no address. It runs also when the app's own address does not answer yet.
       - name: No address on workers.dev
-        if: ${{ !cancelled() && steps.token.outputs.ready == 'true' && steps.health.outcome != 'skipped' }}
+        if: ${{ !cancelled() && steps.health.outcome != 'skipped' }}
         timeout-minutes: 10
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
         run: node .github/ci/workers-dev-off.mjs madison madison-workspace madison-scheduler
 
-  # The smoke test (e2e/cloud-smoke), after a deploy whose health check passed: the deployed app in one browser, signed in
-  # as the test person of the test workspace (never a real person, never a workspace with an ad account). A job of its own,
-  # so a browser problem never marks the deploy red: the Workers are live by then and nothing is rolled back, so a red
-  # smoke job means a deployed app that fails a check, not "not deployed". ubuntu-24.04, as e2e.yml: Playwright 1.57 has no
-  # Chromium for a newer Ubuntu. It uses the same GitHub environment for the database and the sign-in secret: in the public
-  # repository that asks the environment's reviewer once more.
-  smoke:
-    needs: [build, deploy]
-    # Also when the step after the health check (no address on workers.dev) is red: the new version is live and must be tested.
-    if: ${{ !cancelled() && needs.deploy.outputs.url != '' }}
-    runs-on: ubuntu-24.04
-    timeout-minutes: 20
-    environment: ${{ needs.build.outputs.environment }}
-    # One smoke test at a time per environment: one run's close must not end another run's session.
-    concurrency:
-      group: cloud-smoke-${{ needs.build.outputs.environment }}
-      cancel-in-progress: false
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-        with:
-          persist-credentials: false
-      - uses: ./.github/actions/setup
+      # The smoke test (e2e/cloud-smoke), after a deploy whose health check passed: the deployed app in one browser, signed in
+      # as the test person of the test workspace (never a real person, never a workspace with an ad account). It is in this job, so
+      # one approval is enough and the database password stays in this environment. Each key is in the env of the step that needs it, and
+      # the steps of the browser get none. The Workers are live by then and nothing is rolled back: the last step says so when a check is red.
+      # It runs also when the step before (no address on workers.dev) is red: the new version is live and must be tested.
+      - name: No login of the deploy is left
+        id: clean
+        if: ${{ !cancelled() && steps.health.outputs.url != '' }}
+        run: .github/ci/nothing-left.sh
       # Before the session opens: the install can take minutes, and the session's 15 minutes are for the test.
       # The runner has the libraries that Chromium needs. Playwright's --with-deps also asks apt for fonts and updates, and a slow package
       # mirror held it for minutes: it is only the way back, when the browser does not start without it.
       - name: Install the smoke test's browser
+        id: browser
+        if: ${{ !cancelled() && steps.clean.outcome == 'success' }}
+        timeout-minutes: 15
         working-directory: e2e
         run: |
           starts() {
@@ -569,12 +565,18 @@ jobs:
             sudo dpkg --configure -a || true
           done
           exit 1
+      # After the install, whose way back needs root.
+      - name: The rest of the job cannot become root
+        id: no-root
+        if: ${{ !cancelled() && steps.browser.outcome == 'success' }}
+        run: .github/ci/no-root.sh
       # apps/web/scripts/cloud-smoke-session.ts makes the test person and workspace if missing and opens one session of 15
       # minutes: a row of the sessions table, as a Google sign-in makes one, with better-auth's signed cookie. No sign-in
       # path is added. The deploy's migration guard has passed, and it refuses while the check of an adopted workspace is
       # still due.
       - name: Open the smoke test's session
         id: smoke-session
+        if: ${{ !cancelled() && steps.no-root.outcome == 'success' }}
         env:
           MADISON_MIGRATIONS_URL: ${{ secrets.MADISON_MIGRATIONS_URL }}
           BETTER_AUTH_SECRET: ${{ secrets.BETTER_AUTH_SECRET }}
@@ -598,6 +600,7 @@ jobs:
       # The other checks run also when this step fails.
       - name: Open the sessions for the chat turns
         id: turns-session
+        if: ${{ !cancelled() && steps.smoke-session.outcome == 'success' }}
         env:
           MADISON_MIGRATIONS_URL: ${{ secrets.MADISON_MIGRATIONS_URL }}
           BETTER_AUTH_SECRET: ${{ secrets.BETTER_AUTH_SECRET }}
@@ -617,10 +620,12 @@ jobs:
       # One line per check: PASS, FAIL or SKIP. No trace, no video, no report: a trace would hold the cookie.
       - name: Smoke test
         if: ${{ !cancelled() && steps.smoke-session.outcome == 'success' }}
+        # Over the suite's own limit (14 minutes), and a step that ends here is red: the last step runs.
+        timeout-minutes: 16
         working-directory: e2e
         env:
           # The address that answered the deploy's health check.
-          SMOKE_URL: ${{ needs.deploy.outputs.url }}
+          SMOKE_URL: ${{ steps.health.outputs.url }}
           SMOKE_COOKIE_FILE: ${{ runner.temp }}/smoke-cookie.json
           SMOKE_TURNS_COOKIE_FILE: ${{ runner.temp }}/smoke-turns-cookie.json
           SMOKE_GEMINI_COOKIE_FILE: ${{ runner.temp }}/smoke-gemini-cookie.json
@@ -652,3 +657,15 @@ jobs:
           path: e2e/cloud-smoke/test-results/**/*.png
           if-no-files-found: ignore
           retention-days: 3
+      # The last line of a run that got red or was cancelled after the app Worker. The run ends with it, so the way back waits for nothing.
+      - name: The new version is live
+        if: ${{ (failure() || cancelled()) && steps.app.outcome == 'success' }}
+        env:
+          REPOSITORY: ${{ github.repository }}
+        run: |
+          if [ "$REPOSITORY" = "zernio-dev/madison-dev" ]; then
+            back="push a revert to main"
+          else
+            back="gh workflow run cloud-deploy.yml -R $REPOSITORY --ref <older tag> -f replaces=$GITHUB_SHA"
+          fi
+          echo "::error::The new version of the app IS live, and a later step is red or was cancelled (above). To go back: $back"

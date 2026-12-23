@@ -77,7 +77,7 @@ function OtherWays({ model, onChange }: { model: ModelStatus; onChange: (model: 
   };
   return (
     <details className="text-sm text-muted-foreground">
-      <summary className="cursor-pointer font-medium text-foreground">Other ways</summary>
+      <summary className="cursor-pointer font-medium text-foreground hover:text-muted-foreground">Other ways</summary>
       <div className="mt-2 space-y-2">
         <p>Run this in a terminal, in Madison&apos;s folder, and follow the steps that it prints:</p>
         {model.codexSignIn ? (
@@ -106,7 +106,16 @@ function OtherWays({ model, onChange }: { model: ModelStatus; onChange: (model: 
  * `codex login status` says signed in. The login stays in Codex's folder: it never reaches this page or the agent's commands.
  * The terminal command stays under "Other ways".
  */
-export function DeviceSignIn({ model, onChange }: { model: ModelStatus; onChange: (model: ModelStatus) => void }) {
+export function DeviceSignIn({
+  model,
+  stated = false,
+  onChange,
+}: {
+  model: ModelStatus;
+  /** The row around it says the state of the login. */
+  stated?: boolean;
+  onChange: (model: ModelStatus) => void;
+}) {
   const [signIn, setSignIn] = useState<CodexDeviceSignIn | null>(null);
   // False when the agent service does not offer the button (older, or down): only the other ways are left.
   const [offered, setOffered] = useState(true);
@@ -176,12 +185,12 @@ export function DeviceSignIn({ model, onChange }: { model: ModelStatus; onChange
   const state = keyOfLogin ? { label: 'Key refused', variant: 'danger' as const } : CODEX_STATE[model.codexLogin ?? 'unknown'];
   return (
     <div className="space-y-2" role="group" aria-label="ChatGPT login">
-      {model.codexLogin === 'none' ? null : (
+      {stated || model.codexLogin === 'none' ? null : (
         <div className="flex">
           <StatusPill label={state.label} variant={state.variant} />
         </div>
       )}
-      {model.codexLogin === 'refused' ? (
+      {model.codexLogin === 'refused' && !stated ? (
         <p className="text-sm text-foreground">
           {keyOfLogin
             ? 'OpenAI refused the API key that Codex logged in with (codex login). Log in with ChatGPT, or use an API key.'
@@ -197,7 +206,7 @@ export function DeviceSignIn({ model, onChange }: { model: ModelStatus; onChange
               href={signIn.url}
               target="_blank"
               rel="noopener noreferrer"
-              className="inline-flex items-center gap-1 text-sm font-medium text-foreground underline underline-offset-2"
+              className="inline-flex items-center gap-1 text-sm font-medium text-foreground underline underline-offset-2 hover:text-muted-foreground"
             >
               {signIn.url.replace(/^https:\/\//, '')}
               <ExternalLink aria-hidden className="size-4" />

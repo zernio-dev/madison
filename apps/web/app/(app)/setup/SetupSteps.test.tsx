@@ -317,17 +317,20 @@ describe('Settings > Connections: the one Claude row', () => {
     );
 
   it('says that Claude is logged in, with no field, no value, and no line of what it uses', () => {
-    for (const login of [
-      { state: 'ok' as const, setup: 'docker' as const, kind: 'api_key' as const, setting: 'ANTHROPIC_API_KEY' as const },
-      { state: 'ok' as const, setup: 'docker' as const, kind: 'token' as const, setting: 'CLAUDE_CODE_OAUTH_TOKEN' as const },
-    ]) {
+    for (const [login, state] of [
+      [{ state: 'ok' as const, setup: 'docker' as const, kind: 'api_key' as const, setting: 'ANTHROPIC_API_KEY' as const }, 'Key saved'],
+      [
+        { state: 'ok' as const, setup: 'docker' as const, kind: 'token' as const, setting: 'CLAUDE_CODE_OAUTH_TOKEN' as const },
+        'Logged in',
+      ],
+    ] as const) {
       const { unmount } = view(login);
-      const row = screen.getByRole('group', { name: 'Claude' });
-      expect(within(row).getByText('Logged in')).toBeTruthy();
-      expect(row.textContent).toBe('ClaudeLogged in');
+      const row = screen.getByRole('group', { name: 'Claude login' });
+      expect(within(row).getByText(state)).toBeTruthy();
+      expect(row.textContent).toBe(`${login.kind === 'api_key' ? 'Anthropic API key' : 'Claude login'}${state}`);
       expect(row.querySelector('input')).toBeNull();
       expect(screen.queryByRole('button', { name: /token/i })).toBeNull();
-      expect(screen.getAllByRole('group', { name: 'Claude' })).toHaveLength(1);
+      expect(screen.getAllByRole('group', { name: 'Claude login' })).toHaveLength(1);
       unmount();
     }
   });
@@ -338,9 +341,9 @@ describe('Settings > Connections: the one Claude row', () => {
         : Response.json({}),
     );
     view(NEEDED);
-    const row = screen.getByRole('group', { name: 'Claude' });
+    const row = screen.getByRole('group', { name: 'Claude login' });
     expect(await within(row).findByText('scripts/setup --claude-login')).toBeTruthy();
-    expect(within(row).queryByText('Login needed')).toBeNull();
+    expect(within(row).getByText('Login needed')).toBeTruthy();
     expect(row.textContent).not.toMatch(/\.env|token/);
     expect(row.querySelector('input')).toBeNull();
   });
@@ -368,7 +371,7 @@ describe('the Anthropic API key in the Claude row', () => {
 
   it('takes a key when the agent has no login of its settings, in place of the card of steps', async () => {
     view({ state: 'needed', setup: 'docker', kind: null, setting: null, loginSource: null });
-    const row = screen.getByRole('group', { name: 'Claude' });
+    const row = screen.getByRole('group', { name: 'Claude login' });
     expect(await within(row).findByLabelText('Anthropic API key', { selector: 'input' })).toBeTruthy();
     expect(screen.queryByRole('group', { name: 'Log in to Claude' })).toBeNull();
   });
@@ -456,7 +459,7 @@ describe('the Anthropic API key in the Claude row', () => {
       </QueryClientProvider>
     );
     const { rerender } = render(at({}));
-    const row = screen.getByRole('group', { name: 'Claude' });
+    const row = screen.getByRole('group', { name: 'Claude login' });
     const signIn = () => row.querySelector('code, button, input');
     expect(signIn()).toBeNull();
     rerender(at({ agentDown: true, claude: null, model: undefined }));
@@ -464,17 +467,20 @@ describe('the Anthropic API key in the Claude row', () => {
     expect(signIn()).toBeNull();
   });
 
-  it('shows a key saved in Madison as a check mark, with the way to change or remove it', async () => {
+  it('shows a key saved in Madison one time, with the way to change or remove it', async () => {
     view(
       { state: 'ok', setup: 'docker', kind: 'api_key', setting: 'ANTHROPIC_API_KEY', loginSource: 'app' },
       { source: 'stored', last4: 'wxyz', canStore: true, inSettings: false },
     );
-    const row = screen.getByRole('group', { name: 'Claude' });
-    expect(within(row).getByText('Logged in')).toBeTruthy();
-    expect(await within(row).findByRole('img', { name: 'Saved' })).toBeTruthy();
+    const row = screen.getByRole('group', { name: 'Claude login' });
+    // Nobody checked that the key works now, so it is not "Logged in".
+    expect(within(row).getByText('Key saved')).toBeTruthy();
     expect(row.textContent).not.toContain('wxyz');
     expect(await within(row).findByRole('button', { name: 'Change' })).toBeTruthy();
     expect(within(row).getByRole('button', { name: 'Remove' })).toBeTruthy();
+    // The row names the key and says its state: nothing says it again under it.
+    expect(within(row).getAllByText('Anthropic API key')).toHaveLength(1);
+    expect(within(row).queryByRole('img', { name: 'Saved' })).toBeNull();
   });
 
   it('has no field when the login is in .env, or the agent is too old to say, or Madison runs without Docker', async () => {
@@ -490,7 +496,7 @@ describe('the Anthropic API key in the Claude row', () => {
         await new Promise((resolve) => setTimeout(resolve, 20));
       });
       expect(screen.queryByRole('group', { name: 'Anthropic API key' })).toBeNull();
-      expect(screen.getByRole('group', { name: 'Claude' }).querySelector('input')).toBeNull();
+      expect(screen.getByRole('group', { name: 'Claude login' }).querySelector('input')).toBeNull();
       unmount();
     }
     // A token of .env that Claude refuses: the reason, in place of a field that would change nothing.
@@ -503,7 +509,7 @@ describe('the Anthropic API key in the Claude row', () => {
       { state: 'ok', setup: 'docker', kind: 'api_key', setting: 'ANTHROPIC_API_KEY', loginSource: 'settings' },
       { source: 'stored', last4: 'abcd', canStore: true, inSettings: true },
     );
-    const row = screen.getByRole('group', { name: 'Claude' });
+    const row = screen.getByRole('group', { name: 'Claude login' });
     expect(await within(row).findByRole('button', { name: 'Remove saved key' })).toBeTruthy();
   });
 });

@@ -32,6 +32,8 @@ export function ProviderKeyField({
   status,
   inSettings,
   otherLogin = false,
+  marked = true,
+  titled = true,
   onChange,
 }: {
   name: ProviderKeyName;
@@ -39,6 +41,10 @@ export function ProviderKeyField({
   inSettings: boolean;
   /** Another login of the provider works: with no key saved, the field then opens only on request. */
   otherLogin?: boolean;
+  /** Off for a key that the provider refuses, or of which a row says the state: it has no check mark then. */
+  marked?: boolean;
+  /** Off where the row around it names the key and says its state. */
+  titled?: boolean;
   onChange: (model: ModelStatus) => void;
 }) {
   const queryClient = useQueryClient();
@@ -87,10 +93,12 @@ export function ProviderKeyField({
   if (inSettings)
     return (
       <div className="space-y-2" role="group" aria-label={label}>
-        <p className="flex flex-wrap items-center gap-2 text-sm font-medium text-foreground">
-          {label}
-          <StatusPill label="Set in .env" variant="success" />
-        </p>
+        {titled ? (
+          <p className="flex flex-wrap items-center gap-2 text-sm font-medium text-foreground">
+            {label}
+            <StatusPill label="Set in .env" variant={marked ? 'success' : 'neutral'} />
+          </p>
+        ) : null}
         {status.source === 'none' ? null : (
           <Button type="button" size="sm" variant="ghost-danger" loading={busy} onClick={() => void remove()}>
             {busy ? 'Removing…' : 'Remove saved key'}
@@ -131,7 +139,9 @@ export function ProviderKeyField({
       {form ? (
         // A person who types here keeps the field, and what the save says, when the other login starts to work meanwhile.
         <form onSubmit={save} onInput={() => setAsked(true)} className="space-y-2">
-          <Label htmlFor={id}>{label}</Label>
+          <Label htmlFor={id} className={titled ? undefined : 'sr-only'}>
+            {label}
+          </Label>
           <div className="flex flex-wrap gap-2">
             <Input
               id={id}
@@ -157,10 +167,12 @@ export function ProviderKeyField({
         </form>
       ) : (
         <div className="space-y-2">
-          <p className="flex items-center gap-1 text-sm font-medium text-foreground">
-            {label}
-            <SavedMark />
-          </p>
+          {titled ? (
+            <p className="flex items-center gap-1 text-sm font-medium text-foreground">
+              {label}
+              {marked ? <SavedMark /> : null}
+            </p>
+          ) : null}
           {asksRemove ? (
             <div className="flex flex-wrap items-center gap-2">
               <p className="text-sm text-foreground">Remove the key?</p>

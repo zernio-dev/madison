@@ -693,7 +693,7 @@ export async function tellAgentAnthropicKeyChanged(): Promise<boolean> {
  * not say.
  */
 export async function readAgentProvider(): Promise<{ provider: AgentProvider | null } & AgentCodexState> {
-  const { provider, codexLogin, codexLoginRefused, codexKeyRefused, codexEndpoint, codexKey } = await callJson(
+  const { provider, codexLogin, codexLoginRefused, codexKeyRefused, codexEndpoint, codexKey, geminiKey } = await callJson(
     { path: '/health', method: 'GET', timeoutMs: LOGIN_READ_TIMEOUT_MS },
     agentProviderAnswerSchema,
   );
@@ -705,6 +705,7 @@ export async function readAgentProvider(): Promise<{ provider: AgentProvider | n
     // Sent (true) only while Codex is started and goes to an endpoint; an agent from before never sends it, so no field says nothing.
     codexEndpoint: codexEndpoint === true ? true : null,
     codexSendsNoKey: codexKey === null ? true : codexKey === undefined ? null : false,
+    geminiSendsNoKey: geminiKey === null ? true : geminiKey === undefined ? null : false,
   };
 }
 

@@ -30,6 +30,8 @@ const SIDEBAR_WIDTH = "16rem"
 const SIDEBAR_WIDTH_MOBILE = "18rem"
 const SIDEBAR_WIDTH_ICON = "3rem"
 const SIDEBAR_KEYBOARD_SHORTCUT = "b"
+// Reads that start right after one another each end with a moment of nothing: the sidebar does not open for it.
+const SIDEBAR_ROOM_FREE_MS = 300
 const ABOVE_BELOW = ["above", "below"] as const
 
 type SidebarContextProps = {
@@ -67,6 +69,25 @@ function useSidebarControls() {
   return context
 }
 
+type SidebarRoom = { hold: () => () => void; set: (panel: boolean) => void }
+
+const SidebarRoomContext = React.createContext<SidebarRoom | null>(null)
+
+/**
+ * Folds the desktop sidebar while a panel beside the page takes its room, and opens it again when the panel goes. The person's
+ * toggle wins until the next panel. `null`: not known yet, and the sidebar stays as it is.
+ */
+function useSidebarRoomFor(panel: boolean | null) {
+  const room = React.useContext(SidebarRoomContext)
+  React.useLayoutEffect(() => room?.hold(), [room])
+  React.useLayoutEffect(() => {
+    if (panel) room?.set(true)
+    if (panel !== false) return
+    const free = setTimeout(() => room?.set(false), SIDEBAR_ROOM_FREE_MS)
+    return () => clearTimeout(free)
+  }, [room, panel])
+}
+
 const SidebarProvider = React.forwardRef<
   HTMLDivElement,
   React.ComponentProps<"div"> & {
@@ -93,7 +114,25 @@ const SidebarProvider = React.forwardRef<
     // This is the internal state of the sidebar.
     // We use openProp and setOpenProp for control from outside the component.
     const [_open, _setOpen] = React.useState(defaultOpen)
-    const open = openProp ?? _open
+    // Beside a panel (`useSidebarRoomFor`): folded by itself, or as the person set it since. Null with no panel.
+    const [beside, setBeside] = React.useState<"folded" | "theirs" | null>(null)
+    const [room] = React.useState<SidebarRoom>(() => {
+      let holders = 0
+      return {
+        hold: () => {
+          holders += 1
+          return () => {
+            holders -= 1
+            // One panel can take the place of another in the same commit: then nothing moves.
+            queueMicrotask(() => {
+              if (holders === 0) setBeside(null)
+            })
+          }
+        },
+        set: (panel) => setBeside((now) => (panel ? (now ?? "folded") : null)),
+      }
+    })
+    const open = (openProp ?? _open) && beside !== "folded"
     const setOpen = React.useCallback(
       (value: boolean | ((value: boolean) => boolean)) => {
         const openState = typeof value === "function" ? value(open) : value
@@ -102,6 +141,7 @@ const SidebarProvider = React.forwardRef<
         } else {
           _setOpen(openState)
         }
+        setBeside((now) => now && "theirs")
 
         // This sets the cookie to keep the sidebar state.
         document.cookie = `${SIDEBAR_COOKIE_NAME}=${openState}; path=/; max-age=${SIDEBAR_COOKIE_MAX_AGE}`
@@ -152,6 +192,7 @@ const SidebarProvider = React.forwardRef<
     return (
       <SidebarControlsContext.Provider value={controls}>
       <SidebarContext.Provider value={contextValue}>
+      <SidebarRoomContext.Provider value={room}>
         <div
           style={
             {
@@ -170,6 +211,7 @@ const SidebarProvider = React.forwardRef<
         >
           {children}
         </div>
+      </SidebarRoomContext.Provider>
       </SidebarContext.Provider>
       </SidebarControlsContext.Provider>
     )
@@ -916,4 +958,5 @@ export {
   sidebarMenuButtonVariants,
   useSidebar,
   useSidebarControls,
+  useSidebarRoomFor,
 }

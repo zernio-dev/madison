@@ -184,7 +184,7 @@ Type check what you changed: `pnpm --filter @madison/core typecheck` (or `schedu
 
 ## Where changes come from
 
-This repository is an export. Each push to the private development repository becomes one commit here, `Export <sha>`, with no history and no private message. So:
+This repository is an export of a private development repository. Each release is one commit here, `Export <sha>`, with no history and no private message. Nothing else is committed here, also not between two releases. So:
 
 - Do not push to `main`. A pull request that fixes a bug is welcome, and names its issue: the rules are in [`CONTRIBUTING.md`](CONTRIBUTING.md#what-we-take). A maintainer ports its diff to the development repository with the trailer `Public-PR: zernio-dev/madison#<number> <full 40-character head sha>` and a `Co-authored-by` line of the contributor. The next export names the pull request, and the maintainer closes it with a link to that export.
 - Keep one idea in a pull request, and run the tests above first.

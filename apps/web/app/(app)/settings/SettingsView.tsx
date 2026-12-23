@@ -3,12 +3,12 @@
 import Link from 'next/link';
 
 import { Button } from '@/components/ui/button';
-import { RetryCallout } from '@/components/ui/callout';
 import { RefreshCw } from '@/components/ui/icons';
 import { Skeleton } from '@/components/ui/skeleton';
 
 import { Connections } from '../setup/Connections';
 import { useSetup } from '../setup/use-setup';
+import { Problem } from './Problem';
 import { SettingsPanel } from './SettingsPanel';
 
 /** The model and the Zernio key of this Madison, with their health; the way back to the set-up steps. The ad accounts have their own page. */
@@ -30,7 +30,11 @@ export function SettingsView() {
           <Connections setup={setup} />
         </SettingsPanel>
       ) : (
-        <RetryCallout onRetry={() => void refetch()}>Madison couldn&apos;t read its connections.</RetryCallout>
+        <SettingsPanel title="Connections">
+          <div className="px-4 py-3">
+            <Problem onRetry={() => void refetch()}>Madison couldn&apos;t read its connections.</Problem>
+          </div>
+        </SettingsPanel>
       )}
       <SettingsPanel
         title="Set up"

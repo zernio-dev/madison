@@ -72,6 +72,11 @@ jobs:
       # A scan that finds nothing must be able to find something: the tests plant keys.
       - name: Test the scans
         run: node --test scripts/checks/secret-scan.test.mjs scripts/checks/private-data-check.test.mjs scripts/checks/pnpm-version.test.mjs scripts/anthropic-key.test.mjs
+      # The number of the release is the same in every place, and its notes have the form of docs/releases/template.md.
+      - name: The version and the release notes
+        run: |
+          node --test scripts/release/version-check.test.mjs
+          node scripts/release/version-check.mjs
       - name: Test the cloud's scripts
         run: node --test scripts/cloud/hyperdrive.test.mjs scripts/cloud/gateway-token.test.mjs scripts/cloud/zernio-client.test.mjs
       # The suite itself runs in e2e.yml. A spec that is in no part of it, or in two, fails here.

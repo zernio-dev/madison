@@ -7,7 +7,7 @@ import { useQueryClient } from '@tanstack/react-query';
 import type { AdsConnection } from '@madison/core/madison';
 
 import { Button } from '@/components/ui/button';
-import { Callout } from '@/components/ui/callout';
+import { NoticeBar } from '@/components/shell/NoticeBar';
 import { Card } from '@/components/ui/card';
 import { Skeleton } from '@/components/ui/skeleton';
 import { WaitProblem, WaitStatus } from '@/components/ui/wait-status';
@@ -59,10 +59,16 @@ function ZernioProblem({
   const loginText =
     login?.state === 'none' ? 'Madison is not connected to Zernio yet.' : 'Madison’s connection to Zernio does not work any more.';
   const text = login ? loginText : missing ? none : refused;
-  if (!canChange) return <Callout tone="warning">{`${text} An owner of the workspace can change that.`}</Callout>;
+  if (!canChange)
+    return (
+      <NoticeBar tone="warning" title={text}>
+        An owner of the workspace can change that.
+      </NoticeBar>
+    );
   return (
-    <Callout
+    <NoticeBar
       tone="warning"
+      title={text}
       action={
         <Button asChild size="sm" variant="outline">
           {missing && (!login || login.state === 'none') ? (
@@ -72,9 +78,7 @@ function ZernioProblem({
           )}
         </Button>
       }
-    >
-      {text}
-    </Callout>
+    />
   );
 }
 

@@ -62,6 +62,20 @@ function contextWith({
 }
 
 describe('fetchUserRules', () => {
+  it('keeps what a condition compares with and whether it held', async () => {
+    const read = [{ metric: 'spend', window: 'yesterday', op: '>=', value: 2, compareTo: 'usual', actual: 2.15, met: true }];
+    const { context } = contextWith({
+      rules: [rule('mine')],
+      alerts: [alert('mine', 'c1')],
+      runs: { mine: [run([{ id: 'c1', name: 'Brand', conditions: read }])] },
+    });
+    const [mine] = await fetchUserRules.fetch(context, {});
+    expect(mine!.today).toBe('2026-11-12');
+    expect(mine!.openAlerts[0]!.conditions).toEqual([
+      { metric: 'spend', window: 'yesterday', compareTo: 'usual', actual: 2.15, met: true },
+    ]);
+  });
+
   it("reads the open alerts of people's enabled rules only, with the last run of each rule that has one", async () => {
     const { context, paths } = contextWith({
       rules: [
@@ -79,6 +93,7 @@ describe('fetchUserRules', () => {
         name: 'Rule mine',
         level: 'campaign',
         changes: ['pause'],
+        today: '2026-11-12',
         openAlerts: [
           {
             objectId: 'c1',

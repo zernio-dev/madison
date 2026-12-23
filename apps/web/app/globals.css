@@ -59,6 +59,20 @@
 }
 
 /*
+ * Madison's own: the hover of an outline button, and of a select, is see-through, made for a white card. Over the tint of a notice the button vanished
+ * under the pointer, and in the dark it hardly changed. This one is solid, so it reads the same wherever the button stands.
+ */
+@media (hover: hover) {
+  [data-look="v2"] :is([data-variant="outline"], [data-slot="select-trigger"], [data-slot="filter-trigger"]):hover:not(:disabled, :active) {
+    background-color: color-mix(in srgb, hsl(var(--foreground)) 6%, hsl(var(--card)));
+  }
+  /* The action of a `Callout` is an outline button that reads as a link: it has no box to fill. */
+  [data-look="v2"] [data-slot="callout"] [data-variant="outline"]:hover:not(:disabled) {
+    color: hsl(var(--muted-foreground));
+  }
+}
+
+/*
  * The support chat (Crisp) is black. `setColorTheme` alone is not enough: when Crisp's settings come after it, Crisp writes the
  * own colour of the shared Crisp website inline on this element, without !important. These are the values of Crisp's black theme,
  * as "r, g, b". The same list is in apps/landing/app/globals.css (a test in apps/web compares the two).

@@ -154,8 +154,8 @@ test('Settings: the Claude section, no rules section, the theme in the account m
   await expect(page.getByText(/Madison.s checks/)).toHaveCount(0);
   // The ad accounts have their own page.
   await expect(adsRow(page, 'Google Ads')).toHaveCount(0);
-  // Claude has a working login: one Claude row says Logged in. No field, no setting names, no line of what it uses.
-  const claude = page.getByRole('group', { name: 'Claude', exact: true });
+  // Claude has a working login: the row of its login says so. No field, no setting names, no line of what it uses.
+  const claude = page.getByRole('group', { name: 'Claude login', exact: true });
   await expect(claude).toHaveCount(1);
   await expect(claude.getByText('Logged in')).toBeVisible({ timeout: 60_000 });
   await expect(claude.locator('input')).toHaveCount(0);

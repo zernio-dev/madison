@@ -25,11 +25,11 @@ Sources: OpenAI's [terms of use](https://openai.com/policies/row-terms-of-use/) 
 
 ## Choose the provider
 
-In the web app: the **Claude** step of the first-run page, or **Settings > Connections**, panel **Model provider**.
+In the web app: the **Claude** step of the first-run page, or **Settings > Connections**. In Settings, press **Change** in the row of the model to choose the provider and the model. The key or the login of the provider has its own row under it, which says its state.
 
 - **Provider:** Claude (the default), OpenAI (it runs through Codex, so its setting is `codex`) or Gemini.
 - **Model:** optional. Empty means the provider's own default. The field suggests a few models, and takes any model id of letters, digits and `. _ : / -`.
-- **Key:** the provider's API key. Madison checks it with the provider (the list of models, which costs nothing), stores it encrypted with `MADISON_SECRET_KEY`, and shows a check mark when it is saved. Settings can change or remove it.
+- **Key:** the provider's API key. Madison checks it with the provider (the list of models, which costs nothing), stores it encrypted with `MADISON_SECRET_KEY`, and shows that it is saved. Settings can change or remove it.
 
 A Claude model chosen in the page goes to new chats and jobs on Claude. A model of another provider never goes to Claude. On Codex, `CODEX_MODEL` is the model of everything (chats, jobs, rule drafts, and titles at low effort), else the model chosen in the page (only without `MADISON_PROVIDER`), else Codex's own default.
 

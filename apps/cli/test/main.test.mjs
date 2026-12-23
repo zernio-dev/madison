@@ -7,7 +7,7 @@ import { pathToFileURL } from 'node:url'
 import { main, real } from '../src/main.mjs'
 import { COMMAND, quoted } from '../src/command.mjs'
 import { DOCKER_DESKTOP } from '../src/docker.mjs'
-import { brokenProgram, fakeDocker, makeArchive, scratch } from './helpers.mjs'
+import { VERSION, brokenProgram, fakeDocker, makeArchive, scratch } from './helpers.mjs'
 
 // In parts, so that the secret scan does not take made-up secrets for real ones.
 const KEY = ['zk', 'test', '0123456789abcdef0123'].join('_')
@@ -80,7 +80,7 @@ test('install: gets the files, runs the release setup with no Claude question, s
   const code = await main(['--dir', c.dir, '--from', makeArchive(c.root), '--yes', '--company', 'Acme Co'], c.ctx)
   assert.equal(code, 0, text(c))
   assert.ok(existsSync(join(c.dir, 'compose.yaml')) && existsSync(join(c.dir, 'company', 'madison.yaml')))
-  assert.equal(readFileSync(join(c.dir, '.madison-release'), 'utf8'), '0.1.0\n')
+  assert.equal(readFileSync(join(c.dir, '.madison-release'), 'utf8'), `${VERSION}\n`)
   const env = readFileSync(join(c.dir, '.env'), 'utf8')
   assert.equal(statSync(join(c.dir, '.env')).mode & 0o777, 0o600)
   assert.match(env, /^MADISON_POSTGRES_PASSWORD=.{20,}$/m)
@@ -554,7 +554,7 @@ test('update: the newest version is not backed up; a newer one is backed up firs
   const asked = []
   c.ctx.fetch = async (url) => {
     asked.push(String(url))
-    return Response.json({ tag_name: 'v0.1.0' })
+    return Response.json({ tag_name: `v${VERSION}` })
   }
   assert.equal(await main(['update', '--dir', c.dir, '--no-open'], c.ctx), 0)
   assert.match(text(c), /newest release/)
@@ -563,7 +563,7 @@ test('update: the newest version is not backed up; a newer one is backed up firs
   // A newer release: compose.yaml starts 0.2.0.
   const compose = readFileSync(join(c.dir, 'compose.yaml'), 'utf8')
   const newer = makeArchive(c.root, {
-    files: { 'scripts/backup': backup, 'compose.yaml': compose.replace(/MADISON_VERSION:-0\.1\.0/g, 'MADISON_VERSION:-0.2.0') },
+    files: { 'scripts/backup': backup, 'compose.yaml': compose.replaceAll(`MADISON_VERSION:-${VERSION}`, 'MADISON_VERSION:-0.2.0') },
   })
   c.said.length = 0
   assert.equal(await main(['update', '--dir', c.dir, '--from', newer, '--no-open'], c.ctx), 0, text(c))
@@ -584,15 +584,29 @@ test('update: when the new release does not start, the same command again starts
     files: {
       'scripts/setup':
         '#!/usr/bin/env bash\n[ -f started-before ] || { touch started-before; exit 1; }\necho "provider:${MADISON_PROVIDER:-}" > started\n',
-      'compose.yaml': compose.replace(/MADISON_VERSION:-0\.1\.0/g, 'MADISON_VERSION:-0.2.0'),
+      'compose.yaml': compose.replaceAll(`MADISON_VERSION:-${VERSION}`, 'MADISON_VERSION:-0.2.0'),
     },
   })
-  writeFileSync(join(c.dir, 'scripts', 'backup'), '#!/bin/sh\nexit 0\n')
+  mkdirSync(join(c.dir, 'backups'))
+  writeFileSync(join(c.dir, 'backups', 'madison-2026-01-01-100000.tar.gz'), '')
+  writeFileSync(join(c.dir, 'backups', 'madison-old.tar.gz'), '')
+  writeFileSync(join(c.dir, 'scripts', 'backup'), '#!/bin/sh\ntouch "$(dirname "$0")/../backups/madison-2026-02-01-100000.tar.gz"\n')
   c.said.length = 0
   assert.equal(await main(['update', '--dir', c.dir, '--from', newer, '--no-open'], c.ctx), 1)
   assert.match(text(c), /The lines above say why\. Then run the same command again/)
+  // The way back too, with the backup of this update and not an older one.
+  assert.match(
+    text(c),
+    /If it fails again, you can go back to Madison \d+\.\d+\.\d+ with the backup backups\/madison-2026-02-01-100000\.tar\.gz\. That takes away all that happened after the backup: \S+self-hosting\.md#go-back/,
+  )
   c.said.length = 0
   c.ctx.fetch = async () => Response.json({ tag_name: 'v0.2.0' })
+  // No update in this run, so no backup of now: a start that fails does not send a person to an old one.
+  rmSync(join(c.dir, 'started-before'))
+  assert.equal(await main(['update', '--dir', c.dir, '--no-open'], c.ctx), 1)
+  assert.match(text(c), /Then run the same command again/)
+  assert.doesNotMatch(text(c), /go back|backup/)
+  c.said.length = 0
   c.ctx.env = { ...c.ctx.env, MADISON_PROVIDER: 'gemini' }
   assert.equal(await main(['update', '--dir', c.dir, '--no-open'], c.ctx), 0, text(c))
   assert.match(text(c), /Madison 0\.2\.0 is the newest release/)
@@ -636,14 +650,14 @@ test('update: a backup that fails stops the update, and the files stay as they w
   const newer = makeArchive(c.root, {
     files: {
       'scripts/backup': '#!/bin/sh\nexit 3\n',
-      'compose.yaml': compose.replace(/MADISON_VERSION:-0\.1\.0/g, 'MADISON_VERSION:-0.2.0'),
+      'compose.yaml': compose.replaceAll(`MADISON_VERSION:-${VERSION}`, 'MADISON_VERSION:-0.2.0'),
     },
   })
   // The files of this folder are the old ones, so its own backup (the real one) runs first, against the fake Docker, and fails the same way.
   writeFileSync(join(c.dir, 'scripts', 'backup'), '#!/bin/sh\nexit 3\n')
   assert.equal(await main(['update', '--dir', c.dir, '--from', newer, '--no-open'], c.ctx), 1)
   assert.match(text(c), /backup failed/)
-  assert.match(readFileSync(join(c.dir, 'compose.yaml'), 'utf8'), /MADISON_VERSION:-0\.1\.0/)
+  assert.equal(readFileSync(join(c.dir, 'compose.yaml'), 'utf8'), compose)
 })
 
 test('Windows and an unknown word stop with a plain message', async (t) => {

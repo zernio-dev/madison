@@ -4,6 +4,8 @@ import { useRouter } from 'next/navigation';
 import type { ChangeItem, FeedItem, KeywordAuditItem, Problem, ReportEntry } from '@madison/core/madison';
 import { recordRef, reportReferenceTitle, type RecordRef } from '@madison/core/madison/chat/record-references';
 
+import { problemWords } from './problem-words';
+
 export interface Ask {
   title: string;
   text: string;
@@ -34,7 +36,7 @@ export function reportAsk({ entry, timeZone }: { entry: ReportEntry; timeZone: s
 }
 
 export function problemAsk(problem: Problem): Ask {
-  return askAbout({ title: problem.headline, record: { kind: 'signal', id: problem.id } });
+  return askAbout({ title: problemWords(problem).headline, record: { kind: 'signal', id: problem.id } });
 }
 
 export function keywordAsk(item: KeywordAuditItem): Ask {

@@ -1,9 +1,11 @@
 import { execFileSync } from 'node:child_process'
-import { chmodSync, cpSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 
 export const REPO = join(import.meta.dirname, '..', '..', '..')
+/** The release that the compose.yaml of this repository starts. */
+export const VERSION = /MADISON_VERSION:-([\d.]+)\}/.exec(readFileSync(join(REPO, 'compose.yaml'), 'utf8'))[1]
 
 /** A folder that the test removes at its end. */
 export function scratch(t) {

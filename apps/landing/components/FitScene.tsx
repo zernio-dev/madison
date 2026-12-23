@@ -1,10 +1,11 @@
 'use client';
 
-import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 
 /**
  * A picture drawn at the size of its Figma frame (`width` × `height`), scaled to the width of its box and centred. It
- * grows no larger than `maxScale`, so a wide box shows it bigger but not blown up.
+ * grows no larger than `maxScale`, so a wide box shows it bigger but not blown up. `--scene-scale` is its scale, for a part
+ * that keeps a size of the page.
  */
 export function FitScene({
   width,
@@ -42,7 +43,11 @@ export function FitScene({
     >
       <div
         className="scene__canvas"
-        style={fit === null ? { width, height, visibility: 'hidden' } : { width, height, left: fit.left, transform: `scale(${fit.scale})` }}
+        style={
+          fit === null
+            ? { width, height, visibility: 'hidden' }
+            : ({ width, height, left: fit.left, transform: `scale(${fit.scale})`, '--scene-scale': fit.scale } as CSSProperties)
+        }
       >
         {children}
       </div>

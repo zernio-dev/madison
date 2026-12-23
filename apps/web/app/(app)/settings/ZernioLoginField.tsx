@@ -1,5 +1,6 @@
 'use client';
 
+import { NoticeBar } from '@/components/shell/NoticeBar';
 import { useState } from 'react';
 import { usePathname, useRouter, useSearchParams } from 'next/navigation';
 
@@ -80,16 +81,16 @@ export function ZernioConnectNotice({ inSetup = false }: { inSetup?: boolean }) 
     router.replace(rest.size > 0 ? `${pathname}?${rest}` : (pathname ?? '/'), { scroll: false });
   };
   const { tone, text, inSettings } = RESULTS[result];
+  const action = (
+    <Button type="button" size="sm" variant={inSetup ? 'ghost' : 'outline'} onClick={close}>
+      Close
+    </Button>
+  );
+  // The set-up has a step around it; over the open app it is a bar.
+  if (!inSetup) return <NoticeBar tone={tone} title={inSettings ? `${text} ${inSettings}` : text} action={action} />;
   return (
-    <Callout
-      tone={tone}
-      action={
-        <Button type="button" size="sm" variant="ghost" onClick={close}>
-          Close
-        </Button>
-      }
-    >
-      {inSettings && !inSetup ? `${text} ${inSettings}` : text}
+    <Callout tone={tone} action={action}>
+      {text}
     </Callout>
   );
 }
@@ -178,11 +179,8 @@ export function OwnersLoginGoes({ name }: { name: string }) {
   );
 }
 
-/**
- * The Zernio login of a hosted workspace: connect, connect again, give the right to change ads, disconnect. An owner acts; a member
- * sees the state. A workspace without a login can still use an API key, which the login takes the place of.
- */
-export function ZernioLoginField({
+/** The Zernio login of a hosted workspace and what an owner does with it: connect at Zernio, and disconnect after a question. */
+export function useZernioConnection({
   keys,
   login,
   from,
@@ -198,24 +196,10 @@ export function ZernioLoginField({
   const [asksDisconnect, setAsksDisconnect] = useState(false);
   const stopsRules = useStopsRules();
   const [note, setNote] = useState<string | null>(null);
-  const connected = login.state === 'connected';
-  // In the set-up the notice over the step says why it is not connected: one sentence is enough.
-  const told = useResult() !== null && from === 'setup' && login.state === 'none';
   const hasKey = keys.keys.zernio.state !== 'none';
-  const { canChange } = keys;
-  const stateText =
-    login.state === 'connected'
-      ? null
-      : canChange
-        ? STATE_TEXT[login.state]
-        : login.state === 'none' && hasKey
-          ? keys.keys.zernio.state === 'unreadable'
-            ? 'Madison cannot open the saved API key. An owner must save it again.'
-            : 'Connected with an API key.'
-          : MEMBER_TEXT[login.state];
   // The login of a person who is no owner here any more: it works, until they take Madison away at Zernio.
   const orphan =
-    connected &&
+    login.state === 'connected' &&
     login.connectedBy !== null &&
     people?.members !== undefined &&
     !people.members.some((one) => one.userId === login.connectedBy && one.role === 'owner');
@@ -234,6 +218,42 @@ export function ZernioLoginField({
       onChange(next);
     }, 'Zernio is not disconnected. Try again.');
 
+  return { busy, problem, connect, disconnect, asksDisconnect, setAsksDisconnect, note, setNote, orphan, hasKey, stopsRules };
+}
+
+/**
+ * The Zernio login of a hosted workspace in its set-up (Settings has ZernioRow): connect, connect again, give the right to change ads, disconnect. An owner acts; a member
+ * sees the state. A workspace without a login can still use an API key, which the login takes the place of.
+ */
+export function ZernioLoginField({
+  keys,
+  login,
+  refused,
+  onChange,
+}: {
+  keys: CloudKeys;
+  login: CloudZernioLogin;
+  /** Zernio does not accept the login now: it has no check mark then. */
+  refused: boolean;
+  onChange: (keys: CloudKeys) => void;
+}) {
+  const { busy, problem, connect, disconnect, asksDisconnect, setAsksDisconnect, note, setNote, orphan, hasKey, stopsRules } =
+    useZernioConnection({ keys, login, from: 'setup', onChange });
+  const connected = login.state === 'connected';
+  // The notice over the step says why it is not connected: one sentence is enough.
+  const told = useResult() !== null && login.state === 'none';
+  const { canChange } = keys;
+  const stateText =
+    login.state === 'connected'
+      ? null
+      : canChange
+        ? STATE_TEXT[login.state]
+        : login.state === 'none' && hasKey
+          ? keys.keys.zernio.state === 'unreadable'
+            ? 'Madison cannot open the saved API key. An owner must save it again.'
+            : 'Connected with an API key.'
+          : MEMBER_TEXT[login.state];
+
   return (
     <>
       <div id="zernio-login" className="scroll-mt-4 space-y-2 px-4 py-3" role="group" aria-label="Zernio connection">
@@ -242,12 +262,11 @@ export function ZernioLoginField({
             <p className="text-sm font-medium text-foreground">
               {`Connected to Zernio${login.workspaceName ? `: ${login.workspaceName}` : ''}`}
             </p>
-            <SavedMark />
+            {refused ? null : <SavedMark />}
           </div>
-        ) : from === 'setup' ? (
-          // In Settings the panel around it has this title.
+        ) : (
           <p className="text-sm font-medium text-foreground">Zernio</p>
-        ) : null}
+        )}
         {login.state !== 'connected' && !told ? (
           <p className={login.state === 'reconnect' ? 'text-sm text-danger' : 'text-sm text-muted-foreground'}>{stateText}</p>
         ) : null}
@@ -311,7 +330,7 @@ export function ZernioLoginField({
           {login.state === 'none' ? null : (
             <p className="px-4 text-sm text-muted-foreground">Madison uses the key only after you disconnect Zernio.</p>
           )}
-          <CloudKeyField name="zernio" keys={keys} onChange={onChange} />
+          <CloudKeyField name="zernio" keys={keys} refused={refused && !connected} onChange={onChange} />
         </details>
       )}
     </>

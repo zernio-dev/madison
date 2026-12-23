@@ -340,7 +340,9 @@ test('the member reads the settings of the checks, and the server refuses their 
   const times = page.getByRole('region', { name: 'Times of the checks' });
   await expect(times).toContainText('04:00', { timeout: 60_000 });
   await expect(times.getByRole('button')).toHaveCount(0);
-  await expect(page.getByRole('group', { name: 'Zernio connection' })).toHaveText('Connected with an API key.');
+  const zernio = page.getByRole('group', { name: 'Zernio connection' });
+  await expect(zernio.getByText('API key', { exact: true })).toBeVisible();
+  await expect(zernio.getByText('Connected', { exact: true })).toBeVisible();
   expect((await postFrom(page, '/api/settings/checks/preview', { times: { dailyHour: 9 } })).status).toBe(403);
   await shot(page, 'checks-3-member', { whole: true });
   // The number is there to read, with nothing to change.

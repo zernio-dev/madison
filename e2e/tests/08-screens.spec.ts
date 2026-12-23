@@ -46,6 +46,15 @@ async function chooseProvider(provider: 'Claude' | 'OpenAI' | 'Gemini', shown: L
   await expect(shown).toBeVisible({ timeout: 60_000 });
 }
 
+/** Opens the panel of the model provider in Settings. It is open by itself while a key or a login is missing. */
+async function openModel() {
+  const panel = page.getByRole('group', { name: 'Model provider' });
+  await expect(async () => {
+    if (!(await panel.isVisible())) await page.getByRole('button', { name: 'Change the model' }).click({ timeout: 2_000 });
+    await expect(panel).toBeVisible({ timeout: 2_000 });
+  }).toPass({ timeout: 60_000 });
+}
+
 test('sign-in', async () => {
   await page.goto('/');
   await expect(page.getByRole('heading', { name: 'Log in to Madison' })).toBeVisible();
@@ -209,6 +218,9 @@ test('Monitoring, the ring and the chart by check: the numbers of the page are t
   // With the keyboard alone: a severity, then a check.
   await page.getByRole('button', { name: /^List the critical problems/ }).focus();
   await page.keyboard.press('Enter');
+  await shot(page, 'monitoring-critical-only');
+  await page.getByRole('button', { name: 'Open in Signals' }).focus();
+  await page.keyboard.press('Enter');
   await expect(page.getByRole('tab', { name: 'Signals' })).toHaveAttribute('aria-selected', 'true');
   await expectListed(tiers[0]);
   await page.getByRole('button', { name: 'Reset' }).click();
@@ -253,22 +265,21 @@ test('Monitoring, the lists Changes, Keywords, Runs and History', async () => {
   await shot(page, 'monitoring-history', { whole: true });
 });
 
-/** The free pixels between the ring and the nearest dot or number in it: below 0, they touch. */
+/** The free pixels between the ring and the words in its middle, or under it to the severities: below 0, they touch. */
 const freeInRing = () =>
   page.getByRole('region', { name: 'Overview' }).evaluate((overview) => {
     const parts = [...overview.querySelectorAll('.recharts-sector')].map((part) => part.getBoundingClientRect());
     const [left, right] = [Math.min(...parts.map((part) => part.left)), Math.max(...parts.map((part) => part.right))];
     const [top, bottom] = [Math.min(...parts.map((part) => part.top)), Math.max(...parts.map((part) => part.bottom))];
-    // The hole of the ring is 84% of it (OpenProblems.tsx).
-    const hole = ((right - left) / 2) * 0.84;
-    const fromMiddle = (x: number, y: number) => Math.hypot(x - (left + right) / 2, y - (top + bottom) / 2);
-    const free = [...overview.querySelectorAll('li button')].flatMap((line) => {
-      const [dot, text] = [...line.children].map((part) => part.getBoundingClientRect());
-      const ofDot = fromMiddle(dot.left + dot.width / 2, dot.top + dot.height / 2) + dot.width / 2;
-      const ofText = [text.left, text.right].flatMap((x) => [text.top, text.bottom].map((y) => fromMiddle(x, y)));
-      return [hole - ofDot, hole - Math.max(...ofText)];
+    // The hole of the ring is 93% of it (OpenProblems.tsx).
+    const hole = ((right - left) / 2) * 0.93;
+    const free = [...overview.querySelectorAll('[data-testid="ring-middle"] > span')].map((line) => {
+      const text = line.getBoundingClientRect();
+      const corners = [text.left, text.right].flatMap((x) => [text.top, text.bottom].map((y) => [x, y]));
+      return hole - Math.max(...corners.map(([x, y]) => Math.hypot(x - (left + right) / 2, y - (top + bottom) / 2)));
     });
-    return free.length === 6 ? Math.min(...free) : -1;
+    const legend = [...overview.querySelectorAll('li button')].map((button) => button.getBoundingClientRect().top - bottom);
+    return free.length === 3 && legend.length === 3 ? Math.min(...free, ...legend) : -1;
   });
 
 test('Monitoring, the ring has room for three digits in each severity', async () => {
@@ -763,6 +774,7 @@ test('Settings', async () => {
   // No wait for an idle network here: Settings keeps asking for the state of Claude and Zernio, so it is never idle.
   await shot(page, 'settings');
   // The panel of another provider: OpenAI (key, endpoint, the ChatGPT sign-in) and Gemini (key). Then Claude again, for what follows.
+  await openModel();
   await chooseProvider('OpenAI', page.locator('#provider-key-openai'));
   await shot(page, 'settings-openai');
   await page.getByRole('button', { name: 'Use your ChatGPT subscription' }).click();
@@ -777,12 +789,14 @@ test('Settings', async () => {
     await route.fulfill({ response, json: answer });
   });
   await page.reload();
+  await openModel();
   await page.getByRole('button', { name: 'Use your ChatGPT subscription' }).click();
   await page.locator('summary', { hasText: 'Other ways' }).click();
   await expect(page.getByText(/codex login --device-auth/)).toBeVisible({ timeout: 60_000 });
   await shot(page, 'settings-openai-other-ways', { only: 'mobile' });
   await page.unroute('**/api/setup/model');
   await page.reload();
+  await openModel();
   await chooseProvider('Gemini', page.locator('#provider-key-gemini'));
   await shot(page, 'settings-gemini');
   await chooseProvider('Claude', page.locator('#model-id'));
@@ -797,6 +811,7 @@ test('Settings', async () => {
     await route.fulfill({ response, json: answer });
   });
   await page.reload();
+  await openModel();
   await expect(page.locator('#provider-switch-needs')).toHaveText(noSwitch, { timeout: 60_000 });
   await expect(page.getByRole('radio', { name: 'OpenAI' })).toBeDisabled();
   await shot(page, 'settings-no-switch');
@@ -857,4 +872,63 @@ test('staged ad changes in the demo chat: the list, a change, a new campaign, a 
   await expect(page.getByRole('list', { name: 'Changes in this batch' })).toBeVisible();
   await shot(page, 'staged-phone-confirm-dialog', { only: 'mobile' });
   await page.keyboard.press('Escape');
+});
+
+test('the navigation folds beside the changes of a chat, one time, and opens again without them', async () => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  // The walk of Monitoring used the toggle.
+  await page.context().clearCookies({ name: 'sidebar_state' });
+  const [changed, plain] = [await newSession('Write down the target'), await newSession('Say hello')];
+  const says = (title: string): [string, Record<string, unknown>][] => [
+    ['user.message', { messageId: `question-${title}`, text: title }],
+    ['assistant.message', { messageId: `answer-${title}`, content: [{ type: 'text', text: `Done: ${title}.` }] }],
+    ['turn.completed', { status: 'success', durationMs: 14_000 }],
+  ];
+  const file = {
+    path: 'knowledge/business/goals-and-targets.md',
+    status: 'modified',
+    additions: 1,
+    deletions: 1,
+    diff: '@@ -3 +3 @@\n-No target yet.\n+The target is $25 for each booked repair.\n',
+  };
+  seedChatEvents(changed, [...says('Write down the target'), ['session.staged', { files: [file] }]]);
+  seedChatEvents(plain, says('Say hello'));
+
+  // Every state of the toggle, from the first one of the page.
+  await page.addInitScript(() => {
+    const seen: string[] = [];
+    Object.assign(window, { navigationSeen: seen });
+    new MutationObserver(() => {
+      const now = document.querySelector('[aria-label="Toggle sidebar"]')?.getAttribute('aria-expanded');
+      if (now && seen.at(-1) !== now) seen.push(now);
+    }).observe(document, { subtree: true, childList: true, attributes: true, attributeFilter: ['aria-expanded'] });
+  });
+  const seen = () => page.evaluate(() => (window as unknown as { navigationSeen: string[] }).navigationSeen);
+  const toggle = page.getByRole('button', { name: 'Toggle sidebar' });
+  const changes = page.getByRole('complementary', { name: 'Changes', exact: true });
+  const brain = page.locator('[data-sidebar="sidebar"]').getByRole('link', { name: 'Brain' });
+  const width = async () => Math.round((await brain.boundingBox())!.width);
+
+  await page.goto(`/chat?conversation=${changed}`);
+  await expect(changes).toBeVisible({ timeout: 60_000 });
+  await expect(toggle).toHaveAttribute('aria-expanded', 'false');
+  await expect.poll(width).toBeLessThan(48);
+  await page.waitForTimeout(1000);
+  expect(await seen()).toEqual(['true', 'false']);
+  await shot(page, 'chat-changes-navigation', { only: 'desktop' });
+
+  await page.getByRole('button', { name: 'Say hello', exact: true }).click();
+  await expect(changes).toHaveCount(0);
+  await expect(toggle).toHaveAttribute('aria-expanded', 'true');
+  await expect.poll(width).toBeGreaterThan(100);
+
+  // The person's own choice stays, and the browser keeps no other one.
+  await page.getByRole('button', { name: 'Write down the target', exact: true }).click();
+  await expect(changes).toBeVisible({ timeout: 60_000 });
+  await expect(toggle).toHaveAttribute('aria-expanded', 'false');
+  expect((await page.context().cookies()).filter(({ name }) => name === 'sidebar_state')).toEqual([]);
+  await page.keyboard.press('Control+b');
+  await expect(toggle).toHaveAttribute('aria-expanded', 'true');
+  await page.waitForTimeout(1000);
+  await expect(toggle).toHaveAttribute('aria-expanded', 'true');
 });

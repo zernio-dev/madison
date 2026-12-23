@@ -14,6 +14,9 @@ vi.mock('next/navigation', () => ({
 import { AdAccountsView } from './AdAccountsView';
 import { ACCOUNT_DETAILS_KEY } from './use-ad-accounts';
 
+/** A notice is one paragraph: its headline, then the rest. */
+const notice = (text: RegExp) => (_: string, node: Element | null) => node?.tagName === 'P' && text.test(node.textContent ?? '');
+
 const ad = (platform: 'google' | 'meta', over: Partial<AdsConnection> = {}): AdsConnection => ({
   platform,
   state: 'missing',
@@ -220,7 +223,7 @@ describe('the Ad accounts page', () => {
     expect(screen.queryByRole('group', { name: 'Google Ads' })).toBeNull();
     cleanup();
     open(false);
-    expect(await screen.findByText(new RegExp(`${text} An owner`))).toBeTruthy();
+    expect(await screen.findByText(notice(new RegExp(`${text} An owner`)))).toBeTruthy();
     expect(screen.queryByRole('link')).toBeNull();
   });
   it('keeps the accounts in view when only its own details, or Zernio, do not answer', async () => {

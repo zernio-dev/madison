@@ -54,7 +54,7 @@ describe('the member note', () => {
   it('names the owner, what only the owner sets up, and whom to ask', async () => {
     serve(asMax());
     show(<MemberNote />);
-    expect(await screen.findByText('You are a member of this workspace')).toBeTruthy();
+    expect(await screen.findByText('You are a member of this workspace.')).toBeTruthy();
     const note = screen.getByRole('note');
     expect(note.textContent).toContain('Its owner, Olga Owner (olga@a.example), sets it up');
     expect(note.textContent).toContain('the Zernio and model keys, the ad accounts and the company name');
@@ -75,7 +75,7 @@ describe('the member note', () => {
     serve({ you: 'owner', me: OLGA.userId, members: [OLGA, MAX], invites: [] });
     show(<CloudSettingsView exit={null} />);
     expect(await screen.findByRole('link', { name: 'Open the set-up' })).toBeTruthy();
-    expect(screen.queryByText('You are a member of this workspace')).toBeNull();
+    expect(screen.queryByText('You are a member of this workspace.')).toBeNull();
   });
 });
 
@@ -92,7 +92,7 @@ describe('a member in cloud Settings and on the set-up page', () => {
   it('Settings: the note first, and no way into the set-up steps', async () => {
     serve(asMax());
     show(<CloudSettingsView exit={null} />);
-    expect(await screen.findByText('You are a member of this workspace')).toBeTruthy();
+    expect(await screen.findByText('You are a member of this workspace.')).toBeTruthy();
     expect(await screen.findByText('Max Member')).toBeTruthy();
     expect(screen.queryByRole('link', { name: 'Open the set-up' })).toBeNull();
     expect(screen.queryByRole('button', { name: 'Save key' })).toBeNull();
@@ -101,7 +101,7 @@ describe('a member in cloud Settings and on the set-up page', () => {
   it('the set-up page: the note, what is set, and Monitoring; no step to press', async () => {
     serve(asMax());
     show(<MemberSetup waits={false} />);
-    expect(await screen.findByText('You are a member of this workspace')).toBeTruthy();
+    expect(await screen.findByText('You are a member of this workspace.')).toBeTruthy();
     expect(await screen.findByText('Zernio API key')).toBeTruthy();
     expect(screen.getByText('Set')).toBeTruthy();
     expect(screen.getByText('Anthropic API key')).toBeTruthy();

@@ -69,7 +69,7 @@ describe('stream tabs', () => {
         usefulness: { useful: 0, notUseful: 0, unrated: 1 },
       }),
     );
-    wrap(<FeedTab data={data} state={DEFAULT_FEED} onChange={vi.fn()} onOpenCampaign={vi.fn()} />);
+    wrap(<FeedTab data={data} state={DEFAULT_FEED} onChange={vi.fn()} onOpenCampaign={vi.fn()} onCheck={vi.fn()} />);
 
     expect(await screen.findByRole('heading', { name: 'Bike bags is overspending' })).toBeTruthy();
     expect(urls()[0]).toContain('/api/stream?');
@@ -81,7 +81,7 @@ describe('stream tabs', () => {
   it('the Feed asks for the one kind picked: alerts, daily reports or weekly reports', async () => {
     vi.stubGlobal('fetch', fetchMock);
     fetchMock.mockImplementation(async () => Response.json({ items: [], total: 0 }));
-    wrap(<FeedTab data={data} state={{ ...DEFAULT_FEED, kind: 'weekly' }} onChange={vi.fn()} onOpenCampaign={vi.fn()} />);
+    wrap(<FeedTab data={data} state={{ ...DEFAULT_FEED, kind: 'weekly' }} onChange={vi.fn()} onOpenCampaign={vi.fn()} onCheck={vi.fn()} />);
     await waitFor(() => expect(fetchMock).toHaveBeenCalled());
 
     expect(urls().some((url) => new URL(url, 'https://madison.example.com').searchParams.get('kind') === 'weekly')).toBe(true);

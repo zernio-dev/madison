@@ -17,6 +17,7 @@ import { signInOf } from '../claude-login/sign-in-steps';
 import { ModelProviderPanel } from '../model-provider/ModelProviderPanel';
 import { claudeText, codexText, describeKey, zernioText } from './connection-text';
 import { useCloudKeys } from '../settings/cloud-keys-api';
+import { BLACK_AND_WHITE, OwnModel, OwnZernioRow, runsOnKey } from '../settings/OwnRows';
 import { ZernioConnectNotice, ZernioWorkspaceRow } from '../settings/ZernioLoginField';
 import { CheckAgain, CloudZernioKey } from './CloudSteps';
 import { ConnectAds } from './ConnectAds';
@@ -86,7 +87,8 @@ function ClaudeCodeRow({ claudeCode }: { claudeCode: SetupAnswer['claudeCode'] }
 }
 
 /**
- * The connections with their live state. In Settings (`guided` off): Claude's row and the Zernio key; the ad accounts have their own page.
+ * The connections with their live state. In Settings of a self-hosted Madison (`guided` off): a row for the model, one for its login or key, and one for Zernio
+ * (settings/OwnRows.tsx); the ad accounts have their own page.
  * On the first-run page (`guided`) one part of the story at a time, the key and the ad accounts with 1 and 2 in their markers only (the story says the step): `connect` (the
  * company's name when it is asked, the key and the ad accounts) or `claude` (the model provider, the sign-in, and Claude Code). `onHeld` says whether a
  * save runs or has a result that the person did not read yet. In the cloud (`setup.cloud`) the key and the model are the workspace's,
@@ -156,16 +158,23 @@ export function Connections({
   const [lastKnown, setLastKnown] = useState(nowKnown);
   if (!agentDown && lastKnown !== nowKnown) setLastKnown(nowKnown);
   const known = agentDown ? lastKnown : claude;
-  const [lastOther, setLastOther] = useState(other !== null);
-  if (!agentDown && lastOther !== (other !== null)) setLastOther(other !== null);
-  const otherRuns = agentDown ? lastOther : other !== null;
+  const otherNow = other?.runtime ?? null;
+  // Undefined: the agent gave no answer since the page opened.
+  const [lastOther, setLastOther] = useState(agentDown ? undefined : otherNow);
+  if (!agentDown && lastOther !== otherNow) setLastOther(otherNow);
+  const otherRuns = agentDown ? lastOther : otherNow;
   const needsSignIn = !other && !agentDown && claude?.state === 'needed';
   // The Anthropic API key can be typed here unless the agent has a Claude login of its own settings (.env), which wins, or of
   // another kind. Docker only: a Madison without Docker has the command of its own setup (sign-in-steps.ts).
   const docker = known?.setup === 'docker';
   const typesKey =
     docker && (known?.loginSource === 'app' || (known?.loginSource === null && (known.kind === null || known.kind === 'api_key')));
-  const showsSignIn = typesKey || (!otherRuns && known?.state === 'needed');
+  // In Settings a sign-in that is on the page stays while Claude needs it, also when another provider starts to run meanwhile.
+  const asksSignIn = typesKey || (!otherRuns && known?.state === 'needed');
+  const [keepsSignIn, setKeepsSignIn] = useState(false);
+  const keep = !guided && (asksSignIn || keepsSignIn) && known?.state === 'needed';
+  if (keep !== keepsSignIn) setKeepsSignIn(keep);
+  const showsSignIn = asksSignIn || keep;
   // In Settings, where the agent has a login of its own: a key saved before is shown, so that it can be removed. On the person's
   // subscription, a key can be typed in its place.
   const keyBehindLogin = docker && !guided && known?.loginSource !== undefined && !(showsSignIn && known && signInOf(known).way === 'key');
@@ -178,26 +187,50 @@ export function Connections({
     if (lastLogin.current !== null) void queryClient.invalidateQueries({ queryKey: ANTHROPIC_KEY_KEY });
     lastLogin.current = usedLogin;
   }, [usedLogin, queryClient]);
-  const showsConnect = !guided || part === 'connect';
-  const showsClaude = !guided || part === 'claude';
+  const showsConnect = part === 'connect';
+  const showsClaude = part === 'claude';
   const cloud = setup.cloud === true;
+  const claudeLogin = (
+    <>
+      {showsSignIn && known ? (
+        <ClaudeSignInRow login={known} follow={needsSignIn} onSignedIn={refresh} titled={guided || !runsOnKey(known)} />
+      ) : null}
+      {keyBehindLogin ? (
+        <AnthropicKeyPanel signedIn={known?.state === 'ok' && known.kind === 'login'} titled={guided || !runsOnKey(known)} />
+      ) : null}
+    </>
+  );
+
+  // Settings of a self-hosted Madison: a row for the model, one for each login or key of a model, and Zernio.
+  if (!guided)
+    return (
+      <div className="divide-y divide-border @container" style={BLACK_AND_WHITE}>
+        <div className="px-4 py-3 empty:hidden">
+          <ZernioReturn />
+        </div>
+        <OwnModel runs={otherRuns === undefined ? null : (otherRuns ?? 'claude')} claudeOnKey={runsOnKey(known)} setup={setup}>
+          {claudeLogin}
+        </OwnModel>
+        <OwnZernioRow status={zernioKey} text={keyText} />
+      </div>
+    );
 
   return (
     <div className="space-y-3 @container">
       {/* Above the steps: the Zernio step folds once it works. */}
-      {showsConnect && connects ? <ZernioConnectNotice inSetup={guided} /> : null}
-      {guided && showsConnect && setup.company?.asksName ? <CompanyName /> : null}
+      {showsConnect && connects ? <ZernioConnectNotice inSetup /> : null}
+      {showsConnect && setup.company?.asksName ? <CompanyName /> : null}
       {/* Once done, the company and Claude stay on the first-run page as done rows, as the Zernio key does. */}
-      {guided && showsConnect && setup.company && !setup.company.asksName && setup.company.name ? (
+      {showsConnect && setup.company && !setup.company.asksName && setup.company.name ? (
         <SetupStep title="Your company" state="done" line={setup.company.name} />
       ) : null}
       {/* The provider and the model come first, then the login of what runs: Claude's, Codex's or Gemini's key. */}
       {showsClaude && !cloud ? <ModelProviderPanel /> : null}
       {showsClaude && !cloud && codex ? <CodexRow model={codex} /> : null}
       {showsClaude && !cloud && gemini ? <GeminiRow model={gemini} /> : null}
-      {guided && showsClaude && !cloud && !other && !claudeNeedsYou && claude ? <ClaudeDone /> : null}
-      {guided && showsClaude && !cloud && !other && !agentDown ? <ClaudeCodeRow claudeCode={setup.claudeCode} /> : null}
-      {showsClaude && !cloud && (!guided ? true : !other && claudeNeedsYou) ? (
+      {showsClaude && !cloud && !other && !claudeNeedsYou && claude ? <ClaudeDone /> : null}
+      {showsClaude && !cloud && !other && !agentDown ? <ClaudeCodeRow claudeCode={setup.claudeCode} /> : null}
+      {showsClaude && !cloud && !other && claudeNeedsYou ? (
         <Card padding="none" className="divide-y divide-border">
           <ConnectionRow
             icon={<PlatformTile platform="claude" glyph={ClaudeLogo} />}
@@ -206,8 +239,7 @@ export function Connections({
             // The sign-in below says it.
             pill={!needsSignIn}
           >
-            {showsSignIn && known ? <ClaudeSignInRow login={known} follow={needsSignIn} onSignedIn={refresh} /> : null}
-            {keyBehindLogin ? <AnthropicKeyPanel signedIn={known?.state === 'ok' && known.kind === 'login'} /> : null}
+            {claudeLogin}
           </ConnectionRow>
         </Card>
       ) : null}
@@ -217,54 +249,55 @@ export function Connections({
           {cloud ? null : <ZernioReturn />}
           {loginDidIt ? null : (
             <SetupStep
-              marker={guided ? 1 : undefined}
+              marker={1}
               title={cloud && !connects ? 'Zernio key' : 'Zernio'}
               state={zernio === 'connected' && !keyText.help ? 'done' : 'current'}
               pill={{ label: keyText.label, variant: keyText.variant }}
               line={keyText.help ?? (cloud ? null : describeKey(zernioKey))}
               // A key that works shrinks to its line; one that has something to say stays open.
-              open={!guided || keyText.help !== null || !keyWorks}
+              open={keyText.help !== null || !keyWorks}
             >
-              {cloud ? <CloudZernioKey /> : zernioKey ? <ZernioKey status={zernioKey} from={guided ? 'setup' : 'settings'} /> : null}
+              {cloud ? (
+                <CloudZernioKey refused={zernio === 'wrong_key'} />
+              ) : zernioKey ? (
+                <ZernioKey status={zernioKey} from="setup" />
+              ) : null}
             </SetupStep>
           )}
 
-          {/* In Settings the ad accounts are not there: they have their own page. */}
-          {guided ? (
-            <SetupStep
-              marker={loginDidIt ? 1 : 2}
-              title="Choose your ad accounts"
-              state={!keyWorks ? 'waiting' : adsWork ? 'done' : 'current'}
-              line={keyWorks ? null : cloud && !connects ? 'Add your Zernio key first.' : 'Connect Zernio first.'}
-              open={keyWorks || held}
-            >
-              {loginDidIt && cloudKeys.data?.canChange && zernioLogin?.state === 'connected' ? (
-                <ZernioWorkspaceRow login={zernioLogin} mayPick={ads.every(({ customerId }) => customerId === null)} busy={held} />
+          <SetupStep
+            marker={loginDidIt ? 1 : 2}
+            title="Choose your ad accounts"
+            state={!keyWorks ? 'waiting' : adsWork ? 'done' : 'current'}
+            line={keyWorks ? null : cloud && !connects ? 'Add your Zernio key first.' : 'Connect Zernio first.'}
+            open={keyWorks || held}
+          >
+            {loginDidIt && cloudKeys.data?.canChange && zernioLogin?.state === 'connected' ? (
+              <ZernioWorkspaceRow login={zernioLogin} mayPick={ads.every(({ customerId }) => customerId === null)} busy={held} />
+            ) : null}
+            {/* A login that this browser did not start: only Madison's server knows the platform. */}
+            {login.returned?.platform === null ? <LoginReturnStatus login={login} /> : null}
+            <Card padding="none" className="divide-y divide-border">
+              {ads.map((connection) => (
+                <ConnectAds
+                  key={connection.platform}
+                  connection={connection}
+                  // The other platform is a choice once one is set.
+                  optional={connection.customerId === null && rulePlatforms.length > 0}
+                  // A look that Zernio does not answer must not take the row away in the middle of a save.
+                  canChoose={canChoose}
+                  canRemove={ads.filter(({ customerId }) => customerId !== null).length > 1}
+                  holdPage={holdPage}
+                  login={login}
+                  from="setup"
+                  rules={rulesStatus?.find(({ platform }) => platform === connection.platform) ?? null}
+                />
+              ))}
+              {cloud && (unread || zernio === 'unknown' || ads.some(({ state }) => state === 'unknown')) ? (
+                <CheckAgain onCheck={() => queryClient.refetchQueries({ queryKey: SETUP_KEY }, { throwOnError: true })} />
               ) : null}
-              {/* A login that this browser did not start: only Madison's server knows the platform. */}
-              {login.returned?.platform === null ? <LoginReturnStatus login={login} /> : null}
-              <Card padding="none" className="divide-y divide-border">
-                {ads.map((connection) => (
-                  <ConnectAds
-                    key={connection.platform}
-                    connection={connection}
-                    // The other platform is a choice once one is set.
-                    optional={connection.customerId === null && rulePlatforms.length > 0}
-                    // A look that Zernio does not answer must not take the row away in the middle of a save.
-                    canChoose={canChoose}
-                    canRemove={ads.filter(({ customerId }) => customerId !== null).length > 1}
-                    holdPage={holdPage}
-                    login={login}
-                    from="setup"
-                    rules={rulesStatus?.find(({ platform }) => platform === connection.platform) ?? null}
-                  />
-                ))}
-                {cloud && (unread || zernio === 'unknown' || ads.some(({ state }) => state === 'unknown')) ? (
-                  <CheckAgain onCheck={() => queryClient.refetchQueries({ queryKey: SETUP_KEY }, { throwOnError: true })} />
-                ) : null}
-              </Card>
-            </SetupStep>
-          ) : null}
+            </Card>
+          </SetupStep>
         </>
       ) : null}
     </div>

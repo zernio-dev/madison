@@ -320,12 +320,13 @@ test('done: Madison opens', async () => {
 
 test('Settings shows that a key is saved in Madison, and can remove it', async () => {
   await page.goto('/settings');
-  await expect(claudeRow(page)).toContainText('Logged in', { timeout: 60_000 });
-  await expect(claudeRow(page).getByRole('img', { name: 'Saved' })).toBeVisible({ timeout: 30_000 });
+  const row = page.getByRole('group', { name: 'Claude login', exact: true });
+  await expect(row).toContainText('Key saved', { timeout: 60_000 });
+  await expect(row.getByRole('button', { name: 'Remove', exact: true })).toBeVisible({ timeout: 30_000 });
   await shot(page, 'settings-key');
-  await claudeRow(page).getByRole('button', { name: 'Remove', exact: true }).click();
-  await claudeRow(page).getByRole('button', { name: 'Remove', exact: true }).click();
-  await expect(claudeRow(page)).toContainText('Removed.', { timeout: 30_000 });
+  await row.getByRole('button', { name: 'Remove', exact: true }).click();
+  await row.getByRole('button', { name: 'Remove', exact: true }).click();
+  await expect(row).toContainText('Removed.', { timeout: 30_000 });
   expect(sql("select count(*) from madison_secrets where name = 'anthropic-api-key'")).toBe('0');
-  await expect(keyField(page)).toBeVisible();
+  await expect(row.locator('input#anthropic-key')).toBeVisible();
 });

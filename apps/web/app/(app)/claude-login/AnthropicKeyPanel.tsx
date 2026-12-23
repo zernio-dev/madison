@@ -31,7 +31,19 @@ const UNCHECKED = 'Saved. Anthropic did not answer the check, so Madison tries t
  * A saved key wins over that login, so the page says so, and offers to remove the key. `signedIn`: Madison runs on the
  * subscription now, so the field opens only on request.
  */
-export function AnthropicKeyPanel({ subscription = false, signedIn = false }: { subscription?: boolean; signedIn?: boolean }) {
+export function AnthropicKeyPanel({
+  subscription = false,
+  signedIn = false,
+  refused = false,
+  titled = true,
+}: {
+  subscription?: boolean;
+  signedIn?: boolean;
+  /** Anthropic refuses the key: it has no check mark then. */
+  refused?: boolean;
+  /** Off where the row around it names the key and says its state. */
+  titled?: boolean;
+}) {
   const queryClient = useQueryClient();
   const { data: key, isPending, refetch } = useAnthropicKey();
   const [typing, setTyping] = useState(false);
@@ -144,7 +156,9 @@ export function AnthropicKeyPanel({ subscription = false, signedIn = false }: { 
         {form ? (
           // A person who types here keeps the field, and what the save says, when the other login starts to work meanwhile.
           <form onSubmit={save} onInput={() => setAsked(true)} className="space-y-2">
-            <Label htmlFor="anthropic-key">Anthropic API key</Label>
+            <Label htmlFor="anthropic-key" className={titled ? undefined : 'sr-only'}>
+              Anthropic API key
+            </Label>
             <div className="flex flex-wrap gap-2">
               <Input
                 id="anthropic-key"
@@ -179,10 +193,12 @@ export function AnthropicKeyPanel({ subscription = false, signedIn = false }: { 
           </form>
         ) : (
           <div className="space-y-2">
-            <p className="flex items-center gap-1 text-sm font-medium text-foreground">
-              Anthropic API key
-              <SavedMark />
-            </p>
+            {titled ? (
+              <p className="flex items-center gap-1 text-sm font-medium text-foreground">
+                Anthropic API key
+                {refused ? null : <SavedMark />}
+              </p>
+            ) : null}
             {asksRemove ? (
               <div className="flex flex-wrap items-center gap-2">
                 <p className="text-sm text-foreground">Remove the key?</p>

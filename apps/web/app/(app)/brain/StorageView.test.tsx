@@ -7,6 +7,9 @@ import { BrainView } from './BrainView';
 import { storageSize, type StorageAnswer } from './StorageView';
 import { TEST_BRAIN } from './test-brain';
 
+/** A notice is one paragraph: its headline, then the rest. */
+const notice = (text: RegExp) => (_: string, node: Element | null) => node?.tagName === 'P' && text.test(node.textContent ?? '');
+
 const h = vi.hoisted(() => ({ success: vi.fn(), error: vi.fn() }));
 vi.mock('@/components/ui/sonner', () => ({ toast: { success: h.success, error: h.error } }));
 vi.mock('next/navigation', () => ({ useRouter: () => ({ push: vi.fn() }) }));
@@ -65,7 +68,7 @@ afterEach(() => {
 describe('the storage of a cloud brain', () => {
   it('warns from 80% on with the way to the largest files, and an owner deletes one after a confirm that names it', async () => {
     show();
-    expect(await screen.findByText(/The brain is 82% full: 412 MB of 500 MB\. Delete files that you don't need\./)).toBeTruthy();
+    expect(await screen.findByText(notice(/The brain is 82% full: 412 MB of 500 MB\. Delete files that you don't need\./))).toBeTruthy();
     await userEvent.click(screen.getByRole('button', { name: 'See the largest files' }));
     expect(screen.getByRole('meter', { name: 'Storage used' }).getAttribute('aria-valuenow')).toBe('82');
     expect(screen.queryByRole('button', { name: /^Delete/ })).toBeNull();
@@ -153,7 +156,7 @@ describe('the storage of a cloud brain', () => {
     storage = { ...ANSWER, bytes: MB, importing: [{ id: 'f'.repeat(64), done: 1500, total: 4200 }] };
     show();
     expect(
-      await screen.findByText(/An import is not finished: 1,500 of 4,200 files are in the brain\. Import the same zip again/),
+      await screen.findByText(notice(/An import is not finished: 1,500 of 4,200 files are in the brain\. Import the same zip again/)),
     ).toBeTruthy();
     answerChange = () => {
       storage = { ...storage, importing: [] };
@@ -168,7 +171,7 @@ describe('the storage of a cloud brain', () => {
   it('a member who is not an owner sees the files, whom to ask, and nothing to delete with', async () => {
     storage = { ...ANSWER, bytes: 500 * MB, owner: false, undo: { id: 'a'.repeat(40), files: 2 } };
     show({ openStorage: true });
-    expect(await screen.findByText(/The brain is full: 500 MB of 500 MB\..*Ask an owner of the workspace/)).toBeTruthy();
+    expect(await screen.findByText(notice(/The brain is full: 500 MB of 500 MB\..*Ask an owner of the workspace/))).toBeTruthy();
     expect(screen.getByText('assets/video.mp4')).toBeTruthy();
     expect(screen.queryByRole('checkbox')).toBeNull();
     expect(screen.queryByRole('button', { name: /Delete|Undo/ })).toBeNull();

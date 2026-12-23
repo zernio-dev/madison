@@ -1,33 +1,77 @@
-# @zernio/madison
+<p align="center">
+  <a href="https://www.madison.sh"><img src="https://raw.githubusercontent.com/zernio-dev/madison/main/docs/images/banner-motion.webp" alt="Madison, the open source agent for paid media" width="100%"></a>
+</p>
 
-Installs and runs [Madison](https://github.com/zernio-dev/madison) on your computer with one command:
+<h1 align="center">Madison</h1>
 
-```sh
+<p align="center"><strong>Madison is an open source AI agent for your Google and Meta ads</strong></p>
+
+<p align="center">
+  <a href="https://www.npmjs.com/package/@zernio/madison"><img src="https://img.shields.io/npm/v/@zernio/madison.svg" alt="npm version"></a>
+  <a href="https://github.com/zernio-dev/madison/blob/main/LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-blue.svg" alt="License"></a>
+  <a href="https://github.com/zernio-dev/madison"><img src="https://img.shields.io/github/stars/zernio-dev/madison?style=flat&label=stars" alt="GitHub stars"></a>
+</p>
+
+<p align="center">
+  <a href="https://www.madison.sh">Website</a> ·
+  <a href="https://app.madison.sh">Try it in the cloud</a> ·
+  <a href="https://github.com/zernio-dev/madison">GitHub</a> ·
+  <a href="https://github.com/zernio-dev/madison/blob/main/docs/user/self-hosting.md">Docs</a>
+</p>
+
+## Quick start
+
+```bash
 npx @zernio/madison
 ```
 
-It needs Docker 28 or later with Compose 2.26 or later, git, Node.js 20 or later, `bash` and `tar`. On Linux, use a normal user with the id 1000 that may run Docker. On Windows, use WSL. `docs/user/self-hosting.md` ("Install with one command") has the steps and the verbs.
+This installs Madison, starts it and opens it in your browser. There you log in with Zernio, choose your model and connect your ad accounts. You edit no file.
+
+<p align="center">
+  <img src="https://raw.githubusercontent.com/zernio-dev/madison/main/docs/images/monitoring.png" alt="The Monitoring page of Madison" width="100%">
+</p>
 
 ## What it does
 
-- Checks Docker before it downloads anything.
-- Downloads the archive of the tag `v<its own version>` from GitHub (only github.com and codeload.github.com are accepted, also after redirects), and takes out only these files: `compose.yaml`, `scripts/setup`, `scripts/backup`, `scripts/restore` (with their two helpers), `scripts/new-owner`, `scripts/new-owner.sql`, `.env.example`, `examples/company/`, `defaults/`, `docs/user/`, `LICENSE` and `NOTICE`. A path with `..`, an absolute path, a link inside those files, or an archive with two top folders stops it, and nothing is written. `.env` and `company/` are never in that list.
-- Runs the release's own `scripts/setup --web --open`: it starts Madison and opens the browser, which asks for the rest. The secrets, the company folder and the earlier data stay in that one script. `--terminal` runs `scripts/setup --browser` (the Claude login in the terminal), and then reads the published port from `docker compose ps` and opens the browser. It never reads or prints `.env`.
-- With no Docker, it opens the download page of Docker Desktop (not with `--yes` or `--no-open`). It never installs Docker.
-- With `--yes` it takes the Zernio key and the Claude token from a file or the environment only (a secret in the command line is refused), starts Madison, and signs in with the key: the first valid key is the owner. `status` exits 0 only when Madison is healthy.
-- `update` downloads and checks the archive, then runs `scripts/backup`, then replaces the release files. It refuses a folder that it did not make (a git clone).
-- The package version is the release: `npx @zernio/madison@0.2.0` installs 0.2.0 and starts its images.
+- **Watches your ads.** It checks your Google Ads and Meta Ads accounts every hour, day and week, and shows what needs you.
+- **Answers your questions.** Ask about your campaigns in a chat. It reads the numbers and shows its work.
+- **Prepares changes.** It stages each ad change, and you approve or reject it. The one exception is a rule that you turn on to change ads without asking.
+- **Runs on your model.** Use Claude, OpenAI or Gemini.
 
-## Code
+## Requirements
 
-Zero dependencies. `src/args.mjs` (the words), `src/command.mjs` (the command that a text tells a person to run), `src/docker.mjs` (the Docker check), `src/archive.mjs` (download, list check, extract), `src/open.mjs` (address and browser), `src/agent.mjs` (the set-up with `--yes`: keys, login and the steps of the page), `src/main.mjs` (the verbs). `--from <file.tar.gz>` uses a local archive in place of the download: it is for the tests.
+- A [Zernio](https://zernio.com) account
+- A key for Claude, OpenAI or Gemini, or your own Claude or OpenAI login
+- Docker 28 or later, with Compose 2.26 or later
+- Node.js 20 or later, and git
 
-```sh
-cd apps/cli && pnpm test
-```
+Works on Mac, Linux and Windows (WSL). On Linux, use the user with the id 1000, or [start from a clone](https://github.com/zernio-dev/madison/blob/main/docs/user/self-hosting.md#start-from-a-clone).
 
-The tests use a fake `docker` and a real `tar` and `bash`. They run on Linux and on a Mac in CI (`.github/workflows/ci.yml`, job `cli`).
+## Commands
 
-## Release
+| Command                         | What it does                                                      |
+| ------------------------------- | ----------------------------------------------------------------- |
+| `npx @zernio/madison`           | Installs Madison the first time, starts it and opens it           |
+| `npx @zernio/madison start`     | Starts it again                                                   |
+| `npx @zernio/madison stop`      | Stops it. Your data stays                                         |
+| `npx @zernio/madison status`    | Shows what runs                                                   |
+| `npx @zernio/madison update`    | Makes a backup, then installs the newest release                  |
+| `npx @zernio/madison uninstall` | Removes the containers. Your data, and your rules in Zernio, stay |
 
-`version` stays `0.0.0` in git: the workflow `publish-cli.yml` sets it from the tag, which must be `MADISON_VERSION` of `compose.yaml`. `prepublishOnly` refuses a publish by hand. `docs/operations/release.md` has the rest.
+`npx @zernio/madison --help` lists all the options.
+
+## Install with your agent
+
+Claude Code, Codex or Gemini CLI can install Madison for you. [Copy the prompt](https://github.com/zernio-dev/madison#install-with-your-agent).
+
+## Built on the Zernio Ads API
+
+Madison works with your ad accounts through the [Zernio Ads API](https://docs.zernio.com/products/ads): one API for Google Ads, Meta Ads and more ad networks. Build your own agent on it.
+
+## Help
+
+[Ask a question](https://github.com/zernio-dev/madison/discussions) · [Report a bug](https://github.com/zernio-dev/madison/issues/new/choose) · [Report a security problem](https://github.com/zernio-dev/madison/blob/main/SECURITY.md)
+
+## License
+
+[Apache-2.0](https://github.com/zernio-dev/madison/blob/main/LICENSE)

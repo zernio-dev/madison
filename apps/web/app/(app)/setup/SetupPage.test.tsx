@@ -685,10 +685,10 @@ describe('SettingsView', () => {
     expect(screen.queryByRole('group', { name: 'Google Ads' })).toBeNull();
     expect(screen.queryByText('Choose your ad accounts')).toBeNull();
   });
-  it('says only that Claude is logged in, not with what', async () => {
+  it('says of an API key only that it is saved, not its setting', async () => {
     answer(setup({ claude: { state: 'ok', setup: 'docker', kind: 'api_key', setting: 'ANTHROPIC_API_KEY' } }));
     open(<SettingsView />);
-    expect(await screen.findByText('Logged in')).toBeTruthy();
+    expect(await screen.findByText('Key saved')).toBeTruthy();
     expect(document.body.textContent).not.toMatch(/set in \.env/);
   });
   it('shows no checks or rules section, and no Claude token panel: the connections only', async () => {

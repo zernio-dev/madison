@@ -3,7 +3,7 @@
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { useState } from 'react';
 import { Button } from '@/components/ui/button';
-import { Callout } from '@/components/ui/callout';
+import { NoticeBar } from '@/components/shell/NoticeBar';
 import { ConfirmDialog } from '@/components/ui/confirm-dialog';
 import { toast } from '@/components/ui/sonner';
 import { formatDateTime } from '@madison/core/madison/format';
@@ -80,12 +80,14 @@ export function RuleApprovals({
         <ErrorBanner message={approvals.error.message} />
       ) : null}
       {unread.length > 0 ? (
-        <Callout tone="warning">{`Not every change that waits for approval could be read. Look in Zernio for: ${unread.join(', ')}.`}</Callout>
+        <NoticeBar tone="warning" title="Not every change that waits for approval could be read.">
+          {`Look in Zernio for: ${unread.join(', ')}.`}
+        </NoticeBar>
       ) : null}
       {complete ? null : (
-        <Callout tone="warning">
-          Zernio did not give all rules, so more changes can wait for approval. Reload the page to try again.
-        </Callout>
+        <NoticeBar tone="warning" title="Zernio did not give all rules, so more changes can wait for approval.">
+          Reload the page to try again.
+        </NoticeBar>
       )}
       {items.length > 0 ? (
         <section aria-labelledby="rule-approvals" className="overflow-hidden rounded-lg border border-border bg-card">

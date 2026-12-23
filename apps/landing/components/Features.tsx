@@ -5,12 +5,14 @@ import type { ComponentProps, ReactNode } from 'react';
 import { BRAIN_SECONDS, BrainMock } from '@/components/mocks/BrainMock';
 import { CHAT_SECONDS, ChatMock } from '@/components/mocks/ChatMock';
 import { TRACK_SECONDS, TrackMock } from '@/components/mocks/TrackMock';
+import { PixelIcon, type PixelIconName } from '@/components/PixelIcon';
 import { ProductShot } from '@/components/ProductShot';
 import { useSlides } from '@/components/useSlides';
 
 type Slide = {
   id: string;
   tab: string;
+  icon: PixelIconName;
   title: string;
   lead: string;
   points: { title: string; text: string }[];
@@ -26,6 +28,7 @@ const SLIDES: Slide[] = [
   {
     id: 'track',
     tab: 'Track',
+    icon: 'chart',
     title: 'It never stops watching',
     lead: 'Checks every hour, day and week on your Google Ads and Meta Ads accounts. Only what needs a person reaches you.',
     points: [
@@ -40,6 +43,7 @@ const SLIDES: Slide[] = [
   {
     id: 'chat',
     tab: 'Chat',
+    icon: 'message-text',
     title: 'Ask your ads anything',
     lead: 'Ask in plain words. Madison reads live account data and shows its work.',
     points: [
@@ -55,6 +59,7 @@ const SLIDES: Slide[] = [
   {
     id: 'brain',
     tab: 'Brain',
+    icon: 'book-open',
     title: 'It learns your company',
     lead: 'Your goals, brand and lessons live in plain files and shape every answer.',
     points: [
@@ -72,13 +77,14 @@ const DURATIONS = SLIDES.map((slide) => slide.seconds);
 
 /**
  * "What it does": three tabs (Track, Chat, Brain). The screen of the open tab plays from a clock; when it ends, the next
- * tab opens and plays. A click opens a tab and plays it from the start. The clock is useSlides.
+ * tab opens and plays, also with the mouse over the section. A click opens a tab and plays it from the start. The clock is
+ * useSlides.
  */
 export function Features() {
-  const { ref, active, open, time, hold } = useSlides<HTMLElement>(DURATIONS);
+  const { ref, active, open, time, played } = useSlides<HTMLElement>(DURATIONS);
 
   return (
-    <section id="what-it-does" ref={ref} className="features container" {...hold}>
+    <section id="what-it-does" ref={ref} className="features container">
       <div className="features__header framed">
         <div className="section-header">
           <p className="tag">What it does</p>
@@ -108,7 +114,16 @@ export function Features() {
               document.getElementById(`tab-${SLIDES[next]?.id}`)?.focus();
             }}
           >
+            <PixelIcon name={slide.icon} size={16} />
             {slide.tab}
+            {/* The line fills while the screen plays; with reduced motion it is full at once. */}
+            {index === active && (
+              <span
+                className="features__line"
+                aria-hidden="true"
+                style={{ transform: `scaleX(${time(index) === Infinity ? 1 : played})` }}
+              />
+            )}
           </button>
         ))}
       </div>

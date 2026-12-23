@@ -4,7 +4,7 @@ import Link from 'next/link';
 
 import { accountsNeedAttention, loginNeeded, settingsNeedAttention } from '@madison/core/madison/setup/contract';
 
-import { Callout } from '@/components/ui/callout';
+import { NoticeBar } from '@/components/shell/NoticeBar';
 import { Button } from '@/components/ui/button';
 import { StatusDot } from '@/components/ui/status-dot';
 
@@ -41,14 +41,14 @@ export function SetupBanner() {
   const repairs = page.href !== '/setup' || people?.you === 'owner' || isLoadingError;
   if (!repairs && people)
     return (
-      <Callout tone="warning" className="mb-3">
-        A connection of Madison does not work. <WhoDoes what="repairs it" />
-      </Callout>
+      <NoticeBar tone="warning" title="A connection of Madison does not work.">
+        <WhoDoes what="repairs it" />
+      </NoticeBar>
     );
   return (
-    <Callout
+    <NoticeBar
       tone="warning"
-      className="mb-3"
+      title={page.text}
       action={
         repairs ? (
           <Button asChild size="sm" variant="outline">
@@ -56,9 +56,7 @@ export function SetupBanner() {
           </Button>
         ) : undefined
       }
-    >
-      {page.text}
-    </Callout>
+    />
   );
 }
 

@@ -22,6 +22,7 @@ const h = vi.hoisted(() => ({
   readAgentSessionRuntime: vi.fn(),
   readAgentProvider: vi.fn(),
   openAgentEventStream: vi.fn(),
+  isOpen: vi.fn(async () => true),
   openAgentChatImage: vi.fn(),
   renameChatSession: vi.fn(),
   removeChatSession: vi.fn(),
@@ -42,7 +43,7 @@ const h = vi.hoisted(() => ({
   readChatCatalog: vi.fn(),
   readChatReport: vi.fn(),
 }));
-vi.mock('@/libs/auth', () => ({ requireStaffApi: h.requireStaffApi }));
+vi.mock('@/libs/auth', () => ({ requireStaffApi: h.requireStaffApi, openSessionLook: async () => h.isOpen }));
 vi.mock('@madison/core/db', () => ({ getDb: () => ({}) }));
 vi.mock('@madison/core/madison/repositories/chat.repository', () => ({ findChatSession: h.findChatSession }));
 // The chat backend is the real seam (chat/agent-backend.ts), over madison-agentd's mocked client.
@@ -423,6 +424,24 @@ describe('chat turn', () => {
       expect(cancelled).toBe(true);
       await vi.advanceTimersByTimeAsync(300_000);
       expect(stays).toHaveBeenCalledTimes(3);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+  it('ends the stream at its next look after a log out, and not when the look fails', async () => {
+    vi.useFakeTimers();
+    try {
+      let cancelled = false;
+      h.openAgentEventStream.mockResolvedValue(new Response(new ReadableStream({ cancel: () => void (cancelled = true) })));
+      const text = (await stream(new NextRequest(`${BASE}/sessions/${SESSION_ID}/stream`), segment())).text();
+      await vi.advanceTimersByTimeAsync(30_000);
+      h.isOpen.mockRejectedValueOnce(new TypeError('no answer'));
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect([h.isOpen.mock.calls.length, cancelled]).toEqual([2, false]);
+      h.isOpen.mockResolvedValueOnce(false);
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect(cancelled).toBe(true);
+      expect(await text).toBe('\n\nevent: rotate\ndata: {}\n\n');
     } finally {
       vi.useRealTimers();
     }

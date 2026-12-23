@@ -45,11 +45,11 @@ RUN --mount=type=cache,target=/app/apps/web/.next/cache,sharing=locked \
     pnpm --filter @madison/web build \
   && rm -rf pnpm-lock.yaml \
   && find apps/web/.next -name '*.map' -delete
-# drizzle-kit writes migrations, on a developer's computer. Its two old esbuild programs have known vulnerabilities.
-# migrate.ts does not need it. pnpm has its copies, and the two old esbuild that they use, in its store (node_modules/.pnpm), and
+# drizzle-kit writes migrations, on a developer's computer. The image does not need it, nor the older esbuild that comes with it.
+# migrate.ts does not need it. pnpm has its copies, and the esbuild that they use, in its store (node_modules/.pnpm), and
 # a link in packages/core.
-RUN rm -rf node_modules/.pnpm/drizzle-kit@* node_modules/.pnpm/@esbuild-kit+* node_modules/.pnpm/esbuild@0.18.* node_modules/.pnpm/esbuild@0.25.* \
-    node_modules/.pnpm/@esbuild+*@0.18.* node_modules/.pnpm/@esbuild+*@0.25.* packages/core/node_modules/drizzle-kit
+RUN rm -rf node_modules/.pnpm/drizzle-kit@* node_modules/.pnpm/@esbuild-kit+* node_modules/.pnpm/esbuild@0.25.* \
+    node_modules/.pnpm/@esbuild+*@0.25.* packages/core/node_modules/drizzle-kit
 
 FROM base AS web
 WORKDIR /app

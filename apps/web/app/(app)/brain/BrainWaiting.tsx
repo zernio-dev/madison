@@ -4,7 +4,7 @@ import Link from 'next/link';
 import { useQuery } from '@tanstack/react-query';
 
 import { Button } from '@/components/ui/button';
-import { Callout } from '@/components/ui/callout';
+import { NoticeBar } from '@/components/shell/NoticeBar';
 
 import { brainRunQuery } from '../setup/brain-run';
 import { useSetup } from '../setup/use-setup';
@@ -17,15 +17,14 @@ export function BrainWaiting() {
   const files = run?.status === 'idle' ? run.staged.length : 0;
   if (!id || files === 0) return null;
   return (
-    <Callout
+    <NoticeBar
       tone="info"
+      title={files === 1 ? '1 brain file waits to be published.' : `${files} brain files wait to be published.`}
       action={
         <Button asChild size="sm" variant="outline">
           <Link href={`/chat?conversation=${id}`}>Open the chat</Link>
         </Button>
       }
-    >
-      {files === 1 ? '1 brain file waits to be published.' : `${files} brain files wait to be published.`}
-    </Callout>
+    />
   );
 }

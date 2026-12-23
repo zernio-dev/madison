@@ -2,6 +2,7 @@
 
 import { useMemo } from 'react';
 import type { CheckKey, CheckStatus, LiveCount } from '@madison/core/madison';
+import { cn } from '@/libs/utils/cn';
 import { SEVERITIES } from './severities';
 import { Widget } from './Widget';
 
@@ -47,34 +48,35 @@ const severityCounts = (row: CheckRow) =>
     .map((severity) => `${row[severity.key]} ${severity.label.toLowerCase()}`)
     .join(', ');
 
-const ROW = 'col-span-3 grid h-9 grid-cols-subgrid items-center px-4 sm:h-8';
+/** One line where the card is wide; in a column, the bar goes under the name and the total. */
+const ROW =
+  'grid w-full grid-cols-[minmax(0,1fr)_auto] items-center gap-x-4 gap-y-1.5 px-4 py-2 text-left @xs:grid-cols-[8.5rem_minmax(0,1fr)_auto] @xs:py-1.5 @xl:grid-cols-[12rem_minmax(0,1fr)_auto]';
 
-/**
- * Which checks the open problems of the list come from, under its filters; a click on a check lists its problems. HTML rows, not a
- * chart axis: a check's name stays on one line at any width, with its total beside its bar. With no problem the list says so.
- */
+/** Which checks the open problems come from, coloured by severity; a click on a check lists its problems. With no problem it is not there. */
 export function ProblemsByCheck({
   live,
   checks,
   onCheck,
+  className,
 }: {
   live: LiveCount[];
   checks: CheckStatus[];
   onCheck: (checkKey: CheckKey) => void;
+  className?: string;
 }) {
   const rows = useMemo(() => checkRows({ live, checks }), [live, checks]);
   if (rows.length === 0) return null;
   const biggest = Math.max(...rows.map(totalOf));
   return (
-    <Widget title="Problems by check" className="h-auto" bodyClassName="px-0 pb-2">
-      <ul className="grid grid-cols-[fit-content(50%)_minmax(0,1fr)_auto] text-sm">
+    <Widget title="Problems by check" className={cn('h-auto', className)} bodyClassName="px-0 pb-2">
+      <ul className="@container text-sm">
         {rows.map((row) => {
           const { checkKey, label } = row;
           const total = totalOf(row);
           const content = (
             <>
-              <span className="truncate pr-4 text-left text-muted-foreground">{label}</span>
-              <span className="flex h-2" aria-hidden>
+              <span className="truncate text-foreground">{label}</span>
+              <span className="col-span-2 row-start-2 h-2 bg-muted @xs:col-span-1 @xs:row-start-auto" aria-hidden>
                 <span className="flex h-full" style={{ width: `${(total / biggest) * 100}%` }}>
                   {SEVERITIES.map((severity) =>
                     row[severity.key] > 0 ? (
@@ -87,11 +89,11 @@ export function ProblemsByCheck({
                   )}
                 </span>
               </span>
-              <span className="pl-4 text-right font-medium tabular-nums text-foreground">{total}</span>
+              <span className="text-right font-medium tabular-nums text-foreground">{total}</span>
             </>
           );
           return (
-            <li key={checkKey} className="col-span-3 grid grid-cols-subgrid">
+            <li key={checkKey}>
               {checkKey === OTHER ? (
                 <div className={ROW} title={severityCounts(row)}>
                   {content}
@@ -102,7 +104,7 @@ export function ProblemsByCheck({
                   onClick={() => onCheck(checkKey)}
                   title={severityCounts(row)}
                   aria-label={`List the ${label} problems (${severityCounts(row)})`}
-                  className={`${ROW} hover:bg-accent/60 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring`}
+                  className={`${ROW} transition-colors hover:bg-accent focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring`}
                 >
                   {content}
                 </button>

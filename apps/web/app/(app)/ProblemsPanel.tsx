@@ -10,6 +10,7 @@ import { LIST_TABLE } from './list-table';
 import { ALL, EmptyState, ListPager, type Pager } from './paged-list';
 import { ALL_PLATFORMS, PlatformLogo, usePlatform } from './platform';
 import { ruledOut, stateNote } from './problem-notes';
+import { problemWords } from './problem-words';
 import { ProblemDrawer } from './ProblemDrawer';
 import { sortRules } from './rules/rule-order';
 import { SEVERITY_TAG } from './severity-tag';
@@ -77,12 +78,12 @@ export function ProblemRow({ problem, onSelect }: { problem: Problem; onSelect: 
       <button
         type="button"
         onClick={onSelect}
-        className={`flex w-full items-start gap-3 px-4 py-3 text-left transition-colors hover:bg-accent/60 ${problem.state === 'resolved' || problem.state === 'acked' ? 'opacity-70' : ''}`}
+        className={`flex w-full items-start gap-3 px-4 py-3 text-left transition-colors hover:bg-accent ${problem.state === 'resolved' || problem.state === 'acked' ? 'opacity-70' : ''}`}
       >
         <Dot tone={verdict ? 'neutral' : SEVERITY_TAG[problem.severity].tone} className="mt-1.5" />
         {everyPlatform ? <PlatformLogo platform={problem.platform} size="md" /> : null}
         <span className="min-w-0 flex-1">
-          <span className="line-clamp-2 text-sm font-medium leading-snug text-foreground">{problem.headline}</span>
+          <span className="line-clamp-2 text-sm font-medium leading-snug text-foreground">{problemWords(problem).headline}</span>
           <span className="mt-0.5 block text-xs text-muted-foreground">
             {verdict ? `${verdict.label} · ` : ''}
             {note}
@@ -129,9 +130,9 @@ function problemColumns({
             <button
               type="button"
               className={`block max-w-full text-left font-medium focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring sm:truncate ${ruledOut(problem) ? 'text-muted-foreground' : 'text-foreground'}`}
-              title={problem.headline}
+              title={problemWords(problem).headline}
             >
-              {withoutSubject(problem.headline, problem.scope.campaignName ?? null)}
+              {withoutSubject(problemWords(problem).headline, problem.scope.campaignName ?? null)}
             </button>
             {problem.scope.campaignName ? (
               <span className="block truncate text-xs text-muted-foreground lg:hidden">{problem.scope.campaignName}</span>

@@ -4,7 +4,7 @@ import { existsSync, mkdirSync, readFileSync, readdirSync, symlinkSync } from 'n
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { ArchiveError, MARKER, archiveUrl, chooseMembers, download, extract, latestVersion } from '../src/archive.mjs'
-import { REPO, makeArchive, scratch } from './helpers.mjs'
+import { REPO, VERSION, makeArchive, scratch } from './helpers.mjs'
 
 const GOOD = ['madison-0.1.0/compose.yaml', 'madison-0.1.0/scripts/setup', 'madison-0.1.0/examples/company/madison.yaml']
 
@@ -48,8 +48,8 @@ test('a real archive: the install files come out, with no `.env`, no `company`, 
   mkdirSync(dir)
   const { names, version } = extract(readFileSync(file), dir)
   assert.ok(names.includes('compose.yaml') && names.includes('scripts/setup') && names.includes('examples/company/madison.yaml'))
-  assert.equal(version, '0.1.0')
-  assert.equal(readFileSync(join(dir, MARKER), 'utf8'), '0.1.0\n')
+  assert.equal(version, VERSION)
+  assert.equal(readFileSync(join(dir, MARKER), 'utf8'), `${VERSION}\n`)
   assert.deepEqual(readdirSync(dir).sort(), [
     '.env.example',
     '.madison-release',

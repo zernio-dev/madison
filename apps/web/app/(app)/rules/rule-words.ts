@@ -69,6 +69,8 @@ const COMPARED_TO: Record<RuleComparedTo, string> = {
 };
 /** `× its usual`, or for a window of days `× last 7 days`, `× 14 to 8 days ago`. */
 export const comparedToLabel = (compareTo: string) => COMPARED_TO[compareTo as RuleComparedTo] ?? `× ${windowLabel(compareTo)}`;
+/** The other value is of a time of its own (`last_7d`), not of the same one. */
+export const comparesWithWindow = (compareTo: string) => !Object.hasOwn(COMPARED_TO, compareTo);
 const FILTER_FIELDS: Record<string, string> = {
   name: 'Name',
   campaign_name: 'Campaign name',
@@ -126,6 +128,19 @@ export const metricLabel = (metric: string) => METRICS[metric] ?? spaced(metric)
 /** `last 7 days`, `14 to 8 days ago`, and `2 days ago` for a window of one day. */
 export const windowLabel = (window: string) =>
   WINDOWS[window] ?? spaced(window.replace(/^(\d+)_to_\1_days_ago$/, (_, day: string) => `${day} ${day === '1' ? 'day' : 'days'} ago`));
+/** The window after a value: `over the last 3 days`, `from 8 to 2 days ago`, `yesterday`. */
+export const windowPhrase = (window: string) => {
+  const label = windowLabel(window);
+  if (window === 'last_complete_hour') return `in the ${label}`;
+  if (/^last_\d/.test(window)) return `over the ${label}`;
+  return /^\d+ to \d/.test(label) ? `from ${label}` : label;
+};
+/** A name of a metric inside a sentence: `spend`, but `CPC` stays as it is. */
+export const inSentence = (label: string) => (/^[A-Z]{2}/.test(label) ? label : label.toLowerCase());
+/** The metrics that are a count of something. */
+export const PLURAL_METRICS: ReadonlySet<string> = new Set(['clicks', 'impressions', 'conversions']);
+/** What adds up over days. None of it can be below 0. A result of the customer's own can: it can be a loss. */
+export const ADDS_UP: ReadonlySet<string> = new Set(['spend', 'impressions', 'clicks', 'conversions', 'reach']);
 export const levelLabel = (level: string) => LEVELS[level] ?? spaced(level);
 export const filterFieldLabel = (field: string) => FILTER_FIELDS[field] ?? spaced(field);
 

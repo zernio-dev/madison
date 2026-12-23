@@ -1,7 +1,17 @@
 'use client';
 
 import { useState, type ReactNode } from 'react';
-import { ChevronDown, MessageSquareText } from '@/components/ui/icons';
+import {
+  ChevronDown,
+  Coins,
+  Eye,
+  MessageSquareText,
+  MousePointerClick,
+  Receipt,
+  Target,
+  Wallet,
+  type LucideIcon,
+} from '@/components/ui/icons';
 import { Lightbulb } from '@/components/shell/madison-icons';
 import type { ReportEntry, ReportItem } from '@madison/core/madison';
 import { formatDate, formatDay, formatMoney, formatNumber, sentenceEnum } from '@madison/core/madison/format';
@@ -21,11 +31,15 @@ type Writeup = NonNullable<ReportItem['writeup']>;
 
 const PAD = 'px-4';
 
-function Tile({ label, value, big = false }: { label: string; value: string; big?: boolean }) {
+/** The icon tells the figures apart at a glance; the label says what each is. */
+function Tile({ icon: Icon, label, value }: { icon: LucideIcon; label: string; value: string }) {
   return (
     <div className="space-y-1.5 bg-card px-3.5 py-3">
       <dt className="text-xs text-muted-foreground">{label}</dt>
-      <dd className={`font-medium leading-none tabular-nums tracking-tight text-foreground ${big ? 'text-2xl' : 'text-base'}`}>{value}</dd>
+      <dd className="flex items-center gap-2 text-base font-medium leading-none tabular-nums tracking-tight text-foreground">
+        <Icon className="size-4 shrink-0 text-muted-foreground" aria-hidden />
+        {value}
+      </dd>
     </div>
   );
 }
@@ -36,13 +50,15 @@ type Figures = NonNullable<ReportEntry['figures']>;
 function Tiles({ figures, currency, wide }: { figures: Figures; currency: string; wide: boolean }) {
   const money = (value: number | null) => (value === null ? 'None' : formatMoney({ value, currency }));
   return (
-    <dl className={`grid grid-cols-2 gap-px border border-border bg-border ${wide ? 'sm:grid-cols-3 xl:grid-cols-6' : ''}`}>
-      <Tile label="Spend" value={money(figures.spend)} big />
-      <Tile label="Conversions" value={formatNumber(figures.conversions)} big />
-      <Tile label="CPA" value={money(figures.cpa)} />
-      <Tile label="CPC" value={money(figures.cpc)} />
-      <Tile label="Clicks" value={formatNumber(figures.clicks)} />
-      <Tile label="Impressions" value={formatNumber(figures.impressions)} />
+    <dl
+      className={`grid grid-cols-2 gap-px border border-border bg-border ${wide ? 'sm:grid-cols-3 2xl:grid-cols-6' : '@md:grid-cols-3 @3xl:grid-cols-2'}`}
+    >
+      <Tile icon={Wallet} label="Spend" value={money(figures.spend)} />
+      <Tile icon={Target} label="Conversions" value={formatNumber(figures.conversions)} />
+      <Tile icon={Receipt} label="CPA" value={money(figures.cpa)} />
+      <Tile icon={Coins} label="CPC" value={money(figures.cpc)} />
+      <Tile icon={MousePointerClick} label="Clicks" value={formatNumber(figures.clicks)} />
+      <Tile icon={Eye} label="Impressions" value={formatNumber(figures.impressions)} />
     </dl>
   );
 }
@@ -55,7 +71,8 @@ const campaignLabel = (campaign: NonNullable<Narrowed>) => campaign.name ?? `Cam
 function FoldedFigures({ figures, currency }: { figures: ReportEntry['figures']; currency: string }) {
   if (!figures) return null;
   return (
-    <span className="text-sm tabular-nums text-muted-foreground">
+    // On a phone they go under the title, and the arrow stays beside it.
+    <span className="text-sm tabular-nums text-muted-foreground max-sm:order-last max-sm:w-full max-sm:pl-10.5">
       {formatMoney({ value: figures.spend, currency })} spend · {formatNumber(figures.conversions)} conversions
       {figures.cpa === null ? null : <> · {formatMoney({ value: figures.cpa, currency })} CPA</>}
     </span>
@@ -78,15 +95,15 @@ function ReportHeader({
   const { report, campaign } = entry;
   const daily = report.kind === 'daily';
   return (
-    <header className={`${PAD} py-3`}>
+    <header>
       <button
         type="button"
         aria-expanded={open}
         onClick={onToggle}
-        className="flex w-full flex-wrap items-center gap-x-3 gap-y-2 text-left"
+        className={`${PAD} flex w-full flex-wrap items-center gap-x-3 gap-y-1 py-3 text-left transition-colors hover:bg-accent focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring`}
       >
         <PlatformLogo platform={entry.platform} size="lg" />
-        <span className="min-w-0 space-y-0.5">
+        <span className="min-w-0 flex-1 space-y-0.5">
           <span className="flex flex-wrap items-center gap-2">
             <h3 className="text-base font-medium text-foreground">{daily ? 'Daily' : 'Weekly'} report</h3>
             {campaign ? <Tag tone="neutral">{campaignLabel(campaign)} only</Tag> : null}
@@ -95,10 +112,8 @@ function ReportHeader({
             {reportTitle({ entry, timeZone })} · figures {coveredDays(report)}
           </span>
         </span>
-        <span className="ml-auto flex items-center gap-3">
-          {open ? null : <FoldedFigures figures={entry.figures} currency={currency} />}
-          <ChevronDown className={`h-4 w-4 text-muted-foreground transition-transform ${open ? 'rotate-180' : ''}`} aria-hidden />
-        </span>
+        {open ? null : <FoldedFigures figures={entry.figures} currency={currency} />}
+        <ChevronDown className={`h-4 w-4 shrink-0 text-muted-foreground transition-transform ${open ? 'rotate-180' : ''}`} aria-hidden />
       </button>
     </header>
   );
@@ -193,40 +208,43 @@ function MoreFromMadison({ count, foldable, children }: { count: number; foldabl
 function MadisonRead({ item, campaign, numbers }: { item: ReportItem; campaign: Narrowed; numbers: ReactNode }) {
   const { writeup } = item;
   return (
-    <section aria-label="From Madison" className={`${PAD} space-y-4 border-t border-border py-4`}>
-      <h4 className="max-w-prose text-xl font-medium leading-snug tracking-tight text-foreground">
-        {campaign ? `On ${campaignLabel(campaign)}` : item.title}
-      </h4>
-      <div className={numbers ? 'grid gap-6 lg:grid-cols-[minmax(0,1fr)_20rem]' : undefined}>
-        <div className="min-w-0 space-y-6">
-          {writeup ? (
-            <>
-              {campaign
-                ? writeup.campaigns.map((read) => (
-                    <p key={read.campaignId} className="max-w-prose text-sm leading-relaxed text-foreground">
-                      {read.read}
-                    </p>
-                  ))
-                : null}
-              <Proposals proposals={item.actions} />
-              <BulletSection title="Worth noticing" items={writeup.noticing.slice(0, NOTICING_SHOWN)} />
-              <MoreFromMadison
-                count={
-                  writeup.noticing.slice(NOTICING_SHOWN).length + writeup.fyi.length + writeup.watchlist.length + writeup.changes.length
-                }
-                foldable={writeup.noticing.length + item.actions.length > 0}
-              >
-                <BulletSection title="Also worth noticing" items={writeup.noticing.slice(NOTICING_SHOWN)} />
-                <BulletSection title="For your information" items={writeup.fyi} />
-                <Watchlist watchlist={writeup.watchlist} />
-                <BulletSection title="What changed" items={writeup.changes} />
-              </MoreFromMadison>
-            </>
-          ) : (
-            <div className="max-w-prose">
-              <Markdown className="text-sm leading-relaxed text-foreground">{item.body}</Markdown>
-            </div>
-          )}
+    <section aria-label="From Madison" className={`@container ${PAD} border-t border-border py-4`}>
+      <div className={numbers ? 'grid gap-6 @3xl:grid-cols-[minmax(0,1fr)_20rem]' : undefined}>
+        {/* The title is in the column of the text, so the figures beside it start at the top of the report too. */}
+        <div className="min-w-0 space-y-4">
+          <h4 className="max-w-prose text-xl font-medium leading-snug tracking-tight text-foreground">
+            {campaign ? `On ${campaignLabel(campaign)}` : item.title}
+          </h4>
+          <div className="space-y-6">
+            {writeup ? (
+              <>
+                {campaign
+                  ? writeup.campaigns.map((read) => (
+                      <p key={read.campaignId} className="max-w-prose text-sm leading-relaxed text-foreground">
+                        {read.read}
+                      </p>
+                    ))
+                  : null}
+                <Proposals proposals={item.actions} />
+                <BulletSection title="Worth noticing" items={writeup.noticing.slice(0, NOTICING_SHOWN)} />
+                <MoreFromMadison
+                  count={
+                    writeup.noticing.slice(NOTICING_SHOWN).length + writeup.fyi.length + writeup.watchlist.length + writeup.changes.length
+                  }
+                  foldable={writeup.noticing.length + item.actions.length > 0}
+                >
+                  <BulletSection title="Also worth noticing" items={writeup.noticing.slice(NOTICING_SHOWN)} />
+                  <BulletSection title="For your information" items={writeup.fyi} />
+                  <Watchlist watchlist={writeup.watchlist} />
+                  <BulletSection title="What changed" items={writeup.changes} />
+                </MoreFromMadison>
+              </>
+            ) : (
+              <div className="max-w-prose">
+                <Markdown className="text-sm leading-relaxed text-foreground">{item.body}</Markdown>
+              </div>
+            )}
+          </div>
         </div>
         {numbers}
       </div>

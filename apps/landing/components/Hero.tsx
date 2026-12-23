@@ -24,9 +24,9 @@ export function Hero() {
             <a href="#run-it">Run it</a>
           </li>
         </ul>
-        {/* The open-source code, then the cloud, the main way in, last at the right edge. */}
+        {/* The open-source code, a link like the sections, then the cloud, the main way in, last at the right edge. */}
         <div className="nav__actions">
-          <a href={GITHUB_URL} className="btn btn--outline" aria-label="Star on GitHub">
+          <a href={GITHUB_URL} className="nav__github" aria-label="Star on GitHub">
             <GithubMark size={20} />
             <span>
               Star<span className="nav__on-github"> on GitHub</span>

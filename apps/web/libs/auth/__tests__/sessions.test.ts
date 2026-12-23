@@ -20,7 +20,7 @@ vi.mock('@madison/core/db', async (original) => ({ ...(await original<object>())
 vi.mock('../config', () => ({ isLocalAuth: () => false, readAuthConfig: () => config }));
 
 import { POST } from '@/app/api/auth/[...all]/route';
-import { getAuth, requireStaffApi } from '../index';
+import { getAuth, openSessionLook, requireStaffApi } from '../index';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 const SIGNED_IN_AT = new Date('2026-12-14T12:00:00Z');
@@ -128,6 +128,47 @@ describe('logging out', () => {
     expect(response.headers.getSetCookie().find((cookie) => cookie.includes('session_token='))).toContain('Max-Age=0');
     await expect(callAs(laptop)).rejects.toMatchObject({ status: 401 });
     await expect(callAs(phone)).resolves.toMatchObject({ email: ANA });
+  });
+
+  const logOut = (cookie: string) =>
+    POST(new Request(`${MADISON}/api/auth/sign-out`, { method: 'POST', headers: { Origin: MADISON, Cookie: cookie } }));
+
+  it('says that it failed, and keeps the cookie, when the database did not delete the session', async () => {
+    const cookie = await browserOf(STAFF);
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+    await db.execute(sql`CREATE FUNCTION keep_row() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'no delete now'; END $$`);
+    await db.execute(sql`CREATE TRIGGER keep_row BEFORE DELETE ON madison_auth_sessions FOR EACH ROW EXECUTE FUNCTION keep_row()`);
+    try {
+      const response = await logOut(cookie);
+      expect(response.status).toBe(500);
+      expect(response.headers.getSetCookie()).toEqual([]);
+      expect(await response.json()).toMatchObject({
+        message: expect.stringMatching(/^Madison could not do this now\. Try again in a minute\./),
+      });
+      await expect(callAs(cookie)).resolves.toMatchObject({ email: ANA });
+    } finally {
+      await db.execute(sql`DROP TRIGGER keep_row ON madison_auth_sessions`);
+      await db.execute(sql`DROP FUNCTION keep_row()`);
+      log.mockRestore();
+    }
+    // The second press.
+    expect((await logOut(cookie)).status).toBe(200);
+    await expect(callAs(cookie)).rejects.toMatchObject({ status: 401 });
+    // A browser whose session is over already.
+    expect((await logOut(cookie)).status).toBe(200);
+  });
+
+  it('is seen by a look that began before it, and so is the end of the session', async () => {
+    const headersOf = (cookie: string) => new Headers({ Cookie: cookie });
+    const laptop = await browserOf(STAFF);
+    const looks = [await openSessionLook(headersOf(laptop)), await openSessionLook(headersOf(await browserOf(STAFF)))];
+    const answers = () => Promise.all(looks.map((look) => look!()));
+    expect(await answers()).toEqual([true, true]);
+    await logOut(laptop);
+    expect(await answers()).toEqual([false, true]);
+    after(15 * DAY_MS + 1000);
+    expect(await answers()).toEqual([false, false]);
+    expect(await openSessionLook(headersOf(laptop))).toBeNull();
   });
 });
 

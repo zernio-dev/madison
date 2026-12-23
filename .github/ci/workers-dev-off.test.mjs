@@ -125,15 +125,12 @@ test('an API that stays silent, or stops in the middle of its answer, is an erro
 
 test('the workflow: the check comes after the health check and also when that one fails, and the smoke test runs also when it is red', () => {
   const workflow = read('.github/workflows/cloud-deploy.yml');
-  const [health, check, smoke] = ['name: Smoke check\n', 'name: No address on workers.dev\n', '\n  smoke:\n'].map((text) =>
-    workflow.indexOf(text),
+  const [health, check, smoke] = ['name: Smoke check\n', 'name: No address on workers.dev\n', 'name: No login of the deploy is left\n'].map(
+    (text) => workflow.indexOf(text),
   );
   assert.ok(health > 0 && health < check && check < smoke);
-  assert.match(
-    workflow.slice(check, smoke),
-    /if: \$\{\{ !cancelled\(\) && steps\.token\.outputs\.ready == 'true' && steps\.health\.outcome != 'skipped' \}\}/,
-  );
-  assert.match(workflow.slice(smoke, smoke + 400), /if: \$\{\{ !cancelled\(\) && needs\.deploy\.outputs\.url != '' \}\}/);
+  assert.match(workflow.slice(check, smoke), /if: \$\{\{ !cancelled\(\) && steps\.health\.outcome != 'skipped' \}\}/);
+  assert.match(workflow.slice(smoke, smoke + 400), /if: \$\{\{ !cancelled\(\) && steps\.health\.outputs\.url != '' \}\}/);
 });
 
 test('a CLOUD_URL on workers.dev stops the deploy before the database changes', () => {

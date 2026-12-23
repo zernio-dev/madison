@@ -10,7 +10,7 @@ import { DID_NOT_DELIVER, JOB_STATUS, JobError } from './job-status';
 import { LIST_TABLE } from './list-table';
 import { ALL, EmptyState, ListPager, type Pager } from './paged-list';
 import { Tag } from './tone';
-import { PlatformBadge } from './platform';
+import { ALL_PLATFORMS, PlatformLogo, usePlatform, type PlatformView } from './platform';
 
 /** By kind; `proposals` names the old rows of the removed proposals job. */
 const KIND: Record<string, string> = {
@@ -64,30 +64,67 @@ function windowText(days: string): string {
   return days === '1' ? 'today' : `in the last ${days} days`;
 }
 
-function columns(timeZone: string): DataTableColumn<JobSummary>[] {
+/** What the columns that a phone has no room for say, under the job. */
+const phoneDetail = (job: JobSummary, timeZone: string) =>
+  [
+    formatDateTime({ iso: job.requestedAt, timeZone }),
+    REASON[job.reason],
+    job.candidates > 0 ? `${job.candidates} ${job.candidates === 1 ? 'finding' : 'findings'}` : null,
+    took(job),
+    usd(job.costUsd),
+  ]
+    .filter(Boolean)
+    .join(' · ');
+
+/** Each says its width, so that all of them fit beside the card of the checks. */
+function columns({ timeZone, platform }: { timeZone: string; platform: PlatformView }): DataTableColumn<JobSummary>[] {
   return [
     {
       id: 'requested',
       header: 'Requested',
+      hideBelow: 'sm',
+      headerClassName: 'w-36',
       className: 'whitespace-nowrap text-muted-foreground',
       cell: (job) => formatDateTime({ iso: job.requestedAt, timeZone }),
     },
     {
       id: 'job',
       header: 'Job',
-      className: 'font-medium text-foreground',
+      headerClassName: 'w-40 max-sm:w-[70%]',
+      className: 'font-medium text-foreground look-v2:max-sm:whitespace-normal',
       cell: (job) => (
-        <span className="inline-flex items-center gap-2">
-          {KIND[job.kind]}
-          <PlatformBadge platform={job.platform} />
+        <span className="flex min-w-0 items-center gap-2">
+          {job.platform && platform === ALL_PLATFORMS ? <PlatformLogo platform={job.platform} /> : null}
+          <span className="min-w-0">
+            {KIND[job.kind]}
+            <span data-testid="job-detail" className="block text-xs font-normal text-muted-foreground sm:hidden">
+              {phoneDetail(job, timeZone)}
+            </span>
+          </span>
         </span>
       ),
     },
-    { id: 'why', header: 'Why', className: 'text-muted-foreground', cell: (job) => REASON[job.reason] },
-    { id: 'findings', header: 'Findings', align: 'right', className: 'tabular-nums', cell: (job) => job.candidates },
+    {
+      id: 'why',
+      header: 'Why',
+      hideBelow: 'sm',
+      headerClassName: 'w-26',
+      className: 'text-muted-foreground',
+      cell: (job) => REASON[job.reason],
+    },
+    {
+      id: 'findings',
+      header: 'Findings',
+      hideBelow: 'sm',
+      headerClassName: 'w-20',
+      align: 'right',
+      className: 'tabular-nums',
+      cell: (job) => job.candidates,
+    },
     {
       id: 'status',
       header: 'Status',
+      headerClassName: 'w-28',
       cell: (job) => (
         <Tooltip content={<StatusExplanation job={job} />} delay={100} className="max-w-md">
           <span tabIndex={0} className="inline-block cursor-help">
@@ -96,21 +133,39 @@ function columns(timeZone: string): DataTableColumn<JobSummary>[] {
         </Tooltip>
       ),
     },
-    { id: 'took', header: 'Took', align: 'right', className: 'tabular-nums text-muted-foreground', cell: took },
-    { id: 'cost', header: 'Cost', align: 'right', className: 'tabular-nums', cell: (job) => usd(job.costUsd) },
+    {
+      id: 'took',
+      header: 'Took',
+      hideBelow: 'sm',
+      headerClassName: 'w-16',
+      align: 'right',
+      className: 'tabular-nums text-muted-foreground',
+      cell: took,
+    },
+    {
+      id: 'cost',
+      header: 'Cost',
+      hideBelow: 'sm',
+      headerClassName: 'w-16',
+      align: 'right',
+      className: 'tabular-nums',
+      cell: (job) => usd(job.costUsd),
+    },
   ];
 }
 
 export function JobsTable({ page, pager, days }: { page: JobsPage; pager: Pager; days: string }) {
   const timeZone = useViewerTimeZone();
+  const platform = usePlatform();
   if (page.items.length === 0) return <EmptyState>No jobs {windowText(days)}.</EmptyState>;
   return (
     <div>
       <DataTable
-        columns={columns(timeZone)}
+        columns={columns({ timeZone, platform })}
         rows={page.items}
         rowKey={(job) => job.id}
         empty={{ icon: ListChecks, title: 'No jobs yet.' }}
+        fitsPhone
         className={LIST_TABLE}
       />
       <ListPager pager={pager} total={page.total} />

@@ -124,9 +124,11 @@ describe('the model choice', () => {
       codexKeyRefused: true,
       codexEndpoint: true,
       codexSendsNoKey: false,
+      geminiSendsNoKey: true,
     });
     const model = (await (await GET()).json()).model;
     expect(model.codexSendsNoKey).toBe(false);
+    expect(model.geminiSendsNoKey).toBe(true);
     expect([model.codexLogin, model.codexLoginRefused, model.codexKeyRefused, model.codexEndpoint]).toEqual([
       'refused',
       'chatgpt',

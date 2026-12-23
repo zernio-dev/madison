@@ -1,6 +1,8 @@
 import type { FeedItem, Problem, StreamEntry } from '@madison/core/madison';
 import type { MadisonPlatform } from '@madison/core/madison/config';
 
+import { problemWords } from './problem-words';
+
 interface RowBase {
   id: string;
   platform: MadisonPlatform;
@@ -33,14 +35,15 @@ export const isRuledOut = ({ review }: Problem) => review !== null && review.sta
 function signalRow(problem: Problem): FocusRow {
   const subject = problem.scope.campaignName ?? null;
   const fix = problem.review?.proposedFix ?? null;
-  const headline = withoutSubject(problem.headline, subject);
+  const words = problemWords(problem);
+  const headline = withoutSubject(words.headline, subject);
   return {
     type: 'signal',
     id: problem.id,
     platform: problem.platform,
     subject,
     title: fix ? fix.action : headline,
-    why: fix ? headline : problem.detail,
+    why: fix ? headline : words.why,
     at: problem.firstSeenAt,
     problem,
     hasFix: fix !== null,
@@ -56,6 +59,13 @@ function latestReports(entries: StreamEntry[]): FeedItem[] {
   }
   return [...items.values()].filter((item) => item.dismissedAt === null);
 }
+
+/** Every open problem of one severity, one with a fix ready first: as many as the ring counts, also those that need no action. */
+export const severityRows = ({ problems, severity }: { problems: Problem[]; severity: Problem['severity'] }): FocusRow[] =>
+  problems
+    .filter((problem) => problem.severity === severity)
+    .map(signalRow)
+    .sort((a, b) => Number(b.type === 'signal' && b.hasFix) - Number(a.type === 'signal' && a.hasFix));
 
 const names = (target: string, name: string | null | undefined) => Boolean(name) && (target === name || target.startsWith(`${name} (`));
 

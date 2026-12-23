@@ -232,7 +232,7 @@ function PathList({ title, paths, all = false }: { title: string; paths: string[
   if (paths.length === 0) return null;
   return (
     <details className="text-sm">
-      <summary className="cursor-pointer select-none">
+      <summary className="cursor-pointer select-none hover:text-muted-foreground">
         {title} <span className="tabular-nums text-muted-foreground">{paths.length}</span>
       </summary>
       <ul className="mt-1 max-h-40 overflow-y-auto rounded-sm bg-muted px-2 py-1 font-mono text-xs">

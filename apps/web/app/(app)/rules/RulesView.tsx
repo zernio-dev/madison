@@ -4,6 +4,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { useCallback, useEffect, useState, type ReactNode } from 'react';
 import { Button } from '@/components/ui/button';
+import { NoticeBar } from '@/components/shell/NoticeBar';
 import { Callout } from '@/components/ui/callout';
 import { EmptyState } from '@/components/ui/empty-state';
 import { ExternalLink, ListChecks, Plus } from '@/components/ui/icons';
@@ -205,7 +206,7 @@ export function RulesView({ readOnly = false }: { readOnly?: boolean }) {
   if (openId !== null) {
     return (
       <main className="flex flex-col gap-(--size-page-gutter) text-foreground">
-        {!readOnly && rules.data?.readOnlyBecause ? <Callout>{rules.data.readOnlyBecause}</Callout> : null}
+        {!readOnly && rules.data?.readOnlyBecause ? <NoticeBar tone="neutral" title={rules.data.readOnlyBecause} /> : null}
         {detail ? problem : null}
         {formProblem}
         {detail && !readOnly ? (
@@ -273,7 +274,7 @@ export function RulesView({ readOnly = false }: { readOnly?: boolean }) {
           ) : null}
         </div>
       </div>
-      {!readOnly && rules.data?.readOnlyBecause ? <Callout>{rules.data.readOnlyBecause}</Callout> : null}
+      {!readOnly && rules.data?.readOnlyBecause ? <NoticeBar tone="neutral" title={rules.data.readOnlyBecause} /> : null}
       {formProblem}
       {/* With no list of rules, a change can still wait. `isError` is false while the list is read again. */}
       {readOnly ? null : (
@@ -288,7 +289,7 @@ export function RulesView({ readOnly = false }: { readOnly?: boolean }) {
         />
       )}
       {problem}
-      {rules.data?.notShown ? <Callout tone="warning">{rules.data.notShown}</Callout> : null}
+      {rules.data?.notShown ? <NoticeBar tone="warning" title={rules.data.notShown} /> : null}
       {shown === 'rules' && !problem ? (
         <RuleList
           rules={rules.data?.items}

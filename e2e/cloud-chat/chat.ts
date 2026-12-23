@@ -10,12 +10,14 @@ export const callTool = (name: string, input: object) => `call:${Buffer.from(JSO
 /** Saves a key in Settings: the app checks it against its provider (a fake) before it seals it. */
 export async function saveKey(page: Page, name: 'Zernio' | 'Anthropic', key: string): Promise<void> {
   const group = page.getByRole('group', { name: `${name} API key` });
-  // Where people can connect Zernio, its key is the second way, folded.
-  const second = page.getByText('Use an API key instead');
+  // Where people can connect Zernio, its key is the second way: the button opens its field.
+  const second = page.getByRole('button', { name: 'Use an API key instead' });
   await expect(group.or(second).first()).toBeVisible({ timeout: 60_000 });
   if (name === 'Zernio' && (await second.isVisible()) && !(await group.isVisible())) await second.click();
   await expect(group).toBeVisible({ timeout: 60_000 });
-  await group.locator('input[name="key"]').fill(key);
+  const field = group.locator('input[name="key"]');
+  if (!(await field.isVisible())) await group.getByRole('button', { name: /^(Add key|Change): / }).click();
+  await field.fill(key);
   await group.getByRole('button', { name: 'Save key' }).click();
   await expect(group.getByRole('status')).toHaveText('Saved. The key works.', { timeout: 60_000 });
 }

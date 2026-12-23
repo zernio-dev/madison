@@ -407,9 +407,9 @@ export function StreamList({
   // Only the newest report on the page opens on its own; the rest fold to their header line.
   const firstReport = page.items.findIndex((entry) => entry.type !== 'item');
   return (
-    <div className="space-y-4">
+    <div className="space-y-(--size-page-gutter)">
       {page.usefulness ? <UsefulnessLine usefulness={page.usefulness} /> : null}
-      <div className="space-y-4">
+      <div className="space-y-(--size-page-gutter)">
         {page.items.map((entry, index) => {
           if (entry.type === 'item') {
             return (

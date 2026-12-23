@@ -3,7 +3,7 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { fakeProviderError, leaksIn } from '@madison/errors/leaks';
 
 const h = vi.hoisted(() => ({ handler: vi.fn() }));
-vi.mock('@/libs/auth', () => ({ getAuth: () => ({ handler: h.handler }) }));
+vi.mock('@/libs/auth', () => ({ getAuth: () => ({ handler: h.handler }), openSessionLook: async () => async () => true }));
 
 import { GET, POST } from '../[...all]/route';
 
@@ -49,4 +49,17 @@ it('gives the login library a small body as it came, and refuses a long one befo
   expect([refused.status, refused.headers.get('cache-control')]).toEqual([413, 'no-store']);
   expect(await refused.json()).toEqual({ message: 'This request is too big. The most is 64 KB' });
   expect(h.handler).toHaveBeenCalledTimes(1);
+});
+
+it('gives a refusal of the log out as the library made it, and an error for a success that did not end the session', async () => {
+  const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+  const logOut = () => POST(new Request('https://app.example/api/auth/sign-out', { method: 'POST' }));
+  for (const status of [403, 429]) {
+    h.handler.mockReset().mockResolvedValue(new Response(null, { status }));
+    expect((await logOut()).status).toBe(status);
+  }
+  expect(log).not.toHaveBeenCalled();
+  h.handler.mockReset().mockResolvedValue(Response.json({ success: true }));
+  expect((await logOut()).status).toBe(500);
+  expect(log).toHaveBeenCalledOnce();
 });

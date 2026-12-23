@@ -2,19 +2,22 @@
 
 import { useState } from 'react';
 import type { FeedItem, Problem } from '@madison/core/madison';
-import { CheckCircle2, MessageSquareText } from '@/components/ui/icons';
+import { CheckCircle2, MessageSquareText, X } from '@/components/ui/icons';
 import { Button } from '@/components/ui/button';
 import { Count } from '@/components/ui/count';
+import { Pagination } from '@/components/ui/pagination';
 import { Skeleton } from '@/components/ui/skeleton';
 import { feedItemAsk, problemAsk, useAskMadison } from './ask-madison';
 import { age, type FocusRow } from './focus-rows';
 import { PlatformLogo } from './platform';
+import type { Severity } from './severities';
 import { SEVERITY_TAG } from './severity-tag';
 import { Tag } from './tone';
 import { useMoment } from './use-moment';
 import { Widget } from './Widget';
 
-const SHOWN = 5;
+/** As many as stand beside the ring; the rest are on the next pages, so what is under the card never moves. */
+const PER_PAGE = 4;
 
 function Row({
   row,
@@ -31,7 +34,7 @@ function Row({
   const moment = useMoment();
   const signal = row.type === 'signal';
   return (
-    <li className="group relative flex flex-wrap items-center gap-x-4 gap-y-3 px-4 py-3 transition-colors hover:bg-accent/60 sm:flex-nowrap">
+    <li className="group relative flex flex-wrap items-center gap-x-4 gap-y-3 px-4 py-3 transition-colors hover:bg-accent sm:flex-nowrap">
       <PlatformLogo platform={row.platform} size="lg" />
       <div className="min-w-0 flex-1 space-y-0.5">
         {row.subject ? <p className="truncate text-xs text-muted-foreground">{row.subject}</p> : null}
@@ -45,14 +48,14 @@ function Row({
         </button>
         {row.why ? <p className="truncate text-xs text-muted-foreground">{row.why}</p> : null}
       </div>
-      <div className="flex w-full shrink-0 items-center gap-4 pl-12 sm:w-auto sm:pl-0">
+      <div className="flex w-full shrink-0 items-center gap-2 pl-12 sm:w-auto sm:gap-4 sm:pl-0">
         {signal ? (
           <Tag tone={SEVERITY_TAG[row.problem.severity].tone}>{SEVERITY_TAG[row.problem.severity].label}</Tag>
         ) : (
           <Tag tone="neutral">Daily report</Tag>
         )}
         <time
-          className="w-8 text-xs tabular-nums text-muted-foreground sm:text-right"
+          className="text-xs tabular-nums text-muted-foreground sm:w-8 sm:text-right"
           dateTime={row.at}
           title={moment(row.at, row.platform)}
         >
@@ -92,26 +95,57 @@ function FocusSkeleton() {
 /** What to do today, the most serious first. Nothing here changes an ad: Madison prepares the change in a chat, and a person approves it. */
 export function FocusList({
   rows,
+  severity,
+  total,
   now,
   nothing,
   onOpenProblem,
   onOpenReport,
+  onClearSeverity,
+  onOpenSignals,
 }: {
   /** Undefined while they load. */
   rows: FocusRow[] | undefined;
+  /** The severity picked in the ring: the list has only its problems. */
+  severity: Severity | null;
+  /** How many there are of the severity picked, past the ones loaded. */
+  total: number;
   now: string;
   /** What the card says with nothing to do. */
   nothing: string;
   onOpenProblem: (problem: Problem) => void;
   onOpenReport: (item: FeedItem) => void;
+  onClearSeverity: () => void;
+  /** Lists the problems of the severity picked in Signals, with all its filters. */
+  onOpenSignals: (severity: Severity) => void;
 }) {
-  const [all, setAll] = useState(false);
-  const shown = all ? rows : rows?.slice(0, SHOWN);
+  const [picked, setPage] = useState(1);
+  const pages = Math.max(1, Math.ceil((rows?.length ?? 0) / PER_PAGE));
+  // A list that got shorter stays on its last page.
+  const page = Math.min(picked, pages);
+  const shown = rows?.slice((page - 1) * PER_PAGE, page * PER_PAGE);
+  const count = severity ? total : (rows?.length ?? 0);
   return (
     <Widget
-      title="Recommended actions"
-      info="The problems that need a fix, the most serious first, then what the last daily report proposes. Madison prepares a change with you in a chat; nothing changes in your ads until you approve it."
-      badge={rows?.length ? <Count count={rows.length} tone="outline" /> : null}
+      title={severity ? `${SEVERITY_TAG[severity].label} problems` : 'Recommended actions'}
+      info={
+        severity
+          ? undefined
+          : 'The problems that need a fix, the most serious first, then what the last daily report proposes. Madison prepares a change with you in a chat; nothing changes in your ads until you approve it.'
+      }
+      badge={rows && count > 0 ? <Count count={count} tone="outline" /> : null}
+      aside={
+        severity ? (
+          <>
+            <Button size="sm" variant="ghost" className="text-muted-foreground" onClick={() => onOpenSignals(severity)}>
+              Open in Signals
+            </Button>
+            <Button size="icon-sm" variant="outline" aria-label="Show all actions" title="Show all actions" onClick={onClearSeverity}>
+              <X aria-hidden />
+            </Button>
+          </>
+        ) : null
+      }
       bodyClassName="px-0 pb-0"
     >
       {!shown ? (
@@ -128,15 +162,16 @@ export function FocusList({
           ))}
         </ul>
       )}
-      {rows && rows.length > SHOWN ? (
-        <button
-          type="button"
-          aria-expanded={all}
-          onClick={() => setAll((open) => !open)}
-          className="mt-auto border-t border-border px-4 py-3 text-left text-xs font-medium text-muted-foreground hover:bg-accent/60 hover:text-foreground"
-        >
-          {all ? 'Show less' : `Show ${rows.length - SHOWN} more`}
-        </button>
+      {rows ? (
+        <Pagination
+          sequential
+          page={page}
+          pages={pages}
+          total={rows.length}
+          limit={PER_PAGE}
+          onPageChange={setPage}
+          className="mt-auto flex-row items-center justify-between border-t border-border py-2 pr-2 pl-4"
+        />
       ) : null}
     </Widget>
   );

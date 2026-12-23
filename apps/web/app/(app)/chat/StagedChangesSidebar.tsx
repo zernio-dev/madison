@@ -10,7 +10,10 @@ import { Sheet, SheetContent, SheetTitle } from '@/components/ui/sheet';
 import { ResizeHandle, type ResizableWidth } from '@/components/ui/resize-handle';
 import { SectionHeader } from '@/components/ui/section-header';
 import { toast } from '@/components/ui/sonner';
+import { useSidebarRoomFor } from '@/components/ui/sidebar';
 import { SubNav } from '@/components/ui/sub-nav';
+import { useLasting } from '@/hooks/use-lasting';
+import { useMediaQuery } from '@/hooks/use-media-query';
 import { EmptyState } from '../paged-list';
 import { AdChangesPanel, useStagedAdChanges, type DecideChange } from './AdChangesPanel';
 import { decideAdChange } from './chat-api';
@@ -34,6 +37,8 @@ interface Props {
   lastDecision: StagedDecision | null;
   /** Every publish of files from this conversation, oldest first. */
   published?: PublishedFiles[];
+  /** True until the conversation is read: what it staged and published is not known before. */
+  loading?: boolean;
   /** True while Madison is answering: the set may still change, so nobody decides on it yet. */
   busy: boolean;
   /** True while a decision is being sent. */
@@ -236,6 +241,7 @@ export function StagedChangesSidebar({
   staged,
   lastDecision,
   published = NONE_PUBLISHED,
+  loading = false,
   busy,
   deciding,
   decisionError,
@@ -300,6 +306,14 @@ export function StagedChangesSidebar({
     published.length === 0 &&
     !adChanges.error &&
     !adBatchRunning;
+  // The navigation folds while the panel is beside the chat. It waits with a panel that can come: while the changes are read, and,
+  // once the panel was here, until Madison has answered (an approved plan goes, then the changes come, the files after the answer).
+  const beside = useMediaQuery(WIDE_ENOUGH);
+  const [wasShown, setWasShown] = useState(false);
+  if (!empty && !wasShown) setWasShown(true);
+  const idle = useLasting(!busy, FILES_COME_MS);
+  const canCome = loading || adChanges.isFetching || pushed.isFetching || (wasShown && !idle);
+  useSidebarRoomFor(beside && empty && canCome ? null : beside && !empty);
   useEffect(() => {
     if (empty && drawerOpen) onDrawerOpenChange(false);
   }, [empty, drawerOpen, onDrawerOpenChange]);
@@ -397,6 +411,9 @@ export function StagedChangesSidebar({
     </>
   );
 }
+
+/** The files of an answer are read after it: this long, the navigation waits for them. */
+const FILES_COME_MS = 3000;
 
 /** The width from which the panel sits beside the chat (`xl`). */
 const WIDE_ENOUGH = '(min-width: 80rem)';

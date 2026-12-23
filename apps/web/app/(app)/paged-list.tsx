@@ -57,7 +57,7 @@ const SKELETON_ROWS = 5;
 export function ListSkeleton({ shape }: { shape: 'cards' | 'rows' }) {
   if (shape === 'cards') {
     return (
-      <div className="space-y-2" role="status" aria-label="Loading">
+      <div className="space-y-(--size-page-gutter)" role="status" aria-label="Loading">
         {[0, 1].map((card) => (
           <div
             key={card}

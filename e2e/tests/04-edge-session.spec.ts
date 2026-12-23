@@ -164,7 +164,7 @@ test('with no Claude login, Madison stays up, and Settings asks for an Anthropic
   try {
     seedSetupDone();
     await page.goto('/settings');
-    const row = page.getByRole('group', { name: 'Claude', exact: true });
+    const row = page.getByRole('group', { name: 'Claude login', exact: true });
     // One open field, for an Anthropic API key. The subscription has no field: only the button that opens Anthropic's login.
     await expect(row.locator('input#anthropic-key')).toBeVisible({ timeout: 60_000 });
     await expect(row.getByRole('button', { name: 'Use your Claude subscription' })).toBeVisible();

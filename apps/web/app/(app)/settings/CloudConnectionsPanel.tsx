@@ -5,16 +5,9 @@ import Link from 'next/link';
 import { useQueryClient } from '@tanstack/react-query';
 
 import type { AdsConnection } from '@madison/core/madison';
-import {
-  CLOUD_PROVIDER_KEYS,
-  CLOUD_PROVIDER_LABELS,
-  type CloudKeys,
-  type CloudKeyState,
-} from '@madison/core/madison/setup/cloud-keys-contract';
+import { CLOUD_PROVIDER_KEYS, CLOUD_PROVIDER_LABELS, type CloudKeys } from '@madison/core/madison/setup/cloud-keys-contract';
 
-import { ProviderLogo } from '@/components/shell/AgentLogo';
 import { Button } from '@/components/ui/button';
-import { Callout, RetryCallout } from '@/components/ui/callout';
 import { Megaphone, Plug, RefreshCw } from '@/components/ui/icons';
 import { Skeleton } from '@/components/ui/skeleton';
 import { useWait } from '@/hooks/use-wait';
@@ -22,16 +15,14 @@ import { PlatformTile } from '@/libs/platform-icons';
 
 import { MADISON_PLATFORM_ICONS, MADISON_PLATFORM_LABELS } from '../platform';
 import { ConnectionRow } from '../setup/ConnectionRow';
-import { adsText, type StateText, zernioText } from '../setup/connection-text';
+import { adsText } from '../setup/connection-text';
 import { SETUP_KEY, useSetup } from '../setup/use-setup';
 import { CLOUD_KEYS_KEY, keyHref, useCloudKeys } from './cloud-keys-api';
+import { ProviderTile } from './CloudKeyRow';
+import { cloudZernioText, KEY_TEXT, needsFix, usesZernioKey } from './connection-states';
+import { Problem } from './Problem';
 import { SettingsPanel } from './SettingsPanel';
-
-const KEY_TEXT: Record<CloudKeyState['state'], StateText> = {
-  set: { label: 'Key saved', variant: 'success', help: null },
-  none: { label: 'No key', variant: 'warning', help: null },
-  unreadable: { label: 'Key not readable', variant: 'warning', help: 'Madison cannot open the saved key. Paste it again.' },
-};
+import { useZernioAnswer } from './use-zernio-answer';
 
 /** The way to the place that fixes a connection, only for an owner and only when something is to be done. `label`: its full name, where the text leaves out the name beside it. */
 function Fix({ shown, href, label, children }: { shown: boolean; href: string; label?: string; children: ReactNode }) {
@@ -44,26 +35,22 @@ function Fix({ shown, href, label, children }: { shown: boolean; href: string; l
   ) : null;
 }
 
-/** A state that nobody knows now is not one to fix: Check again is for that. */
-const needsFix = ({ variant }: StateText) => variant === 'warning' || variant === 'danger';
-
 function ModelRow({ keys }: { keys: CloudKeys }) {
   const { provider, model } = keys.model;
   const name = CLOUD_PROVIDER_KEYS[provider];
   const text = KEY_TEXT[keys.keys[name].state];
   return (
     <ConnectionRow
-      icon={
-        <span className="inline-flex size-6 shrink-0 items-center justify-center">
-          <ProviderLogo provider={provider} />
-        </span>
-      }
+      mono
+      icon={<ProviderTile provider={provider} />}
       title={CLOUD_PROVIDER_LABELS[provider]}
-      detail={model}
+      detail={model ?? 'Default model'}
+      // With no button the state fits beside the name, also on a phone.
+      tight={!(keys.canChange && needsFix(text))}
       text={text}
       actions={
         <Fix shown={keys.canChange && needsFix(text)} href={keyHref(name)}>
-          Add the key
+          Add key
         </Fix>
       }
     />
@@ -71,14 +58,17 @@ function ModelRow({ keys }: { keys: CloudKeys }) {
 }
 
 function AdsRow({ connection, canChange }: { connection: AdsConnection; canChange: boolean }) {
-  const { platform, customerId, adAccountName, name } = connection;
-  const text = adsText(connection);
+  const { platform, customerId, adAccountName, name, state } = connection;
+  // The pill says the state, and the button beside it what to do.
+  const text = state === 'not_found' ? { ...adsText(connection), label: 'Not found' } : adsText(connection);
   return (
     <ConnectionRow
+      mono
       icon={<PlatformTile platform={MADISON_PLATFORM_ICONS[platform]} />}
       title={MADISON_PLATFORM_LABELS[platform]}
       name={adAccountName ?? name}
       detail={customerId}
+      tight={!(canChange && needsFix(text))}
       text={text}
       actions={
         <Fix shown={canChange && needsFix(text)} href="/ad-accounts">
@@ -97,6 +87,7 @@ export function CloudConnectionsPanel() {
   const queryClient = useQueryClient();
   const setup = useSetup({ showsSteps: true });
   const { data: keys, isPending: keysPending } = useCloudKeys();
+  const answer = useZernioAnswer();
   const { waiting, problem, run } = useWait();
   const checkAgain = () =>
     run(
@@ -112,12 +103,19 @@ export function CloudConnectionsPanel() {
       </SettingsPanel>
     );
   if (!setup.data || !keys)
-    return <RetryCallout onRetry={() => void checkAgain()}>Madison couldn&apos;t read its connections.</RetryCallout>;
+    return (
+      <SettingsPanel title="Connections">
+        <div className="px-4 py-3">
+          <Problem onRetry={() => void checkAgain()}>Madison couldn&apos;t read its connections.</Problem>
+        </div>
+      </SettingsPanel>
+    );
 
-  const { zernio, zernioKey, agentHasKey, ads } = setup.data;
+  const { ads } = setup.data;
   const { canChange } = keys;
-  const login = keys.zernioLogin !== undefined;
-  const zernioState = zernioText(zernio, zernioKey, agentHasKey, { cloud: true, login });
+  const zernio = cloudZernioText(keys, answer.setup, answer.reading);
+  const byKey = usesZernioKey(keys);
+  const connects = keys.zernioLogin?.state === 'none' ? 'Connect' : 'Connect again';
   const chosen = ads.filter(({ customerId }) => customerId !== null);
   return (
     <SettingsPanel
@@ -131,23 +129,31 @@ export function CloudConnectionsPanel() {
     >
       {problem ? (
         <div className="px-4 pt-3">
-          <Callout tone="danger">{problem}</Callout>
+          <Problem>{problem}</Problem>
         </div>
       ) : null}
       <div className="divide-y divide-border @container">
         <ConnectionRow
+          mono
           icon={<PlatformTile platform="zernio" glyph={Plug} />}
           title="Zernio"
           name={keys.zernioLogin?.workspaceName ?? null}
-          text={zernioState}
+          tight={!(canChange && needsFix(zernio))}
+          text={zernio}
           actions={
-            <Fix
-              shown={canChange && (zernio === 'no_key' || zernio === 'wrong_key')}
-              href={login ? '/settings#zernio-login' : keyHref('zernio')}
-              label={login ? 'Connect Zernio' : undefined}
-            >
-              {login ? 'Connect' : 'Add the key'}
-            </Fix>
+            byKey ? (
+              <Fix shown={canChange && needsFix(zernio)} href={keyHref('zernio')}>
+                {keys.keys.zernio.state === 'set' ? 'Change key' : 'Add key'}
+              </Fix>
+            ) : (
+              <Fix
+                shown={canChange && needsFix(zernio)}
+                href="/settings#zernio-login"
+                label={connects === 'Connect' ? 'Connect Zernio' : undefined}
+              >
+                {connects}
+              </Fix>
+            )
           }
         />
         <ModelRow keys={keys} />
@@ -156,6 +162,7 @@ export function CloudConnectionsPanel() {
         ))}
         {chosen.length === 0 ? (
           <ConnectionRow
+            mono
             icon={<PlatformTile platform="ads" glyph={Megaphone} />}
             title="Ad accounts"
             text={{ label: 'None chosen', variant: 'warning', help: null }}

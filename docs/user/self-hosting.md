@@ -55,11 +55,11 @@ The checksum finds a broken or cut download. It does not find a release that was
 Get the files of a release. [The list of releases](https://github.com/zernio-dev/madison/releases) has the newest one:
 
 ```sh
-git clone --branch v0.1.0 https://github.com/zernio-dev/madison
+git clone --branch v0.1.1 https://github.com/zernio-dev/madison
 cd madison
 ```
 
-When the list has no release yet, or to use the newest code, leave out `--branch v0.1.0`. The steps are the same: your computer then builds the images itself.
+To use the newest code, leave out `--branch v0.1.1`. The steps are the same: your computer then builds the images itself.
 
 Run these in that folder.
 
@@ -233,7 +233,7 @@ Madison has no login of its own, and its code does not read Claude Code's own lo
 
 ## The model provider
 
-Madison runs on Claude by default. In **Settings > Connections** (and in the Claude step of the first-run page), the panel **Model provider** chooses Claude, OpenAI or Gemini, a model, and the provider's key, which Madison stores encrypted like the Anthropic key. With OpenAI chosen (in the page, or `MADISON_PROVIDER=codex` in `.env`), everything runs on OpenAI through Codex; with Gemini, everything runs on Gemini (chats, titles, the start check, jobs and rule drafts). On each, a job only reads: no file write and no web fetch. Then no Claude login or Claude Code is needed for new work (a chat that started on Claude stays on Claude). The page can start OpenAI or Gemini only with the MCP proxy on (`AGENT_MCP_PROXY=on` and `AGENT_USER`, as in the container); without it, the page shows them turned off and says why. After a change to `.env`, run `docker compose up -d`. On Codex, an OpenAI key, or an endpoint and its key, typed in the page is used. `MADISON_PROVIDER` (`claude`, `codex` for OpenAI, or `gemini`), `OPENAI_API_KEY`, `OPENAI_BASE_URL`, `CODEX_MODEL` and `GEMINI_API_KEY` in `.env` win over the page. A subscription sign-in (Claude or ChatGPT) is for one person; a team or a company uses an API key. `docs/user/model-providers.md` has the steps and the terms.
+Madison runs on Claude by default. In **Settings > Connections**, and in the Claude step of the first-run page, you choose Claude, OpenAI or Gemini, a model, and the provider's key (in Settings, **Change** in the row of the model has the first two, and the key has its own row), which Madison stores encrypted like the Anthropic key. With OpenAI chosen (in the page, or `MADISON_PROVIDER=codex` in `.env`), everything runs on OpenAI through Codex; with Gemini, everything runs on Gemini (chats, titles, the start check, jobs and rule drafts). On each, a job only reads: no file write and no web fetch. Then no Claude login or Claude Code is needed for new work (a chat that started on Claude stays on Claude). The page can start OpenAI or Gemini only with the MCP proxy on (`AGENT_MCP_PROXY=on` and `AGENT_USER`, as in the container); without it, the page shows them turned off and says why. After a change to `.env`, run `docker compose up -d`. On Codex, an OpenAI key, or an endpoint and its key, typed in the page is used. `MADISON_PROVIDER` (`claude`, `codex` for OpenAI, or `gemini`), `OPENAI_API_KEY`, `OPENAI_BASE_URL`, `CODEX_MODEL` and `GEMINI_API_KEY` in `.env` win over the page. A subscription sign-in (Claude or ChatGPT) is for one person; a team or a company uses an API key. `docs/user/model-providers.md` has the steps and the terms.
 
 ## Every day
 
@@ -252,7 +252,7 @@ Madison runs on Claude by default. In **Settings > Connections** (and in the Cla
 
 ## Update
 
-A release is a version, such as 0.1.0. [The list of releases](https://github.com/zernio-dev/madison/releases) says what changed.
+A release is a version, such as 0.1.1. [The list of releases](https://github.com/zernio-dev/madison/releases) says what changed.
 
 **Installed with `npx` or `curl`:** run `npx @zernio/madison update` (with `--dir <folder>` when Madison is not in `~/madison`). It backs up first, and prints the name of the backup. Keep that name: [Go back](#go-back) needs it.
 
@@ -266,10 +266,10 @@ A release is a version, such as 0.1.0. [The list of releases](https://github.com
 
    Go on only when it gives no error. Write down the file, and the last line: that is the version you run now. [`backup.md`](backup.md) says what is in the file.
 
-2. Get the files of the new release, and start it. On `main`, use `git pull` in place of `git checkout v0.2.0`:
+2. Get the files of the new release, and start it. On `main`, use `git pull` in place of `git checkout v0.1.1`:
 
    ```sh
-   git fetch --tags && git checkout v0.2.0 &&
+   git fetch --tags && git checkout v0.1.1 &&
      scripts/setup
    ```
 

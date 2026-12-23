@@ -1,13 +1,14 @@
-import { CaretUp } from '@phosphor-icons/react/dist/ssr';
+import { ArrowRight, CaretUp, ChartLineUp } from '@phosphor-icons/react/dist/ssr';
 
 import { GithubMark } from '@/components/BrandMarks';
 import { FitScene } from '@/components/FitScene';
 import { InstallCommand } from '@/components/InstallCommand';
+import { Bone } from '@/components/mocks/parts';
 import { ZernioButton } from '@/components/ui';
 import { APP_URL, GITHUB_URL, INSTALL_COMMAND } from '@/lib/links';
 
 /** The size of the dark box of each card in the design (Figma: Open source / Stage). */
-const STAGE = { width: 538.5, height: 302 };
+const STAGE = { width: 538.5, height: 328, maxScale: 1.65 };
 
 /** The pixel icons of the design (Figma: icon/…), 10 × 10. */
 const PIXEL_ICONS = {
@@ -64,22 +65,15 @@ function BrowserScene() {
                 Meta
               </span>
               <span className="rs-report__title">Daily report</span>
-              <span className="rs-muted">Wed 9 Dec · figures 30 Nov to 6 Dec</span>
+              <Bone width={14} />
               <span className="rs-spacer" />
               <CaretUp size={9.45} />
             </div>
             <div className="rs-metrics">
-              {(
-                [
-                  ['Spend', '€3,000'],
-                  ['Leads', '600'],
-                  ['CPC', '€0.25'],
-                  ['Cost per lead', '€5.00'],
-                ] as const
-              ).map(([label, value]) => (
+              {([['Spend', '€3,000'], ['Leads', '600'], ['CPC'], ['Cost per lead']] as [string, string?][]).map(([label, value]) => (
                 <div key={label} className="rs-metric">
-                  <span className="rs-muted">{label}</span>
-                  <span className="rs-figure">{value}</span>
+                  {value ? <span className="rs-muted">{label}</span> : <Bone width={label.length * 0.45} />}
+                  <span className="rs-figure">{value ?? <Bone width={3.5} />}</span>
                 </div>
               ))}
             </div>
@@ -87,14 +81,19 @@ function BrowserScene() {
         </div>
       </div>
 
-      <div className="rs-alert">
-        <img src="/brand/madison-icon.svg" alt="" width={14} height={14} className="rs-alert__mark" />
-        <span className="rs-alert__text">
-          Brand search spent 2.1× its usual today.
-          <br />
-          The pause I suggest waits for your yes.
+      {/* The alert of the hero, on the page. */}
+      <div className="rs-alert hero-card--alert">
+        <span className="hero-card__icon">
+          <ChartLineUp size={14} weight="bold" />
         </span>
-        <span className="rs-alert__button">Review the change</span>
+        <p className="hero-card__message">
+          Brand search spent 2.1× its usual
+          <Bone width={13} />
+        </p>
+        <span className="hero-card__action">
+          Review the change
+          <ArrowRight size={11} weight="bold" />
+        </span>
       </div>
     </div>
   );
@@ -128,31 +127,29 @@ function ServerScene() {
         </div>
       </div>
 
-      <div className="rs-terminal-wrap">
-        <div className="rs-terminal">
-          <div className="rs-terminal__bar">
-            <span className="rs-dots rs-dots--dark">
-              <span />
-              <span />
-              <span />
+      <div className="rs-terminal">
+        <div className="rs-terminal__bar">
+          <span className="rs-dots rs-dots--dark">
+            <span />
+            <span />
+            <span />
+          </span>
+          <span className="rs-tabs">
+            <span className="rs-tab rs-tab--active">npx</span>
+            <span className="rs-tab">curl</span>
+            <span className="rs-tab">git clone</span>
+          </span>
+        </div>
+        <div className="rs-terminal__output">
+          <span>
+            <span className="rs-terminal__prompt">$</span> {INSTALL_COMMAND}
+          </span>
+          {[10, 17, 14].map((width) => (
+            <span key={width} className="rs-terminal__line">
+              <PixelIcon name="check" size={11} />
+              <Bone width={width} />
             </span>
-            <span className="rs-tabs">
-              <span className="rs-tab rs-tab--active">npx</span>
-              <span className="rs-tab">curl</span>
-              <span className="rs-tab">git clone</span>
-            </span>
-          </div>
-          <div className="rs-terminal__output">
-            <span>
-              <span className="rs-terminal__prompt">$</span> {INSTALL_COMMAND}
-            </span>
-            {['Docker is running', 'App, agent and checks started', 'Madison is at localhost:3000'].map((line) => (
-              <span key={line} className="rs-terminal__line">
-                <PixelIcon name="check" size={9.45} />
-                {line}
-              </span>
-            ))}
-          </div>
+          ))}
         </div>
       </div>
     </div>

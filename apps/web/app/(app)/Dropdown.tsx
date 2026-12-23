@@ -14,7 +14,7 @@ export function Dropdown({ icon: Icon, title, children }: { icon: LucideIcon; ti
         type="button"
         aria-expanded={open}
         onClick={() => setOpen((shown) => !shown)}
-        className="flex w-full items-center justify-between gap-3 px-4 py-3 text-left"
+        className="flex w-full items-center justify-between gap-3 px-4 py-3 text-left transition-colors hover:bg-accent focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
       >
         <span className="flex items-center gap-2 text-sm font-medium text-foreground">
           <Icon className="h-4 w-4 text-muted-foreground" aria-hidden />

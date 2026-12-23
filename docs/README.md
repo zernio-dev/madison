@@ -19,5 +19,5 @@ An agent that installs or runs Madison starts with [`AGENTS.md`](../AGENTS.md).
 
 ## Operations
 
-- [Release: the npm package](operations/release.md).
-- [Release notes](releases/).
+- [Release](operations/release.md): the number, the notes and the npm package.
+- [Release notes](releases/), and [their template](releases/template.md).

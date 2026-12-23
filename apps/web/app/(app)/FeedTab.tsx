@@ -1,10 +1,12 @@
 'use client';
 
 import { mediumControlsInRow } from '@/components/ui/button';
-import type { FeedResponse, StreamPage } from '@madison/core/madison';
+import type { CheckKey, FeedResponse, StreamPage } from '@madison/core/madison';
 import type { MadisonPlatform } from '@madison/core/madison/config';
 import { clearAllAction, FilterButton, ListActions } from './filters';
+import { CARD_BESIDE_LIST, LIST_BESIDE_CARD } from './list-table';
 import { ALL, ErrorBanner, isNarrowed, ListSkeleton, usePagedList } from './paged-list';
+import { ProblemsByCheck } from './ProblemsByCheck';
 import { DaysFilter, ScopeFields, type Scope } from './ScopeFilters';
 import { FeedFilters, StreamList } from './StreamList';
 import { useOpenProblems } from './use-open-problems';
@@ -31,11 +33,14 @@ export function FeedTab({
   state,
   onChange,
   onOpenCampaign,
+  onCheck,
 }: {
   data: FeedResponse;
   state: FeedState;
   onChange: (patch: Partial<FeedState>) => void;
   onOpenCampaign: (campaignId: string, platform: MadisonPlatform) => void;
+  /** Lists the open problems of a check in the Signals tab. */
+  onCheck: (checkKey: CheckKey) => void;
 }) {
   const filters = {
     days: state.days,
@@ -47,9 +52,10 @@ export function FeedTab({
   const stream = usePagedList<StreamPage>({ list: 'stream', filters, limit: PER_PAGE, pollEvery: pollWhileReviewing });
   const problems = useOpenProblems();
   const actions = useStreamActions();
+  const live = problems.data?.matching ?? [];
   const clearable = clearableIds(stream.data);
   return (
-    <div className="space-y-5">
+    <div className="space-y-(--size-page-gutter)">
       <div className={`flex flex-wrap items-center justify-between gap-2 ${mediumControlsInRow}`}>
         <div className="flex flex-wrap items-center gap-2" role="group" aria-label="Filters">
           <DaysFilter value={state.days} defaultDays={FEED_DEFAULT_DAYS} onChange={(days) => onChange({ days })} />
@@ -71,25 +77,28 @@ export function FeedTab({
         <ListActions actions={[clearAllAction({ count: clearable.length, onClear: () => actions.onClearAll(clearable) })]} />
       </div>
       {stream.error ? <ErrorBanner message={stream.error.message} /> : null}
-      {stream.data ? (
-        <StreamList
-          page={stream.data}
-          problems={problems.data?.items}
-          pager={stream.pager}
-          filtered={isNarrowed(filters, { ...DEFAULT_FILTERS, kind: FEED_KINDS })}
-          currency={data.currency}
-          timeZone={data.timeZone}
-          empty="Nothing published yet."
-          pending={actions.pending}
-          reviewing={actions.reviewing}
-          onReview={actions.onReview}
-          onFeedback={actions.onFeedback}
-          onDismiss={actions.onDismiss}
-          onOpenCampaign={onOpenCampaign}
-        />
-      ) : stream.isPending ? (
-        <ListSkeleton shape="cards" />
-      ) : null}
+      <div className={live.length > 0 ? LIST_BESIDE_CARD : undefined}>
+        <ProblemsByCheck live={live} checks={data.status.checks} onCheck={onCheck} className={CARD_BESIDE_LIST} />
+        {stream.data ? (
+          <StreamList
+            page={stream.data}
+            problems={problems.data?.items}
+            pager={stream.pager}
+            filtered={isNarrowed(filters, { ...DEFAULT_FILTERS, kind: FEED_KINDS })}
+            currency={data.currency}
+            timeZone={data.timeZone}
+            empty="Nothing published yet."
+            pending={actions.pending}
+            reviewing={actions.reviewing}
+            onReview={actions.onReview}
+            onFeedback={actions.onFeedback}
+            onDismiss={actions.onDismiss}
+            onOpenCampaign={onOpenCampaign}
+          />
+        ) : stream.isPending ? (
+          <ListSkeleton shape="cards" />
+        ) : null}
+      </div>
     </div>
   );
 }

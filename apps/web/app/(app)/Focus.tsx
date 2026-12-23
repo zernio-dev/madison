@@ -4,14 +4,16 @@ import dynamic from 'next/dynamic';
 import { useMemo, useState, type ReactNode } from 'react';
 import type { FeedItem, FeedResponse, LiveCount, StreamPage } from '@madison/core/madison';
 import { formatClock } from '@madison/core/madison/format';
+import { Card } from '@/components/ui/card';
 import { Skeleton } from '@/components/ui/skeleton';
 import { useViewerTimeZone } from '@/hooks/use-viewer-time-zone';
-import { focusRows } from './focus-rows';
+import { focusRows, severityRows } from './focus-rows';
 import { FocusList } from './FocusList';
 import { ErrorBanner, usePagedList } from './paged-list';
-import { useWatchedAccounts } from './platform';
+import { usePlatform, useWatchedAccounts } from './platform';
 import { ProblemDrawer } from './ProblemDrawer';
-import { sumCounts, type Severity } from './severities';
+import { SeverityLegend } from './SeverityLegend';
+import { severityTiers, sumCounts, type Severity } from './severities';
 import { useOpenProblems } from './use-open-problems';
 
 const OpenProblems = dynamic(() => import('./OpenProblems').then((module) => module.OpenProblems), {
@@ -19,8 +21,31 @@ const OpenProblems = dynamic(() => import('./OpenProblems').then((module) => mod
   loading: () => <Skeleton className="size-full rounded-full" />,
 });
 
-/** Room for a line per severity inside the ring. */
-const RING = 'size-36 shrink-0';
+/** On a wide screen, how serious it is stands beside what to do about it, always as tall as a full page of actions; else it is over it. */
+export const FOCUS_GRID = 'grid gap-(--size-page-gutter) xl:min-h-[28.6875rem] xl:grid-cols-[19rem_minmax(0,1fr)]';
+/** Smaller than the card, so the actions keep the first look. On a tablet the headline and the severities stand beside it. */
+const RING = 'mx-auto aspect-square w-full max-w-60 sm:max-xl:row-span-2 sm:max-xl:w-44';
+/** On a wide screen, its headline stands on the line of the title of the actions, whose header is 48 px high. */
+const OVERVIEW =
+  'grid gap-4 p-4 xl:pt-3 sm:max-xl:grid-cols-[auto_minmax(0,1fr)] sm:max-xl:gap-x-6 sm:max-xl:gap-y-1 xl:h-full xl:content-between';
+/** The headline comes first, but on a tablet the ring is at its left. */
+const HEADLINE = 'min-w-0 sm:max-xl:col-start-2 sm:max-xl:self-end';
+const LEGEND = 'flex items-start justify-center sm:max-xl:col-start-2 sm:max-xl:-ml-1.5 sm:max-xl:justify-start';
+
+/** The shape of the card of the ring while it loads. */
+export function OverviewSkeleton() {
+  return (
+    <Card className="rounded-lg look-v2:border-border">
+      <div className={OVERVIEW} role="status" aria-label="Loading">
+        <Skeleton className={`h-7 w-64 max-w-full ${HEADLINE}`} />
+        <Skeleton className={`rounded-full sm:max-xl:col-start-1 sm:max-xl:row-start-1 ${RING}`} />
+        <div className={LEGEND}>
+          <Skeleton className="h-5 w-56" />
+        </div>
+      </div>
+    </Card>
+  );
+}
 
 /** Two days, so the report of yesterday still counts before today's is built. */
 const LAST_REPORTS = { days: '2', kind: 'brief' };
@@ -42,18 +67,16 @@ function headline({
   timeZone: string;
 }) {
   const total = sumCounts(live);
+  const { nextAt } = data.status.kinds.hourly;
+  const next = nextAt ? `The next check is at ${formatClock({ iso: nextAt, timeZone })}.` : null;
   if (total > 0) {
     return {
       title: `You have ${total} open ${total === 1 ? 'problem' : 'problems'}`,
-      text:
-        urgent > 0
-          ? `${urgent} critical ${urgent === 1 ? 'one needs' : 'ones need'} a fix now. Start there.`
-          : 'No critical one needs a fix right now.',
+      // With a critical one, the middle of the ring says what to fix now.
+      text: urgent > 0 ? next : 'No critical one needs a fix right now.',
     };
   }
   if (accounts === 0) return { title: 'No ad account yet', text: 'Madison starts its checks when an ad account is connected.' };
-  const { nextAt } = data.status.kinds.hourly;
-  const next = nextAt ? `The next check is at ${formatClock({ iso: nextAt, timeZone })}.` : null;
   if (Object.values(data.status.kinds).every(({ last }) => last === null)) {
     return { title: 'Madison has not checked your ads yet', text: next ?? 'Run a check in Runs to start.' };
   }
@@ -65,7 +88,7 @@ export function Focus({
   data,
   tabs,
   controls,
-  onSeverity,
+  onOpenSignals,
   onOpenReport,
 }: {
   data: FeedResponse;
@@ -73,14 +96,17 @@ export function Focus({
   tabs: ReactNode;
   /** When the page was read and the button to read it again, at the end of that line. */
   controls: ReactNode;
-  onSeverity: (severity: LiveCount['severity']) => void;
+  /** Lists a severity in the Signals tab. */
+  onOpenSignals: (severity: Severity) => void;
   onOpenReport: (item: FeedItem) => void;
 }) {
   const [openId, setOpenId] = useState<string | null>(null);
   /** The severity a person points at in the ring. */
   const [active, setActive] = useState<Severity | null>(null);
+  const [chosen, setChosen] = useState<Severity | null>(null);
   const timeZone = useViewerTimeZone();
   const accounts = useWatchedAccounts().length;
+  const platform = usePlatform();
   const problems = useOpenProblems();
   const reports = usePagedList<StreamPage>({ list: 'stream', filters: LAST_REPORTS, limit: REPORTS_READ });
   // The other list holds only what a person cleared: with it, the report of yesterday does not stand in for a cleared one of today.
@@ -98,45 +124,63 @@ export function Focus({
   const live = problems.data?.matching;
   const urgent = sumCounts((live ?? []).filter(({ severity }) => severity === 'critical'));
   const said = live && rows ? headline({ data, live, urgent, accounts, timeZone }) : null;
+  const rowsOf = (severity: Severity) => severityRows({ problems: problems.data?.items ?? [], severity });
+  // Only the most serious problems are loaded here: a severity can have more than its rows.
+  const allHere = ({ key, value }: { key: Severity; value: number }) => rowsOf(key).length >= value;
+  // A severity whose last problem is gone, that the other ad platform does not have, or that is not all here now, is not picked any more.
+  const picked = severityTiers(live ?? []).find((tier) => tier.key === chosen && allHere(tier)) ?? null;
+  const pick = (severity: Severity) => {
+    // A tap leaves the pointer behind on a phone: the ring then follows what is picked.
+    setActive(null);
+    // Signals reads all of a severity that is not all here.
+    const tier = severityTiers(live ?? []).find(({ key }) => key === severity);
+    if (tier && !allHere(tier)) return onOpenSignals(severity);
+    setChosen(picked?.key === severity ? null : severity);
+  };
   const open = problems.data?.items.find((problem) => problem.id === openId) ?? null;
   return (
     <>
       {error ? <ErrorBanner message={error.message} /> : null}
-      <section aria-label="Overview" className="flex items-center justify-between gap-6 sm:gap-10">
+      <div className="flex flex-wrap items-center gap-3">
+        {tabs}
+        {controls}
+      </div>
+      <div className={said || reading ? FOCUS_GRID : undefined}>
         {said && live ? (
-          <>
-            <div className="min-w-0 space-y-2.5">
-              <h1 className="text-3xl font-medium leading-tight tracking-tight text-foreground sm:text-4xl">{said.title}</h1>
-              <p className="text-base leading-relaxed text-muted-foreground">{said.text}</p>
-            </div>
-            {accounts > 0 ? (
-              <div className={RING}>
-                <OpenProblems live={live} active={active} onActive={setActive} onSeverity={onSeverity} />
+          <Card className="rounded-lg look-v2:border-border">
+            <section aria-label="Overview" className={OVERVIEW}>
+              <div className={`space-y-1 ${HEADLINE}`}>
+                <h1 className="text-2xl font-medium leading-tight tracking-tight text-foreground xl:text-lg xl:leading-6">{said.title}</h1>
+                {said.text ? <p className="text-sm leading-relaxed text-muted-foreground">{said.text}</p> : null}
               </div>
-            ) : null}
-          </>
+              {accounts > 0 ? (
+                <>
+                  <div className={`sm:max-xl:col-start-1 sm:max-xl:row-start-1 ${RING}`}>
+                    <OpenProblems live={live} picked={picked?.key ?? null} active={active} onActive={setActive} onSeverity={pick} />
+                  </div>
+                  <div className={LEGEND}>
+                    <SeverityLegend live={live} picked={picked?.key ?? null} onActive={setActive} onSeverity={pick} />
+                  </div>
+                </>
+              ) : null}
+            </section>
+          </Card>
         ) : reading ? (
-          <>
-            <div className="space-y-4" role="status" aria-label="Loading">
-              <Skeleton className="h-10 w-72 max-w-full" />
-              <Skeleton className="h-5 w-48" />
-            </div>
-            <Skeleton className={`${RING} rounded-full`} />
-          </>
+          <OverviewSkeleton />
         ) : null}
-      </section>
-      <div className="space-y-4">
-        <div className="flex flex-wrap items-center gap-3">
-          {tabs}
-          {controls}
-        </div>
         {rows || reading ? (
           <FocusList
-            rows={rows}
+            // Another severity or ad platform starts on its first page.
+            key={`${platform}:${picked?.key ?? 'all'}`}
+            rows={rows && picked ? rowsOf(picked.key) : rows}
+            severity={picked?.key ?? null}
+            total={picked?.value ?? 0}
             now={data.generatedAt}
             nothing="Nothing to fix right now."
             onOpenProblem={(problem) => setOpenId(problem.id)}
             onOpenReport={onOpenReport}
+            onClearSeverity={() => setChosen(null)}
+            onOpenSignals={onOpenSignals}
           />
         ) : null}
       </div>

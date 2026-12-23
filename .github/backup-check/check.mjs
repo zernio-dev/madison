@@ -154,10 +154,11 @@ if (mode === 'before') {
   await tool(id, 'Write', { file_path: `${workspace}/knowledge/staged.md`, content: 'A staged learning\n' });
   await tool(id, 'Bash', { command: 'echo "from the shell" > notes.txt', description: 'Write a note' });
   await until('the staged learning', async () => stagedIn(await events(id)).includes('knowledge/staged.md'));
-  writeFileSync(noteFile, JSON.stringify({ id, head: inCompany('rev-parse', 'HEAD').trim(), events: await events(id) }));
+  const { story } = await readSetup();
+  writeFileSync(noteFile, JSON.stringify({ id, head: inCompany('rev-parse', 'HEAD').trim(), events: await events(id), story }));
   console.log(`Chat ${id}: one learning approved, one staged`);
 } else if (mode === 'after' || mode === 'kept') {
-  const { id, head, events: old } = JSON.parse(readFileSync(noteFile, 'utf8'));
+  const { id, head, events: old, story } = JSON.parse(readFileSync(noteFile, 'utf8'));
   const workspace = `/data/work/chats/${id}`;
   // The first time after a restore with another MADISON_SECRET_KEY: Madison has its owner and cannot read the stored key. A key
   // that Zernio knows proves nothing about who the owner is, so nobody signs in. docs/user/backup.md: put the key in .env.
@@ -175,6 +176,11 @@ if (mode === 'before') {
   // Kept: the same MADISON_SECRET_KEY, so the stored key opens.
   await waitForKey(mode === 'kept' ? 'stored' : 'env');
 
+  // A note of a Madison from before the set-up page has no steps.
+  if (story && mode === 'kept') {
+    const { story: kept } = await readSetup();
+    check('the set-up is as far as it was', isDeepStrictEqual(kept, story), `${JSON.stringify(kept)}, before ${JSON.stringify(story)}`);
+  }
   check('the chat is in the list', (await call('/api/chat/sessions')).text.includes(id));
   const now = await events(id);
   check('the chat has the same events', isDeepStrictEqual(now.slice(0, old.length), old), `${now.length} events, ${old.length} before`);

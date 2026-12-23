@@ -25,6 +25,7 @@ export async function readModelStatus() {
       codexKeyRefused: false,
       codexEndpoint: null,
       codexSendsNoKey: null,
+      geminiSendsNoKey: null,
     })),
     readAgentLogin().catch(() => null),
     readAgentCodexSignIn().catch(() => null),
@@ -44,6 +45,8 @@ export async function readModelStatus() {
     codexEndpoint: agent.codexEndpoint,
     /** Codex sends no key, as the agent says (null: it does not say, so the page judges from the stored keys). */
     codexSendsNoKey: agent.codexSendsNoKey,
+    /** Gemini has no key, as the agent says (null: it does not say). */
+    geminiSendsNoKey: agent.geminiSendsNoKey,
     /** The command that signs Codex in, as the agent service runs it (its CODEX_HOME and user). */
     codexSignIn: codex?.signInCommand ?? null,
     setup: login?.setup ?? null,

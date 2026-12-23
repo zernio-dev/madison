@@ -3,6 +3,7 @@
 import { useMemo, useState } from 'react';
 import { useQuery, useQueryClient, type UseQueryResult } from '@tanstack/react-query';
 import { Button } from '@/components/ui/button';
+import { NoticeBar } from '@/components/shell/NoticeBar';
 import { Callout, RetryCallout } from '@/components/ui/callout';
 import { Checkbox } from '@/components/ui/checkbox';
 import ConfirmDialog from '@/components/ui/confirm-dialog';
@@ -73,8 +74,9 @@ export function StorageCallout({ storage, onOpen }: { storage: StorageAnswer; on
   const full = share >= 1;
   const used = byFiles ? `${count(files)} of ${filesText(maxFiles)}` : `${storageSize(bytes)} of ${storageSize(maxBytes)}`;
   return (
-    <Callout
+    <NoticeBar
       tone={full ? 'danger' : 'warning'}
+      title={full ? `The brain is full: ${used}.` : `The brain is ${Math.floor(share * 100)}% full: ${used}.`}
       action={
         onOpen ? (
           <Button size="sm" variant="outline" onClick={onOpen}>
@@ -83,9 +85,9 @@ export function StorageCallout({ storage, onOpen }: { storage: StorageAnswer; on
         ) : undefined
       }
     >
-      {full ? `The brain is full: ${used}. Nothing new can be saved in it.` : `The brain is ${Math.floor(share * 100)}% full: ${used}.`}{' '}
+      {full ? 'Nothing new can be saved in it. ' : null}
       {owner ? "Delete files that you don't need." : 'Ask an owner of the workspace to delete files.'}
-    </Callout>
+    </NoticeBar>
   );
 }
 
@@ -105,16 +107,17 @@ export function ImportCallout({ importing: { id, done, total } }: { importing: B
     }
   };
   return (
-    <Callout
+    <NoticeBar
       tone="warning"
+      title={`An import is not finished: ${count(done)} of ${filesText(total)} are in the brain.`}
       action={
         <Button size="sm" variant="outline" disabled={busy} onClick={() => void keep()}>
           Keep the brain as it is
         </Button>
       }
     >
-      An import is not finished: {count(done)} of {filesText(total)} are in the brain. Import the same zip again to add the rest.
-    </Callout>
+      Import the same zip again to add the rest.
+    </NoticeBar>
   );
 }
 

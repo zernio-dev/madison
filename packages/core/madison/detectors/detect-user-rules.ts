@@ -2,7 +2,7 @@ import type { DetectedFinding, Detector, Severity, UserRuleAlert, UserRuleState 
 
 export const USER_RULE_CHECK = 'user-rule';
 
-const NAMES_SHOWN = 5;
+export const NAMES_SHOWN = 5;
 
 /**
  * Zernio's severity of an alert, one to one: `critical` and `warning` as they are, and an alert with none (a rule with no lifecycle) is
@@ -15,13 +15,21 @@ const severityOf = (alerts: UserRuleAlert[]): Severity =>
     .map(({ severity }): Severity => (severity === null ? 'info' : SEVERITY_OF[severity]))
     .reduce((highest, one) => (RANK[one] > RANK[highest] ? one : highest), 'info');
 
-/** `spend last_3d 120.5`, per condition of the rule with a value. */
-const readingsOf = ({ conditions }: UserRuleAlert) =>
-  conditions
-    .flatMap(({ metric, window, of, actual }) =>
-      actual === null ? [] : [`${of === 'usual' ? 'usual ' : ''}${metric} ${window} ${Math.round(actual * 100) / 100}`],
-    )
-    .join('; ') || null;
+/** `spend last_3d 120.5`, per condition of the rule with a value. The ones that held come first. */
+function readingsOf({ conditions }: UserRuleAlert, today: string | null): DetectedFinding['evidence'] {
+  const read = conditions.filter(({ actual }) => actual !== null).sort((a, b) => Number(b.met === true) - Number(a.met === true));
+  if (read.length === 0) return { readings: null };
+  return {
+    readings: read
+      .map(({ metric, window, of, actual }) => `${of === 'usual' ? 'usual ' : ''}${metric} ${window} ${Math.round(actual! * 100) / 100}`)
+      .join('; '),
+    // With a comparison, the reading is no amount but a multiple of the other value, or a number of deviations.
+    comparedTo: read.map(({ compareTo }) => (compareTo === undefined ? '' : String(compareTo))).join('; '),
+    // The days of the readings count back from this one, also when the alert is still open days later.
+    readOn: today,
+    metReadings: read.filter(({ met }) => met === true).length,
+  };
+}
 
 /** The one campaign the alerts name. An alert the last run did not match names none, and does not take the campaign away from the others. */
 function campaignOf(alerts: UserRuleAlert[]): Pick<UserRuleAlert, 'campaignId' | 'campaignName'> | null {
@@ -55,7 +63,7 @@ function findingOf({ rule, alerts, key }: { rule: UserRuleState; alerts: UserRul
       // False when an alert does not say its campaign: the finding is then not all in the campaign of its scope.
       allInCampaign: campaign !== null && alerts.every(({ campaignId }) => campaignId !== null),
       names: names.slice(0, NAMES_SHOWN).join('; '),
-      readings: alerts.length === 1 ? readingsOf(alerts[0]) : null,
+      ...(alerts.length === 1 ? readingsOf(alerts[0], rule.today ?? null) : { readings: null }),
     },
     baseline: null,
     // Zernio can hold an alert open after its last match, and then the last run has no reading: a live finding keeps the one it has.

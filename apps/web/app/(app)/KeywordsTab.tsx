@@ -469,7 +469,7 @@ export function KeywordsTab({
   if (audits.isPending) return <Skeleton className="h-64 w-full rounded-sm" />;
   if (!audit) {
     return (
-      <div className="space-y-3">
+      <div className="space-y-(--size-page-gutter)">
         {error ? <ErrorBanner message={error.message} /> : null}
         <EmptyState>No keyword audit yet. The weekly run builds one.</EmptyState>
       </div>
@@ -480,7 +480,7 @@ export function KeywordsTab({
     label: `${formatDay(candidate.fromDate)} to ${formatDay(candidate.toDate)}`,
   }));
   return (
-    <div className="space-y-6">
+    <div className="space-y-(--size-page-gutter)">
       <div className={`flex flex-wrap items-center justify-between gap-2 ${mediumControlsInRow}`}>
         <FilterDropdown value={audit.id} onChange={(auditId) => onChange({ auditId })} options={auditOptions} align="start" />
         <ReviewControl audit={audit} pending={review.isPending} onReview={() => review.mutate(audit.id)} />
@@ -497,7 +497,7 @@ export function KeywordsTab({
           className={LIST_TABLE}
         />
       </section>
-      <section className="space-y-5" aria-label="Keywords and search terms">
+      <section className="space-y-(--size-page-gutter)" aria-label="Keywords and search terms">
         <div className={`flex flex-wrap items-center justify-between gap-2 ${mediumControlsInRow}`}>
           <SubNav
             variant="pill"

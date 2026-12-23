@@ -53,9 +53,11 @@ export const agentProviderAnswerSchema = z.object({
   codexEndpoint: z.literal(true).optional().catch(undefined),
   /** Where the key that Codex sends comes from, while Codex is started: null for none. */
   codexKey: z.enum(['settings', 'app']).nullable().optional().catch(undefined),
+  /** Where the key of Gemini comes from, while Gemini is started: null for none. */
+  geminiKey: z.enum(['settings', 'app']).nullable().optional().catch(undefined),
 });
 
-/** What the agent says of the Codex sign-in for the page: the kind, and what Codex refused. */
+/** What the agent says of the Codex sign-in for the page: the kind, and what Codex refused; and whether it has a key for Gemini. */
 export type AgentCodexState = {
   codexLogin: CodexLogin | null;
   codexLoginRefused: 'chatgpt' | 'api_key' | null;
@@ -64,6 +66,8 @@ export type AgentCodexState = {
   codexEndpoint: true | null;
   /** True when the agent says that Codex sends no key (`codexKey: null`), false when it sends one, null when it does not say. */
   codexSendsNoKey: boolean | null;
+  /** The same of Gemini (`geminiKey`). */
+  geminiSendsNoKey: boolean | null;
 };
 
 /** The hosts of OpenAI's own sign-in page: the only links that the page shows for a device sign-in. */

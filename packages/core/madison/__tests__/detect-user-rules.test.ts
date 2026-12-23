@@ -71,6 +71,20 @@ describe('detectUserRules', () => {
     });
   });
 
+  it('keeps what a number is compared with, and puts the conditions that held first', () => {
+    const conditions = [
+      { metric: 'roas', window: 'last_7d', actual: 5, met: false },
+      { metric: 'spend', window: 'yesterday', compareTo: 'usual', actual: 2.154, met: true },
+      { metric: 'clicks', window: 'yesterday', actual: null, met: true },
+    ];
+    expect(detect(rule({ today: '2026-11-12', openAlerts: [alert({ conditions })] }))[0]!.evidence).toMatchObject({
+      readings: 'spend yesterday 2.15; roas last_7d 5',
+      comparedTo: 'usual; ',
+      readOn: '2026-11-12',
+      metReadings: 1,
+    });
+  });
+
   it('gives the alerts that opened in one check of a rule below the campaign one finding, so that they cannot fill the triage', () => {
     const ads = Array.from({ length: 60 }, (_, n) => alert({ objectId: `ad${n}`, objectName: `Ad ${n}` }));
     const [finding, ...rest] = detect(rule({ level: 'ad', changes: ['pause'], openAlerts: ads }));

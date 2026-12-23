@@ -47,7 +47,12 @@ export const ZERNIO_LINKS = {
 
 function Outside({ href, children }: { href: string; children: ReactNode }) {
   return (
-    <a href={href} target="_blank" rel="noopener noreferrer" className="font-medium text-foreground underline underline-offset-2">
+    <a
+      href={href}
+      target="_blank"
+      rel="noopener noreferrer"
+      className="font-medium text-foreground underline underline-offset-2 hover:text-muted-foreground"
+    >
       {children}
     </a>
   );
@@ -78,22 +83,22 @@ function ZernioKeyHowTo() {
 
 /**
  * Step 1 in the cloud, as in Settings: the workspace's Zernio login. Where there is none to make, its Zernio API key (CLOUDKEYS), and
- * until that is set how to get one (ZernioKeyHowTo). An owner does it; a member sees the state.
+ * until that is set how to get one (ZernioKeyHowTo). An owner does it; a member sees the state. `refused`: Zernio does not accept what is there.
  */
-export function CloudZernioKey() {
+export function CloudZernioKey({ refused }: { refused: boolean }) {
   const { data: keys, isPending, refetch, changed } = useKeys();
   if (!keys) return <Waiting pending={isPending} onRetry={() => void refetch()} />;
   if (keys.zernioLogin)
     return (
       <Card padding="none" className="divide-y divide-border">
-        <ZernioLoginField keys={keys} login={keys.zernioLogin} from="setup" onChange={changed} />
+        <ZernioLoginField keys={keys} login={keys.zernioLogin} refused={refused} onChange={changed} />
         {keys.canChange ? null : <p className="px-4 py-3 text-sm text-muted-foreground">{OWNER_ONLY}</p>}
       </Card>
     );
   return (
     <Card padding="none" className="divide-y divide-border">
       {keys.canChange && keys.keys.zernio.state !== 'set' ? <ZernioKeyHowTo /> : null}
-      <CloudKeyField name="zernio" keys={keys} onChange={changed} />
+      <CloudKeyField name="zernio" keys={keys} refused={refused} onChange={changed} />
       {keys.canChange ? null : <p className="px-4 py-3 text-sm text-muted-foreground">{OWNER_ONLY}</p>}
     </Card>
   );

@@ -36,6 +36,7 @@ async function readState({ context, rule, alerts }: { context: SourceContext; ru
     name: rule.name,
     level: rule.level,
     changes: rule.actions.flatMap(({ type }) => (type === 'notify' ? [] : [type])),
+    today: lastRun?.evaluation?.today ?? null,
     openAlerts: alerts.map(({ objectId, severity, openedAt }) => {
       const object = matched.get(objectId);
       const isCampaign = rule.level === 'campaign';

@@ -1,6 +1,6 @@
 'use client';
 
-import { type FormEvent, useState } from 'react';
+import { type FormEvent, type Ref, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { useQueryClient } from '@tanstack/react-query';
 
@@ -31,18 +31,15 @@ const LOGIN_WORDS: Partial<Record<ZernioKeyStatus['source'], string>> = {
 };
 
 /**
- * What this Madison uses for Zernio, and the change of it: the owner's Zernio login, or an API key that is stored in Madison. The new
- * one replaces the other. Neither can only be removed: it is how the owner signs in. A key of the settings wins, so then there is
- * nothing to do here.
+ * The change of what this Madison uses for Zernio. `words`: the button of the Zernio login, missing when the login cannot take the
+ * place of the key. `fixed`: a key of the settings wins, or neither a key nor a login would be taken, so there is nothing to do in the page.
  */
-export function ZernioKey({ status, from }: { status: ZernioKeyStatus; from: LoginPage }) {
+export function useZernioKeyChange(status: ZernioKeyStatus, from: LoginPage) {
   const queryClient = useQueryClient();
   const router = useRouter();
-  const words = status.noLogin ? undefined : LOGIN_WORDS[status.source];
   const [step, setStep] = useState<Step>('idle');
   const [problem, setProblem] = useState<string | null>(null);
   useBackFromZernio(() => setStep((now) => (now === 'leaving' ? 'idle' : now)));
-  if (status.source === 'env' || !status.canStore || status.needsOldSecret) return null;
 
   async function change(send: () => Promise<unknown>, { during, after }: { during: Step; after: Step }) {
     setStep(during);
@@ -78,45 +75,78 @@ export function ZernioKey({ status, from }: { status: ZernioKeyStatus; from: Log
     setStep('idle');
   }
 
-  // The form stays while the key is saved, so a refused key is still in it.
-  const typing = step === 'typing' || step === 'saving';
-  const busy = step === 'saving';
+  return {
+    problem,
+    save,
+    connect,
+    words: status.noLogin ? undefined : LOGIN_WORDS[status.source],
+    fixed: status.source === 'env' || !status.canStore || status.needsOldSecret === true,
+    // The form stays while the key is saved, so a refused key is still in it.
+    typing: step === 'typing' || step === 'saving',
+    busy: step === 'saving',
+    leaving: step === 'leaving',
+    startTyping: () => setStep('typing'),
+    cancel: () => setStep('idle'),
+  };
+}
+
+/** The field of the key, the same in the set-up and in Settings. */
+export function ZernioKeyForm({
+  save,
+  cancel,
+  busy,
+  inputRef,
+}: Pick<ReturnType<typeof useZernioKeyChange>, 'save' | 'cancel' | 'busy'> & { inputRef?: Ref<HTMLInputElement> }) {
+  return (
+    <form onSubmit={save} className="space-y-2">
+      <Label htmlFor="zernio-key">Zernio API key</Label>
+      <div className="flex flex-wrap gap-2">
+        <Input
+          ref={inputRef}
+          id="zernio-key"
+          name="key"
+          type="password"
+          autoComplete="off"
+          spellCheck={false}
+          required
+          disabled={busy}
+          className="min-w-0 flex-1"
+        />
+        <Button type="submit" size="sm" loading={busy}>
+          {busy ? null : <KeyRound />}
+          {busy ? 'Checking…' : 'Add API key'}
+        </Button>
+        <Button type="button" size="sm" variant="ghost" disabled={busy} onClick={cancel}>
+          Cancel
+        </Button>
+      </div>
+      {busy ? <WaitStatus /> : null}
+      <a
+        href="https://zernio.com/dashboard/api-keys"
+        target="_blank"
+        rel="noreferrer"
+        className="inline-block text-sm text-muted-foreground underline underline-offset-2 hover:text-foreground"
+      >
+        Make a key in Zernio
+        <ExternalLink className="ml-1 inline size-3.5" />
+      </a>
+    </form>
+  );
+}
+
+/**
+ * What this Madison uses for Zernio, and the change of it, in the set-up (Settings has OwnZernioRow): the owner's Zernio login, or an API
+ * key that is stored in Madison. The new one replaces the other. Neither can only be removed: it is how the owner signs in. A key of the
+ * settings wins, so then there is nothing to do here.
+ */
+export function ZernioKey({ status, from }: { status: ZernioKeyStatus; from: LoginPage }) {
+  const { problem, save, connect, words, fixed, typing, busy, leaving, startTyping, cancel } = useZernioKeyChange(status, from);
+  if (fixed) return null;
   return (
     <div className="space-y-2">
       {problem ? <Callout tone="danger">{problem}</Callout> : null}
       {typing ? (
-        <form onSubmit={save} className="space-y-2">
-          <Label htmlFor="zernio-key">Zernio API key</Label>
-          <div className="flex flex-wrap gap-2">
-            <Input
-              id="zernio-key"
-              name="key"
-              type="password"
-              autoComplete="off"
-              spellCheck={false}
-              required
-              disabled={busy}
-              className="min-w-0 flex-1"
-            />
-            <Button type="submit" size="sm" loading={busy}>
-              {busy ? null : <KeyRound />}
-              {busy ? 'Checking…' : 'Add API key'}
-            </Button>
-            <Button type="button" size="sm" variant="ghost" disabled={busy} onClick={() => setStep('idle')}>
-              Cancel
-            </Button>
-          </div>
-          {busy ? <WaitStatus /> : null}
-          <a
-            href="https://zernio.com/dashboard/api-keys"
-            target="_blank"
-            rel="noreferrer"
-            className="inline-block text-sm text-muted-foreground underline underline-offset-2 hover:text-foreground"
-          >
-            Make a key in Zernio
-            <ExternalLink className="ml-1 inline size-3.5" />
-          </a>
-        </form>
+        <ZernioKeyForm save={save} cancel={cancel} busy={busy} />
       ) : (
         <div className="flex flex-wrap gap-2">
           {words ? (
@@ -124,13 +154,13 @@ export function ZernioKey({ status, from }: { status: ZernioKeyStatus; from: Log
               type="button"
               size="sm"
               variant={status.source === 'stored' ? 'outline' : 'default'}
-              loading={step === 'leaving'}
+              loading={leaving}
               onClick={() => void connect()}
             >
               {words}
             </Button>
           ) : null}
-          <Button type="button" size="sm" variant="outline" disabled={step === 'leaving'} onClick={() => setStep('typing')}>
+          <Button type="button" size="sm" variant="outline" disabled={leaving} onClick={startTyping}>
             <KeyRound />
             {status.source === 'stored' ? 'Change' : 'Use an API key'}
           </Button>

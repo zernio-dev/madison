@@ -5,7 +5,7 @@ import { useEffect, useRef, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { LoaderCircle } from '@/components/shell/madison-icons';
 import { RefreshCw } from '@/components/ui/icons';
-import type { FeedResponse, LiveCount, SweepKind } from '@madison/core/madison';
+import type { FeedResponse, SweepKind } from '@madison/core/madison';
 import { localMoment } from '@madison/core/limits/retry-time';
 import { formatClock } from '@madison/core/madison/format';
 import { Button } from '@/components/ui/button';
@@ -16,7 +16,7 @@ import { Tooltip } from '@/components/ui/tooltip';
 import { LONG_LIMIT_MS } from '@/libs/timed-fetch';
 import { CampaignSheet } from './CampaignSheet';
 import { DEFAULT_FEED, FeedTab, type FeedState } from './FeedTab';
-import { Focus } from './Focus';
+import { Focus, FOCUS_GRID, OverviewSkeleton } from './Focus';
 import { HealthCard } from './HealthCard';
 import { DEFAULT_KEYWORDS, KeywordsTab, type KeywordsState } from './KeywordsTab';
 import { DEFAULT_MONITOR, MonitoringTab, type MonitorState, type MonitorView } from './MonitoringTab';
@@ -48,13 +48,11 @@ const isSweeping = (feed: FeedResponse | undefined) => Object.values(feed?.statu
 
 function Loading() {
   return (
-    <div className="space-y-10" aria-label="Loading Madison">
-      <div className="flex items-center justify-between gap-6">
-        <div className="space-y-4">
-          <Skeleton className="h-10 w-72 max-w-full" />
-          <Skeleton className="h-5 w-48" />
-        </div>
-        <Skeleton className="size-36 shrink-0 rounded-full" />
+    <div className="space-y-(--size-page-gutter)" aria-label="Loading Madison">
+      <Skeleton className="h-7 w-64 max-w-full" />
+      <div className={FOCUS_GRID}>
+        <OverviewSkeleton />
+        <ListSkeleton shape="rows" />
       </div>
       <ListSkeleton shape="cards" />
     </div>
@@ -121,14 +119,14 @@ export function MadisonDashboard() {
     setTab('signals');
   };
   /** Lists what the top of the page counted: the whole account's open signals, whatever the Signals tab was filtered to. */
-  const listProblems = (severity: LiveCount['severity']) => {
-    setMonitorState((state) => ({ ...state, ...WHOLE_ACCOUNT, ...AS_CHARTED, severity }));
+  const listProblems = (narrowing: Partial<Pick<MonitorState, 'severity' | 'checkKey'>>) => {
+    setMonitorState((state) => ({ ...state, ...WHOLE_ACCOUNT, ...AS_CHARTED, ...narrowing }));
     showTab('signals');
   };
 
   const tabs = <PlatformTabs value={platform} onChange={setPlatform} />;
   const controls = (
-    <div className="ml-auto flex items-center gap-2">
+    <div className="flex items-center gap-2 sm:ml-auto">
       {data ? <span className="text-xs text-muted-foreground">Updated {formatClock({ iso: data.generatedAt, timeZone })}</span> : null}
       {data ? (
         <Button variant="outline" size="sm" onClick={() => showTab('runs')}>
@@ -163,7 +161,7 @@ export function MadisonDashboard() {
 
   return (
     <PlatformProvider value={platform}>
-      <main className="flex flex-col gap-8 pb-8 text-foreground">
+      <main className="flex flex-col gap-(--size-page-gutter) text-foreground">
         {actionError ? <ErrorBanner message={actionError} /> : null}
         {error ? <ErrorBanner message={error.message} /> : null}
         {feed.isPending ? (
@@ -174,22 +172,27 @@ export function MadisonDashboard() {
               data={data}
               tabs={tabs}
               controls={controls}
-              onSeverity={listProblems}
+              onOpenSignals={(severity) => listProblems({ severity })}
               onOpenReport={() => {
                 setFeedState({ ...DEFAULT_FEED, kind: 'brief' });
                 showTab('feed');
               }}
             />
             {/* At least a screen tall, so the tabs reach the top also while a list loads. */}
-            <div ref={lists} className="min-h-dvh scroll-mt-4">
-              <SubNav items={TABS} value={tab} onChange={setTab} />
-              <div className="mt-6">
+            <div ref={lists} className="min-h-dvh scroll-mt-(--size-page-gutter)">
+              {/* The tabs stay in view over a long list, so another one is always a click away. */}
+              <div className="sticky -top-(--size-page-gutter) z-20 bg-sidebar">
+                <SubNav items={TABS} value={tab} onChange={setTab} />
+              </div>
+              {/* The header of a table sticks right under them, not over them; the table sets its own offset inline. */}
+              <div className="mt-(--size-page-gutter) [&_[data-slot=data-table]>div]:[--data-table-stick-top:21px]!">
                 {tab === 'feed' ? (
                   <FeedTab
                     data={data}
                     state={feedState}
                     onChange={(patch) => setFeedState((state) => ({ ...state, ...patch }))}
                     onOpenCampaign={openCampaign}
+                    onCheck={(checkKey) => listProblems({ checkKey })}
                   />
                 ) : tab === 'keywords' ? (
                   <KeywordsTab

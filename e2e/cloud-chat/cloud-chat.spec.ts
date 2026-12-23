@@ -147,6 +147,7 @@ test('the owner saves the keys in Settings, and the first chat answers, also aft
   // A key that the provider refuses is not saved: the Worker did ask it.
   const anthropic = page.getByRole('group', { name: 'Anthropic API key' });
   await expect(anthropic).toBeVisible({ timeout: 60_000 });
+  await anthropic.getByRole('button', { name: 'Add key: Anthropic API key' }).click();
   await anthropic.locator('input[name="key"]').fill(KEYS.anthropic.replace('onboarding', 'wrong'));
   await anthropic.getByRole('button', { name: 'Save key' }).click();
   await expect(anthropic.getByText('Anthropic does not accept this key.', { exact: false })).toBeVisible({ timeout: 60_000 });

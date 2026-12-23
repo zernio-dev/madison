@@ -34,6 +34,13 @@ export function missingMigrations(files: readonly MigrationMeta[], applied: read
   return files.filter((file) => !times.has(file.folderMillis) && !hashes.has(file.hash));
 }
 
+/** The migrations of the database that the folder does not have: this version is older than one that ran here. */
+export function unknownMigrations(files: readonly MigrationMeta[], applied: readonly AppliedRow[]): AppliedRow[] {
+  const times = new Set(files.map((file) => file.folderMillis));
+  const hashes = new Set(files.map((file) => file.hash));
+  return applied.filter((row) => !times.has(Number(row.created_at)) && !hashes.has(row.hash));
+}
+
 const appliedRows = async (client: pg.Client): Promise<AppliedRow[]> => {
   const { rows } = await client.query<{ there: boolean }>("select to_regclass('drizzle.__drizzle_migrations') is not null as there");
   return rows[0]?.there ? (await client.query<AppliedRow>('select hash, created_at from drizzle.__drizzle_migrations')).rows : [];
@@ -48,12 +55,14 @@ const skippedError = (files: readonly MigrationMeta[], missing: readonly Migrati
     `Migrations skipped: number ${missing.map((file) => files.indexOf(file)).join(', ')} of drizzle/ is not in the database, and a newer one is. ${state} If no other database has it, make it again as the newest one. Else take it out of drizzle/ and add a newest one that does the same, and that also works where the old one ran`,
   );
 
-/** Gives how many migrations it applied now, and how many the folder has. */
+/** Gives how many migrations it applied now, how many the folder has, and how many of the database the folder does not know (a newer version made them). */
 export async function migrateDatabase(
   env: { MADISON_MIGRATE_ON_START?: string; DATABASE_URL?: string },
   // For tests only: an older copy of drizzle/, to make a database as an older Madison left it.
   migrationsFolder: string = MIGRATIONS_FOLDER,
-): Promise<{ applied: number; total: number }> {
+  // Stops, with nothing changed, when the folder has a migration that the database does not have.
+  { noNew = false }: { noNew?: boolean } = {},
+): Promise<{ applied: number; total: number; unknown: number }> {
   if (env.MADISON_MIGRATE_ON_START !== '1')
     throw new Error('Not migrating: MADISON_MIGRATE_ON_START is not 1. Only a local start (pnpm start) and the cloud deploy set it');
   if (!env.DATABASE_URL)
@@ -76,14 +85,19 @@ export async function migrateDatabase(
     await client.query("SET lock_timeout = '10s'");
     const files = readMigrationFiles({ migrationsFolder });
     const before = await appliedRows(client);
+    const fresh = missingMigrations(files, before);
+    if (noNew && fresh.length > 0)
+      throw new Error(
+        `Nothing was changed: ${fresh.length} migrations of this version are not in the database, and this run may not apply a new one`,
+      );
     const newest = Math.max(...before.map((row) => Number(row.created_at)));
-    const late = missingMigrations(files, before).filter((file) => file.folderMillis <= newest);
+    const late = fresh.filter((file) => file.folderMillis <= newest);
     if (late.length > 0) throw skippedError(files, late, 'Nothing was changed.');
     await migrate(drizzle(client), { migrationsFolder });
     const now = await appliedRows(client);
     const missing = missingMigrations(files, now);
     if (missing.length > 0) throw skippedError(files, missing, 'The others were applied.');
-    return { applied: now.length - before.length, total: files.length };
+    return { applied: now.length - before.length, total: files.length, unknown: unknownMigrations(files, now).length };
   } finally {
     await client.end();
   }
@@ -100,8 +114,13 @@ export function describeMigrationError(error: unknown): string {
 }
 
 if (import.meta.main) {
-  migrateDatabase(process.env).then(
-    ({ applied, total }) => console.log(`Migrations applied now: ${applied}. The database has the newest schema (all ${total})`),
+  migrateDatabase(process.env, undefined, { noNew: process.argv.includes('--no-new') }).then(
+    ({ applied, total, unknown }) =>
+      console.log(
+        unknown > 0
+          ? `Migrations applied now: ${applied}. The database has all ${total} of this version, and ${unknown} of a newer one`
+          : `Migrations applied now: ${applied}. The database has the newest schema (all ${total})`,
+      ),
     (error: unknown) => {
       console.error(describeMigrationError(error));
       process.exitCode = 1;

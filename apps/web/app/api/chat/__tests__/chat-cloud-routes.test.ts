@@ -18,6 +18,7 @@ const h = vi.hoisted(() => ({
   brainStore: vi.fn(),
   ownsWorkspace: vi.fn(),
   roleOf: vi.fn(),
+  isOpen: vi.fn(async () => true),
 }));
 vi.mock('@madison/core/madison/members/members', async (actual) => ({ ...(await actual<Record<string, unknown>>()), roleOf: h.roleOf }));
 vi.mock('@/libs/auth/workspace-owner', () => ({ ownsWorkspace: h.ownsWorkspace }));
@@ -26,7 +27,7 @@ vi.mock('@madison/core/madison/brain/store', async (actual) => ({
   ...(await actual<Record<string, unknown>>()),
   brainStore: h.brainStore,
 }));
-vi.mock('@/libs/auth', () => ({ requireStaffApi: h.requireStaffApi }));
+vi.mock('@/libs/auth', () => ({ requireStaffApi: h.requireStaffApi, openSessionLook: async () => h.isOpen }));
 vi.mock('@/libs/api/bearer', () => ({ requireBearerSecret: h.requireBearerSecret }));
 vi.mock('@madison/core/logger', () => ({ logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() } }));
 vi.mock('@madison/core/db', () => ({ getDb: () => ({}) }));
