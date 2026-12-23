@@ -2,11 +2,11 @@ import { execFileSync } from 'node:child_process';
 
 import { chromium, expect, test, type Page } from '@playwright/test';
 
-import { inTheApp, onTheLoginPage } from '../lib/account-menu';
+import { inTheApp, onTheLoginPage, openAccountMenu } from '../lib/account-menu';
 import { fake, KEY, PERSON, PERSON_EMAIL, SECOND_KEY, SECOND_PERSON, usual } from '../lib/fake';
 import { seedSetupDone } from '../lib/seed';
 import { freshMadison, restartStack, ROOT, sql, waitHealthy } from '../lib/stack';
-import { expectNoSideScroll, shot, signOut, signedIn, signInWith, textOf } from '../lib/ui';
+import { expectNoSideScroll, shot, signOut, signedIn, signInWith } from '../lib/ui';
 
 // "Log in with Zernio" of a self-hosted Madison, from a new install to a login that ended. The fake Zernio's page says yes at once
 // (.github/fake-zernio/oauth.mjs), as the person that `scenario.login` names.
@@ -73,7 +73,10 @@ test('the first person who connects is the owner, and the set-up opens with Zern
   await continueWithZernio();
   await inTheApp(page);
   await expect(page.getByRole('button', { name: new RegExp(`Account of ${PERSON}`) })).toBeVisible();
-  expect(await textOf(page)).toContain(PERSON_EMAIL);
+  const { menu } = await openAccountMenu(page);
+  await expect(menu.getByText(PERSON_EMAIL, { exact: true })).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(menu).toHaveCount(0);
   await expect(page.getByRole('button', { name: 'Choose ad account' }).first()).toBeVisible({ timeout: 60_000 });
   await shot(page, 'setup-after-login');
   expect(await calls('POST /api/oauth/register')).toBe(1);

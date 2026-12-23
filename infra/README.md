@@ -95,7 +95,8 @@ so a self-hosted chat (`apps/server/src/web-fetch.ts`) fetches the same pages th
   set per workspace on /admin), by the object through `WorkspaceLimits` (`madison_limit_counters`, the day window). Caps
   that cannot be read refuse the fetch. An address refused by the rules is not counted;
 - each call writes one log line: the workspace, the host and path (never the query or fragment), the status or
-  `refused`/`capped`/`failed`, and the bytes read. Never the page's text.
+  `refused`/`capped`/`failed`, and the bytes read. Never the page's text. A page that was asked for always has its line;
+  the refused calls share the workspace's 60 log lines a minute (`src/log-share.ts`).
 
 Known limit: Workers `fetch` cannot pin the address that was checked; it resolves the name
 again. A name whose answer changes between the check and the request (DNS rebinding) is not caught by the check. The
@@ -112,7 +113,8 @@ in the routine. The scheduler writes the list in the last lines of the run's
 message, from the routine's own text and not from its scope (names of campaigns come from outside). The object checks each
 address and each redirect against it (`siteRefusal`). Any other site gets a refusal that the model reads, and a line in the
 chat that says which site was left out and how to add it. A message with no list opens nothing. A Zernio read that carries a web
-address, and an ad change that is staged with one, is held to the same sites (`zernioCallHosts`), and a job sends none. On a self-hosted
+address, and an ad change that is staged with one, is held to the same sites (`zernioCallHosts`), and a job sends none. Web search has no
+list of sites: a scheduled run can search, with the budget of a turn (Web search below). On a self-hosted
 install with `BYPASS_PERMISSIONS=false`, each `web_fetch` asks on a card, as Claude Code's own WebFetch does.
 
 **Request bodies** (`worker/src/request-body.ts`). The hook holds the body of a request whole, to check it.

@@ -129,8 +129,8 @@ export type HookHost = {
   /** Room in the memory of the hook for a large body of the run that holds `token` (request-body.ts); null: no run holds it. */
   holdBody(token: string, bytes: number): Promise<number | 'no room' | null>;
   releaseBody(token: string, id: number, kept?: number): Promise<void>;
-  /** Uses up staff's Allow of this exact call in the run's chat; false when there is none. */
-  useApproval(token: string, toolName: string, input: Record<string, unknown>): Promise<boolean>;
+  /** Uses up staff's Allow of this exact call in the run's chat; false when there is none, null when it could not be checked (it stays). */
+  useApproval(token: string, toolName: string, input: Record<string, unknown>): Promise<boolean | null>;
   /** Opens the Allow / Deny card of a call and parks the run: the sandbox sleeps until staff answer. */
   hold(
     token: string,

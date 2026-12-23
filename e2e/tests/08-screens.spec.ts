@@ -2,7 +2,7 @@ import { expect, test, type Locator, type Page } from '@playwright/test';
 
 import { openAccountMenu } from '../lib/account-menu';
 import { fake, GOOGLE_CONNECTION, META_CONNECTION, usual } from '../lib/fake';
-import { ACCOUNTS_PAGE, adsRow, chooseAdAccount, openPicker, readOnBrainMap, step, storyStep } from '../lib/flow';
+import { CONTINUE, ACCOUNTS_PAGE, adsRow, chooseAdAccount, openPicker, readOnBrainMap, step, storyStep } from '../lib/flow';
 import {
   BRAIN_CHAT,
   CHAT_TITLE,
@@ -78,7 +78,7 @@ test('set-up: the first view, the picker, the ad account chosen, and each step o
   await chooseAdAccount(page, 'Meta Ads', /Example Meta Shop/);
   await expect(adsRow(page, 'Meta Ads')).toContainText('5550001', { timeout: 60_000 });
   const press = async (number: number, name: 'Continue' | 'Skip') => {
-    const button = storyStep(page, number).getByRole('button', { name, exact: true });
+    const button = storyStep(page, number).getByRole('button', { name: name === 'Continue' ? CONTINUE : name, exact: true });
     await expect(button).toBeEnabled({ timeout: 60_000 });
     await button.click();
     await expect(storyStep(page, number + 1)).toBeVisible({ timeout: 60_000 });

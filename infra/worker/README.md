@@ -124,7 +124,7 @@ as the MCP server `madison` (`src/web-mcp.ts`), and the chat's instructions name
 The tools for routines, alerts and chats (`create_routine`, `delete_alert` and the others) change what people edit in the app. Each change
 needs an Allow for that exact call; `list_routines` and `read_records` only read. The object runs the call in core
 (`packages/core/madison/agent-actions/run-cloud-action.ts`), in a transaction of its own workspace, as the person whose words the turn
-follows: who sent the message, or answered a card in words after it.
+follows: who sent the message, or answered a card in words after it. A change acts for the person that its card names.
 `launch_chat` runs as a request of the app does, with no transaction around it: the new chat must be in the database before its first
 message starts a run. With three chats at work that message waits in the line. When it is refused at once (a cap is reached), the new
 chat goes to Deleted and Madison says why. The person must still be a member. A scheduled run reads routines and changes nothing.

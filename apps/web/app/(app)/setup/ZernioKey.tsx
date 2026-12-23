@@ -18,6 +18,7 @@ import { signInErrorMessage } from '@/libs/auth/sign-in-errors';
 import { startZernioLogin, useBackFromZernio } from '@/libs/auth/start-zernio-login';
 
 import { saveZernioKey } from './connect-api';
+import { StoryAction } from './StoryAction';
 import { SETUP_KEY } from './use-setup';
 
 type Step = 'idle' | 'typing' | 'saving' | 'leaving';
@@ -90,15 +91,34 @@ export function useZernioKeyChange(status: ZernioKeyStatus, from: LoginPage) {
   };
 }
 
-/** The field of the key, the same in the set-up and in Settings. */
+/** The field of the key, the same in the set-up and in Settings. `alone`: its buttons are the main ones of the step. No `cancel`: the key is the only way. */
 export function ZernioKeyForm({
   save,
   cancel,
   busy,
   inputRef,
-}: Pick<ReturnType<typeof useZernioKeyChange>, 'save' | 'cancel' | 'busy'> & { inputRef?: Ref<HTMLInputElement> }) {
+  alone = false,
+}: Pick<ReturnType<typeof useZernioKeyChange>, 'save' | 'busy'> & {
+  cancel?: () => void;
+  inputRef?: Ref<HTMLInputElement>;
+  alone?: boolean;
+}) {
+  const size = alone ? 'lg' : 'md';
+  const buttons = (
+    <>
+      <Button type="submit" form="zernio-key-form" size={size} loading={busy}>
+        {busy || alone ? null : <KeyRound />}
+        {busy ? 'Checking…' : 'Add API key'}
+      </Button>
+      {cancel ? (
+        <Button type="button" size={size} variant="ghost" disabled={busy} onClick={cancel}>
+          Cancel
+        </Button>
+      ) : null}
+    </>
+  );
   return (
-    <form onSubmit={save} className="space-y-2">
+    <form id="zernio-key-form" onSubmit={save} className="space-y-2">
       <Label htmlFor="zernio-key">Zernio API key</Label>
       <div className="flex flex-wrap gap-2">
         <Input
@@ -110,15 +130,15 @@ export function ZernioKeyForm({
           spellCheck={false}
           required
           disabled={busy}
-          className="min-w-0 flex-1"
+          className="min-w-0 flex-1 basis-40"
         />
-        <Button type="submit" size="sm" loading={busy}>
-          {busy ? null : <KeyRound />}
-          {busy ? 'Checking…' : 'Add API key'}
-        </Button>
-        <Button type="button" size="sm" variant="ghost" disabled={busy} onClick={cancel}>
-          Cancel
-        </Button>
+        {alone ? (
+          <StoryAction>
+            <div className="flex flex-col gap-2 lg:flex-row-reverse">{buttons}</div>
+          </StoryAction>
+        ) : (
+          buttons
+        )}
       </div>
       {busy ? <WaitStatus /> : null}
       <a
@@ -137,22 +157,26 @@ export function ZernioKeyForm({
 /**
  * What this Madison uses for Zernio, and the change of it, in the set-up (Settings has OwnZernioRow): the owner's Zernio login, or an API
  * key that is stored in Madison. The new one replaces the other. Neither can only be removed: it is how the owner signs in. A key of the
- * settings wins, so then there is nothing to do here.
+ * settings wins, so then there is nothing to do here. `alone`: Zernio is the one thing to do on its step, so its buttons are the main ones, in the place of Continue.
  */
-export function ZernioKey({ status, from }: { status: ZernioKeyStatus; from: LoginPage }) {
+export function ZernioKey({ status, from, alone = false }: { status: ZernioKeyStatus; from: LoginPage; alone?: boolean }) {
   const { problem, save, connect, words, fixed, typing, busy, leaving, startTyping, cancel } = useZernioKeyChange(status, from);
   if (fixed) return null;
+  // Where there is no login to choose, the key is the only way: its field is there at once.
+  const onlyKey = alone && !words;
   return (
     <div className="space-y-2">
       {problem ? <Callout tone="danger">{problem}</Callout> : null}
-      {typing ? (
-        <ZernioKeyForm save={save} cancel={cancel} busy={busy} />
+      {typing || onlyKey ? (
+        <ZernioKeyForm save={save} cancel={onlyKey ? undefined : cancel} busy={busy} alone={alone} />
       ) : (
-        <div className="flex flex-wrap gap-2">
+        <div className={alone ? 'flex flex-col gap-2' : 'flex flex-wrap gap-2'}>
+          {/* No Continue under them: they are the way on. */}
+          {alone ? <StoryAction>{null}</StoryAction> : null}
           {words ? (
             <Button
               type="button"
-              size="sm"
+              size={alone ? 'lg' : 'sm'}
               variant={status.source === 'stored' ? 'outline' : 'default'}
               loading={leaving}
               onClick={() => void connect()}
@@ -160,8 +184,8 @@ export function ZernioKey({ status, from }: { status: ZernioKeyStatus; from: Log
               {words}
             </Button>
           ) : null}
-          <Button type="button" size="sm" variant="outline" disabled={leaving} onClick={startTyping}>
-            <KeyRound />
+          <Button type="button" size={alone ? 'lg' : 'sm'} variant="outline" disabled={leaving} onClick={startTyping}>
+            {alone ? null : <KeyRound />}
             {status.source === 'stored' ? 'Change' : 'Use an API key'}
           </Button>
         </div>

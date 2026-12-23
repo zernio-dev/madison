@@ -411,7 +411,7 @@ describe('the model provider of the first-run page and of Settings', () => {
     const claude = await screen.findByRole('radio', { name: /Claude/ });
     expect(claude.getAttribute('aria-checked')).toBe('true');
     expect(claude.hasAttribute('aria-pressed')).toBe(false);
-    expect(claude.className).toContain('aria-checked:border-foreground');
+    expect(claude.className).toContain('ring-foreground');
   });
 
   it('has no subscription choice for Gemini: only its key', async () => {
@@ -856,6 +856,8 @@ describe('the model provider of the first-run page and of Settings', () => {
 
   it('saves a model, and refuses one of a wrong form in the page', async () => {
     show();
+    // On the first-run page the model waits behind a button.
+    fireEvent.click(await screen.findByRole('button', { name: 'Choose a model' }));
     const field = await screen.findByLabelText('Model');
     fireEvent.change(field, { target: { value: 'claude sonnet; rm' } });
     fireEvent.click(screen.getByRole('button', { name: 'Save model' }));

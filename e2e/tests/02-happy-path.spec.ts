@@ -1,6 +1,6 @@
 import { expect, test, type Page } from '@playwright/test';
 
-import { inTheApp, onTheLoginPage } from '../lib/account-menu';
+import { inTheApp, onTheLoginPage, openAccountMenu } from '../lib/account-menu';
 import { both, fake, usual, KEY, PERSON, PERSON_EMAIL, SECOND_KEY, SECOND_PERSON } from '../lib/fake';
 import { ACCOUNTS_PAGE, adsRow, chooseAdAccount, finishSetup, openPicker, step, storyStep } from '../lib/flow';
 import { freshMadison, restartStack, sql } from '../lib/stack';
@@ -27,11 +27,15 @@ test('log in with the key: the name and email are the ones from Zernio', async (
   await signInWith(page);
   await inTheApp(page);
   await expect(page.getByRole('button', { name: new RegExp(`Account of ${PERSON}`) })).toBeVisible();
+  // At the foot of the set-up is only the word Account: its menu says whose it is.
+  const { menu } = await openAccountMenu(page);
+  await expect(menu.getByText(PERSON, { exact: true })).toBeVisible();
+  await expect(menu.getByText(PERSON_EMAIL, { exact: true })).toBeVisible();
   const text = await textOf(page);
-  expect(text).toContain(PERSON_EMAIL);
   expect(text).not.toContain('owner@madison.local');
   expect(text).not.toContain(KEY);
-  await expectProfilePicture(page);
+  await page.keyboard.press('Escape');
+  await expect(menu).toHaveCount(0);
 });
 
 test('the set-up page asks for an ad account, and Continue waits for it', async () => {
@@ -63,8 +67,8 @@ test('choose a Google ad account; the server makes its rules, and the row says w
   await shot(page, 'setup-google-chosen');
 });
 
-test('Meta is offered as optional, and can be skipped', async () => {
-  await expect(adsRow(page, 'Meta Ads')).toContainText('Optional');
+test('Meta is a quiet choice after that, and can be skipped', async () => {
+  await expect(adsRow(page, 'Meta Ads').getByRole('button', { name: 'Choose ad account' })).toHaveAttribute('data-variant', 'outline');
   await expect(next(page)).toBeEnabled({ timeout: 60_000 });
 });
 
@@ -81,6 +85,8 @@ test('a Meta ad account chosen too gets its rules with no screen for them', asyn
 
 test('the rest of the story, then Open Madison: the app opens', async () => {
   await finishSetup(page);
+  // The side bar of the app has the picture; the set-up has none.
+  await expectProfilePicture(page);
   await shot(page, 'dashboard');
   // The set-up is over for good: a new load of the page opens the app too.
   await page.reload();

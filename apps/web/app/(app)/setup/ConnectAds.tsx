@@ -140,13 +140,13 @@ export function ConnectAds({
       if (failed) clearReturned();
     }
   }, [state, customerId, failed, endProblem, clearReturned]);
-  const stateText = adsText(connection, { optional });
+  const stateText = adsText(connection);
   // "The ad platform ended this login" beside "Connecting your account…" would say the opposite.
   // On the Ad accounts page the pill "Login ended" says it already.
   const text = waits || returned?.kind === 'connected' || (onPage && state === 'reconnect') ? { ...stateText, help: null } : stateText;
   // "Not connected", "Not monitored" and "Login ended" say only what the main button beside them says: no pill then. The Ad accounts
   // page is read for the states, so there only a platform with no login has none.
-  const pill = onPage ? state !== 'missing' : !(state === 'reconnect' || (!optional && (state === 'missing' || state === 'not_chosen')));
+  const pill = onPage ? state !== 'missing' : !(state === 'reconnect' || state === 'missing' || state === 'not_chosen');
   const name = connection.adAccountName ?? connection.name;
   const detail = connection.adAccountName
     ? [customerId, connection.name === connection.adAccountName ? null : connection.name].filter(Boolean).join(' · ')
@@ -251,7 +251,6 @@ export function ConnectAds({
         text={text}
         pill={pill}
         tight={state === 'missing' && !pill}
-        done={!onPage && chosen && state === 'connected' && connection.issues.length === 0}
         actions={actions}
       >
         {canChoose && link ? link : null}

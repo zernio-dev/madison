@@ -1,10 +1,10 @@
 import { expect, test, type Page } from '@playwright/test';
 
-import { inTheApp, onTheLoginPage } from '../lib/account-menu';
+import { inTheApp, onTheLoginPage, openAccountMenu } from '../lib/account-menu';
 import { fake, KEY, ONLY_FIRST_KEY, BOTH_KEYS, PERSON, PERSON_EMAIL, SECOND_KEY, UNKNOWN_KEY } from '../lib/fake';
 import { seedSetupDone } from '../lib/seed';
 import { freshMadison } from '../lib/stack';
-import { expectProfilePicture, openKeyForm, shot, signedIn, signInWith, textOf } from '../lib/ui';
+import { openKeyForm, shot, signedIn, signInWith, textOf } from '../lib/ui';
 
 // The login page of a Madison that has no owner yet, then of one that has. The order matters: the first good key makes the owner.
 test.describe.configure({ mode: 'serial' });
@@ -100,11 +100,15 @@ test('Enter sends the key, and the first good key makes the owner, shown with th
   await field(page).press('Enter');
   await inTheApp(page);
   await expect(page.getByRole('button', { name: new RegExp(`Account of ${PERSON}`) })).toBeVisible();
+  // At the foot of the set-up is only the word Account: its menu says whose it is.
+  const { menu } = await openAccountMenu(page);
+  await expect(menu.getByText(PERSON, { exact: true })).toBeVisible();
+  await expect(menu.getByText(PERSON_EMAIL, { exact: true })).toBeVisible();
   const text = await textOf(page);
-  expect(text).toContain(PERSON_EMAIL);
   expect(text).not.toContain('owner@madison.local');
   expect(text).not.toContain(KEY);
-  await expectProfilePicture(page);
+  await page.keyboard.press('Escape');
+  await expect(menu).toHaveCount(0);
 });
 
 test('a pasted key with spaces and a new line around it works', async ({ page }) => {

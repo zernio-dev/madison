@@ -17,6 +17,7 @@ import { ruleSubject } from './rule-words';
 import { decideSuggestion, OPTIONS_QUERY, RULES_KEY, SUGGESTIONS_KEY, SUGGESTIONS_QUERY } from './rules-api';
 
 const rules = (count: number) => (count === 1 ? '1 rule' : `${count} rules`);
+const alerts = (count: number) => (count === 1 ? '1 alert' : `${count} alerts`);
 const suggestionsLine = (count: number) => (count === 1 ? '1 suggestion' : `${count} suggestions`);
 
 /** The suggestions by ad account, in the order of the answer's accounts: each titled with the account's name, or its platform and id. */
@@ -42,10 +43,16 @@ function groupsOf({ items, accounts = [] }: Pick<Page, 'items'> & { accounts?: S
 export function RuleSuggestions({
   hideWhenEmpty = true,
   folded = false,
+  quiet = false,
+  onAccepted,
   shownError,
 }: {
   hideWhenEmpty?: boolean;
   folded?: boolean;
+  /** On a page with a main button of its own: these buttons are plain, and one ad account alone has no line with its name; the step has the title, so the list says only how many. */
+  quiet?: boolean;
+  /** At least one rule was saved. */
+  onAccepted?: () => void;
   /** An error that the page already shows, with its own Try again. */
   shownError?: string;
 }) {
@@ -83,6 +90,7 @@ export function RuleSuggestions({
     onMutate: ({ items, decision }) => mark(items, decision),
     onSuccess: ({ done, failed }, { decision }) => {
       const what = decision === 'accept' ? `${rules(done)} saved and turned on` : `${rules(done)} hidden`;
+      if (decision === 'accept' && done > 0) onAccepted?.();
       if (failed.length === 0) toast.success(what);
       else toast.error(`${what}. ${failed.join('. ')}`, { duration: 10_000 });
     },
@@ -113,17 +121,26 @@ export function RuleSuggestions({
     return hideWhenEmpty ? null : <Callout>No suggestions right now. Madison suggests rules that fit your ad accounts.</Callout>;
   const send = (chosen: RuleSuggestion[], decision: 'accept' | 'deny') => decide.mutate({ items: chosen, decision });
   const acceptAll = (
-    <Button size="sm" className="ml-auto" disabled={!canWrite || busy.size > 0} onClick={() => send(items, 'accept')}>
+    <Button
+      size="sm"
+      variant={quiet ? 'outline' : 'default'}
+      className="ml-auto"
+      disabled={!canWrite || busy.size > 0}
+      onClick={() => send(items, 'accept')}
+    >
       Accept all
     </Button>
   );
+  const groups = groupsOf(data);
   const list = (
     <>
       {readOnlyBecause ? <p className="border-b border-border px-4 py-2 text-sm text-muted-foreground">{readOnlyBecause}</p> : null}
       <div className="divide-y divide-border">
-        {groupsOf(data).map(({ account, title, suggestions }) => (
+        {groups.map(({ account, title, suggestions }) => (
           <div key={account.customerId} role="group" aria-label={title}>
-            <h3 className="flex items-center gap-2 bg-muted/40 px-4 py-2 text-sm font-medium">
+            <h3
+              className={cn('flex items-center gap-2 bg-muted/40 px-4 py-2 text-sm font-medium', quiet && groups.length === 1 && 'sr-only')}
+            >
               <PlatformTile platform={MADISON_PLATFORM_ICONS[account.platform]} size="sm" />
               <span className="min-w-0 truncate">{title}</span>
             </h3>
@@ -144,7 +161,7 @@ export function RuleSuggestions({
                   <div className="flex shrink-0 gap-1.5">
                     <Button
                       size="sm"
-                      variant="outline"
+                      variant={quiet ? 'ghost' : 'outline'}
                       disabled={busy.has(suggestion.id)}
                       loading={busy.get(suggestion.id) === 'deny'}
                       onClick={() => send([suggestion], 'deny')}
@@ -153,6 +170,7 @@ export function RuleSuggestions({
                     </Button>
                     <Button
                       size="sm"
+                      variant={quiet ? 'outline' : 'default'}
                       disabled={!canWrite || busy.has(suggestion.id)}
                       loading={busy.get(suggestion.id) === 'accept'}
                       onClick={() => send([suggestion], 'accept')}
@@ -192,10 +210,10 @@ export function RuleSuggestions({
   return (
     <section aria-labelledby="rule-suggestions" className="overflow-hidden rounded-lg border border-border bg-card">
       <header className="flex h-12 items-center gap-2 border-b border-border px-4">
-        <h2 id="rule-suggestions" className="text-sm font-medium">
+        <h2 id="rule-suggestions" className={cn('text-sm font-medium', quiet && 'sr-only')}>
           Suggested for your account
         </h2>
-        <span className="text-sm text-muted-foreground tabular-nums">{items.length}</span>
+        <span className="text-sm text-muted-foreground tabular-nums">{quiet ? alerts(items.length) : items.length}</span>
         {acceptAll}
       </header>
       {list}

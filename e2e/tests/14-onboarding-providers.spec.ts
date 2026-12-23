@@ -69,6 +69,14 @@ async function sendChat(page: Page, text: string): Promise<void> {
   await page.getByRole('button', { name: 'Send' }).click();
 }
 
+/** The main button of step 2 with a typed key: it saves it, and the set-up goes on once the agent has it. Then back to step 2, to look at it. */
+async function saveAndGoBack(page: Page): Promise<void> {
+  await storyStep(page, 2).getByRole('button', { name: 'Save and continue' }).click();
+  await expect(storyStep(page, 3)).toBeVisible({ timeout: 120_000 });
+  await press(page, 3, 'Back');
+  await expect(storyStep(page, 2)).toBeVisible({ timeout: 60_000 });
+}
+
 /** The panel of step 2 shows the provider that the install chose, as chosen. */
 async function expectProvider(page: Page, label: 'OpenAI' | 'Gemini'): Promise<void> {
   const panel = providerPanel(page);
@@ -76,12 +84,25 @@ async function expectProvider(page: Page, label: 'OpenAI' | 'Gemini'): Promise<v
   await expect(panel.getByRole('radio', { name: new RegExp(`^${label}`) })).toHaveAttribute('aria-checked', 'true', { timeout: 60_000 });
 }
 
-/** Saves a provider key in its field of the panel: the field goes, and a check mark says that the key is saved. */
-async function saveProviderKey(page: Page, name: 'openai' | 'gemini', key: string): Promise<void> {
+/**
+ * Saves a provider key in its field of the panel. The set-up then goes on by itself, and Back shows the key as saved. `another`: another
+ * model runs already, so the step waits for nothing: the key has a Save of its own beside its field, and Continue is open.
+ */
+async function saveProviderKey(page: Page, name: 'openai' | 'gemini', key: string, another = false): Promise<void> {
   const field = page.locator(`input#provider-key-${name}`);
   await expect(field).toBeVisible({ timeout: 60_000 });
-  await field.fill(key);
-  await field.locator('xpath=ancestor::form[1]').getByRole('button', { name: 'Save', exact: true }).click();
+  if (another) {
+    const step = storyStep(page, 2);
+    const save = field.locator('xpath=ancestor::form[1]').getByRole('button', { name: 'Save', exact: true });
+    await expect(save).toBeVisible({ timeout: 60_000 });
+    await expect(step.getByRole('button', { name: 'Save and continue' })).toHaveCount(0);
+    await field.fill(key);
+    await save.click();
+    await expect(step.getByRole('button', { name: 'Continue', exact: true })).toBeEnabled({ timeout: 60_000 });
+  } else {
+    await field.fill(key);
+    await saveAndGoBack(page);
+  }
   await expect(field).toHaveCount(0, { timeout: 60_000 });
   await expect(providerPanel(page).getByRole('img', { name: 'Saved' }).first()).toBeVisible({ timeout: 30_000 });
 }
@@ -183,7 +204,7 @@ for (const start of STARTS)
             const field = claude.locator('input#anthropic-key');
             await expect(field).toBeVisible({ timeout: 60_000 });
             await field.fill(KEYS.anthropic);
-            await claude.getByRole('button', { name: 'Save', exact: true }).click();
+            await saveAndGoBack(page);
             await expect(field).toHaveCount(0, { timeout: 60_000 });
           }
           // Signed in: the agent took the key over its callback route, or has .env's login of before.
@@ -278,7 +299,7 @@ const runsLine = (setting: 'codex' | 'gemini') => `provider: ${setting} runs new
 const GEMINI_FAILS = '/tmp/fake-gemini-fails';
 
 /** Chooses the provider in the panel of step 2 (no MADISON_PROVIDER), and saves its key there. */
-async function chooseInPage(page: Page, provider: 'openai-key' | 'gemini'): Promise<void> {
+async function chooseInPage(page: Page, provider: 'openai-key' | 'gemini', another = false): Promise<void> {
   const panel = providerPanel(page);
   await expect(panel).toBeVisible({ timeout: 60_000 });
   const radio = panel.getByRole('radio', { name: new RegExp(`^${LABELS[provider]}`) });
@@ -286,8 +307,8 @@ async function chooseInPage(page: Page, provider: 'openai-key' | 'gemini'): Prom
   await radio.click();
   await expect(panel.getByRole('status')).toHaveText(`Saved: ${LABELS[provider]}.`, { timeout: 30_000 });
   await expect(radio).toHaveAttribute('aria-checked', 'true');
-  if (provider === 'gemini') await saveProviderKey(page, 'gemini', KEYS.gemini);
-  else await saveProviderKey(page, 'openai', KEYS.openai);
+  if (provider === 'gemini') await saveProviderKey(page, 'gemini', KEYS.gemini, another);
+  else await saveProviderKey(page, 'openai', KEYS.openai, another);
 }
 
 /**
@@ -386,7 +407,8 @@ test.describe('gemini, chosen in the page, does not start', () => {
     await signedIn(page, KEY);
     await expect(page.getByRole('heading', { name: 'Set up Madison' })).toBeVisible({ timeout: 60_000 });
     await stepOne(page);
-    await chooseInPage(page, 'gemini');
+    // Gemini does not start, so Claude runs on.
+    await chooseInPage(page, 'gemini', true);
     await expect
       .poll(() => agentLog(since), { timeout: 330_000, intervals: [3_000] })
       .toContain('model choice: gemini did not start, claude runs');

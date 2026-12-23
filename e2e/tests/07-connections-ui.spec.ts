@@ -55,7 +55,6 @@ test('an ad account chosen: shown with a green state, a toast says so, the menu 
   await expect(row).toContainText('Connected');
   // The badge matches: never "Not monitored" next to a chosen account.
   await expect(row).not.toContainText('Not monitored');
-  await expect(row.getByRole('img', { name: 'Done' })).toBeVisible();
   expect(await buttonsOf(page, 'Google Ads')).toEqual(['More for Google Ads']);
   await shot(page, 'row-chosen');
 
@@ -89,7 +88,7 @@ test('an ad account chosen: shown with a green state, a toast says so, the menu 
   await expect(toastWith(page, 'Google Ads: the ad account is removed.')).toBeVisible({ timeout: 60_000 });
   await expect(row.getByRole('button', { name: 'Choose ad account' })).toBeVisible({ timeout: 60_000 });
   // Meta Ads is still chosen, so Google Ads is now a choice, not a thing to do.
-  await expect(row).toContainText('Optional');
+  await expect(row.getByRole('button', { name: 'Choose ad account' })).toHaveAttribute('data-variant', 'outline');
   await expect(row).not.toContainText('Not monitored');
 });
 

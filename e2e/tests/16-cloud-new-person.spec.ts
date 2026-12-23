@@ -12,7 +12,7 @@ import {
   stopCloud,
   workspaceOf,
 } from '../lib/cloud';
-import { openedPicker, pickAdAccount, saveModelKey, storyStep } from '../lib/flow';
+import { CONTINUE, openedPicker, pickAdAccount, saveModelKey, storyStep } from '../lib/flow';
 import { fake, KEY, usual } from '../lib/fake';
 import { KEYS } from '../lib/provider-keys';
 import { seedSetupDone } from '../lib/seed';
@@ -280,9 +280,9 @@ test('(a) a new person walks the set-up: Zernio key, ad accounts, model key, bra
   await fake.scenario({ ...usual(), connections: [], adAccounts: {} });
   await page.locator('#workspace-key-zernio').fill(KEY);
   await page.locator('#workspace-key-zernio').locator('xpath=ancestor::form[1]').getByRole('button', { name: 'Save key' }).click();
-  // A key that works folds its card: no field, and its state is Connected.
+  // A key that works leaves only the ad accounts.
   await expect(page.locator('#workspace-key-zernio')).toHaveCount(0, { timeout: 60_000 });
-  await expect(one.getByRole('group', { name: 'Zernio key' }).getByText('Connected', { exact: true })).toBeVisible({ timeout: 60_000 });
+  await expect(one.getByRole('group', { name: 'Zernio key' })).toHaveCount(0);
 
   // No platform connected: each row starts Zernio's login from here.
   const google = one.getByRole('group', { name: 'Google Ads' });
@@ -347,8 +347,6 @@ test('(a) a new person walks the set-up: Zernio key, ad accounts, model key, bra
   await expect(model.getByRole('button', { name: /^Skip/ })).toHaveCount(0);
   await shot(page, 'setup-2-model');
   await saveModelKey(page, KEYS.anthropic);
-  await shot(page, 'setup-2-model-saved');
-  await model.getByRole('button', { name: 'Continue', exact: true }).click();
 
   // Step 3: the brain. It is optional, so it is skipped (the suite of cloud chats walks a build).
   const brain = storyStep(page, 3);
@@ -377,7 +375,7 @@ test('(a) a new person walks the set-up: Zernio key, ad accounts, model key, bra
     await page.waitForTimeout(2000);
     await shot(page, 'setup-4-rules-decided');
   }
-  await rules.getByRole('button', { name: 'Continue', exact: true }).click();
+  await rules.getByRole('button', { name: CONTINUE }).click();
 
   // Step 5: what comes now and when, and the way into the app.
   const last = storyStep(page, 5);

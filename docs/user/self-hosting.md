@@ -16,7 +16,7 @@ The command checks Docker, downloads the files of the release that it belongs to
 
 1. Press **Log in with Zernio** and say yes there, or press **Use an API key** and paste a Zernio API key. The first Zernio account that connects is the owner, and the page then closes to everyone else.
 2. Type your company's name. The page asks for it once, and Madison saves it in the settings of your company (`company/madison.yaml`). The company's id stays what it was when Madison first started (`acme` when no name was given): it is an internal key that nobody sees, and the name is what people read.
-3. Paste an Anthropic API key. The page also shows that Madison installed Claude Code, with its version: you do nothing for it. To use your own Claude subscription (personal use only), press **Use your Claude subscription** and log in at Anthropic, in the window that opens: the page goes on by itself when you are logged in.
+3. Paste an Anthropic API key. Madison installs Claude Code itself: you do nothing for it. To use your own Claude subscription (personal use only), press **Use your Claude subscription** and log in at Anthropic, in the window that opens: the page goes on by itself when you are logged in.
 4. When there is data of an earlier Madison on this computer, the command keeps it, and the first page says so. To delete it there, press **Start fresh**: a window says what goes, and you type `delete`. See [An earlier Madison on this computer](#an-earlier-madison-on-this-computer).
 
 The page answers on this computer only (127.0.0.1). The secrets that Madison's services share are made by the install and kept in `.env`, mode 600. The command never prints them.
@@ -55,11 +55,11 @@ The checksum finds a broken or cut download. It does not find a release that was
 Get the files of a release. [The list of releases](https://github.com/zernio-dev/madison/releases) has the newest one:
 
 ```sh
-git clone --branch v0.1.1 https://github.com/zernio-dev/madison
+git clone --branch v0.1.2 https://github.com/zernio-dev/madison
 cd madison
 ```
 
-To use the newest code, leave out `--branch v0.1.1`. The steps are the same: your computer then builds the images itself.
+To use the newest code, leave out `--branch v0.1.2`. The steps are the same: your computer then builds the images itself.
 
 Run these in that folder.
 
@@ -147,7 +147,7 @@ On this computer, the volumes stay (your data; `npx @zernio/madison uninstall` p
 
 ## The set-up page
 
-After the login, Madison opens its set-up (`/setup`). The rest of the app opens when you finish it: until then every page leads back to the set-up, at the step where you are. It is a short story of five steps, one at a time, and each shows "Step N of 5":
+After the login, Madison opens its set-up (`/setup`). The rest of the app opens when you finish it: until then every page leads back to the set-up, at the step where you are. The set-up is a page of its own, without the menu of the app: a short story of five steps, one at a time, and each shows "Step N of 5":
 
 1. **Connect your ads**: Zernio and the ad accounts. One ad platform is enough. If your Zernio has no ad account, press **Continue without an ad account**: the chat and the brain work without one.
 2. **Log in to Claude**: an Anthropic API key, or the login with your subscription.
@@ -252,7 +252,7 @@ Madison runs on Claude by default. In **Settings > Connections**, and in the Cla
 
 ## Update
 
-A release is a version, such as 0.1.1. [The list of releases](https://github.com/zernio-dev/madison/releases) says what changed.
+A release is a version, such as 0.1.2. [The list of releases](https://github.com/zernio-dev/madison/releases) says what changed.
 
 **Installed with `npx` or `curl`:** run `npx @zernio/madison update` (with `--dir <folder>` when Madison is not in `~/madison`). It backs up first, and prints the name of the backup. Keep that name: [Go back](#go-back) needs it.
 
@@ -266,10 +266,10 @@ A release is a version, such as 0.1.1. [The list of releases](https://github.com
 
    Go on only when it gives no error. Write down the file, and the last line: that is the version you run now. [`backup.md`](backup.md) says what is in the file.
 
-2. Get the files of the new release, and start it. On `main`, use `git pull` in place of `git checkout v0.1.1`:
+2. Get the files of the new release, and start it. On `main`, use `git pull` in place of `git checkout v0.1.2`:
 
    ```sh
-   git fetch --tags && git checkout v0.1.1 &&
+   git fetch --tags && git checkout v0.1.2 &&
      scripts/setup
    ```
 

@@ -65,13 +65,20 @@ export function recordRef(raw: string): RecordRef | null {
 
 const COMMAND_TOKEN = /(?:^|\s)\/([a-z0-9][a-z0-9_-]*)(?=\s|$)/g
 const REFERENCE_TOKEN = /(?:^|\s)@([A-Za-z0-9][A-Za-z0-9._/-]*)/g
-const TRAILING = /[.,;:)]+$/
+const TRAILING = '.,;:)'
+
+/** From the end back, so that a long line of dots takes no longer than its length. */
+function withoutTrailing(name: string): string {
+  let end = name.length
+  while (end > 0 && TRAILING.includes(name[end - 1]!)) end -= 1
+  return name.slice(0, end)
+}
 
 /** The names after a `/` and the paths after an `@` of a message, each at the start or after whitespace. `bare`: without the punctuation after it. */
 export function messageTokens(text: string): { commands: string[]; references: { raw: string; bare: string }[] } {
   return {
     commands: [...text.matchAll(COMMAND_TOKEN)].map((match) => match[1]!),
-    references: [...text.matchAll(REFERENCE_TOKEN)].map((match) => ({ raw: match[1]!, bare: match[1]!.replace(TRAILING, '') })),
+    references: [...text.matchAll(REFERENCE_TOKEN)].map((match) => ({ raw: match[1]!, bare: withoutTrailing(match[1]!) })),
   }
 }
 

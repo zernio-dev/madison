@@ -6,6 +6,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { CHAT_TOOLS, sitesLine, UNATTENDED_MARK } from '@madison/chat-tools';
 import type { Limiter, WebVerdict } from '../src/ports.ts';
+import { LINES_PER_MINUTE } from '../src/log-share.ts';
 import { modelBodyProblem } from '../src/model-body.ts';
 import { dohResolve } from '../src/web-fetch.ts';
 import { meterSearches, WEB_SEARCH_TYPE, webSearchToolProblem } from '../src/web-search.ts';
@@ -99,6 +100,18 @@ test('a chat lists web_fetch and reads a public page: the Worker fetches it, cou
   const lines = h.logs.filter((l) => l.startsWith('web_fetch'));
   assert.deepEqual(lines, [`web_fetch ${WS}: acme.example/shop 200 ${PAGE.length}B`]);
   for (const line of h.logs) assert.doesNotMatch(line, /SECRET9|We sell shoes/);
+});
+
+test('refused calls share the log lines of a minute, and a page that was opened has its line after them too', async () => {
+  const h = harness({ limiter: limiter() });
+  h.upstream.answer = () => new Response(PAGE, { headers: { 'content-type': 'text/html; charset=utf-8' } });
+  const refused = Array.from({ length: LINES_PER_MINUTE + 5 }, (_, i) => toolCall('web_fetch', { url: 'http://127.0.0.1/' }, i + 1));
+  h.container.programs = [callsMadison([...refused, toolCall('web_fetch', { url: 'https://acme.example/shop' }, 99)])];
+  assert.equal(await h.send('chat-1', 'Read the site'), null);
+  await h.settle();
+  const lines = h.logs.filter((l) => l.startsWith('web_fetch'));
+  assert.equal(lines.filter((l) => l.includes(' refused ')).length, LINES_PER_MINUTE);
+  assert.equal(lines.at(-1), `web_fetch ${WS}: acme.example/shop 200 ${PAGE.length}B`);
 });
 
 test('web_fetch refuses inner addresses before any request, also by DNS and on a redirect, and refused ones are not counted', async () => {

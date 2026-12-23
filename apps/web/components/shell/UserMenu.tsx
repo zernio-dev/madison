@@ -64,6 +64,7 @@ function UserAvatar({ user, className }: { user: ShellUser; className?: string }
  * `settingsBadge` marks Settings when something there needs the person: on its row, and on the avatar while the menu is closed.
  */
 export function UserMenu({
+  placement = 'sidebar',
   user,
   settings,
   settingsBadge,
@@ -72,6 +73,8 @@ export function UserMenu({
   signingOut,
   onSignOut,
 }: {
+  /** `setup`: at the foot of the set-up, only the word Account, and the menu opens over it. */
+  placement?: 'sidebar' | 'setup';
   user: ShellUser;
   settings: boolean;
   settingsBadge: ReactNode;
@@ -96,19 +99,25 @@ export function UserMenu({
           title={[user.name, user.email].filter(Boolean).join(' · ')}
           className="flex min-w-0 items-center gap-2 rounded-md px-0.5 py-1 text-left outline-hidden hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring group-data-[collapsible=icon]:justify-center group-data-[collapsible=icon]:px-0"
         >
-          <span className="relative inline-flex shrink-0">
-            <UserAvatar user={user} />
-            <CornerBadge id={`${id}-badge`}>{settingsBadge}</CornerBadge>
-          </span>
-          <span className={cn('flex min-w-0 flex-1 flex-col', HIDDEN_WHEN_FOLDED)}>
-            <span className="truncate text-sm text-foreground">{user.name}</span>
-            {user.email ? <span className="type-caption truncate text-muted-foreground">{user.email}</span> : null}
-          </span>
+          {placement === 'setup' ? (
+            <span className="text-sm text-muted-foreground">Account</span>
+          ) : (
+            <>
+              <span className="relative inline-flex shrink-0">
+                <UserAvatar user={user} />
+                <CornerBadge id={`${id}-badge`}>{settingsBadge}</CornerBadge>
+              </span>
+              <span className={cn('flex min-w-0 flex-1 flex-col', HIDDEN_WHEN_FOLDED)}>
+                <span className="truncate text-sm text-foreground">{user.name}</span>
+                {user.email ? <span className="type-caption truncate text-muted-foreground">{user.email}</span> : null}
+              </span>
+            </>
+          )}
         </button>
       </DropdownMenuTrigger>
       <DropdownMenuContent
-        side={isMobile ? 'top' : 'right'}
-        align="end"
+        side={placement === 'setup' || isMobile ? 'top' : 'right'}
+        align={placement === 'setup' ? 'start' : 'end'}
         // The button has an id of its own, so Radix does not find it for the name of the menu.
         aria-labelledby={`${id}-button`}
         className="min-w-56"

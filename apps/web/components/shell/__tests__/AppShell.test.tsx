@@ -141,9 +141,9 @@ describe('AppShell nav', () => {
 });
 
 describe('AppShell Set up tab', () => {
-  it('shows Set up first while the set-up was never done, and marks it on its page', () => {
+  it('shows Set up first while the set-up was never done', () => {
     setWidth(1440);
-    h.pathname = '/setup';
+    h.pathname = '/';
     render(
       <AppShell user={user} settingsBadge={<span />} setupTab>
         <p>Page</p>
@@ -151,9 +151,28 @@ describe('AppShell Set up tab', () => {
     );
     const links = screen.getAllByRole('link').map((link) => link.textContent);
     expect(links.indexOf('Set up')).toBe(links.indexOf('Monitoring') - 1);
-    expect(screen.getByRole('link', { name: 'Set up' }).getAttribute('aria-current')).toBe('page');
-    expect(screen.getByRole('link', { name: 'Monitoring' }).getAttribute('aria-current')).toBeNull();
-    expect(screen.getByRole('navigation', { name: 'Breadcrumb' }).textContent).toBe('Set up');
+    expect(screen.getByRole('link', { name: 'Set up' }).getAttribute('href')).toBe('/setup');
+  });
+
+  it('has no app around the set-up page, and a way back to the app once it is open', () => {
+    setWidth(1440);
+    h.pathname = '/setup';
+    const shellOf = (setupOnly: boolean) => (
+      <AppShell user={user} setupTab setupOnly={setupOnly} companyName="Example Co">
+        <p>Page</p>
+      </AppShell>
+    );
+    const { rerender } = render(shellOf(false));
+    expect(screen.getByText('Page')).toBeTruthy();
+    expect(screen.getByTestId('company-name').textContent).toBe('Example Co');
+    expect(screen.queryByRole('navigation', { name: 'Breadcrumb' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Toggle sidebar' })).toBeNull();
+    for (const name of ['Set up', 'Monitoring', 'Chat']) expect(screen.queryByRole('link', { name })).toBeNull();
+    expect(screen.getByRole('link', { name: 'Close the set-up' }).getAttribute('href')).toBe('/');
+    // Not finished: there is no app to go back to.
+    rerender(shellOf(true));
+    expect(screen.queryByRole('link', { name: 'Close the set-up' })).toBeNull();
+    expect(screen.getByRole('button', { name: /^Account of / })).toBeTruthy();
   });
 
   it('shows Ad accounts after Brain, for the product app only', () => {

@@ -101,18 +101,23 @@ export async function copyBrain(container: ContainerLike, assets: 'copy' | 'link
   if (code !== 0) throw new Error(`the brain copy failed (${code})`);
 }
 
+/** The exit code of agent-folder.mts when it emptied HOME. */
+const HOME_EMPTIED = 3;
+
 /**
  * Madison's defaults under the brain in WORK_DIR, fitted to `tools` (Madison's own tools of this run), and the text of all of it in
  * `instructions` (the file that Codex or Gemini loads). HOME keeps only the CLI's conversation: no turn sets anything for the next. A run without it is a plain agent program, not Madison: so a failure ends the run.
  */
 export async function layDefaults(
   container: ContainerLike,
-  opts: { kind: RunKind; tools: readonly string[]; instructions: string | null },
+  opts: { kind: RunKind; tools: readonly string[]; instructions: string | null; homeEmptied?: () => void },
 ): Promise<void> {
   const { code } = await run(container, [
     ...['timeout', String(FOLDER_SECONDS), 'node', FOLDER_SCRIPT, WORK_DIR, HOME_DIR, opts.kind, opts.tools.join(',')],
     ...(opts.instructions ? [opts.instructions] : []),
   ]);
+  // HOME could not be cleaned file by file: it is empty now, and the rest is done.
+  if (code === HOME_EMPTIED) return opts.homeEmptied?.();
   if (code !== 0) throw new Error(`Madison's instructions could not be laid in the sandbox (${code})`);
 }
 

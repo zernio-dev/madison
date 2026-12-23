@@ -46,8 +46,12 @@ export const KILL_GRACE_MS = 15 * 1000;
 export const CARD_MS = 24 * 60 * 60 * 1000;
 /** An Allow counts for one call, made within this time after the run resumes (as APPROVAL_MS of the agent service). */
 export const APPROVAL_MS = 15 * 60 * 1000;
+/** For the model, when who allowed a call was not read in time. The Allow stays. */
+export const ALLOW_NOT_CHECKED = 'Madison could not check who allowed this call. Make the same call once more.';
 /** How long launch_chat may take to open the new chat and send its first message. The object may wait 10 s for a sandbox that still stops. */
 export const LAUNCH_MS = 20 * 1000;
+/** The most chats that one person has open at the same time, in all windows. The app closes each stream after some minutes and opens it again. */
+export const MAX_STREAMS = 100;
 /** At most this many cards of one chat wait at once. */
 export const MAX_OPEN_CARDS = 2;
 /** At most this many charts and cards of Madison's own tools in one run of a turn: a model that loops must not fill the chat. */

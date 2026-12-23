@@ -133,7 +133,8 @@ export function buildPrompt({
     DATA_FENCE,
     '',
     '<job-data>',
-    JSON.stringify(data),
+    // A `<` as its JSON code: the data cannot hold the end mark, and reads the same.
+    JSON.stringify(data).replaceAll('<', '\\u003c'),
     '</job-data>',
   ].join('\n')
 }

@@ -139,7 +139,6 @@ describe('connect ads: one state for each row, never two equal buttons', () => {
         <ConnectAds connection={ads({ state: 'missing' })} canRemove={false} canChoose optional from="setup" />
       </QueryClientProvider>,
     );
-    expect(screen.getByText('Optional')).toBeTruthy();
     expect(screen.getByRole('button', { name: 'Connect Google Ads' }).getAttribute('data-variant')).toBe('outline');
   });
   it('keeps its line on alert rules while the login of the other platform is checked, and its buttons wait', () => {

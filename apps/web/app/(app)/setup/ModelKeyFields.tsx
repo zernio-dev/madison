@@ -12,8 +12,10 @@ import {
 } from '@madison/core/madison/setup/cloud-keys-contract';
 
 import { ProviderLogo } from '@/components/shell/AgentLogo';
+import { CHOICE_TILE, CHOSEN_TILE } from '@/components/ui/choice-tile';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
+import { cn } from '@/libs/utils/cn';
 
 import { CLOUD_KEYS_KEY, saveCloudKey, saveCloudModel, useCloudKeys } from '../settings/cloud-keys-api';
 import { CLOUD_KEY_PLACEHOLDERS, GetKeyLink } from '../settings/CloudKeyField';
@@ -57,12 +59,15 @@ export function ModelKeyFields({
 }) {
   const key = CLOUD_PROVIDER_KEYS[provider];
   return (
-    <div className="space-y-2">
-      <fieldset className="space-y-2">
-        <legend className="text-sm font-medium text-foreground">Model</legend>
-        <div className="flex flex-wrap gap-x-5 gap-y-2">
+    <div className="space-y-5">
+      <fieldset>
+        <legend className="sr-only">Model</legend>
+        <div className="grid grid-cols-3 gap-2">
           {CLOUD_PROVIDERS.map((id) => (
-            <label key={id} className="flex items-center gap-2 text-sm text-foreground">
+            <label
+              key={id}
+              className={cn(CHOICE_TILE, provider === id && CHOSEN_TILE, 'has-focus-visible:outline-2 has-focus-visible:outline-ring')}
+            >
               <input
                 type="radio"
                 name="provider"
@@ -70,7 +75,7 @@ export function ModelKeyFields({
                 checked={provider === id}
                 disabled={disabled}
                 onChange={() => onProvider(id)}
-                className="size-4 accent-primary"
+                className="sr-only"
               />
               <ProviderLogo provider={id} />
               {CLOUD_PROVIDER_LABELS[id]}

@@ -2,6 +2,7 @@
 
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { Steps } from '../src/steps.ts';
 import { harness, type Harness, runAddresses, toolCall } from './fakes.ts';
 
 type Block = Record<string, unknown> & { type: string };
@@ -232,4 +233,15 @@ test('the words that Gemini wrote before an Allow card stand before it, also tho
   assert.deepEqual(shown(h), ['I will now make the post.']);
   const order = h.socket.sent.map(({ type }) => type).filter((type) => type === 'assistant.message' || type === 'request.opened');
   assert.deepEqual(order, ['assistant.message', 'request.opened']);
+});
+
+test('the input of a call is cut when the call comes, with no part of the address of the run, and never in the middle of an emoji', () => {
+  const secret = 'f'.repeat(64);
+  const steps = new Steps(secret);
+  const input = { text: `${'a'.repeat(2_999)}\u{1f600}${'b'.repeat(20_000)}`, url: `http://x/t/${secret}/mcp` };
+  steps.called([{ id: '1', name: 'Bash', input }]);
+  input.text = 'changed later';
+  const [step] = steps.ended([{ id: '1', content: `${'c'.repeat(7_999)}\u{1f600}`, isError: false }]);
+  assert.deepEqual(step!.input, { text: `${'a'.repeat(2_999)}\n[cut]`, url: 'http://x/t/…/mcp' });
+  assert.equal(step!.content, `${'c'.repeat(7_999)}\n[cut]`);
 });

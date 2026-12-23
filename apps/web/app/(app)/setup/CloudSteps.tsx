@@ -76,7 +76,7 @@ function ZernioKeyHowTo() {
           In <Outside href={ZERNIO_LINKS.apiKeys}>API keys</Outside>, create a key, then paste it below.
         </li>
       </ol>
-      <p className="text-muted-foreground">Then connect Google Ads, Meta Ads or both below.</p>
+      <p className="text-muted-foreground">Then you connect Google Ads, Meta Ads or both here.</p>
     </div>
   );
 }

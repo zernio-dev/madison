@@ -18,11 +18,13 @@ import { ProviderLogo } from '@/components/shell/AgentLogo';
 import { Button } from '@/components/ui/button';
 import { Callout } from '@/components/ui/callout';
 import { Card } from '@/components/ui/card';
+import { CHOICE_TILE, CHOSEN_TILE } from '@/components/ui/choice-tile';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { SavedMark } from '@/components/ui/saved-mark';
 import { Skeleton } from '@/components/ui/skeleton';
 import { WaitStatus } from '@/components/ui/wait-status';
+import { cn } from '@/libs/utils/cn';
 
 import { SETUP_KEY } from '../setup/use-setup';
 
@@ -111,13 +113,13 @@ function CustomEndpoint({
             defaultValue={current ?? ''}
             key={current ?? ''}
             disabled={busy}
-            className="min-w-0 flex-1"
+            className="min-w-0 flex-1 basis-40"
           />
-          <Button type="submit" size="sm" variant="outline" disabled={busy}>
+          <Button type="submit" variant="outline" disabled={busy}>
             Save address
           </Button>
           {current ? (
-            <Button type="button" size="sm" variant="ghost-danger" disabled={busy} onClick={() => void save(null)}>
+            <Button type="button" variant="ghost-danger" disabled={busy} onClick={() => void save(null)}>
               Remove
             </Button>
           ) : null}
@@ -143,12 +145,13 @@ const LOOK_SLOW_MS = 15_000;
  * OpenAI or Gemini, a model, and the provider's key or sign-in. The agent service says whether the page can start OpenAI or Gemini
  * (`canSwitch`): when it cannot, both are turned off, with the agent's reason. A chosen provider that does not run leaves the one
  * that ran before running, and the page says so. A setting in `.env` wins over the page, and the page says that too.
+ * On the first-run page the providers are three tiles, and the model waits behind a button. Settings has the parts in its rows (useModelPanel).
  */
 export function ModelProviderPanel() {
   const { instead, choice, login } = useModelPanel();
   if (instead) return instead;
   return (
-    <Card padding="md" className="space-y-3" role="group" aria-label="Model provider">
+    <Card padding="none" className="space-y-3 border-0 bg-transparent" role="group" aria-label="Model provider">
       {choice}
       {login ? <div className="space-y-3 border-t border-border pt-3">{login}</div> : null}
     </Card>
@@ -173,6 +176,7 @@ interface ModelPanel {
  * runs on, and says its state and what is wrong with it. The fields then say nothing of it again.
  */
 export function useModelPanel({ inRow = false }: { inRow?: boolean } = {}): ModelPanel {
+  const guided = !inRow;
   const queryClient = useQueryClient();
   const { data: read, isPending, refetch } = useModelStatus();
   // In Settings one missed answer of the agent takes nothing away: a key that was refused still is, and a field that is open stays.
@@ -192,6 +196,7 @@ export function useModelPanel({ inRow = false }: { inRow?: boolean } = {}): Mode
       : read;
   const [busy, setBusy] = useState(false);
   const [note, setNote] = useState<Note>(null);
+  const [picksModel, setPicksModel] = useState(!guided);
   // After a switch to OpenAI or Gemini, the agent checks the new runtime first (up to 300 s), and then it runs or the one before
   // stays. The page looks again until then, so the panel and the steps of the set-up page show what came of it. It also looks
   // while the agent starts a provider (`starting`), and more slowly while a choice of the page that the agent can start does not
@@ -332,9 +337,9 @@ export function useModelPanel({ inRow = false }: { inRow?: boolean } = {}): Mode
 
   const choice = (
     <>
-      <p className="text-sm font-medium text-foreground">Model provider</p>
+      {guided ? null : <p className="text-sm font-medium text-foreground">Model provider</p>}
 
-      <div role="radiogroup" aria-label="Provider" className="flex flex-wrap gap-2">
+      <div role="radiogroup" aria-label="Provider" className={guided ? 'grid grid-cols-3 gap-2' : 'flex flex-wrap gap-2'}>
         {MODEL_PROVIDERS.map((provider) => (
           <Button
             key={provider}
@@ -344,7 +349,11 @@ export function useModelPanel({ inRow = false }: { inRow?: boolean } = {}): Mode
             role="radio"
             aria-checked={chosen === provider}
             // The look of a chosen outline button (button.tsx gives it to aria-pressed, which a radio does not have).
-            className="aria-checked:border-foreground aria-checked:bg-secondary"
+            className={
+              guided
+                ? cn(CHOICE_TILE, 'look-v2:h-20', chosen === provider && CHOSEN_TILE)
+                : 'aria-checked:border-foreground aria-checked:bg-secondary'
+            }
             disabled={busy || providerInSettings || !model.canStore || (cannotSwitch && provider !== 'claude')}
             aria-describedby={cannotSwitch && provider !== 'claude' && agent?.switchNeeds ? 'provider-switch-needs' : undefined}
             onClick={() => choose(provider)}
@@ -352,7 +361,7 @@ export function useModelPanel({ inRow = false }: { inRow?: boolean } = {}): Mode
             {/* The provider's mark, beside its name: aria-hidden (no title), so the name alone names the radio. */}
             <ProviderLogo provider={provider} />
             {PROVIDER_LABELS[provider]}
-            {provider === 'claude' ? <span className="text-muted-foreground"> (default)</span> : null}
+            {provider === 'claude' && !guided ? <span className="text-muted-foreground"> (default)</span> : null}
           </Button>
         ))}
       </div>
@@ -392,39 +401,45 @@ export function useModelPanel({ inRow = false }: { inRow?: boolean } = {}): Mode
         )
       ) : null}
 
-      <form onSubmit={saveModel} className="space-y-2">
-        <span className="flex items-center gap-1">
-          <Label htmlFor="model-id">Model</Label>
-          {model.choice.provider === chosen && model.choice.model ? <SavedMark /> : null}
-        </span>
-        <div className="flex flex-wrap gap-2">
-          <Input
-            id="model-id"
-            name="model"
-            list="model-suggestions"
-            autoComplete="off"
-            spellCheck={false}
-            placeholder={`${PROVIDER_LABELS[chosen]}'s default`}
-            defaultValue={model.choice.provider === chosen ? (model.choice.model ?? '') : ''}
-            key={`${chosen}:${model.choice.model ?? ''}`}
-            disabled={busy || !model.canStore || providerInSettings}
-            className="min-w-0 flex-1"
-          />
-          <datalist id="model-suggestions">
-            {SUGGESTED_MODELS[chosen].map((id) => (
-              <option key={id} value={id} />
-            ))}
-          </datalist>
-          <Button type="submit" size="sm" variant="outline" disabled={busy || !model.canStore || providerInSettings}>
-            Save model
-          </Button>
-        </div>
-        {agent?.modelFrom === 'settings' ? (
-          <p className="text-sm text-muted-foreground">
-            <span className="font-mono">{MODEL_SETTINGS[chosen]}</span> in Madison&apos;s .env sets the model, and it wins.
-          </p>
-        ) : null}
-      </form>
+      {picksModel || model.choice.model || agent?.modelFrom === 'settings' ? (
+        <form onSubmit={saveModel} className="space-y-2">
+          <span className="flex items-center gap-1">
+            <Label htmlFor="model-id">Model</Label>
+            {model.choice.provider === chosen && model.choice.model ? <SavedMark /> : null}
+          </span>
+          <div className="flex flex-wrap gap-2">
+            <Input
+              id="model-id"
+              name="model"
+              list="model-suggestions"
+              autoComplete="off"
+              spellCheck={false}
+              placeholder={`${PROVIDER_LABELS[chosen]}'s default`}
+              defaultValue={model.choice.provider === chosen ? (model.choice.model ?? '') : ''}
+              key={`${chosen}:${model.choice.model ?? ''}`}
+              disabled={busy || !model.canStore || providerInSettings}
+              className="min-w-0 flex-1 basis-40"
+            />
+            <datalist id="model-suggestions">
+              {SUGGESTED_MODELS[chosen].map((id) => (
+                <option key={id} value={id} />
+              ))}
+            </datalist>
+            <Button type="submit" variant="outline" disabled={busy || !model.canStore || providerInSettings}>
+              Save model
+            </Button>
+          </div>
+          {agent?.modelFrom === 'settings' ? (
+            <p className="text-sm text-muted-foreground">
+              <span className="font-mono">{MODEL_SETTINGS[chosen]}</span> in Madison&apos;s .env sets the model, and it wins.
+            </p>
+          ) : null}
+        </form>
+      ) : (
+        <Button type="button" size="sm" variant="ghost" className="-ml-2 text-muted-foreground" onClick={() => setPicksModel(true)}>
+          Choose a model
+        </Button>
+      )}
     </>
   );
   const login =

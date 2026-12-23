@@ -175,6 +175,63 @@ test('the note of a Deny is words to follow; an Allow and a Deny with no note ar
   }
 });
 
+test('an allowed call acts for the person of its card, whoever writes before the chat makes it', async () => {
+  // The turn that went on from the Allow ends without the call, or asks for another change first; then a colleague's words come.
+  const other = toolCall('create_routine', { ...ROUTINE, name: 'Daily CPA' });
+  const paths: [string, Program[], (h: Harness) => Promise<unknown>][] = [
+    [
+      'a message',
+      [agent([], [])],
+      (h) => h.workspace.sendMessage({ chatId: 'chat-1', messageId: 'm-2', text: 'Go on', userEmail: COLLEAGUE }),
+    ],
+    ['an answer', [asks(ASK)], async (h) => answersQuestion(h, COLLEAGUE)],
+    [
+      'the note of a Deny',
+      [asks(other)],
+      async (h) => h.workspace.answerCard({ ...lastCard(h, COLLEAGUE), allow: false, message: 'Not daily' }),
+    ],
+  ];
+  for (const [what, between, words] of paths) {
+    const { ran, runAction } = app();
+    const h = harness({ deps: { runAction } });
+    h.container.programs = [asks(CREATE), ...between, agent([LIST, CREATE], [])];
+    await h.send('chat-1', 'Every Monday, report CPA');
+    await h.settle();
+    const card = cards(h).at(-1) as { actsFor?: string };
+    assert.equal(card.actsFor, OWNER);
+    assert.deepEqual(h.workspace.answerCard({ ...lastCard(h, COLLEAGUE), allow: true }), { ok: true });
+    await h.settle();
+    await words(h);
+    await h.settle();
+    assert.deepEqual(
+      ran.map(({ tool, staffEmail, approvedBy }) => [tool, staffEmail, approvedBy]),
+      [
+        ['list_routines', COLLEAGUE, null],
+        ['create_routine', OWNER, `u-${COLLEAGUE}`],
+      ],
+      what,
+    );
+  }
+});
+
+test('after two cards of the same call, the call acts for the person of the later one', async () => {
+  const { ran, runAction } = app();
+  const h = harness({ deps: { runAction } });
+  h.container.programs = [asks(CREATE), agent([CREATE], []), asks(CREATE), agent([CREATE], [])];
+  await h.send('chat-1', 'Every Monday, report CPA');
+  await h.settle();
+  assert.deepEqual(h.workspace.answerCard({ ...lastCard(h, OWNER), allow: true }), { ok: true });
+  await h.settle();
+  await h.workspace.sendMessage({ chatId: 'chat-1', messageId: 'm-2', text: 'The same for me', userEmail: COLLEAGUE });
+  await h.settle();
+  assert.deepEqual(h.workspace.answerCard({ ...lastCard(h, OWNER), allow: true }), { ok: true });
+  await h.settle();
+  assert.deepEqual(
+    ran.map((one) => one.staffEmail),
+    [OWNER, COLLEAGUE],
+  );
+});
+
 test('what a colleague wants changed in a plan is words to follow; an approved plan is not', async () => {
   for (const [approve, feedback, person] of [
     [true, undefined, OWNER],
@@ -456,4 +513,29 @@ test('a chat that is deleted while its message still waits gets no run; restored
   assert.equal(await h.send('chat-1', 'Hi again'), null);
   await h.settle();
   assert.equal(h.socket.of('turn.completed').length, 1);
+});
+
+test('the Allow of a change counts only while the person who gave it is a member, and stays when that could not be checked', async () => {
+  for (const [check, ran, cardsAfter, words] of [
+    [async () => true, 1, 1, /./],
+    [async () => false, 0, 2, /waits for staff/],
+    [() => Promise.reject(new Error('down')), 0, 1, /could not check who allowed this call/],
+  ] as const) {
+    const { ran: calls, runAction } = app();
+    const asked: string[] = [];
+    const isMemberId = (_workspaceId: string, userId: string) => {
+      asked.push(userId);
+      return check();
+    };
+    const h = harness({ deps: { runAction, isMemberId } });
+    const said: Answer[] = [];
+    const create = toolCall('create_routine', ROUTINE);
+    h.container.programs = [agent([create], said), agent([create], said)];
+    await h.send('chat-1', 'Every Monday, report CPA');
+    await h.settle();
+    assert.equal(h.answer(cards(h)[0]!.requestId, true, undefined, 'u-2'), null);
+    await h.settle();
+    assert.deepEqual([calls.length, cards(h).length, asked], [ran, cardsAfter, ['u-2']]);
+    assert.match(textOf(said[1]!), words);
+  }
 });

@@ -173,7 +173,12 @@ test('an empty answer settles 0, so the reservation goes back', async () => {
 });
 
 test("a call's reservation: its request at 4 bytes a token (at most 1,000,000) and its largest output", () => {
-  assert.deepEqual(reserveFor('anthropic', { max_tokens: 32_000 }, 4000), { tokens: 33_000, input: 1000, output: 32_000 });
+  assert.deepEqual(reserveFor('anthropic', { max_tokens: 32_000 }, 4000), {
+    tokens: 33_000,
+    input: 1000,
+    output: 32_000,
+    mostOutput: 32_000,
+  });
   assert.equal(reserveFor('openai', { max_output_tokens: 100 }, 40).tokens, 110);
   assert.equal(reserveFor('openai', { max_completion_tokens: 200 }, 0).tokens, 200);
   assert.equal(reserveFor('openai', { max_tokens: 300 }, 0).tokens, 300);
@@ -190,7 +195,14 @@ test("a call's reservation: its request at 4 bytes a token (at most 1,000,000) a
   assert.equal(reserveFor('anthropic', { max_tokens: 1e12 }, 0).tokens, 128_000);
   assert.equal(reserveFor('openai', null, 4).tokens, 8193);
   // A request of 10 MB counts at most the largest context.
-  assert.deepEqual(reserveFor('anthropic', { max_tokens: 1000 }, 10_000_000), { tokens: 1_001_000, input: 1_000_000, output: 1000 });
+  assert.deepEqual(reserveFor('anthropic', { max_tokens: 1000 }, 10_000_000), {
+    tokens: 1_001_000,
+    input: 1_000_000,
+    output: 1000,
+    mostOutput: 1000,
+  });
+  // With no maximum in the request, the usual output is held, and the model can still write its most.
+  assert.deepEqual(reserveFor('openai', {}, 0), { tokens: 8192, input: 0, output: 8192, mostOutput: 128_000 });
 });
 
 test('an image counts at a fixed most, whatever its bytes; text in its place counts by its bytes', () => {
@@ -237,4 +249,18 @@ test('done says whether the final usage was read, and the usage read', async () 
     { final: true, read: 7 },
     { final: false, read: 51 },
   ]);
+});
+
+test('with a compaction, the usage is the sum of the steps at the provider', () => {
+  const meter = new UsageMeter();
+  const iterations = [
+    { type: 'compaction', input_tokens: 180_000, output_tokens: 3_500 },
+    { type: 'message', input_tokens: 23_000, output_tokens: 1_000 },
+  ];
+  meter.add({ type: 'message_delta', usage: { input_tokens: 23_000, output_tokens: 1_000, iterations } });
+  assert.deepEqual([meter.tokens, meter.final], [207_500, true]);
+  // Without one, the steps say the same as the whole.
+  const plain = new UsageMeter();
+  plain.add({ usage: { input_tokens: 10, output_tokens: 5, iterations: [{ type: 'message', input_tokens: 10, output_tokens: 5 }] } });
+  assert.equal(plain.tokens, 15);
 });

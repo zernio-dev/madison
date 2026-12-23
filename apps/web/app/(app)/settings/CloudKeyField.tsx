@@ -176,16 +176,16 @@ export function CloudKeyField({
               disabled={busy || !keys.canStore}
               className="min-w-0 flex-1 basis-56"
             />
-            <Button type="submit" size="sm" loading={busy} disabled={!keys.canStore}>
+            <Button type="submit" loading={busy} disabled={!keys.canStore}>
               {busy ? 'Checking…' : 'Save key'}
             </Button>
             {state === 'unreadable' ? (
-              <Button type="button" size="sm" variant="ghost-danger" disabled={busy} onClick={() => void remove()}>
+              <Button type="button" variant="ghost-danger" disabled={busy} onClick={() => void remove()}>
                 Remove
               </Button>
             ) : null}
             {typing && stored ? (
-              <Button type="button" size="sm" variant="ghost" disabled={busy} onClick={() => (clear(), setTyping(false))}>
+              <Button type="button" variant="ghost" disabled={busy} onClick={() => (clear(), setTyping(false))}>
                 Cancel
               </Button>
             ) : null}

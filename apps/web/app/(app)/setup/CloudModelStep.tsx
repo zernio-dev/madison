@@ -13,13 +13,14 @@ import { StatusPill } from '@/components/ui/status-pill';
 import { useWait } from '@/hooks/use-wait';
 
 import { ModelKeyFields, takeModelKey, useModelKey } from './ModelKeyFields';
+import { StoryAction } from './StoryAction';
 import { SETUP_KEY } from './use-setup';
 
 /**
  * The model of a hosted workspace and its API key, as a step: the fields until the key is there, then its line, with Change. Only an
  * owner gets here (MemberSetup).
  */
-export function CloudModelStep({ ready }: { ready: boolean }) {
+export function CloudModelStep({ ready, onSaved }: { ready: boolean; onSaved: () => void }) {
   const [changing, setChanging] = useState(false);
   const queryClient = useQueryClient();
   const { waiting, problem, run } = useWait();
@@ -49,32 +50,33 @@ export function CloudModelStep({ ready }: { ready: boolean }) {
       // Continue follows the set-up: until it is read again, the button waits.
       await queryClient.invalidateQueries({ queryKey: SETUP_KEY }, { cancelRefetch: false });
       setChanging(false);
+      onSaved();
     }, 'The key is not saved. Try again.');
   };
   return (
-    <form onSubmit={onSubmit} className="space-y-3">
+    <form id="setup-model-form" onSubmit={onSubmit} className="space-y-3">
       {problem ? <Callout tone="danger">{problem}</Callout> : null}
       <ModelKeyFields provider={provider} onProvider={onProvider} disabled={waiting} />
-      <div className="flex gap-2">
-        <Button type="submit" size="sm" loading={waiting}>
-          {waiting ? 'Saving…' : 'Save key'}
+      {changing ? (
+        <Button
+          type="button"
+          size="sm"
+          variant="outline"
+          disabled={waiting}
+          onClick={() => {
+            // The line shows the saved model again, not the one that was picked here.
+            onProvider(null);
+            setChanging(false);
+          }}
+        >
+          Cancel
         </Button>
-        {changing ? (
-          <Button
-            type="button"
-            size="sm"
-            variant="ghost"
-            disabled={waiting}
-            onClick={() => {
-              // The line shows the saved model again, not the one that was picked here.
-              onProvider(null);
-              setChanging(false);
-            }}
-          >
-            Cancel
-          </Button>
-        ) : null}
-      </div>
+      ) : null}
+      <StoryAction>
+        <Button type="submit" form="setup-model-form" size="lg" loading={waiting}>
+          {waiting ? 'Saving…' : 'Save and continue'}
+        </Button>
+      </StoryAction>
     </form>
   );
 }

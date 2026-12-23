@@ -3,7 +3,7 @@ import { join } from 'node:path';
 
 import { expect, type Page } from '@playwright/test';
 
-import { storyStep } from './flow';
+import { CONTINUE, storyStep } from './flow';
 import type { ProviderCase } from './provider-keys';
 import { compose, ROOT, sql } from './stack';
 
@@ -77,7 +77,7 @@ export function signCodexOut(): void {
 
 /** A button of the step of the story that the page shows: it must open (no gate that never opens), then it is pressed. */
 export async function press(page: Page, number: number, name: 'Continue' | 'Skip' | 'Back'): Promise<void> {
-  const button = storyStep(page, number).getByRole('button', { name, exact: true });
+  const button = storyStep(page, number).getByRole('button', { name: name === 'Continue' ? CONTINUE : name, exact: true });
   await expect(button, `Step ${number}: ${name} stays closed`).toBeEnabled({ timeout: 120_000 });
   await button.click();
 }

@@ -154,7 +154,9 @@ export function modelBodyProblem(provider: GatewayProvider, body: unknown): stri
     }
     // A source or a part that the provider would fetch by its URL, or a stored object (Anthropic's `type: url` and
     // `type: file` sources, OpenAI's item references).
-    if (typeof value.type === 'string' && REFUSED_TYPES.has(value.type))
+    // OpenAI reads an input item with an id and no kind as such a reference.
+    const reference = provider === 'openai' && parentKey === 'input' && value.type == null && value.role == null && 'id' in value;
+    if (reference || (typeof value.type === 'string' && REFUSED_TYPES.has(value.type)))
       return 'A file, image or item by URL or by id is not available here: send its content.';
     for (const key of keys) {
       const inner = value[key];

@@ -506,6 +506,11 @@ test('stored prompts and item references are refused, and the body that goes on 
   const { ai, upstream } = setup();
   assert.equal((await ai('/openai/v1/responses', post({ model: 'x', prompt: { id: 'pmpt_1' } }))).status, 403);
   assert.equal((await ai('/openai/v1/responses', post({ model: 'x', input: [{ type: 'item_reference', id: 'msg_1' }] }))).status, 403);
+  // An item with an id and no kind is such a reference too; a message with an id and no kind is not.
+  assert.equal((await ai('/openai/v1/responses', post({ model: 'x', input: [{ id: 'msg_1' }] }))).status, 403);
+  assert.equal((await ai('/openai/v1/responses', post({ model: 'x', input: [{ type: null, id: 'msg_1' }] }))).status, 403);
+  const own = [{ id: 'msg_1', role: 'user', content: 'hi' }];
+  assert.equal((await ai('/openai/v1/responses', post({ model: 'x', input: own }))).status, 200);
   assert.equal(
     (await ai('/openai/v1/chat/completions', post({ model: 'x', messages: [{ role: 'assistant', audio: { id: 'a1' } }] }))).status,
     403,
@@ -516,8 +521,8 @@ test('stored prompts and item references are refused, and the body that goes on 
     (await ai('/openai/v1/responses', { method: 'POST', body: twice, headers: { 'content-type': 'application/json' } })).status,
     200,
   );
-  assert.equal(upstream.got.length, 1);
-  assert.equal(upstream.got[0]!.body, '{"model":"x","tools":[]}');
+  assert.equal(upstream.got.length, 2);
+  assert.equal(upstream.got[1]!.body, '{"model":"x","tools":[]}');
 });
 
 test('Anthropic betas of provider-side features are dropped, the others pass', async () => {
@@ -706,6 +711,26 @@ test('a stream cut after its input was read counts that input and the answer, no
   assert.ok(tokensUsed[0]! < 10_000, 'neither the request bytes nor the whole 32,000 of output for a cut of a few ms');
 });
 
+test('an OpenAI stream cut before its usage counts its input and the time that the model had to write', async () => {
+  const { ai, upstream, tokensUsed, settle } = setup();
+  const delta = 'data: {"type":"response.output_text.delta","delta":"a"}\n\n';
+  upstream.answer = () => {
+    const body = new ReadableStream<Uint8Array>({
+      async start(controller) {
+        await new Promise((resolve) => setTimeout(resolve, 60));
+        controller.enqueue(new TextEncoder().encode(delta));
+        controller.close();
+      },
+    });
+    return new Response(body, { headers: { 'content-type': 'text/event-stream' } });
+  };
+  const request = post({ model: 'x', stream: true });
+  await (await ai('/openai/v1/responses', request)).text();
+  await settle();
+  // 1,000 tokens a second for 50 ms at least (a timer can come a little early).
+  assert.ok(tokensUsed[0]! >= Math.ceil(String(request.body).length / 4) + 50, String(tokensUsed[0]));
+});
+
 test('a check that passes with no reservation still settles the answer', async () => {
   const { ai, upstream, tokensUsed, settledWith, settle } = setup({ modelAllowed: async () => ({ ok: true }) });
   upstream.answer = () => Response.json({ usage: { total_tokens: 12 } });
@@ -804,10 +829,9 @@ test('an ad write that is not staged is refused, and a staged one passes (the se
   assert.equal(upstream.got.length, 1);
 });
 
-/** The ids of the request Zernio got, in order (a batch or one message): its answer uses them, as a real server does. */
+/** The id of the request Zernio got: its answer uses it, as a real server does. */
 const sentIds = (body: string): unknown[] => {
-  const parsed = JSON.parse(body) as { id?: unknown } | { id?: unknown }[];
-  return (Array.isArray(parsed) ? parsed : [parsed]).map((m) => m.id);
+  return [(JSON.parse(body) as { id?: unknown }).id];
 };
 const toolReply = (id: unknown, text: string, isError = false) => ({
   jsonrpc: '2.0',
@@ -820,7 +844,6 @@ const stagingCall = (id: unknown) => ({
   method: 'tools/call',
   params: { name: STAGEABLE, arguments: { campaign_id: '1', status: 'PAUSED', stage: true } },
 });
-const readCall = (id: unknown) => ({ jsonrpc: '2.0', id, method: 'tools/call', params: { name: READ, arguments: {} } });
 const asEvents = (replies: unknown[]) =>
   new Response(replies.map((r) => `event: message\ndata: ${JSON.stringify(r)}\n\n`).join(''), {
     headers: { 'content-type': 'text/event-stream' },
@@ -852,20 +875,18 @@ test("a chat's staged write: the change that Zernio's answer names is kept for t
   assert.deepEqual(staged, [`run:${change}`]);
 });
 
-test('only the answer to the staging call is read: not another call of the batch or session, not an error, not a planted id', async () => {
+test('only the answer to the staging call is read: not another call of the session, not an error, not a planted id', async () => {
   const { mcp, upstream, staged, settle } = setup();
   const own = 'a1b2c3d4e5f6a1b2c3d4e5f6';
   const other = 'f'.repeat(24);
-  // A batch of a staging write and a read of another chat's change, under one id the sandbox gave both.
-  upstream.answer = (_url, body) => {
-    const [stage, read] = sentIds(body);
-    return asEvents([
-      toolReply(stage, JSON.stringify({ id: own, object: 'ad_change' })),
-      toolReply(read, JSON.stringify({ id: other, object: 'ad_change' })),
+  // Two answers in one stream: the one of the staging write, and one of another chat's change under the id that the sandbox gave.
+  upstream.answer = (_url, body) =>
+    asEvents([
+      toolReply(sentIds(body)[0], JSON.stringify({ id: own, object: 'ad_change' })),
+      toolReply(1, JSON.stringify({ id: other, object: 'ad_change' })),
     ]);
-  };
-  const batch = await (await mcp(JSON.stringify([stagingCall(1), readCall(1)]))).text();
-  assert.equal(batch.match(/"id":1,/g)?.length, 2, 'both answers carry the id the sandbox gave');
+  const answers = await (await mcp(JSON.stringify(stagingCall(1)))).text();
+  assert.equal(answers.match(/"id":1,/g)?.length, 2, 'both answers carry the id the sandbox gave');
   await settle();
   assert.deepEqual(staged, [`run:${own}`]);
   // Another request of the session answering under the sandbox's own id: not the staging call's answer.
@@ -882,15 +903,11 @@ test('only the answer to the staging call is read: not another call of the batch
   await (await mcp(JSON.stringify(stagingCall(4)))).text();
   await settle();
   assert.deepEqual(staged, [`run:${own}`, `run:${'3'.repeat(24)}`]);
-  // A batch answered as one JSON array, v2 and v1 (in a result string): each staging answer counts.
-  upstream.answer = (_url, body) => {
-    const [a, b] = sentIds(body);
-    return Response.json([
-      toolReply(a, JSON.stringify({ result: { id: '1'.repeat(24), object: 'ad_change' } })),
-      toolReply(b, JSON.stringify({ change: { id: '2'.repeat(24), status: 'staged' } })),
-    ]);
-  };
-  await (await mcp(JSON.stringify([stagingCall('x'), stagingCall('y')]))).text();
+  // The shapes of v2 (in a result) and of v1.
+  for (const answer of [{ result: { id: '1'.repeat(24), object: 'ad_change' } }, { change: { id: '2'.repeat(24), status: 'staged' } }]) {
+    upstream.answer = (_url, body) => Response.json(toolReply(sentIds(body)[0], JSON.stringify(answer)));
+    await (await mcp(JSON.stringify(stagingCall('x')))).text();
+  }
   await settle();
   assert.deepEqual(staged, [`run:${own}`, `run:${'3'.repeat(24)}`, `run:${'1'.repeat(24)}`, `run:${'2'.repeat(24)}`]);
 });
@@ -993,11 +1010,13 @@ test('a write to an automation is refused, with no card, also after an Allow', a
   }
 });
 
-test('a call that needs an Allow is refused in a batch', async () => {
+test('one request holds one message: a list of them is refused, also with one read in it', async () => {
   const { mcp, holds, upstream } = setup();
-  const body = `[${toolCall(READ, {}, 1)},${toolCall(ASK, { name: 'x' }, 2)}]`;
-  const res = (await (await mcp(body)).json()) as unknown[];
-  assert.equal(res.length, 2);
+  for (const body of [`[${toolCall(READ, {}, 1)},${toolCall(ASK, { name: 'x' }, 2)}]`, `[${toolCall(READ, {}, 1)}]`]) {
+    const res = await mcp(body);
+    assert.equal(res.status, 400);
+    assert.match(await res.text(), /one JSON-RPC message per request/);
+  }
   assert.equal(holds.length, 0);
   assert.equal(upstream.got.length, 0);
 });

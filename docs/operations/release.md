@@ -40,6 +40,10 @@ A tag must be on `main`, or the run stops. The dry run adds `--provenance` only 
 
 `prepublishOnly` stops a `npm publish` by hand that is a mistake: it needs `MADISON_PUBLISH=1`. The workflow sets it, and only a first publish by hand sets it on purpose.
 
+## A red deploy of the hosted app
+
+`cloud-deploy` in `zernio-dev/madison` deletes the built app from its run when the deploy has ended. So after a red deploy use **Re-run all jobs**, not "Re-run failed jobs": that one does not find the built app, and stops before it changes anything. The new run needs the approval again.
+
 ## How it logs in to npm
 
 With npm trusted publishing (OIDC): no token is stored. The job has `id-token: write`, and npm makes the provenance. `--provenance` needs a public repository, so a real publish runs only in `zernio-dev/madison`. https://docs.npmjs.com/trusted-publishers

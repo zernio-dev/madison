@@ -5,8 +5,9 @@
 //
 //   node agent-folder.mts <folder> <home> <kind of run (RUN_KINDS)> <tools, comma separated> [<instructions file>...]
 //
-// Only files of the image and of this workspace are read. Nothing is printed: a failure is the exit code.
+// Only files of the image and of this workspace are read. Nothing is printed: a failure is the exit code, and 3 says that HOME was emptied.
 
+import { execFileSync } from 'node:child_process';
 import { chmodSync, lstatSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -59,6 +60,9 @@ function cleanHome(dir: string, under = ''): void {
   }
 }
 
+/** The exit code when all is done, and the HOME had to be emptied: the conversation in it is gone (brain-copy.ts › layDefaults). */
+const HOME_EMPTIED = 3;
+
 const [folder, home, kindName, toolList = '', ...instructionFiles] = process.argv.slice(2);
 const kind = RUN_KINDS.find((name) => name === kindName);
 if (!folder || !home || !kind) throw new Error(`usage: node agent-folder.mts <folder> <home> <${RUN_KINDS.join('|')}> <tools> [<file>...]`);
@@ -77,7 +81,13 @@ for (const path of visibleDefaults(company, fitted.keys())) {
 }
 
 mkdirSync(home, { recursive: true });
-cleanHome(home);
+try {
+  cleanHome(home);
+} catch {
+  // A path that is too long for the calls above, for example. `find` goes folder by folder, so its paths have no such limit.
+  execFileSync('find', [home, '-mindepth', '1', '-delete'], { stdio: 'ignore' });
+  process.exitCode = HOME_EMPTIED;
+}
 for (const file of instructionFiles) {
   mkdirSync(dirname(file), { recursive: true });
   writeFileSync(file, fileInstructions(folder, cloudNote({ kind, tools })));

@@ -21,7 +21,9 @@ export const OWN_READS: ReadonlySet<string> = new Set([
 const CARDS: ReadonlySet<string> = new Set(Object.values(STANDS_FOR));
 const shown = (name: string): boolean => !CARDS.has(name) && (!name.startsWith('mcp__madison__') || OWN_READS.has(name));
 
-const cut = (text: string, most: number): string => (text.length > most ? `${text.slice(0, most)}\n[cut]` : text);
+/** Not in the middle of an emoji: half of one is no sign. */
+const cut = (text: string, most: number): string =>
+  text.length > most ? `${text.slice(0, most).replace(/[\ud800-\udbff]$/, '')}\n[cut]` : text;
 
 function cutInput(input: Record<string, unknown>): Record<string, unknown> {
   if (JSON.stringify(input).length <= MAX_INPUT) return input;
@@ -55,7 +57,11 @@ export class Steps {
   }
 
   called(calls: CliCall[] = []): void {
-    for (const call of calls) if (shown(call.name) && this.count + this.calls.size < MAX_STEPS) this.calls.set(call.id, call);
+    for (const call of calls) {
+      if (!shown(call.name) || this.count + this.calls.size >= MAX_STEPS) continue;
+      // Cleaned before the cut: a cut in the middle of the token would leave its first part.
+      this.calls.set(call.id, { ...call, input: cutInput(JSON.parse(this.clean(JSON.stringify(call.input))) as Record<string, unknown>) });
+    }
   }
 
   /** The calls that ended now, each once. */
@@ -65,9 +71,7 @@ export class Steps {
       if (!call) return [];
       this.calls.delete(id);
       this.count += 1;
-      // Cleaned before the cut: a cut in the middle of the token would leave its first part.
-      const input = cutInput(JSON.parse(this.clean(JSON.stringify(call.input))) as Record<string, unknown>);
-      return [{ name: call.name.slice(0, 200), input, content: cut(this.clean(content), MAX_CONTENT), isError }];
+      return [{ name: call.name.slice(0, 200), input: call.input, content: cut(this.clean(content), MAX_CONTENT), isError }];
     });
   }
 

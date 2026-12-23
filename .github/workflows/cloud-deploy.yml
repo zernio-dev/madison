@@ -95,6 +95,7 @@ jobs:
             !apps/web/dist/**/.dev.vars
           include-hidden-files: true
           if-no-files-found: error
+          # In a public repository the job `clean` deletes it when the deploy has ended.
           retention-days: 1
 
   # One job and one runner for both Workers, in this order: the checks, the database, the workspace Worker (whose
@@ -669,3 +670,31 @@ jobs:
             back="gh workflow run cloud-deploy.yml -R $REPOSITORY --ref <older tag> -f replaces=$GITHUB_SHA"
           fi
           echo "::error::The new version of the app IS live, and a later step is red or was cancelled (above). To go back: $back"
+
+  # A public repository keeps no built app as a file of its runs: it is there only until the deploy has ended, in any way (green, red,
+  # cancelled or refused). So after a red deploy use "Re-run all jobs": "Re-run failed jobs" does not find the built app, and stops before it
+  # changes anything.
+  # A job of its own: the right to delete also allows more, and the job with the secrets does not get it. It runs no code of the repository.
+  clean:
+    needs: [build, deploy]
+    if: ${{ always() && !github.event.repository.private }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      actions: write
+    steps:
+      - name: Delete the built app
+        env:
+          GH_TOKEN: ${{ github.token }}
+          FILES: repos/${{ github.repository }}/actions/runs/${{ github.run_id }}/artifacts?name=cloud-web
+          REPOSITORY: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          ids="$(gh api "$FILES" --jq '.artifacts[].id')"
+          for id in $ids; do gh api -X DELETE "repos/$REPOSITORY/actions/artifacts/$id"; done
+          left="$(gh api "$FILES" --jq '.artifacts | length')"
+          if [ "$left" != 0 ]; then
+            echo "::error::The built app is still a file of this run: delete cloud-web by hand, at the end of the page of the run"
+            exit 1
+          fi
+          echo "The built app is no file of this run any more"

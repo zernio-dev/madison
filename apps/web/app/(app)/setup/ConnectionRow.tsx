@@ -41,7 +41,6 @@ export function ConnectionRow({
   actions = null,
   pill = true,
   mono = false,
-  done = false,
   tight = false,
   children,
 }: {
@@ -63,8 +62,6 @@ export function ConnectionRow({
   mono?: boolean;
   /** The buttons of the row, beside its state. */
   actions?: ReactNode;
-  /** Shows a check mark by the name: this one is set. */
-  done?: boolean;
   /** Only a name and one short button or state: they stay beside each other on a phone too. */
   tight?: boolean;
   /** Under the row, across its width. */
@@ -76,10 +73,7 @@ export function ConnectionRow({
         {icon}
         <div className="min-w-0">
           {name && nameFirst ? <p className="text-base font-semibold text-foreground [overflow-wrap:anywhere]">{name}</p> : null}
-          <p className={cn('flex items-center gap-1 text-sm text-foreground', !(name && nameFirst) && 'font-medium')}>
-            {title}
-            {done ? <Check aria-label="Done" role="img" className="size-4 text-success" /> : null}
-          </p>
+          <p className={cn('text-sm text-foreground', !(name && nameFirst) && 'font-medium')}>{title}</p>
           {name && !nameFirst ? <p className="text-sm text-foreground [overflow-wrap:anywhere]">{name}</p> : null}
           {detail ? <p className="text-xs text-muted-foreground [overflow-wrap:anywhere]">{detail}</p> : null}
           {text?.help ? <p className="text-sm text-muted-foreground">{text.help}</p> : null}

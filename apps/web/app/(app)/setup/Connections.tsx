@@ -15,7 +15,7 @@ import { AnthropicKeyPanel } from '../claude-login/AnthropicKeyPanel';
 import { ClaudeSignInRow } from '../claude-login/ClaudeSignIn';
 import { signInOf } from '../claude-login/sign-in-steps';
 import { ModelProviderPanel } from '../model-provider/ModelProviderPanel';
-import { claudeText, codexText, describeKey, zernioText } from './connection-text';
+import { claudeText, codexText, zernioText } from './connection-text';
 import { useCloudKeys } from '../settings/cloud-keys-api';
 import { BLACK_AND_WHITE, OwnModel, OwnZernioRow, runsOnKey } from '../settings/OwnRows';
 import { ZernioConnectNotice, ZernioWorkspaceRow } from '../settings/ZernioLoginField';
@@ -46,6 +46,8 @@ function CodexRow({ model }: { model: Extract<NonNullable<SetupAnswer['model']>,
   // Nothing to say yet: the key field and the ChatGPT sign-in are in the panel above.
   if (model.needed && !model.refused && !model.endpointKeyMissing) return null;
   const text = codexText(model);
+  // The panel shows the key or the ChatGPT login that works. It does not know a key of `codex login`.
+  if (model.signedIn && !text.line && model.how !== 'api_key') return null;
   return (
     <SetupStep
       title="OpenAI (Codex)"
@@ -56,27 +58,12 @@ function CodexRow({ model }: { model: Extract<NonNullable<SetupAnswer['model']>,
   );
 }
 
-/** The Gemini key of a Gemini install, which runs everything on Gemini: the row in place of Claude and Claude Code. */
-function GeminiRow({ model }: { model: Extract<NonNullable<SetupAnswer['model']>, { runtime: 'gemini' }> }) {
-  // The key field is in the panel above.
-  if (!model.signedIn) return null;
-  return <SetupStep title="Gemini" state="done" pill={{ label: 'Key set', variant: 'success' }} />;
-}
-
 /**
- * Claude Code, which Madison installs and runs itself: its state and version, with nothing for the person to do. Null when the
- * agent service does not say.
+ * Claude Code, which Madison installs and runs itself. Only while it is not there: else a person has nothing to do or to read about it.
  */
 function ClaudeCodeRow({ claudeCode }: { claudeCode: SetupAnswer['claudeCode'] }) {
-  if (!claudeCode) return null;
-  return claudeCode.installed ? (
-    <SetupStep
-      title="Claude Code"
-      state="done"
-      pill={{ label: 'Installed', variant: 'success' }}
-      line={claudeCode.version ? `Version ${claudeCode.version}` : null}
-    />
-  ) : (
+  if (!claudeCode || claudeCode.installed) return null;
+  return (
     <SetupStep
       title="Claude Code"
       state="waiting"
@@ -89,8 +76,8 @@ function ClaudeCodeRow({ claudeCode }: { claudeCode: SetupAnswer['claudeCode'] }
 /**
  * The connections with their live state. In Settings of a self-hosted Madison (`guided` off): a row for the model, one for its login or key, and one for Zernio
  * (settings/OwnRows.tsx); the ad accounts have their own page.
- * On the first-run page (`guided`) one part of the story at a time, the key and the ad accounts with 1 and 2 in their markers only (the story says the step): `connect` (the
- * company's name when it is asked, the key and the ad accounts) or `claude` (the model provider, the sign-in, and Claude Code). `onHeld` says whether a
+ * On the first-run page (`guided`) one part of the story at a time, with no part that only says that something works: `connect` (the
+ * company's name when it is asked, then Zernio until it works, then the ad accounts) or `claude` (the model provider, the sign-in, and Claude Code). `onHeld` says whether a
  * save runs or has a result that the person did not read yet. In the cloud (`setup.cloud`) the key and the model are the workspace's,
  * with the fields of Settings; its rows connect an ad platform through Zernio's login too. A platform connected in Zernio itself shows by
  * itself, because the page reads the set-up again (useSetup); only when that fails (`unread`, or no answer of Zernio, also for one platform) there is Check again.
@@ -130,18 +117,8 @@ export function Connections({
   const zernioLogin = cloudKeys.data?.zernioLogin;
   const connects = zernioLogin !== undefined;
   const keyText = zernioText(zernio, zernioKey, agentHasKey, { cloud: setup.cloud === true, login: connects });
-  // The login of the person connected the workspace: the set-up has nothing to ask or to say about it. Not drawn either while that is
-  // not known yet, or it would show for a moment.
-  const loginDidIt =
-    guided &&
-    setup.cloud === true &&
-    zernio === 'connected' &&
-    !keyText.help &&
-    (cloudKeys.isPending || zernioLogin?.state === 'connected');
   const canChoose = zernio === 'connected' || held;
   const rulePlatforms = chosenPlatforms(ads);
-  // Done only with an ad account chosen: the rule of the end of the set-up (isSetupComplete) and of the set-up page.
-  const adsWork = rulePlatforms.length > 0;
   // The server makes Madison's rules on an ad account that has none when it is chosen, and the scheduler tries again: the page only shows how it goes.
   const { data: rulesStatus } = useRulesStatus(guided && rulePlatforms.length > 0);
   useEffect(() => onHeld?.(held), [onHeld, held]);
@@ -187,9 +164,20 @@ export function Connections({
     if (lastLogin.current !== null) void queryClient.invalidateQueries({ queryKey: ANTHROPIC_KEY_KEY });
     lastLogin.current = usedLogin;
   }, [usedLogin, queryClient]);
+  const claudeWords = claudeText({ claude, agentDown, model: setup.model });
+  // On the first-run page the sign-in stands alone. It stays there while the agent misses an answer, so a login that is open goes on.
+  const plainSignIn = setup.cloud !== true && !otherRuns && known?.state === 'needed' && showsSignIn;
   const showsConnect = part === 'connect';
   const showsClaude = part === 'claude';
   const cloud = setup.cloud === true;
+  const zernioTitle = cloud && !connects ? 'Zernio key' : 'Zernio';
+  // Zernio does not work yet, and nothing is wrong: its buttons are the one thing to do on the step.
+  const zernioAlone = !keyWorks && !keyText.help;
+  const zernioFields = cloud ? (
+    <CloudZernioKey refused={zernio === 'wrong_key'} />
+  ) : zernioKey ? (
+    <ZernioKey status={zernioKey} from="setup" alone={zernioAlone} />
+  ) : null;
   const claudeLogin = (
     <>
       {showsSignIn && known ? (
@@ -217,25 +205,26 @@ export function Connections({
 
   return (
     <div className="space-y-3 @container">
-      {/* Above the steps: the Zernio step folds once it works. */}
+      {/* Above the steps: Zernio's own part goes away once it works. */}
       {showsConnect && connects ? <ZernioConnectNotice inSetup /> : null}
       {showsConnect && setup.company?.asksName ? <CompanyName /> : null}
-      {/* Once done, the company and Claude stay on the first-run page as done rows, as the Zernio key does. */}
-      {showsConnect && setup.company && !setup.company.asksName && setup.company.name ? (
-        <SetupStep title="Your company" state="done" line={setup.company.name} />
-      ) : null}
       {/* The provider and the model come first, then the login of what runs: Claude's, Codex's or Gemini's key. */}
       {showsClaude && !cloud ? <ModelProviderPanel /> : null}
       {showsClaude && !cloud && codex ? <CodexRow model={codex} /> : null}
-      {showsClaude && !cloud && gemini ? <GeminiRow model={gemini} /> : null}
       {showsClaude && !cloud && !other && !claudeNeedsYou && claude ? <ClaudeDone /> : null}
-      {showsClaude && !cloud && !other && !agentDown ? <ClaudeCodeRow claudeCode={setup.claudeCode} /> : null}
-      {showsClaude && !cloud && !other && claudeNeedsYou ? (
+      {showsClaude && plainSignIn && known ? (
+        // The step has its name already: only what to do.
+        <div role="group" aria-label="Claude" className="space-y-2">
+          {claudeWords.help ? <p className="text-sm text-muted-foreground">{claudeWords.help}</p> : null}
+          <ClaudeSignInRow login={known} follow={needsSignIn} onSignedIn={refresh} />
+        </div>
+      ) : null}
+      {showsClaude && !cloud && !plainSignIn && !other && claudeNeedsYou ? (
         <Card padding="none" className="divide-y divide-border">
           <ConnectionRow
             icon={<PlatformTile platform="claude" glyph={ClaudeLogo} />}
             title="Claude"
-            text={claudeText({ claude, agentDown, model: setup.model })}
+            text={claudeWords}
             // The sign-in below says it.
             pill={!needsSignIn}
           >
@@ -243,61 +232,51 @@ export function Connections({
           </ConnectionRow>
         </Card>
       ) : null}
+      {showsClaude && !cloud && !other && !agentDown ? <ClaudeCodeRow claudeCode={setup.claudeCode} /> : null}
 
       {showsConnect ? (
         <>
           {cloud ? null : <ZernioReturn />}
-          {loginDidIt ? null : (
-            <SetupStep
-              marker={1}
-              title={cloud && !connects ? 'Zernio key' : 'Zernio'}
-              state={zernio === 'connected' && !keyText.help ? 'done' : 'current'}
-              pill={{ label: keyText.label, variant: keyText.variant }}
-              line={keyText.help ?? (cloud ? null : describeKey(zernioKey))}
-              // A key that works shrinks to its line; one that has something to say stays open.
-              open={keyText.help !== null || !keyWorks}
-            >
-              {cloud ? (
-                <CloudZernioKey refused={zernio === 'wrong_key'} />
-              ) : zernioKey ? (
-                <ZernioKey status={zernioKey} from="setup" />
-              ) : null}
+          {/* The ad accounts say that Zernio works. Until then its buttons stand alone, unless something is wrong. */}
+          {zernioAlone ? (
+            <div role="group" aria-label={zernioTitle} className="space-y-3">
+              {zernioFields}
+            </div>
+          ) : !keyText.help ? null : (
+            <SetupStep title={zernioTitle} state="current" pill={{ label: keyText.label, variant: keyText.variant }} line={keyText.help}>
+              {zernioFields}
             </SetupStep>
           )}
 
-          <SetupStep
-            marker={loginDidIt ? 1 : 2}
-            title="Choose your ad accounts"
-            state={!keyWorks ? 'waiting' : adsWork ? 'done' : 'current'}
-            line={keyWorks ? null : cloud && !connects ? 'Add your Zernio key first.' : 'Connect Zernio first.'}
-            open={keyWorks || held}
-          >
-            {loginDidIt && cloudKeys.data?.canChange && zernioLogin?.state === 'connected' ? (
-              <ZernioWorkspaceRow login={zernioLogin} mayPick={ads.every(({ customerId }) => customerId === null)} busy={held} />
-            ) : null}
-            {/* A login that this browser did not start: only Madison's server knows the platform. */}
-            {login.returned?.platform === null ? <LoginReturnStatus login={login} /> : null}
-            <Card padding="none" className="divide-y divide-border">
-              {ads.map((connection) => (
-                <ConnectAds
-                  key={connection.platform}
-                  connection={connection}
-                  // The other platform is a choice once one is set.
-                  optional={connection.customerId === null && rulePlatforms.length > 0}
-                  // A look that Zernio does not answer must not take the row away in the middle of a save.
-                  canChoose={canChoose}
-                  canRemove={ads.filter(({ customerId }) => customerId !== null).length > 1}
-                  holdPage={holdPage}
-                  login={login}
-                  from="setup"
-                  rules={rulesStatus?.find(({ platform }) => platform === connection.platform) ?? null}
-                />
-              ))}
-              {cloud && (unread || zernio === 'unknown' || ads.some(({ state }) => state === 'unknown')) ? (
-                <CheckAgain onCheck={() => queryClient.refetchQueries({ queryKey: SETUP_KEY }, { throwOnError: true })} />
+          {keyWorks || held ? (
+            <div role="group" aria-label="Choose your ad accounts" className="space-y-3">
+              {cloud && zernio === 'connected' && cloudKeys.data?.canChange && zernioLogin?.state === 'connected' ? (
+                <ZernioWorkspaceRow login={zernioLogin} mayPick={ads.every(({ customerId }) => customerId === null)} busy={held} />
               ) : null}
-            </Card>
-          </SetupStep>
+              {/* A login that this browser did not start: only Madison's server knows the platform. */}
+              {login.returned?.platform === null ? <LoginReturnStatus login={login} /> : null}
+              <Card padding="none" className="divide-y divide-border">
+                {ads.map((connection) => (
+                  <ConnectAds
+                    key={connection.platform}
+                    connection={connection}
+                    // The other platform is a choice once one is set.
+                    optional={connection.customerId === null && rulePlatforms.length > 0}
+                    // A look that Zernio does not answer must not take the row away in the middle of a save.
+                    canChoose={canChoose}
+                    canRemove={ads.filter(({ customerId }) => customerId !== null).length > 1}
+                    holdPage={holdPage}
+                    login={login}
+                    from="setup"
+                    rules={rulesStatus?.find(({ platform }) => platform === connection.platform) ?? null}
+                  />
+                ))}
+                {cloud && (unread || zernio === 'unknown' || ads.some(({ state }) => state === 'unknown')) ? (
+                  <CheckAgain onCheck={() => queryClient.refetchQueries({ queryKey: SETUP_KEY }, { throwOnError: true })} />
+                ) : null}
+              </Card>
+            </div>
+          ) : null}
         </>
       ) : null}
     </div>

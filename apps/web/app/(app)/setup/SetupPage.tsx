@@ -43,7 +43,7 @@ export function SetupPage({ firstRun, asked = null }: { firstRun: boolean; asked
 
   if (isPending) {
     return (
-      <div className="mx-auto w-full max-w-3xl space-y-3 py-4">
+      <div className="mx-auto w-full max-w-lg space-y-3 py-4">
         <LoginReturnStatus login={login} />
         <Skeleton className="h-64 w-full" aria-label="Loading the set-up" />
       </div>
@@ -51,7 +51,7 @@ export function SetupPage({ firstRun, asked = null }: { firstRun: boolean; asked
   }
   if (!setup) {
     return (
-      <div className="mx-auto w-full max-w-3xl space-y-3 py-4">
+      <div className="mx-auto w-full max-w-lg space-y-3 py-4">
         {/* No list of ad accounts loads here: the retry says what to do. */}
         {login.returned?.kind === 'connected' ? null : <LoginReturnStatus login={login} />}
         <RetryCallout onRetry={() => void refetch()}>Madison couldn&apos;t read its set-up.</RetryCallout>
@@ -60,8 +60,9 @@ export function SetupPage({ firstRun, asked = null }: { firstRun: boolean; asked
     );
   }
   return (
-    <div className="mx-auto w-full max-w-3xl space-y-4 py-4">
-      <h1 className="type-page-title">Set up Madison</h1>
+    <div className="mx-auto w-full max-w-lg space-y-6">
+      {/* The title of each step is the one that shows. */}
+      <h1 className="sr-only">Set up Madison</h1>
       {setup.earlierData ? <EarlierData earlierData={setup.earlierData} guided /> : null}
       <SetupStory
         setup={setup}

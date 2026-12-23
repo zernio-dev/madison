@@ -13,7 +13,7 @@
 import { callKey } from '../../../apps/server/src/mcp-message.ts';
 import { type AdChangesClient, adChangesClient, confirmTurns, type KnownIds } from '../../../apps/server/src/ad-changes.ts';
 import { BRAIN_READS_PER_DAY, BRAIN_READS_PER_RUN, type BrainReader } from './brain-reads.ts';
-import { BodyRoom } from './request-body.ts';
+import { BodyRoom, countValues, MAX_BODY_VALUES, SMALL_BODY } from './request-body.ts';
 import { type Allowance, fullAllowance, takeRequest } from './request-rate.ts';
 import type {
   AgentTime,
@@ -64,6 +64,7 @@ import { jsonAnswer, jsonInstructions } from '../../../apps/server/src/runtime/j
 import { type CliEvent, type CliImage, cliRun, INSTRUCTIONS, jobAnswer, jobMessage, parseLine } from './cli.ts';
 import {
   AI_HOST,
+  ALLOW_NOT_CHECKED,
   APPROVAL_MS,
   BRAIN_COPY_MS,
   BRAIN_DIR,
@@ -178,6 +179,8 @@ export type WorkspaceDeps = {
    * who may have been removed while it waited. When it throws, the message waits on. None: not asked.
    */
   isMember?(workspaceId: string, email: string): Promise<boolean>;
+  /** The same by the person's id, for who allowed a call. */
+  isMemberId?(workspaceId: string, userId: string): Promise<boolean>;
   /** The workspace's own Zernio login or key, read for one list or decision of its staged ad changes (never kept). */
   zernioAccess?(workspaceId: string): Promise<ZernioAccess>;
   /** Whether two logins or keys are of one Zernio workspace (`sameSource` of the core). Without it no change with a source is confirmed. */
@@ -329,6 +332,9 @@ type Run = {
   stoppedFor: string | null;
   /** A call waits to open its Allow card (hold): no other call goes on, because the card then stops the CLI. */
   holding: boolean;
+  /** The checks of Allows that go now (useApproval), and how many calls were let through: a card does not stop such a call (beforeCard). */
+  allowChecks: Set<Promise<unknown>>;
+  letThrough: number;
   /** Set when staff stopped the turn (interruptChat): it ends as interrupted, not as an error. */
   interrupted: boolean;
   texts: string[];
@@ -465,6 +471,10 @@ const RESTARTING = 'Madison is restarting in this workspace. Try again in a minu
 const SETTLE_MS = 10_000;
 /** All waits before a chat goes back to an edited message, also under those 25 seconds: the page must not read "failed" for a cut that still comes. */
 export const EDIT_CHECK_MS = 15_000;
+/** Why a card does not open now: the agent makes the call again. */
+const ALLOWED_CALL_RUNS = 'A call that staff allowed runs now. Wait for its answer, then make this call again.';
+/** Who allowed a call is read in this time. With the time of the call itself, less than the tools host waits (SHOW_MS, LAUNCH_SHOW_MS). */
+const ALLOWED_BY_MS = 2_500;
 /** The rest of a record for a copy that has none: its delete goes by the id, and nothing restores it. */
 const UNRECORDED = { dir: HOME_DIR, sha256: '0'.repeat(64), format: 'tar+zstd/1' };
 /** What a call reads once the workspace is being deleted (`destroy`). */
@@ -474,6 +484,13 @@ const DESTROY_WAIT_MS = KILL_GRACE_MS + 60_000;
 /** So many chats of a workspace wait at most: each waits with a stored message. */
 const MAX_LINE = 50;
 const LINE_FULL = `${MAX_LINE} chats of this workspace wait for Madison already. Try again when some of them have their answer.`;
+/** The most characters of a call's input on a card. The object reads the cards that wait whole, and a person has to read them too. */
+const MAX_CARD_INPUT = 256 * 1024;
+const CARD_TOO_LARGE = 'This call is too large for a card that staff can read. Make it smaller, or split it into several calls.';
+/** As the agent service says it in a scheduled run. */
+const NOBODY_WATCHES =
+  'This Zernio write is not available in a scheduled routine run: nobody is watching to approve it. Say in the summary what you would change, and staff can ask for it in a chat.';
+const NOBODY_ASKED = 'Madison does not know who asked for this.';
 const NOT_MEMBER = 'The person who sent this message is not in this workspace any more, so Madison did not start.';
 const LOOK_AGAIN_MS = 5 * 60_000;
 /** The open ad changes of other chats that a list looks at: those of the last 30 days, some of them read for each list. */
@@ -1742,6 +1759,8 @@ export class Workspace implements HookHost {
       stoppedFor: null,
       interrupted: false,
       holding: false,
+      allowChecks: new Set(),
+      letThrough: 0,
       texts: [],
       piece: '',
       steps: new Steps(token),
@@ -2030,8 +2049,9 @@ export class Workspace implements HookHost {
       run.stoppedFor = limit.message;
       return 'stopped';
     }
-    const resume = chatId ? (this.store.chat(chatId)?.cliSession ?? null) : null;
     const kept = await this.buildFolder(run);
+    // After the folder: it can say that the session is gone.
+    const resume = chatId ? (this.store.chat(chatId)?.cliSession ?? null) : null;
     const again = chatId && !resume ? await this.imagesAgain(chatId, run) : [];
     const cli = cliRun({
       provider: run.provider,
@@ -2156,6 +2176,10 @@ export class Workspace implements HookHost {
         readLines(proc.stdout, this.deps.runOutputMax ?? MAX_RUN_OUTPUT, tooMuch, (line) => {
           // After the run was cut off, its output is no longer the chat's.
           if (over) return;
+          if (line.length > SMALL_BODY && countValues(new TextEncoder().encode(line)) > MAX_BODY_VALUES) {
+            this.log(`workspace ${this.workspaceId}: run ${run.id}: a line of its output has too many values and is left out`);
+            return;
+          }
           const event = parseLine(run.provider, line);
           if (!event) return;
           if (event.sessionId && chatId && !run.parkedBy) run.session = event.sessionId;
@@ -2163,7 +2187,7 @@ export class Workspace implements HookHost {
           if (run.provider !== 'gemini' && (event.text || event.thinking || event.calls)) run.accepted = true;
           // As madison-agentd's Gemini job: only the text after the last tool call is the answer.
           if (event.toolCall && run.scope.kind === 'job') run.texts = [];
-          if (event.text && !run.parkedBy) run.texts.push(event.text);
+          if (event.text && run.scope.kind === 'job') run.texts.push(event.text);
           if (chatId) this.showLine(run, chatId, event);
           // The end of the turn stores nothing more: a finished answer is not stopped.
           if (chatId && !event.done && this.dayIsFull()) stopRun(DAY_FULL);
@@ -2454,13 +2478,45 @@ export class Workspace implements HookHost {
     await this.deps.limiter.recordTokens?.(this.workspaceId, Math.round(tokens), reserved);
   }
 
-  async useApproval(token: string, toolName: string, input: Record<string, unknown>): Promise<boolean> {
+  /**
+   * Uses up the Allow of this call. It counts only while the person who gave it is a member: else it is gone, and the call gets a new card.
+   * Null: that was not known in time. The Allow stays, for the next try of the call.
+   */
+  async useApproval(token: string, toolName: string, input: Record<string, unknown>): Promise<boolean | null> {
     const run = this.chatRun(token);
     if (!run || run.holding || run.stoppedFor || run.scope.kind !== 'chat') return false;
-    if (!this.store.useApproval(run.scope.chatId, callKey(toolName, input), this.now() - APPROVAL_MS)) return false;
+    const check = this.takeAllow(run, run.scope.chatId, toolName, input);
+    run.allowChecks.add(check);
+    try {
+      return await check;
+    } finally {
+      run.allowChecks.delete(check);
+    }
+  }
+
+  private async takeAllow(run: Run, chatId: string, toolName: string, input: Record<string, unknown>): Promise<boolean | null> {
+    const key = callKey(toolName, input);
+    const since = this.now() - APPROVAL_MS;
+    if (this.store.approval(chatId, key, since) === null) return false;
+    const { isMemberId } = this.deps;
+    const { by } = this.store.allowed(chatId, key);
+    let member: boolean | null = true;
+    if (isMemberId) {
+      // The Allow is used up after this wait, not before. A card of another call opens after it (beforeCard).
+      member = await withDeadline(this.deps.checkMs ?? ALLOWED_BY_MS, 'the check of who allowed a call', async () =>
+        by === null ? false : isMemberId(this.workspaceId, by),
+      ).catch((err: unknown) => {
+        this.log(`workspace ${this.workspaceId}: who allowed a call was not read (${(err as Error).name})`);
+        return null;
+      });
+      if (this.chatRun(run.token) !== run || run.stoppedFor || this.store.planMode(chatId)) return false;
+    }
+    if (member === null) return null;
+    if (!this.store.useApproval(chatId, key, since) || !member) return false;
+    run.letThrough += 1;
     // The call runs now: no later prompt may ask for it again, also when this run is cut off before its session is saved.
     this.store.settleCarry(
-      run.scope.chatId,
+      chatId,
       `The call of ${shortTool(toolName)} that staff allowed was let through. Check what it did before you call it again.`,
     );
     return true;
@@ -2484,10 +2540,13 @@ export class Workspace implements HookHost {
   ): Promise<{ held: boolean; reason?: string }> {
     const first = this.mayHold(token);
     if (typeof first === 'string') return { held: false, reason: first };
-    // The words before the card come on the CLI's output: they are stored first (as in cardOf). Meanwhile another call can open its card.
+    if (this.store.lastMessage(first.chatId)?.text.includes(UNATTENDED_MARK)) return { held: false, reason: NOBODY_WATCHES };
+    if (JSON.stringify(call.input).length > MAX_CARD_INPUT) return { held: false, reason: CARD_TOO_LARGE };
+    // Meanwhile another call can open its card.
     first.run.holding = true;
-    await new Promise((resolve) => setTimeout(resolve, this.deps.textFirstMs ?? TEXT_FIRST_MS));
+    const opens = await this.beforeCard(first.run);
     first.run.holding = false;
+    if (!opens) return { held: false, reason: ALLOWED_CALL_RUNS };
     const holds = this.mayHold(token);
     if (typeof holds === 'string') return { held: false, reason: holds };
     const { run, chatId } = holds;
@@ -2511,6 +2570,21 @@ export class Workspace implements HookHost {
     });
     await this.stopForCard(run);
     return { held: true };
+  }
+
+  /**
+   * Before a card that parks `run`. The words that the CLI wrote before it come on its output: they are stored first. Then the checks of
+   * Allows end. False when one of them let its call through: a card now would stop the CLI before the answer of that call.
+   */
+  private async beforeCard(run: Run): Promise<boolean> {
+    const before = run.letThrough;
+    await this.textFirst();
+    while (run.allowChecks.size > 0 && run.letThrough === before) await Promise.allSettled(run.allowChecks);
+    return run.letThrough === before;
+  }
+
+  private textFirst(): Promise<void> {
+    return new Promise((resolve) => setTimeout(resolve, this.deps.textFirstMs ?? TEXT_FIRST_MS));
   }
 
   /** A new card of `run`, which it parks. */
@@ -2586,7 +2660,7 @@ export class Workspace implements HookHost {
    * parked until the person answers (answerQuestion), as for an Allow / Deny card.
    */
   async askPerson(token: string, questions: Question[]): Promise<ShownVerdict> {
-    const taken = await this.cardOf(token);
+    const taken = await this.cardOf(token, true);
     if (!taken.ok) return taken;
     const { chatId } = taken;
     const run = this.chatRun(token);
@@ -2608,7 +2682,7 @@ export class Workspace implements HookHost {
 
   /** propose_plan of the chat run of `token`: the plan card, as madison-agentd opens it for ExitPlanMode; the run is parked as for a question. */
   async proposePlan(token: string, plan: string): Promise<ShownVerdict> {
-    const taken = await this.cardOf(token);
+    const taken = await this.cardOf(token, true);
     if (!taken.ok) return taken;
     const { chatId } = taken;
     const run = this.chatRun(token);
@@ -2675,8 +2749,8 @@ export class Workspace implements HookHost {
     return { ok: true, ...saved };
   }
 
-  /** One more chart or card of the run of `token`, counted, once the words that the CLI wrote before it are stored. */
-  private async cardOf(token: string): Promise<{ ok: true; chatId: string } | { ok: false; message: string }> {
+  /** One more chart or card of the run of `token`, counted, once the words that the CLI wrote before it are stored. `parks`: the run waits on it. */
+  private async cardOf(token: string, parks = false): Promise<{ ok: true; chatId: string } | { ok: false; message: string }> {
     const ended = { ok: false as const, message: 'This turn has ended, so the chat shows nothing more of it.' };
     const run = this.chatRun(token);
     if (!run || run.scope.kind !== 'chat' || run.stoppedFor) return ended;
@@ -2684,16 +2758,19 @@ export class Workspace implements HookHost {
       return { ok: false, message: `This turn already shows ${MAX_SHOWN} charts and cards, which is the most. Go on in text.` };
     if (this.dayIsFull()) return { ok: false, message: DAY_FULL };
     run.shown += 1;
-    await new Promise((resolve) => setTimeout(resolve, this.deps.textFirstMs ?? TEXT_FIRST_MS));
+    let opens = true;
+    if (parks) opens = await this.beforeCard(run);
+    else await this.textFirst();
     // Stopped, or parked on another call's card, meanwhile.
     if (this.chatRun(token) !== run || run.stoppedFor) return ended;
+    if (!opens) return { ok: false, message: ALLOWED_CALL_RUNS };
     return { ok: true, chatId: run.scope.chatId };
   }
 
   /**
    * A routine, alert or chat tool of the chat run of `token`. It acts for the person whose words the turn follows (`personOfTurn`), never
-   * for one that the call names. A change needs the Allow of this exact call on its card, as for a write in Zernio, and none runs in a
-   * scheduled run: nobody is there to allow it.
+   * for one that the call names. A change needs the Allow of this exact call on its card, as for a write in Zernio, and acts for the person
+   * that the card names, whoever wrote since. None runs in a scheduled run: nobody is there to allow it.
    */
   async runAction(token: string, { name, input }: ActionCall): Promise<ActionVerdict> {
     const run = this.chatRun(token);
@@ -2710,8 +2787,8 @@ export class Workspace implements HookHost {
     run.actions += 1;
     const { chatId } = run.scope;
     const asked = this.store.lastMessage(chatId);
-    const staffEmail = this.store.personOfTurn(chatId);
-    if (!asked || !staffEmail) return { ok: false, text: 'Madison does not know who asked for this.' };
+    let staffEmail = this.store.personOfTurn(chatId);
+    if (!asked) return { ok: false, text: NOBODY_ASKED };
     const write = (AGENT_WRITE_TOOL_NAMES as readonly string[]).includes(name);
     let approvedBy: string | null = null;
     if (write) {
@@ -2722,8 +2799,14 @@ export class Workspace implements HookHost {
           text: `${name} is not available in a scheduled routine run: nobody is watching to confirm it. Say in the summary what you would change, and staff can ask for it in a chat.`,
         };
       const toolName = `mcp__madison__${name}`;
-      approvedBy = this.store.allowedBy(chatId, callKey(toolName, input));
-      if (!(await this.useApproval(token, toolName, input))) {
+      const card = this.store.allowed(chatId, callKey(toolName, input));
+      const used = await this.useApproval(token, toolName, input);
+      if (used === null) return { ok: false, text: ALLOW_NOT_CHECKED };
+      if (used) {
+        approvedBy = card.by;
+        staffEmail = card.actsFor ?? staffEmail;
+      } else {
+        if (!staffEmail) return { ok: false, text: NOBODY_ASKED };
         const held = await this.hold(token, {
           toolName,
           input,
@@ -2734,6 +2817,7 @@ export class Workspace implements HookHost {
           : { ok: false, text: held.reason ?? 'A staff member must allow this call on its card in the chat first.' };
       }
     }
+    if (!staffEmail) return { ok: false, text: NOBODY_ASKED };
     const action = { chatId, staffEmail, approvedBy, tool: name, input };
     run.acting += 1;
     try {
@@ -2813,7 +2897,15 @@ export class Workspace implements HookHost {
     const { container } = run.lane;
     const ms = this.deps.brainCopyMs ?? BRAIN_COPY_MS;
     const { scope } = run;
-    const lay = { tools: scope.kind === 'chat' ? CHAT_TOOLS : [], instructions: INSTRUCTIONS[run.provider] };
+    const lay = {
+      tools: scope.kind === 'chat' ? CHAT_TOOLS : [],
+      instructions: INSTRUCTIONS[run.provider],
+      // The chat goes on from its history, in a new session.
+      homeEmptied: () => {
+        this.log(`workspace ${this.workspaceId}: the HOME of run ${run.id} could not be cleaned, so it was emptied`);
+        if (scope.kind === 'chat') this.store.retireHome(scope.chatId);
+      },
+    };
     const edits = this.deps.brainEdits;
     if (scope.kind === 'chat' && edits && run.plan) {
       // Plan mode keeps no edit, but the plan is made on the brain as this chat sees it: with what it staged before.

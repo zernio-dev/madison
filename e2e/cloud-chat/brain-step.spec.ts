@@ -78,15 +78,12 @@ async function walkToBrainStep(page: Page, person: Person): Promise<void> {
   const field = page.locator('#workspace-key-zernio');
   await field.fill(process.env.FAKE_ZERNIO_KEY!);
   await field.locator('xpath=ancestor::form[1]').getByRole('button', { name: 'Save key' }).click();
-  // A key that works folds its card: no field, and its state is Connected.
+  // A key that works leaves only the ad accounts.
   await expect(page.locator('#workspace-key-zernio')).toHaveCount(0, { timeout: 60_000 });
-  await expect(one.getByRole('group', { name: 'Zernio', exact: true }).getByText('Connected', { exact: true })).toBeVisible({
-    timeout: 60_000,
-  });
+  await expect(one.getByRole('group', { name: 'Zernio', exact: true })).toHaveCount(0);
   await chooseAdAccount(page, 'Google Ads', /Example Shop/);
   await one.getByRole('button', { name: 'Continue', exact: true }).click();
   await saveModelKey(page, KEYS.anthropic);
-  await storyStep(page, 2).getByRole('button', { name: 'Continue', exact: true }).click();
   await expect(brainStep(page)).toBeVisible({ timeout: 60_000 });
 }
 

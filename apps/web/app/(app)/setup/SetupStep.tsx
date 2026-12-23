@@ -5,23 +5,14 @@ import { Check, TriangleAlert } from '@/components/ui/icons';
 import { StatusPill, type PillVariant } from '@/components/ui/status-pill';
 import { cn } from '@/libs/utils/cn';
 
-/** `done`: finished. `current`: the step to do now. `waiting`: it needs an earlier step first. */
+/** `done`: finished. `current`: a person has something to do. `waiting`: Madison does it, and it is not ready. */
 export type StepState = 'done' | 'current' | 'waiting';
 
-const MARKER: Record<StepState, string> = {
-  done: 'bg-success-subtle text-success',
-  current: 'bg-primary text-primary-foreground',
-  waiting: 'bg-muted text-muted-foreground',
-};
-/** A row without a number that is not done, such as Zernio in Settings before it is connected. */
-const NEEDS_ATTENTION = 'bg-warning-subtle text-warning';
-
 /**
- * One part of a step of the set-up: its marker, its name, one short line when there is something to say, and its state. A step that is not open shows only
- * that line, and its children are not drawn. Without a number it is a row of the same look (the company and Claude on the first-run page, once done).
+ * One connection of the set-up or of Settings: its name, one short line when there is something to say, and its state. Done, with nothing to do, it is
+ * one quiet line; else a card with the sign of a row that needs attention, or a tick.
  */
 export function SetupStep({
-  marker,
   title,
   line,
   pill,
@@ -29,8 +20,6 @@ export function SetupStep({
   open = true,
   children,
 }: {
-  /** The number in the marker: a part of a step of the first-run page. */
-  marker?: number;
   title: string;
   line?: string | null;
   pill?: { label: string; variant: PillVariant };
@@ -38,18 +27,29 @@ export function SetupStep({
   open?: boolean;
   children?: ReactNode;
 }) {
-  const needsAttention = state !== 'done' && marker === undefined;
+  // Done, with nothing more to say or to do: one quiet line, with no card.
+  if (state === 'done' && !(open && children))
+    return (
+      <div role="group" aria-label={title} className="flex items-center gap-2 text-sm">
+        <Check aria-hidden className="size-4 shrink-0 text-success" />
+        <div className="flex min-w-0 flex-wrap items-baseline gap-x-2">
+          <h2 className="font-medium text-foreground">{title}</h2>
+          {line ? <p className="min-w-0 text-muted-foreground [overflow-wrap:anywhere]">{line}</p> : null}
+          {pill ? <span className="text-muted-foreground">{pill.label}</span> : null}
+        </div>
+      </div>
+    );
   return (
-    <Card padding="md" role="group" aria-label={title} className={cn(state === 'waiting' && 'bg-muted/30')}>
+    <Card padding="none" role="group" aria-label={title} className={cn('px-4 py-3', state === 'waiting' && 'bg-muted/30')}>
       <div className="flex items-start gap-3">
         <span
           aria-hidden
           className={cn(
             'flex size-7 shrink-0 items-center justify-center rounded-full text-sm font-medium',
-            needsAttention ? NEEDS_ATTENTION : MARKER[state],
+            state === 'done' ? 'bg-success-subtle text-success' : 'bg-warning-subtle text-warning',
           )}
         >
-          {state === 'done' ? <Check className="size-4" /> : needsAttention ? <TriangleAlert className="size-4" /> : marker}
+          {state === 'done' ? <Check className="size-4" /> : <TriangleAlert className="size-4" />}
         </span>
         <div className="min-w-0 flex-1">
           <div className="flex min-h-7 flex-wrap items-center justify-between gap-x-3 gap-y-1">

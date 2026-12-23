@@ -2,13 +2,16 @@ import { expect, type Locator, type Page } from '@playwright/test';
 
 export type Platform = 'Google Ads' | 'Meta Ads';
 
-/** The connection card with this number: 1 Zernio (its key, in the cloud; also in Settings), 2 the ad accounts (only on the set-up page). */
+/** The connection card with this number: 1 Zernio (its key, in the cloud; in Settings, and on the set-up page until it works), 2 the ad accounts (only on the set-up page). */
 const CARDS: Record<number, RegExp> = { 1: /^Zernio( key)?$/, 2: /^Choose your ad accounts$/ };
 export const step = (page: Page, number: number) => page.getByRole('group', { name: CARDS[number] });
 
 /** The step of the set-up story that the page shows, whose name is "Step <n> of <m>: <title>": five steps, four for a person with no ad account. */
 export const storyStep = (page: Page, number?: number) =>
   page.getByRole('region', { name: new RegExp(`^Step ${number ?? '\\d'} of \\d: `) });
+
+/** The way on from a step: on the starter alerts it says so when none of them is accepted. */
+export const CONTINUE = /^Continue( without these alerts)?$/;
 
 /**
  * Walks the rest of the set-up story with the fewest clicks: Continue on a required step, Skip on an optional one. The first step needs
@@ -24,7 +27,7 @@ export async function toLastStep(page: Page): Promise<Locator> {
     const done = shown.getByRole('button', { name: 'Open Madison' });
     if (await done.isVisible()) return done;
     const skip = shown.getByRole('button', { name: 'Skip', exact: true });
-    const go = (await skip.isVisible()) ? skip : shown.getByRole('button', { name: 'Continue', exact: true });
+    const go = (await skip.isVisible()) ? skip : shown.getByRole('button', { name: CONTINUE });
     await expect(go).toBeEnabled({ timeout: 120_000 });
     await go.click();
     await expect(storyStep(page, at)).toHaveCount(0, { timeout: 60_000 });
@@ -40,17 +43,15 @@ export async function finishSetup(page: Page): Promise<void> {
   await expect(page.getByRole('heading', { name: 'Set up Madison' })).toHaveCount(0, { timeout: 30_000 });
 }
 
-/** The model step of a hosted Madison (step 2): the key of Anthropic, the model that is chosen first. Continue then opens. */
+/** The model step of a hosted Madison (step 2): the key of Anthropic, the model that is chosen first. The set-up then goes on by itself. */
 export async function saveModelKey(page: Page, key: string): Promise<void> {
   const shown = storyStep(page, 2);
   await expect(shown.getByRole('heading', { name: 'Choose your model' })).toBeVisible({ timeout: 60_000 });
-  const goOn = shown.getByRole('button', { name: 'Continue', exact: true });
-  await expect(goOn).toBeDisabled();
+  // One main button: it saves the key and goes on.
+  await expect(shown.getByRole('button', { name: 'Continue', exact: true })).toHaveCount(0);
   await shown.getByLabel('Anthropic API key').fill(key);
-  await shown.getByRole('button', { name: 'Save key' }).click();
-  await expect(shown.getByText('Key set')).toBeVisible({ timeout: 60_000 });
-  await expect(shown.getByLabel('Anthropic API key')).toHaveCount(0);
-  await expect(goOn).toBeEnabled({ timeout: 60_000 });
+  await shown.getByRole('button', { name: 'Save and continue' }).click();
+  await expect(shown).toHaveCount(0, { timeout: 60_000 });
 }
 
 /** The page with the connected ad accounts, a tab of the main navigation. */

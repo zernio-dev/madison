@@ -82,7 +82,7 @@ test('(e) the owner sets it up: the Zernio key, an ad account and the model key;
   // The steps after the first count as gone through in the older Madison: once the key of the model works, the set-up goes on by itself.
   const model = storyStep(page, 2);
   await model.getByLabel('Anthropic API key').fill(KEYS.anthropic);
-  await model.getByRole('button', { name: 'Save key' }).click();
+  await model.getByRole('button', { name: 'Save and continue' }).click();
   await expect(storyStep(page, 3)).toBeVisible({ timeout: 60_000 });
   await finishSetup(page);
   await inTheApp(page, '/settings');

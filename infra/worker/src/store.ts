@@ -607,14 +607,18 @@ export class Store {
   addApproval(chatId: string, callKey: string, at: number): void {
     this.sql.exec('INSERT INTO approvals (chat_id, call_key, at) VALUES (?, ?, ?)', chatId, callKey, at);
   }
-  /** Uses up one fresh Allow of this call in this chat; false when there is none. */
-  useApproval(chatId: string, callKey: string, freshSince: number): boolean {
+  /** A fresh Allow of this call in this chat, which nobody used yet; null when there is none. */
+  approval(chatId: string, callKey: string, freshSince: number): number | null {
     const row = this.sql
       .exec('SELECT id FROM approvals WHERE chat_id = ? AND call_key = ? AND at >= ? ORDER BY id LIMIT 1', chatId, callKey, freshSince)
       .toArray()[0];
-    if (!row) return false;
-    this.sql.exec('DELETE FROM approvals WHERE id = ?', n(row.id));
-    return true;
+    return row ? n(row.id) : null;
+  }
+  /** Uses up one fresh Allow of this call in this chat; false when there is none. */
+  useApproval(chatId: string, callKey: string, freshSince: number): boolean {
+    const id = this.approval(chatId, callKey, freshSince);
+    if (id !== null) this.sql.exec('DELETE FROM approvals WHERE id = ?', id);
+    return id !== null;
   }
   /** The calls that staff allowed and that the chat did not make yet, as their cards showed them. */
   openAllows(chatId: string, freshSince: number): Card[] {
@@ -628,16 +632,19 @@ export class Store {
       .toArray()
       .map(cardOf);
   }
-  /** Who allowed this call last in this chat (the id of the person), or null. */
-  allowedBy(chatId: string, callKey: string): string | null {
+  /** The last card of this call that staff allowed in this chat: who allowed it (the id of the person), and the person whose the change is (`actsFor`). */
+  allowed(chatId: string, callKey: string): { by: string | null; actsFor: string | null } {
     const row = this.sql
       .exec(
-        "SELECT answered_by FROM cards WHERE chat_id = ? AND call_key = ? AND status = 'allowed' ORDER BY created_at DESC LIMIT 1",
+        `SELECT c.answered_by AS allowed_by, (SELECT json_extract(e.payload, '$.actsFor') FROM events e WHERE e.chat_id = c.chat_id
+             AND e.type = 'request.opened' AND json_extract(e.payload, '$.requestId') = c.id LIMIT 1) AS acts_for
+           FROM cards c WHERE c.chat_id = ? AND c.call_key = ? AND c.status = 'allowed' ORDER BY c.created_at DESC, c.rowid DESC LIMIT 1`,
         chatId,
         callKey,
       )
       .toArray()[0];
-    return typeof row?.answered_by === 'string' ? row.answered_by : null;
+    const text = (value: unknown) => (typeof value === 'string' && value ? value : null);
+    return { by: text(row?.allowed_by), actsFor: text(row?.acts_for) };
   }
   /**
    * The person whose words the chat's turn follows: who sent the last message or, later than that, answered a question, said what to

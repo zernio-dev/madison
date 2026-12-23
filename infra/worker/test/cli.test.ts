@@ -116,3 +116,11 @@ test('the images of a message reach each CLI in its own way, also in a chat that
   }
   for (const provider of ['claude', 'codex', 'gemini'] as const) assert.equal(cliRun({ ...base, provider }).input, undefined);
 });
+
+test('a session id that is no plain word is left out: it goes into the next command line', () => {
+  const claude = (id: unknown) => parseLine('claude', JSON.stringify({ type: 'system', subtype: 'init', session_id: id }))?.sessionId;
+  assert.equal(claude('0b9d3c1e-6a52-4a53-9d8e-3f2f3a4b5c6d'), '0b9d3c1e-6a52-4a53-9d8e-3f2f3a4b5c6d');
+  for (const id of ['--help', '-c x=1', 'a b', '', 'a'.repeat(101), 7]) assert.equal(claude(id), undefined, String(id));
+  assert.equal(parseLine('codex', JSON.stringify({ type: 'thread.started', thread_id: '-cmodel=x' }))?.sessionId, undefined);
+  assert.equal(parseLine('gemini', JSON.stringify({ type: 'init', session_id: '--yolo' }))?.sessionId, undefined);
+});

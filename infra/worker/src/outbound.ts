@@ -40,11 +40,12 @@ import {
 } from '../../../apps/server/src/zernio-guard.ts';
 import { PLAN_MODE_REFUSAL } from '@madison/chat-tools';
 import { strictStagedChangeIdOf } from '../../../apps/server/src/ad-changes.ts';
-import { AI_HOST, GATEWAY_PROVIDERS, type GatewayProvider, MAX_MODEL_BODY, TOOLS_HOST, ZERNIO_HOST } from './config.ts';
+import { AI_HOST, ALLOW_NOT_CHECKED, GATEWAY_PROVIDERS, type GatewayProvider, MAX_MODEL_BODY, TOOLS_HOST, ZERNIO_HOST } from './config.ts';
 import { modelBodyProblem, TOO_MANY_VALUES } from './model-body.ts';
 import { meterBody, reserveFor } from './model-usage.ts';
 import type { ProcessRoom } from './process-room.ts';
 import type { HookHost, ModelVerdict, Provider, Reservation, Scope, Secrets } from './ports.ts';
+import { shareOfLog } from './log-share.ts';
 import { type BodyRead, BodyReader } from './request-body.ts';
 import type { Resolve } from './web-fetch.ts';
 import { serveTools } from './web-mcp.ts';
@@ -153,8 +154,9 @@ async function readSecret(read: () => Promise<string | null>): Promise<{ value: 
 }
 
 /** One request from the sandbox. */
-export async function handleOutbound(request: Request, props: HookProps, deps: HookDeps): Promise<Response> {
-  const log = deps.log ?? (() => {});
+export async function handleOutbound(request: Request, props: HookProps, allDeps: HookDeps): Promise<Response> {
+  const log = shareOfLog(props.workspaceId, allDeps.log ?? (() => {}));
+  const deps = { ...allDeps, log };
   const url = new URL(request.url);
   // The run's address is left out of the log: the path after it is enough to see what was refused.
   const where = `${request.method} ${url.hostname}${url.pathname.replace(/^\/t\/[^/]*/, '/t/…').slice(0, 120)}`;
@@ -221,6 +223,7 @@ export async function handleOutbound(request: Request, props: HookProps, deps: H
       fetch: deps.fetch ?? fetch,
       ...(deps.resolve ? { resolve: deps.resolve } : {}),
       log,
+      logOpened: allDeps.log,
     });
   const answer = async (): Promise<Response> => {
     try {
@@ -465,8 +468,9 @@ async function model(
   // that is not streamed): it counts at least its input read and its largest output.
   // Its output is bounded by the time the call ran: no model writes more than about 1,000 tokens a second.
   const counted = meterBody(res.body, { stream, inputTokens: most.input }, (tokens, answer) => {
-    const written = Math.min(most.output, Math.ceil(((Date.now() - started) / 1000) * TOKENS_PER_SECOND));
-    settle(answer.final ? tokens : Math.max(tokens, answer.read + written));
+    const written = Math.min(most.mostOutput, Math.ceil(((Date.now() - started) / 1000) * TOKENS_PER_SECOND));
+    // OpenAI says its usage only at the end: with none read, the input counts as the most that it can be.
+    settle(answer.final ? tokens : Math.max(tokens, (answer.read || most.input) + written));
   });
   const answer = new Response(counted, { status: res.status, headers: res.headers });
   // Its usage also says how many web searches ran: the rest of what it held goes back (web-search.ts).
@@ -493,7 +497,7 @@ async function zernio(
     const v = request.headers.get(name);
     if (v !== null) headers.set(name, v);
   }
-  // The token first: a call that cannot go on must not use up a staff Allow in checkMessages.
+  // The token first: a call that cannot go on must not use up a staff Allow in checkMessage.
   const read = await readSecret(() => deps.secrets.zernioToken(workspaceId));
   if ('failed' in read)
     return unavailable(`token read: ${read.failed}`, "Madison could not read this workspace's Zernio connection. Try again.");
@@ -510,7 +514,7 @@ async function zernio(
     // The body can take time to come: what the run may do is asked again, as it is now.
     const now = deps.host.scopeAgain ? await deps.host.scopeAgain(token) : scope;
     if (!now) return notRead('ended');
-    const checked = await checkMessages(sent.bytes, token, now, deps);
+    const checked = await checkMessage(sent.bytes, token, now, deps);
     // A text takes up to two bytes for each sign.
     if (!(checked instanceof Response)) reader.written(2 * checked.body.length);
     return checked;
@@ -636,10 +640,10 @@ function sseData(text: string): string[] {
 }
 
 /**
- * The body to send on (the hook's own serialization of what it checked), or the answer when a message is refused. A
- * refused message refuses the whole body: a tool error for a refused `tools/call`, a JSON-RPC error for another method.
+ * The body to send on (the hook's own serialization of what it checked), or the answer when the message is refused: a tool error for a
+ * refused `tools/call`, a JSON-RPC error for another method.
  */
-async function checkMessages(
+async function checkMessage(
   bytes: Uint8Array,
   token: string,
   scope: Scope,
@@ -647,50 +651,38 @@ async function checkMessages(
 ): Promise<{ body: string; staging: StagingIds } | Response> {
   const parsed = parseMessages(bytes);
   if (typeof parsed === 'string') return error(400, 'invalid_request', parsed);
-  const { batch, items } = parsed;
-  const messages = items.map((item) => item.message);
-  const denied = new Map<Record<string, unknown>, string>();
-  // A chat's calls that can stage an ad change: each goes on under a random id, whose answer is read for the change's id.
-  const staging = new Map<Record<string, unknown>, string>();
-  for (const { message: m, clash } of items) {
-    if (clash) {
-      denied.set(m, clash);
-      continue;
-    }
-    const rule = methodRule(scope.kind, 'zernio', m);
-    if (rule.behavior !== 'tool') {
-      if (rule.behavior === 'deny') denied.set(m, rule.message);
-      continue;
-    }
-    const d = toolDecision(scope, rule.toolName, rule.args);
+  // As the agent service: one message for each request, so that each one counts (MCP has no batches since 2025-06-18).
+  if (parsed.batch) return error(400, 'invalid_request', 'send one JSON-RPC message per request');
+  const { message: m, clash } = parsed.items[0]!;
+  let denied = clash;
+  // A chat's call that can stage an ad change goes on under a random id, whose answer is read for the change's id.
+  let staged: string | null = null;
+  const rule = methodRule(scope.kind, 'zernio', m);
+  if (denied === null && rule.behavior === 'deny') denied = rule.message;
+  if (denied === null && rule.behavior === 'tool') {
     if (scope.kind === 'chat' && m.id !== undefined && m.id !== null && isZernioStagingCall(rule.toolName, rule.args))
-      staging.set(m, `madison-stage-${crypto.randomUUID()}`);
-    if (d.behavior === 'deny') denied.set(m, d.message);
-    else if (d.behavior === 'ask') {
-      const why = await asked(batch, token, scope, rule.toolName, rule.args, d.message, deps);
-      if (why !== null) denied.set(m, why);
-    } else if (scope.kind === 'chat') {
+      staged = `madison-stage-${crypto.randomUUID()}`;
+    const d = toolDecision(scope, rule.toolName, rule.args);
+    if (d.behavior === 'deny') denied = d.message;
+    else if (d.behavior === 'ask') denied = await asked(token, scope, rule.toolName, rule.args, d.message, deps);
+    else if (scope.kind === 'chat') {
       // A read or a staged ad change whose address Zernio opens: in a scheduled run, the same sites as web_fetch. A chat with a person in it may open any.
       const hosts = zernioCallHosts(rule.toolName, rule.args);
       const why = hosts.length > 0 ? await deps.host.siteRefusal(token, hosts).catch(() => SITE_NOT_CHECKED) : null;
-      if (why !== null) denied.set(m, zernioSiteRefusal(why));
+      if (why !== null) denied = zernioSiteRefusal(why);
     }
   }
-  if (denied.size === 0) {
-    const sent = messages.map((m) => (staging.has(m) ? { ...m, id: staging.get(m) } : m));
-    const ids: StagingIds = new Map([...staging].map(([m, ours]) => [JSON.stringify(ours), JSON.stringify(m.id)]));
-    return { body: JSON.stringify(batch ? sent : sent[0]), staging: ids };
-  }
-  const what = [...denied.keys()].map((m) =>
-    m.method === 'tools/call' && isMessage(m.params) ? `tools/call ${String(m.params.name).slice(0, 80)}` : String(m.method ?? 'answer'),
-  );
-  deps.log?.(`outbound zernio ${scope.kind} ${scope.turnId}: refused ${what.join(', ').slice(0, 300)}`);
-  // Only requests (a method and an id) get an answer; a refused notification or client answer gets 202, like one taken.
-  const replies = messages
-    .filter((m) => typeof m.method === 'string' && m.id !== undefined && m.id !== null)
-    .map((m) => refusal(m, denied.get(m) ?? 'Refused: another message in the same batch was refused.'));
-  if (replies.length === 0) return new Response(null, { status: 202 });
-  return json(200, batch ? replies : replies[0]);
+  if (denied === null)
+    return staged === null
+      ? { body: JSON.stringify(m), staging: new Map() }
+      : { body: JSON.stringify({ ...m, id: staged }), staging: new Map([[JSON.stringify(staged), JSON.stringify(m.id)]]) };
+  const what =
+    m.method === 'tools/call' && isMessage(m.params) ? `tools/call ${String(m.params.name).slice(0, 80)}` : String(m.method ?? 'answer');
+  deps.log?.(`outbound zernio ${scope.kind} ${scope.turnId}: refused ${what.slice(0, 300)}`);
+  // Only a request (a method and an id) gets an answer; a refused notification or client answer gets 202, like one taken.
+  return typeof m.method === 'string' && m.id !== undefined && m.id !== null
+    ? json(200, refusal(m, denied))
+    : new Response(null, { status: 202 });
 }
 
 const SITE_NOT_CHECKED = 'Madison could not check the web address in this call. Try again in a moment.';
@@ -710,7 +702,6 @@ function toolDecision(scope: Scope, toolName: string, args: Record<string, unkno
 
 /** A call that needs staff's Allow: null when an Allow of this exact call is used up now, else why it does not run (yet). */
 async function asked(
-  batch: boolean,
   token: string,
   scope: Scope,
   toolName: string,
@@ -719,8 +710,9 @@ async function asked(
   deps: HookDeps,
 ): Promise<string | null> {
   if (scope.kind !== 'chat') return 'Nobody can allow this call here.';
-  if (batch) return 'A call that staff must allow goes in a request of its own.';
-  if (await deps.host.useApproval(token, toolName, input)) return null;
+  const used = await deps.host.useApproval(token, toolName, input);
+  if (used) return null;
+  if (used === null) return ALLOW_NOT_CHECKED;
   const held = await deps.host.hold(token, { toolName, input, message });
   return held.held
     ? 'This call waits for staff on its Allow / Deny card. Stop here: the chat goes on after their answer.'

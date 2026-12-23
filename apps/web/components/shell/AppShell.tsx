@@ -25,6 +25,7 @@ import { cn } from '@/libs/utils/cn';
 import { NoticeSlotProvider } from './NoticeBar';
 import { CatMark, MadisonLogo } from './MadisonMark';
 import { ACCOUNTS_NAV, APP_NAV, appTrail, isNavActive, SETUP_NAV, type AppNavLabel } from './nav';
+import { SetupFrame } from './SetupFrame';
 import { Breadcrumb, TopBarFrame } from './TopBar';
 import { UserMenu, type ShellUser } from './UserMenu';
 
@@ -89,7 +90,7 @@ export function AppShell({
   accountsBadge?: ReactNode;
   /** Shows "Set up" first in the nav: the product app, whose set-up was never done. */
   setupTab?: boolean;
-  /** The set-up is not finished: no page of the app is in the frame, only the menu of the person. */
+  /** The set-up is not finished: no page of the app is reachable, only the set-up and the menu of the person. */
   setupOnly?: boolean;
   /** Shows Your data in the account menu: an owner of a hosted workspace, while Settings is not there yet. */
   yourData?: boolean;
@@ -101,6 +102,8 @@ export function AppShell({
   const [signingOut, setSigningOut] = useState(false);
   const [notices, setNotices] = useState<HTMLElement | null>(null);
   const trail = appTrail(pathname);
+  // The set-up has a page of its own, with no app around it, also when a person opens it again later.
+  const onSetup = setupOnly || pathname === SETUP_NAV.href;
   const signOut = async () => {
     setSigningOut(true);
     try {
@@ -113,6 +116,19 @@ export function AppShell({
     window.location.assign(signedOutTo);
   };
 
+  const userMenu = (
+    <UserMenu
+      placement={onSetup ? 'setup' : 'sidebar'}
+      user={user}
+      settings={!setupOnly && Boolean(settingsBadge || settingsTab)}
+      settingsBadge={setupOnly ? null : settingsBadge}
+      yourData={setupOnly && yourData}
+      support={setupOnly}
+      signingOut={signingOut}
+      onSignOut={() => void signOut()}
+    />
+  );
+
   return (
     // Narrower than Zernio's 240px `size/sidebar`: Madison's nav is six short entries.
     <SidebarProvider
@@ -122,32 +138,36 @@ export function AppShell({
     >
       {/* The notices of a page (NoticeBar), over the sidebar and the top bar. */}
       <div ref={setNotices} className="relative z-20 max-h-1/2 shrink-0 overflow-y-auto bg-background" />
-      <div className="relative flex min-h-0 flex-1">
-        {/* The sidebar fills what the notices leave, not the window. */}
-        <Sidebar collapsible="icon" className="absolute h-full border-r border-border">
-          <SidebarHeader>
-            <NavLink href="/" aria-label="Madison" className={cn('flex items-center px-2', companyName ? 'h-5' : 'h-8')}>
-              {/* Folded to icons, the wordmark would spill over the top bar's toggle: the cat of the tab icon stands in for it, so the
-                link is never an invisible spot. */}
-              <MadisonLogo className="h-3.5 group-data-[collapsible=icon]:hidden" />
-              <CatMark className="hidden size-4 group-data-[collapsible=icon]:block" />
-            </NavLink>
-            {/* Under the name, as text of its own: the link keeps its one name. Folded to icons, there is no room for it. */}
-            {companyName ? (
-              <p
-                data-testid="company-name"
-                title={companyName}
-                className="-mt-1.5 truncate px-2 text-xs leading-4 text-muted-foreground group-data-[collapsible=icon]:hidden"
-              >
-                {companyName}
-              </p>
-            ) : null}
-          </SidebarHeader>
-          <SidebarContent className="overflow-x-hidden">
-            <SidebarGroup className="overflow-x-hidden p-0">
-              <SidebarMenu>
-                {(setupOnly ? [] : [...(setupTab ? [SETUP_NAV] : []), ...APP_NAV, ...(accountsTab ? [ACCOUNTS_NAV] : [])]).map(
-                  ({ href, label }) => {
+      {onSetup ? (
+        <SetupFrame companyName={companyName} closes={!setupOnly} menu={userMenu}>
+          <NoticeSlotProvider value={notices}>{children}</NoticeSlotProvider>
+        </SetupFrame>
+      ) : (
+        <div className="relative flex min-h-0 flex-1">
+          {/* The sidebar fills what the notices leave, not the window. */}
+          <Sidebar collapsible="icon" className="absolute h-full border-r border-border">
+            <SidebarHeader>
+              <NavLink href="/" aria-label="Madison" className={cn('flex items-center px-2', companyName ? 'h-5' : 'h-8')}>
+                {/* Folded to icons, the wordmark would spill over the top bar's toggle: the cat of the tab icon stands in for it, so the
+                  link is never an invisible spot. */}
+                <MadisonLogo className="h-3.5 group-data-[collapsible=icon]:hidden" />
+                <CatMark className="hidden size-4 group-data-[collapsible=icon]:block" />
+              </NavLink>
+              {/* Under the name, as text of its own: the link keeps its one name. Folded to icons, there is no room for it. */}
+              {companyName ? (
+                <p
+                  data-testid="company-name"
+                  title={companyName}
+                  className="-mt-1.5 truncate px-2 text-xs leading-4 text-muted-foreground group-data-[collapsible=icon]:hidden"
+                >
+                  {companyName}
+                </p>
+              ) : null}
+            </SidebarHeader>
+            <SidebarContent className="overflow-x-hidden">
+              <SidebarGroup className="overflow-x-hidden p-0">
+                <SidebarMenu>
+                  {[...(setupTab ? [SETUP_NAV] : []), ...APP_NAV, ...(accountsTab ? [ACCOUNTS_NAV] : [])].map(({ href, label }) => {
                     const Icon = NAV_ICONS[label];
                     const active = isNavActive(pathname, href);
                     return (
@@ -166,33 +186,23 @@ export function AppShell({
                         </SidebarMenuButton>
                       </SidebarMenuItem>
                     );
-                  },
-                )}
-              </SidebarMenu>
-            </SidebarGroup>
-          </SidebarContent>
-          <SidebarFooter>
-            <UserMenu
-              user={user}
-              settings={!setupOnly && Boolean(settingsBadge || settingsTab)}
-              settingsBadge={setupOnly ? null : settingsBadge}
-              yourData={setupOnly && yourData}
-              support={setupOnly}
-              signingOut={signingOut}
-              onSignOut={() => void signOut()}
-            />
-          </SidebarFooter>
-        </Sidebar>
-        <CloseMobileNavOnMove pathname={pathname} />
-        <SidebarInset className="min-h-0 overflow-hidden">
-          <TopBarFrame>
-            <Breadcrumb trail={trail} badge={setupOnly ? null : settingsBadge} />
-          </TopBarFrame>
-          <div id="app-content" className="min-h-0 flex-1 overflow-y-auto bg-sidebar p-(--size-page-gutter)">
-            <NoticeSlotProvider value={notices}>{children}</NoticeSlotProvider>
-          </div>
-        </SidebarInset>
-      </div>
+                  })}
+                </SidebarMenu>
+              </SidebarGroup>
+            </SidebarContent>
+            <SidebarFooter>{userMenu}</SidebarFooter>
+          </Sidebar>
+          <CloseMobileNavOnMove pathname={pathname} />
+          <SidebarInset className="min-h-0 overflow-hidden">
+            <TopBarFrame>
+              <Breadcrumb trail={trail} badge={settingsBadge} />
+            </TopBarFrame>
+            <div id="app-content" className="min-h-0 flex-1 overflow-y-auto bg-sidebar p-(--size-page-gutter)">
+              <NoticeSlotProvider value={notices}>{children}</NoticeSlotProvider>
+            </div>
+          </SidebarInset>
+        </div>
+      )}
     </SidebarProvider>
   );
 }

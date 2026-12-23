@@ -4,7 +4,7 @@
 
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { CHAT_TOOLS } from '@madison/chat-tools';
+import { CHAT_TOOLS, UNATTENDED_MARK } from '@madison/chat-tools';
 import type { ZernioSource } from '../../../packages/core/madison/workspace-chat-rpc.ts';
 import type { ChatImagesLike, SandboxHold } from '../src/ports.ts';
 import { RUN_BURST, RUN_PER_SECOND } from '../src/request-rate.ts';
@@ -229,6 +229,214 @@ test('Allow resumes the chat in a new sandbox, and the allowed call passes once'
   assert.equal(h.socket.cards().length, 2);
   // The card was answered once only.
   assert.equal(h.answer(card.id, true, undefined, 'user-1'), 'This card is already closed.');
+});
+
+/** A chat whose call of ASK was allowed by `user-1`; `go` is what the model program does then. */
+async function allowedCall(isMemberId: () => Promise<boolean>, go: Program, checkMs = 50) {
+  const asked: string[] = [];
+  const h = harness({
+    deps: {
+      checkMs,
+      isMemberId: (_workspaceId, userId) => {
+        asked.push(userId);
+        return isMemberId();
+      },
+    },
+  });
+  h.container.programs = [callsTool(ASK, { name: 'Team A' }), go, answers('done')];
+  await h.send('chat-1', 'Make a group');
+  await h.settle();
+  assert.deepEqual(asked, [], 'no Allow, no question');
+  assert.equal(h.answer(h.socket.cards()[0]!.id, true, undefined, 'user-1'), null);
+  return { h, asked };
+}
+const until = async (done: () => boolean) => {
+  for (let i = 0; !done(); i += 1) {
+    assert.ok(i < 2_000, 'it did not come');
+    await new Promise((resolve) => setTimeout(resolve, 1));
+  }
+};
+const callOf = async ({ exec, request }: Parameters<Program>[0], name: string) => {
+  const headers = { 'content-type': 'application/json' };
+  const res = await request(runAddresses(exec).zernio, { method: 'POST', body: toolCall(ASK, { name }), headers });
+  return JSON.stringify(await res.json());
+};
+
+test('an Allow counts only while the person who gave it is a member; else the call gets a new card', async () => {
+  for (const [what, member, ran] of [
+    ['a member', true, 1],
+    ['removed', false, 0],
+  ] as const) {
+    const { h, asked } = await allowedCall(async () => member, callsTool(ASK, { name: 'Team A' }));
+    await h.settle();
+    assert.deepEqual(asked, ['user-1'], what);
+    assert.equal(h.upstream.got.length, ran, what);
+    assert.equal(h.socket.cards().length, 2 - ran, what);
+  }
+});
+
+test('an Allow that could not be checked in time stays for the next try of the call', async () => {
+  let tries = 0;
+  const said: string[] = [];
+  const { h } = await allowedCall(
+    () => {
+      tries += 1;
+      return tries === 1 ? Promise.reject(new Error('down')) : tries === 2 ? new Promise(() => {}) : Promise.resolve(true);
+    },
+    async (run) => {
+      for (let i = 0; i < 3; i++) said.push(await callOf(run, 'Team A'));
+      return 0;
+    },
+  );
+  await h.settle();
+  assert.match(said[0]!, /could not check who allowed this call/);
+  assert.match(said[1]!, /could not check who allowed this call/);
+  assert.equal(h.upstream.got.length, 1);
+  assert.equal(h.socket.cards().length, 1);
+});
+
+test('an allowed call gets its answer when another call of the turn wants a card meanwhile: that card opens at the next try', async () => {
+  let member: ((is: boolean) => void) | undefined;
+  const { h } = await allowedCall(
+    () => new Promise((resolve) => (member = resolve)),
+    async (run) => {
+      let killed = false;
+      void run.killed.then(() => (killed = true));
+      const allowed = callOf(run, 'Team A');
+      await until(() => member !== undefined);
+      const token = /\/t\/([0-9a-f]{64})/.exec(runAddresses(run.exec).zernio)![1]!;
+      const other = () => h.workspace.hold(token, { toolName: `mcp__zernio__${ASK}`, input: { name: 'Team B' }, message: 'Allow?' });
+      const held = other();
+      const asked = h.workspace.askPerson(token, [
+        {
+          question: 'Which?',
+          header: 'Team',
+          multiSelect: false,
+          options: [
+            { label: 'A', description: 'a' },
+            { label: 'B', description: 'b' },
+          ],
+        },
+      ]);
+      // Longer than a card waits for the words before it: it would be open now.
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      assert.equal(h.socket.cards().length, 1);
+      member!(true);
+      assert.match((await held).reason!, /staff allowed runs now/);
+      assert.match(JSON.stringify(await asked), /staff allowed runs now/);
+      assert.doesNotMatch(await allowed, /isError":true/);
+      assert.equal(killed, false);
+      assert.equal((await other()).held, true);
+      return run.killed;
+    },
+    5_000,
+  );
+  await h.settle();
+  assert.equal(h.upstream.got.length, 1);
+  assert.deepEqual(
+    h.socket.cards().map((card) => (card.input as { name?: string }).name),
+    ['Team A', 'Team B'],
+  );
+});
+
+test('one Allow lets one call through, also when two equal calls are checked at the same time', async () => {
+  const checks: ((is: boolean) => void)[] = [];
+  const { h } = await allowedCall(
+    () => new Promise((resolve) => checks.push(resolve)),
+    async (run) => {
+      const calls = [callOf(run, 'Team A'), callOf(run, 'Team A')];
+      await until(() => checks.length === 2);
+      for (const member of checks) member(true);
+      await Promise.all(calls);
+      return run.killed;
+    },
+    5_000,
+  );
+  await h.settle();
+  assert.equal(h.upstream.got.length, 1);
+});
+
+test('an allowed call does not run when staff stop the turn while its Allow is checked', async () => {
+  let member: ((is: boolean) => void) | undefined;
+  const { h } = await allowedCall(
+    () => new Promise((resolve) => (member = resolve)),
+    async (run) => {
+      const call = callOf(run, 'Team A').catch(() => '');
+      await until(() => member !== undefined);
+      h.workspace.interruptChat('chat-1');
+      member!(true);
+      await call;
+      return run.killed;
+    },
+    5_000,
+  );
+  await h.settle();
+  assert.equal(h.upstream.got.length, 0);
+});
+
+test('an allowed call does not run when plan mode is turned on while its Allow is checked', async () => {
+  let member!: (is: boolean) => void;
+  let said = '';
+  const { h } = await allowedCall(
+    () => new Promise((resolve) => (member = resolve)),
+    async (run) => {
+      const call = callOf(run, 'Team A');
+      await new Promise((resolve) => setTimeout(resolve, 5));
+      h.workspace.setChatMode({ chatId: 'chat-1', permissionMode: 'plan' });
+      member(true);
+      said = await call;
+      return 0;
+    },
+  );
+  await h.settle();
+  assert.equal(h.upstream.got.length, 0);
+  assert.match(said, /plan mode/i);
+});
+
+test('a chat whose HOME had to be emptied goes on in a new session, with its history', async () => {
+  const h = harness();
+  h.container.programs = [answers('First'), answers('Second')];
+  await h.send('chat-1', 'Hi');
+  await h.settle();
+  h.container.helper = (argv) => (argv.includes('/opt/madison/cloud/sandbox/agent-folder.mts') ? { code: 3 } : undefined);
+  await h.send('chat-1', 'And now?');
+  await h.settle();
+  const cli = h.container.execs.filter((e) => e.argv[0] === 'claude')[1]!;
+  assert.ok(cli.argv.includes('--session-id') && !cli.argv.includes('--resume'));
+  assert.match(cli.stdin, /First/);
+  assert.ok(h.socket.texts().includes('assistant: Second'));
+  assert.equal(h.logs.filter((line) => /HOME of run \S+ could not be cleaned/.test(line)).length, 1);
+});
+
+test('a write in a scheduled run gets no card, and neither does a call that nobody could read', async () => {
+  const h = harness();
+  h.container.programs = [callsTool(ASK, { name: 'Team A' }), callsTool(ASK, { name: 'x'.repeat(300_000) })];
+  await h.send('chat-1', `Make a group\n\n${UNATTENDED_MARK} do not ask questions.`);
+  await h.settle();
+  await h.send('chat-1', 'And a big one');
+  await h.settle();
+  assert.equal(h.socket.cards().length, 0);
+  assert.equal(h.upstream.got.length, 0);
+  const said = h.socket.texts().join('\n');
+  assert.match(said, /nobody is watching to approve it/);
+  assert.match(said, /too large for a card/);
+});
+
+test('a line of output with too many values is left out, and the turn goes on', async () => {
+  const h = harness();
+  h.container.programs = [
+    async ({ out }) => {
+      const [start, ...rest] = claudeLines('sess-1', 'Hello');
+      out(start!);
+      out(`{"type":"user","message":{"content":[${'{},'.repeat(300_000)}{}]}}`);
+      for (const line of rest) out(line);
+      return 0;
+    },
+  ];
+  await h.send('chat-1', 'Hi');
+  await h.settle();
+  assert.ok(h.socket.texts().includes('assistant: Hello'));
+  assert.equal(h.logs.filter((line) => /has too many values/.test(line)).length, 1);
 });
 
 test('Deny resumes the chat with the refusal, and the call never runs', async () => {
@@ -1496,6 +1704,19 @@ test('staged ad changes: one with no workspace on file is confirmed only with th
   zernio.now = SOURCE;
   assert.equal((await decide()).status, 204);
   assert.deepEqual(decided, [`approve ${id}`]);
+});
+
+test('staged ad changes: one that was staged while the login changed is of no login of now, and can only be discarded', async () => {
+  const id = changeId('a');
+  const { h, decided } = await stagedChats({ 'chat-1': [id] }, async () => null, {
+    now: SOURCE,
+    // What the hook says when it read no source for the call.
+    staging: { zernioWorkspaceId: null, since: '' },
+  });
+  const decide = (decision: 'approve' | 'reject') => h.workspace.decideAdChange({ chatId: 'chat-1', changeId: id, decision, owner: true });
+  assert.equal((await decide('approve')).status, 409);
+  assert.equal((await decide('reject')).status, 204);
+  assert.deepEqual(decided, [`reject ${id}`]);
 });
 
 test('staged ad changes: a list names the other chats with an open change for the same campaign, and reads each change once', async () => {

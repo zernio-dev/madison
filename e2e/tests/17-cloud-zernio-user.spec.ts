@@ -3,7 +3,7 @@ import { expect, test, type Page } from '@playwright/test';
 import { inTheApp } from '../lib/account-menu';
 import { CLOUD_URL, cloudSql, fakeTurnstile, type Person, signInWithGoogle, startCloud, stopCloud, workspaceOf } from '../lib/cloud';
 import { fake, GOOGLE_CONNECTION, KEY, usual } from '../lib/fake';
-import { adsRow, chooseAdAccount, saveModelKey, step, storyStep, toastWith } from '../lib/flow';
+import { CONTINUE, adsRow, chooseAdAccount, saveModelKey, step, storyStep, toastWith } from '../lib/flow';
 import { KEYS } from '../lib/provider-keys';
 import { seedMonitoring, seedOwnChecks, type SeedTarget } from '../lib/seed';
 import { shot } from '../lib/ui';
@@ -77,7 +77,7 @@ async function atStep(number: number, title: string | RegExp): Promise<void> {
 }
 
 async function press(name: 'Continue' | 'Skip', number: number): Promise<void> {
-  const button = storyStep(page, number).getByRole('button', { name, exact: true });
+  const button = storyStep(page, number).getByRole('button', { name: name === 'Continue' ? CONTINUE : name, exact: true });
   await expect(button).toBeEnabled({ timeout: 60_000 });
   await button.click();
   await expect(storyStep(page, number)).toHaveCount(0, { timeout: 60_000 });
@@ -89,11 +89,11 @@ async function saveKey(label: 'Zernio API key', key: string): Promise<void> {
   // The field's group has the label's name too: its one input is the key.
   await field.locator('input').fill(key);
   await field.getByRole('button', { name: 'Save key' }).click();
-  // The check mark, or step 1 folds (the key is connected) with the field gone.
+  // The check mark, or the field is gone and step 1 shows the ad accounts.
   const saved = field.getByRole('img', { name: 'Saved' });
-  const folded = page.getByRole('group', { name: 'Zernio key', exact: true }).getByText('Connected', { exact: true });
+  const adAccounts = step(page, 2);
   // `first()`: both can be there for a moment.
-  await expect((label === 'Zernio API key' ? saved.or(folded) : saved).first()).toBeVisible({ timeout: 60_000 });
+  await expect((label === 'Zernio API key' ? saved.or(adAccounts) : saved).first()).toBeVisible({ timeout: 60_000 });
 }
 
 /**
@@ -124,7 +124,6 @@ async function connectZernio(person: Person): Promise<void> {
 async function toTheRules(): Promise<void> {
   await press('Continue', 1);
   await saveModelKey(page, KEYS.anthropic);
-  await press('Continue', 2);
   await atStep(3, 'Teach Madison your company');
   await press('Skip', 3);
   await atStep(4, 'Choose your starter alerts');

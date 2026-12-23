@@ -6,6 +6,8 @@ test('a read of one object is one unit, and every request with a query counts as
   assert.equal(brainReadUnits('http://s3.internal/brain/ws/acme/brain/knowledge/a.md'), 1);
   assert.equal(brainReadUnits('http://s3.internal/brain/?list-type=2&prefix=ws/acme/brain/'), 12);
   assert.equal(brainReadUnits('http://s3.internal/brain?prefix=ws/acme/brain/'), 12);
+  assert.equal(brainReadUnits('http://s3.internal/brain'), 12);
+  assert.equal(brainReadUnits('http://s3.internal/brain/'), 12);
 });
 
 test("only the brain's own prefix names a workspace", () => {

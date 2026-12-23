@@ -334,6 +334,8 @@ function codexStep(item: Record<string, unknown>): { call: CliCall; result: CliR
 const record = (v: unknown): Record<string, unknown> | null =>
   v && typeof v === 'object' && !Array.isArray(v) ? (v as Record<string, unknown>) : null;
 const str = (v: unknown): string | undefined => (typeof v === 'string' ? v : undefined);
+/** A session's id goes into the next command line: only a plain one counts. */
+const sessionId = (v: unknown): string | undefined => (typeof v === 'string' && /^[A-Za-z0-9][A-Za-z0-9_-]{0,99}$/.test(v) ? v : undefined);
 const num = (v: unknown): number | null => (typeof v === 'number' ? v : null);
 
 /** Reads one line of output; null for a line that is not JSON or says nothing Madison shows. */
@@ -350,7 +352,7 @@ export function parseLine(provider: Provider, line: string): CliEvent | null {
   if (provider === 'claude' && typeof e.parent_tool_use_id === 'string') return null;
   const out: CliEvent = {};
   if (provider === 'claude') {
-    if (e.type === 'system' && e.subtype === 'init') out.sessionId = str(e.session_id);
+    if (e.type === 'system' && e.subtype === 'init') out.sessionId = sessionId(e.session_id);
     if (e.type === 'assistant') {
       const content = record(e.message)?.content;
       const text = Array.isArray(content)
@@ -383,14 +385,14 @@ export function parseLine(provider: Provider, line: string): CliEvent | null {
     }
     if (e.type === 'result') {
       out.done = true;
-      out.sessionId = str(e.session_id);
+      out.sessionId = sessionId(e.session_id);
       if (e.is_error === true)
         out.error = { status: num(e.api_error_status), type: str(e.api_error_type) ?? str(e.subtype), text: str(e.result) ?? null };
       else if (e.is_error === false && e.subtype === 'success') out.succeeded = true;
       if (e.structured_output !== undefined) out.structured = e.structured_output;
     }
   } else if (provider === 'codex') {
-    if (e.type === 'thread.started') out.sessionId = str(e.thread_id);
+    if (e.type === 'thread.started') out.sessionId = sessionId(e.thread_id);
     const item = record(e.item);
     if (e.type === 'item.completed' && item?.type === 'agent_message') out.text = str(item.text);
     if (e.type === 'item.completed' && item?.type === 'reasoning') out.thinking = str(item.text);
@@ -405,7 +407,7 @@ export function parseLine(provider: Provider, line: string): CliEvent | null {
       out.error = { text: str(record(e.error)?.message) ?? str(e.message) ?? null };
     }
   } else {
-    if (e.type === 'init') out.sessionId = str(e.session_id);
+    if (e.type === 'init') out.sessionId = sessionId(e.session_id);
     if (e.type === 'message' && e.role === 'assistant') out.text = str(e.content);
     if (e.type === 'tool_use') out.toolCall = true;
     const id = str(e.tool_id);

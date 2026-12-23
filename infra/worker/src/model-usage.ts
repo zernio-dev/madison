@@ -27,6 +27,9 @@ const CACHED = 0.1;
 /** Bytes per token of the estimate. */
 const BYTES_PER_TOKEN = 4;
 
+const anthropicInput = (usage: Record<string, unknown>): number =>
+  count(usage.input_tokens) + count(usage.cache_creation_input_tokens) + CACHED * count(usage.cache_read_input_tokens);
+
 /** The largest usage seen in the JSON values of one answer, and whether it was the final one. */
 export class UsageMeter {
   private total = 0;
@@ -72,9 +75,18 @@ export class UsageMeter {
         continue;
       }
       // Anthropic: no total; the input arrives first, the output count grows.
-      const input = count(usage.input_tokens) + count(usage.cache_creation_input_tokens) + CACHED * count(usage.cache_read_input_tokens);
-      this.anthropicIn = Math.max(this.anthropicIn, input);
-      this.anthropicOut = Math.max(this.anthropicOut, count(usage.output_tokens));
+      // With `iterations`, each step at the provider has its own usage: only their sum has a compaction (a summary of older turns) in it.
+      const steps = Array.isArray(usage.iterations) ? usage.iterations.filter(isRecord) : [];
+      const sum = (of: (step: Record<string, unknown>) => number) =>
+        Math.max(
+          of(usage),
+          steps.reduce((total, step) => total + of(step), 0),
+        );
+      this.anthropicIn = Math.max(this.anthropicIn, sum(anthropicInput));
+      this.anthropicOut = Math.max(
+        this.anthropicOut,
+        sum((step) => count(step.output_tokens)),
+      );
       if (final && 'output_tokens' in usage) this.final = true;
     }
   }
@@ -235,9 +247,14 @@ function imagesOf(provider: string, body: Record<string, unknown>): string[] {
 
 /**
  * The most tokens a model call can use, counted when it is checked: its request at 4 bytes a token, each image at a fixed
- * count (at most a model's context together), and its largest output. `input` and `output` are the two parts.
+ * count (at most a model's context together), and its largest output. `input` and `output` are the two parts. `mostOutput`: the most that it
+ * can write; without a maximum in the request that is more than the usual output that is held for it.
  */
-export function reserveFor(provider: string, body: unknown, requestBytes: number): { tokens: number; input: number; output: number } {
+export function reserveFor(
+  provider: string,
+  body: unknown,
+  requestBytes: number,
+): { tokens: number; input: number; output: number; mostOutput: number } {
   const b = isRecord(body) ? body : {};
   const named =
     provider === 'anthropic'
@@ -253,5 +270,5 @@ export function reserveFor(provider: string, body: unknown, requestBytes: number
   const text = Math.max(0, requestBytes - imageBytes) / BYTES_PER_TOKEN;
   const seen = images.reduce((total, data) => total + Math.min(data.length / BYTES_PER_TOKEN, IMAGE_TOKENS[provider] ?? MAX_INPUT), 0);
   const input = Math.min(Math.ceil(text + seen), MAX_INPUT);
-  return { tokens: input + output, input, output };
+  return { tokens: input + output, input, output, mostOutput: largest > 0 ? output : MAX_OUTPUT };
 }

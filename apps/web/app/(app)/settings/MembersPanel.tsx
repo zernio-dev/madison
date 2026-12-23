@@ -37,7 +37,6 @@ function NewLink({ email, link, onDone }: { email: string; link: string; onDone:
         <Input readOnly value={link} aria-label="Invite link" onFocus={(event) => event.currentTarget.select()} />
         <Button
           type="button"
-          size="sm"
           variant="outline"
           onClick={() =>
             void navigator.clipboard.writeText(link).then(
@@ -49,7 +48,7 @@ function NewLink({ email, link, onDone }: { email: string; link: string; onDone:
           {copied ? <Check /> : <Copy />}
           {copied ? 'Copied' : 'Copy'}
         </Button>
-        <Button type="button" size="sm" variant="ghost" onClick={onDone}>
+        <Button type="button" variant="ghost" onClick={onDone}>
           Done
         </Button>
       </div>
@@ -125,7 +124,7 @@ export function MembersPanel() {
             value={email}
             onChange={(event) => setEmail(event.target.value)}
           />
-          <Button type="submit" size="sm" disabled={invite.isPending}>
+          <Button type="submit" disabled={invite.isPending}>
             <UserPlus />
             {invite.isPending ? 'Inviting…' : 'Invite'}
           </Button>

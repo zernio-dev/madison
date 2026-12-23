@@ -134,10 +134,10 @@ export function CloudModelChoice({
                 disabled={busy}
                 className="min-w-0 flex-1 basis-56"
               />
-              <Button type="submit" size="sm" loading={busy} disabled={draft === null || !keys.canStore}>
+              <Button type="submit" loading={busy} disabled={draft === null || !keys.canStore}>
                 {busy ? 'Saving…' : 'Save'}
               </Button>
-              <Button type="button" size="sm" variant="ghost" disabled={busy} onClick={close}>
+              <Button type="button" variant="ghost" disabled={busy} onClick={close}>
                 Cancel
               </Button>
             </div>

@@ -18,10 +18,11 @@ import { AccountsBadge, SetupBadge } from './SetupNotice';
 import { SETUP_KEY } from './use-setup';
 
 const h = vi.hoisted(() => ({
+  pathname: '/setup',
   toast: { success: vi.fn(), error: vi.fn(), warning: vi.fn(), info: vi.fn(), dismiss: vi.fn(), getToasts: () => [] },
   router: { push: vi.fn(), replace: vi.fn(), refresh: vi.fn() },
 }));
-vi.mock('next/navigation', () => ({ usePathname: () => '/setup', useRouter: () => h.router }));
+vi.mock('next/navigation', () => ({ usePathname: () => h.pathname, useRouter: () => h.router }));
 vi.mock('@/components/ui/sonner', () => ({ toast: h.toast }));
 vi.mock('@/libs/auth/client', () => ({ authClient: { signOut: vi.fn() } }));
 
@@ -273,13 +274,11 @@ describe('the Claude step while the agent misses an answer', () => {
 });
 
 describe('Claude Code on the first page', () => {
-  it('shows that Madison installed it, with its version, and asks nothing', async () => {
+  it('says nothing once Madison installed it', async () => {
     answer(atStep(setup({ claudeCode: { installed: true, version: '2.1.346' } }), 'claude'));
     open();
-    const row = await screen.findByRole('group', { name: 'Claude Code' });
-    expect(row.textContent).toContain('Installed');
-    expect(row.textContent).toContain('Version 2.1.346');
-    expect(within(row).queryByRole('button')).toBeNull();
+    await screen.findByRole('region', { name: 'Step 2 of 5: Log in to Claude' });
+    expect(screen.queryByRole('group', { name: 'Claude Code' })).toBeNull();
   });
   it('says when it does not run yet, and shows nothing when the agent service does not say', async () => {
     answer(atStep(setup({ claudeCode: { installed: false, version: null } }), 'claude'));
@@ -387,7 +386,7 @@ describe('SetupPage', () => {
     expect(await screen.findByText('Set up Madison')).toBeTruthy();
     expect(leftFor()).toEqual([]);
     // The row for Meta Ads has one button, which opens the login in Zernio.
-    expect(screen.getByRole('group', { name: 'Meta Ads' }).textContent).toBe('Meta AdsOptionalConnect');
+    expect(screen.getByRole('group', { name: 'Meta Ads' }).textContent).toBe('Meta AdsConnect');
     expect(screen.getByRole('button', { name: 'Connect Meta Ads' }).textContent).toBe('Connect');
     expect(screen.queryByRole('link', { name: /in Zernio$/ })).toBeNull();
     expect(screen.getByRole('group', { name: 'Google Ads' }).textContent).toContain('Google AdsAcme Ads123Connected');
@@ -494,9 +493,8 @@ describe('SetupPage', () => {
       await settle();
       expect(screen.getByText('Set up Madison')).toBeTruthy();
       expect(leftFor()).toEqual([]);
-      expect(row('Google Ads').getByRole('img', { name: 'Done' })).toBeTruthy();
-      expect(row('Meta Ads').queryByRole('img', { name: 'Done' })).toBeNull();
-      expect(row('Meta Ads').getByText('Optional')).toBeTruthy();
+      expect(row('Google Ads').getByText('Connected')).toBeTruthy();
+      expect(row('Meta Ads').queryByText('Connected')).toBeNull();
       expect(screen.queryByRole('group', { name: 'Rules of Google Ads' })).toBeNull();
       expect(((await screen.findByRole('button', { name: 'Continue' })) as HTMLButtonElement).disabled).toBe(false);
     });
@@ -712,7 +710,9 @@ describe('The marks of Settings (account menu) and Ad accounts (nav)', () => {
       <p>Page</p>
     </AppShell>
   );
+  // The set-up has no app around it: the marks are on every other page.
   beforeEach(() => {
+    h.pathname = '/';
     window.matchMedia = vi.fn().mockReturnValue({ matches: false, addEventListener: vi.fn(), removeEventListener: vi.fn() });
   });
   it('has a badge while a connection needs a person', async () => {

@@ -188,10 +188,10 @@ export function CloudKeyRow({
               disabled={busy || !canStore}
               className="min-w-0 flex-1 basis-56"
             />
-            <Button type="submit" size="sm" loading={busy} disabled={!canStore}>
+            <Button type="submit" loading={busy} disabled={!canStore}>
               {busy ? 'Checking…' : 'Save key'}
             </Button>
-            <Button type="button" size="sm" variant="ghost" disabled={busy} onClick={() => (clear(), onClose())}>
+            <Button type="button" variant="ghost" disabled={busy} onClick={() => (clear(), onClose())}>
               Cancel
             </Button>
             {name === 'zernio' ? null : <GetKeyLink name={name} />}

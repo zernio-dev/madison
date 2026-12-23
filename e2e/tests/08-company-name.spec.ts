@@ -31,13 +31,13 @@ test('the first-run page asks for the company name, and writes it with no change
   await signedIn(page);
   await expect(page.getByRole('heading', { name: 'Set up Madison' })).toBeVisible();
   await expect(card(page)).toBeVisible();
-  // The sidebar shows no name while the file has the example's.
+  // The top of the page shows no name while the file has the example's.
   await expect(page.getByTestId('company-name')).toHaveCount(0);
   await card(page).getByLabel('Company name').fill('  Dani’s Bikes: "the best"  ');
   await card(page).getByRole('button', { name: 'Save name' }).click();
-  // The card stays as a done row with the name, and no field.
-  await expect(card(page).getByLabel('Company name')).toHaveCount(0, { timeout: 60_000 });
-  await expect(card(page)).toContainText('Dani’s Bikes: "the best"');
+  // The card is gone, and the name is at the top of the page, as it was typed, without the spaces around it.
+  await expect(card(page)).toHaveCount(0, { timeout: 60_000 });
+  await expect(page.getByTestId('company-name')).toHaveText('Dani’s Bikes: "the best"', { timeout: 60_000 });
   // The file has the name as a text, and the id as it was. It is committed on main of company/ by Madison, with nothing left over.
   expect(file()).toMatch(/^ {2}id: acme\b/m);
   expect(file()).toContain('Dani’s Bikes');
@@ -46,7 +46,6 @@ test('the first-run page asks for the company name, and writes it with no change
   await page.reload();
   await expect(page.getByRole('heading', { name: 'Set up Madison' })).toBeVisible();
   await expect(card(page).getByLabel('Company name')).toHaveCount(0);
-  // Under the Madison name in the sidebar, as it was typed, without the spaces around it.
   await expect(page.getByTestId('company-name')).toHaveText('Dani’s Bikes: "the best"');
 });
 
@@ -54,7 +53,7 @@ test('after a restart the owner still logs in with the key, and the page does no
   restartStack();
   await signedIn(page);
   await expect(page.getByRole('heading', { name: 'Set up Madison' })).toBeVisible();
-  await expect(card(page)).toContainText('Dani’s Bikes');
-  await expect(card(page).getByLabel('Company name')).toHaveCount(0);
+  await expect(page.getByTestId('company-name')).toContainText('Dani’s Bikes');
+  await expect(card(page)).toHaveCount(0);
   expect(file()).toMatch(/^ {2}id: acme\b/m);
 });

@@ -7,7 +7,7 @@ import { STORY_STEPS, storyOf } from '@madison/core/madison/setup/story';
 import type { RulesStatus } from '@madison/core/madison/setup/rules-contract';
 
 import { ANTHROPIC_KEY_KEY } from '../claude-login/anthropic-key-api';
-import { Connections } from './Connections';
+import { chosenPlatforms, Connections } from './Connections';
 import { SetupPage } from './SetupPage';
 
 vi.mock('next/navigation', () => ({
@@ -122,12 +122,12 @@ describe('the set-up steps', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Save name' }));
     await vi.waitFor(() => expect(names).toEqual([{ name: 'Dani Bikes' }]));
     await vi.waitFor(() => expect(screen.queryByLabelText('Company name')).toBeNull());
-    // The card stays as a done row with the saved name.
-    expect(screen.getByRole('group', { name: 'Your company' }).textContent).toContain('Dani Bikes');
+    // The card is gone: the top of the page has the name.
+    await vi.waitFor(() => expect(screen.queryByRole('group', { name: 'Your company' })).toBeNull());
     // It is a card of the first step, above the key and the ad accounts, which have no "Step N" names of their own: the story has them.
     expect(screen.getByRole('region', { name: 'Step 1 of 5: Connect your ads' })).toBeTruthy();
     expect(screen.queryAllByRole('group', { name: /^Step \d/ })).toHaveLength(0);
-    expect(screen.getByRole('group', { name: 'Zernio' })).toBeTruthy();
+    expect(screen.getByRole('group', { name: 'Choose your ad accounts' })).toBeTruthy();
   });
   it('shows Claude as a done row once it is logged in: no line for a key typed here, or the kind of login', async () => {
     fetchMock.mockImplementation(async (input) =>
@@ -165,23 +165,33 @@ describe('the set-up steps', () => {
       cleanup();
     }
   });
-  it('folds the Zernio key while it works, and opens it when it does not', async () => {
+  it('says nothing of Zernio while it works, and shows only its buttons when it does not', async () => {
     current = setup({ ads: [none('google'), none('meta')] });
     open();
-    const key = await screen.findByRole('group', { name: 'Zernio' });
-    expect(key.textContent).toBe('ZernioConnectedAPI key');
-    expect(within(key).queryByLabelText('Zernio API key')).toBeNull();
+    await screen.findByRole('group', { name: 'Choose your ad accounts' });
+    expect(screen.queryByRole('group', { name: 'Zernio' })).toBeNull();
     cleanup();
     current = setup({ zernio: 'no_key', zernioKey: { source: 'none', last4: null, canStore: true }, ads: [none('google'), none('meta')] });
     open();
     expect(await screen.findByRole('button', { name: 'Log in with Zernio' })).toBeTruthy();
     expect(screen.getByRole('button', { name: 'Use an API key' })).toBeTruthy();
-    // The markers show 1 and 2, as in Settings, not an empty dot.
-    const marker = (name: string) => screen.getByRole('group', { name }).querySelector('span[aria-hidden]')?.textContent;
-    expect([marker('Zernio'), marker('Choose your ad accounts')]).toEqual(['1', '2']);
-    // The ad accounts wait for the key.
-    expect(screen.getByRole('group', { name: 'Choose your ad accounts' }).textContent).toContain('Connect Zernio first.');
+    expect(screen.getByRole('group', { name: 'Zernio' }).textContent).toBe('Log in with ZernioUse an API key');
+    // The ad accounts come after it, and so does Continue.
+    expect(screen.queryByRole('group', { name: 'Choose your ad accounts' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Continue' })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Use an API key' }));
+    expect(screen.getByLabelText('Zernio API key')).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Add API key' })).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    expect(screen.getByRole('button', { name: 'Log in with Zernio' })).toBeTruthy();
     expect(screen.queryByRole('button', { name: 'Choose ad account' })).toBeNull();
+  });
+  it('shows the key field at once where there is no Zernio login to choose', async () => {
+    current = setup({ zernio: 'no_key', zernioKey: { source: 'none', last4: null, canStore: true, noLogin: true } });
+    open();
+    expect(await screen.findByLabelText('Zernio API key')).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Add API key' })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: /Cancel|Continue|Log in/ })).toBeNull();
   });
   it('says Reconnect, with the button for it, when Zernio refuses the login that is in use', async () => {
     current = setup({ zernio: 'wrong_key', zernioKey: { source: 'login', last4: null, canStore: true } });
@@ -288,22 +298,10 @@ describe('the set-up steps', () => {
 });
 
 describe('Connections: the ad accounts of the set-up page', () => {
-  const step = (answer: SetupAnswer) => {
-    render(
-      <QueryClientProvider client={new QueryClient()}>
-        <Connections setup={answer} guided part="connect" />
-      </QueryClientProvider>,
-    );
-    return screen.getByRole('group', { name: 'Choose your ad accounts' }).querySelector('span[aria-hidden]');
-  };
-
-  it('is done only with an ad account chosen, also while Zernio does not answer: as the end of the set-up', () => {
+  it('counts a platform as connected only with an ad account chosen, also while Zernio does not answer: as the end of the set-up', () => {
     const unknown = (platform: 'google' | 'meta', customerId: string | null) => ads(platform, { state: 'unknown', customerId });
-    expect(step(setup({ zernio: 'unknown', ads: [unknown('google', null), unknown('meta', null)] }))?.textContent).toBe('2');
-    cleanup();
-    expect(
-      step(setup({ zernio: 'unknown', ads: [unknown('google', '1234567890'), unknown('meta', null)] }))?.querySelector('svg'),
-    ).toBeTruthy();
+    expect(chosenPlatforms([unknown('google', null), unknown('meta', null)])).toEqual([]);
+    expect(chosenPlatforms([unknown('google', '1234567890'), unknown('meta', null)])).toEqual(['google']);
   });
 });
 

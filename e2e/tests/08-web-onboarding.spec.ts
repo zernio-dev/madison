@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { expect, test, type Page } from '@playwright/test';
 
 import { fake, KEY, UNKNOWN_KEY, usual } from '../lib/fake';
-import { chooseAdAccount, storyStep, toastWith } from '../lib/flow';
+import { CONTINUE, chooseAdAccount, storyStep, toastWith } from '../lib/flow';
 import { compose, freshMadison, ROOT, sql, waitHealthy } from '../lib/stack';
 import { shot, signInWith, textOf } from '../lib/ui';
 
@@ -30,12 +30,12 @@ const claudeRow = (p: Page) => p.getByRole('group', { name: 'Claude', exact: tru
 const keyField = (p: Page) => claudeRow(p).locator('input#anthropic-key');
 const saveKey = async (p: Page, value: string) => {
   await keyField(p).fill(value);
-  await claudeRow(p).getByRole('button', { name: 'Save', exact: true }).click();
+  await storyStep(p, 2).getByRole('button', { name: 'Save and continue' }).click();
 };
 const logs = () => compose('logs', '--no-color', 'web', 'agent');
 /** A button of the step of the story that the page shows. */
 const press = async (p: Page, number: number, name: 'Continue' | 'Skip' | 'Back') => {
-  const button = storyStep(p, number).getByRole('button', { name, exact: true });
+  const button = storyStep(p, number).getByRole('button', { name: name === 'Continue' ? CONTINUE : name, exact: true });
   await expect(button).toBeEnabled({ timeout: 120_000 });
   await button.click();
 };
@@ -83,9 +83,9 @@ test('the company name is saved in madison.yaml, with a commit', async () => {
   const card = page.getByRole('group', { name: 'Your company' });
   await card.getByLabel('Company name').fill('Web Onboarding Shop');
   await card.getByRole('button', { name: 'Save name' }).click();
-  // The card stays as a done row with the name.
-  await expect(card.getByLabel('Company name')).toHaveCount(0, { timeout: 60_000 });
-  await expect(card).toContainText('Web Onboarding Shop');
+  // The card is gone, and the name is at the top of the page.
+  await expect(card).toHaveCount(0, { timeout: 60_000 });
+  await expect(page.getByTestId('company-name')).toHaveText('Web Onboarding Shop', { timeout: 60_000 });
   expect(readFileSync(join(COMPANY, 'madison.yaml'), 'utf8')).toContain('Web Onboarding Shop');
   expect(git('status', '--porcelain')).toBe('');
   await shot(page, 'name-saved');
@@ -103,12 +103,11 @@ test('one ad account, then Continue: the Claude step asks for the sign-in, and i
   await expect(claudeRow(page).getByRole('button', { name: 'Use your Claude subscription' })).toBeVisible();
   await expect(claudeRow(page).locator('code')).toHaveCount(0);
   await expect(claudeRow(page).locator('input')).toHaveCount(1);
-  // Claude Code: Madison installs it, and the page says so, with its version. Nothing to do.
-  const claudeCode = page.getByRole('group', { name: 'Claude Code' });
-  await expect(claudeCode).toContainText('Installed', { timeout: 60_000 });
-  await expect(claudeCode).toContainText(/Version \d+\.\d+\.\d+/);
-  await expect(step.getByRole('button', { name: 'Continue', exact: true })).toBeDisabled();
-  await expect(step).toContainText('Log in to Claude first.');
+  // Claude Code: Madison installed it, so the page has nothing to say about it.
+  await expect(page.getByRole('group', { name: 'Claude Code' })).toHaveCount(0, { timeout: 60_000 });
+  // The save of the key is the one main button.
+  await expect(step.getByRole('button', { name: 'Save and continue' })).toBeVisible();
+  await expect(step.getByRole('button', { name: 'Continue', exact: true })).toHaveCount(0);
   // The step is kept on the server: a reload opens it again.
   await page.reload();
   await expect(storyStep(page, 2)).toBeVisible({ timeout: 60_000 });
@@ -134,21 +133,11 @@ test('the right key is checked, saved encrypted, and the agent signs in with it:
   await expect(keyField(page)).toHaveCount(0, { timeout: 30_000 });
   await expect.poll(() => sql("select last4 from madison_secrets where name = 'anthropic-api-key'"), { timeout: 30_000 }).toBe('k7q2');
   expect(sql("select position('api03' in sealed) from madison_secrets where name = 'anthropic-api-key'")).toBe('0');
-  // The agent takes it over its callback route, with no restart of its container: Claude then is a done row, with nothing of the key.
-  await expect
-    .poll(
-      async () => {
-        await page.reload();
-        await expect(page.getByRole('heading', { name: 'Set up Madison' })).toBeVisible({ timeout: 30_000 });
-        return (
-          (await claudeRow(page)
-            .textContent()
-            .catch(() => '')) ?? ''
-        );
-      },
-      { timeout: 120_000, intervals: [3_000] },
-    )
-    .toContain('Connected');
+  // The agent takes it over its callback route, with no restart of its container, and the set-up goes on by itself.
+  await expect(storyStep(page, 3)).toBeVisible({ timeout: 120_000 });
+  // Back shows Claude as a done row, with nothing of the key.
+  await press(page, 3, 'Back');
+  await expect(claudeRow(page)).toContainText('Connected', { timeout: 60_000 });
   await expect(claudeRow(page)).not.toContainText('k7q2');
   await shot(page, 'anthropic-key-saved');
   for (const secret of [API_KEY, WRONG_KEY, TOKEN]) {
@@ -167,8 +156,7 @@ const edited = (path: string, line: string) => `${readFileSync(join(COMPANY, pat
 
 test('the Brain step is optional: Skip keeps the example brain, and it can be filled after all', async () => {
   const step = brainStep(page);
-  await expect(step).toContainText('Optional', { timeout: 60_000 });
-  await expect(step.getByRole('radio', { name: 'Import' })).toBeVisible();
+  await expect(step.getByRole('radio', { name: 'Import' })).toBeVisible({ timeout: 60_000 });
   await shot(page, 'brain-step');
   // Nothing in the brain yet: Build is the main button, and Skip the way past it.
   await expect(step.getByRole('button', { name: 'Continue', exact: true })).toHaveCount(0);
@@ -286,7 +274,7 @@ test('the starter rules: Accept saves one rule in Zernio, turned on; nothing is 
   const step = storyStep(page, 4);
   const list = step.getByRole('region', { name: 'Suggested for your account' });
   await expect(list).toBeVisible({ timeout: 120_000 });
-  await expect(step).toContainText('Optional');
+  await expect(step.getByRole('button', { name: 'Continue without these alerts' })).toBeVisible();
   const before = await fake.automations();
   const first = list.getByRole('listitem').first();
   const name = (await first.getAttribute('aria-label')) ?? '';

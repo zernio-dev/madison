@@ -83,14 +83,7 @@ export function describeKey(key: ZernioKeyStatus | null): string | null {
   return key?.source === 'stored' ? 'API key' : null;
 }
 
-/** `optional`: another ad platform is set already, so a platform with no ad account is a choice and not a thing to do. */
-export function adsText(
-  { state, issues }: Pick<AdsConnection, 'state' | 'issues'>,
-  { optional = false }: { optional?: boolean } = {},
-): StateText {
-  if (optional && (state === 'not_chosen' || state === 'missing')) {
-    return { label: 'Optional', variant: 'neutral', help: null };
-  }
+export function adsText({ state, issues }: Pick<AdsConnection, 'state' | 'issues'>): StateText {
   switch (state) {
     case 'connected':
       return issues.length > 0

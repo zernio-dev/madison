@@ -10,6 +10,7 @@ import type { StagedConflict } from '@madison/core/madison/brain/store/chat-stag
 
 import { Button } from '@/components/ui/button';
 import { Callout } from '@/components/ui/callout';
+import { CHOICE_TILE, CHOSEN_TILE } from '@/components/ui/choice-tile';
 import { Folder, Globe, Upload } from '@/components/ui/icons';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
@@ -29,6 +30,7 @@ import { brainRunQuery, type StagedFile } from './brain-run';
 import { saveStory } from './connect-api';
 import { keepTyped, type Typed, typedBefore } from './brain-form';
 import { SetupStep } from './SetupStep';
+import { StoryAction } from './StoryAction';
 import { SETUP_KEY } from './use-setup';
 
 const RUN_POLL_MS = 10 * 1000;
@@ -202,9 +204,11 @@ function RunState({
       ) : null}
       <div className="flex flex-wrap gap-2">
         {staged.length > 0 ? (
-          <Button size="sm" onClick={() => void decide('approve')} disabled={waiting} loading={waiting && deciding === 'approve'}>
-            {waiting && deciding === 'approve' ? 'Publishing…' : conflict ? 'Publish my version' : 'Publish to the brain'}
-          </Button>
+          <StoryAction>
+            <Button size="lg" onClick={() => void decide('approve')} disabled={waiting} loading={waiting && deciding === 'approve'}>
+              {waiting && deciding === 'approve' ? 'Publishing…' : conflict ? 'Publish my version' : 'Publish to the brain'}
+            </Button>
+          </StoryAction>
         ) : null}
         {conflict && staged.length > 0 ? (
           <Button
@@ -226,7 +230,7 @@ function RunState({
   );
 }
 
-/** The two choices, as one control of two bordered buttons: the chosen one is filled. */
+/** The two choices, as two tiles: the chosen one has the dark frame. */
 function ChoiceToggle({ value, onChange }: { value: Choice; onChange: (choice: Choice) => void }) {
   const options: Array<{ choice: Choice; label: string; icon: typeof Upload }> = [
     { choice: 'website', label: 'From a website', icon: Globe },
@@ -243,13 +247,9 @@ function ChoiceToggle({ value, onChange }: { value: Choice; onChange: (choice: C
             role="radio"
             aria-checked={chosen}
             onClick={() => onChange(choice)}
-            className={cn(
-              'inline-flex h-9 items-center justify-center gap-1.5 rounded-md border px-3 text-sm font-medium transition-colors',
-              'focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1 focus-visible:ring-offset-background',
-              chosen ? 'border-foreground bg-foreground text-background' : 'border-input bg-card text-foreground hover:bg-muted',
-            )}
+            className={cn(CHOICE_TILE, 'focus-visible:outline-2 focus-visible:outline-ring', chosen && CHOSEN_TILE)}
           >
-            <Icon aria-hidden className="size-4" />
+            <Icon aria-hidden className="size-5" />
             {label}
           </button>
         );
@@ -354,7 +354,7 @@ function WebsiteChoice({
 
   if (!canRun) return <p className="type-body text-muted-foreground">Log in to {runtime} first, or skip this step.</p>;
   return (
-    <form onSubmit={start} className="space-y-3">
+    <form id="brain-website-form" onSubmit={start} className="space-y-6 pt-2">
       {problem ? <Callout tone="danger">{problem}</Callout> : null}
       <div className="grid gap-2 @md:grid-cols-2">
         <div className="space-y-1">
@@ -383,9 +383,11 @@ function WebsiteChoice({
           />
         </div>
       </div>
-      <Button type="submit" loading={starting}>
-        {starting ? 'Starting…' : 'Build my brain'}
-      </Button>
+      <StoryAction>
+        <Button type="submit" form="brain-website-form" size="lg" loading={starting}>
+          {starting ? 'Starting…' : 'Build my brain'}
+        </Button>
+      </StoryAction>
       {starting ? <WaitStatus /> : null}
     </form>
   );
@@ -439,8 +441,7 @@ export function BrainStep({
     ) : (
       <p className="type-body text-muted-foreground">The brain can't be read now. Skip this step, and fill it later on the Brain page.</p>
     );
-  if (!brain.data.starter)
-    return <SetupStep title="Your brain" state="done" pill={{ label: 'Ready', variant: 'success' }} line="Madison knows your company." />;
+  if (!brain.data.starter) return <SetupStep title="Your brain" state="done" line="Madison knows your company." />;
   if (run) return <RunState id={run} onGone={forgetRun} onFilesWait={onFilesWait} onPublished={onPublished} onModel={onModel} />;
 
   // The build's chat runs on the install's runtime, which needs its own login: Claude's, Codex's sign-in, or a Gemini key.

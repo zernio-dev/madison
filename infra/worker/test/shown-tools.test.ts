@@ -2,6 +2,7 @@
 // platform wires them. The chat gets the call and its result as events of madison-agentd's shape, whatever CLI made it; a wrong
 // input, a turn that ended and a job put nothing in a chat.
 
+import './long-timers.ts';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { CHAT_TOOLS } from '@madison/chat-tools';
@@ -660,7 +661,7 @@ test('a call that used its Allow is not asked for again after its turn failed, a
 test('a run that a suspension stops cannot use the Allow of its person any more', async () => {
   const CALL = { toolName: 'mcp__zernio__posts_create', input: { text: 'Hi' } };
   let suspended = false;
-  let usedLate: boolean | undefined;
+  let usedLate: boolean | null | undefined;
   const h = harness({
     limiter: {
       allow: async () => ({ ok: true }),
@@ -920,7 +921,7 @@ test('while a call waits to open its Allow card, a call that has its Allow does 
   const OTHER = { toolName: 'mcp__zernio__posts_delete', input: { postId: 'p1' } };
   const h = harness({ deps: { textFirstMs: 20 } });
   const token = (ctx: Parameters<Program>[0]) => /\/t\/([0-9a-f]{64})/.exec(JSON.stringify(ctx.exec.argv))![1]!;
-  const used: boolean[] = [];
+  const used: (boolean | null)[] = [];
   h.container.programs = [
     async (ctx) => {
       await h.workspace.hold(token(ctx), { ...ALLOWED, message: 'Allow?' });

@@ -81,7 +81,7 @@ jobs:
         run: node --test scripts/cloud/hyperdrive.test.mjs scripts/cloud/gateway-token.test.mjs scripts/cloud/zernio-client.test.mjs
       # The suite itself runs in e2e.yml. A spec that is in no part of it, or in two, fails here.
       - name: Test the parts of the browser suite
-        run: node --test e2e/parts.test.mjs
+        run: node --test e2e/parts.test.mjs e2e/after-deploy.test.mjs
       - name: Test the example for builders
         run: node --test examples/build-on-zernio/first-steps.test.mjs
 

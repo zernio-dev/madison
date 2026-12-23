@@ -44,7 +44,7 @@ export function MemberSetup({ waits, asked = null }: { waits: boolean; asked?: s
 function OwnerFirst() {
   const { data: people, isPending } = useWorkspacePeople();
   return (
-    <div className="mx-auto w-full max-w-3xl space-y-4 py-4">
+    <div className="mx-auto w-full max-w-lg space-y-4 py-4">
       <h1 className="type-page-title">Madison is not ready yet</h1>
       {isPending ? (
         <Skeleton className="h-5 w-80 max-w-full" aria-label="Loading the owner" />
@@ -67,7 +67,7 @@ function MemberStatus() {
         ]
       : [];
   return (
-    <div className="mx-auto w-full max-w-3xl space-y-4 py-4">
+    <div className="mx-auto w-full max-w-lg space-y-4 py-4">
       <h1 className="type-page-title">Set up Madison</h1>
       <MemberNote />
       {rows.length > 0 ? (

@@ -104,6 +104,8 @@ export type ToolsDeps = {
   fetch: typeof fetch;
   resolve?: Resolve;
   log?: (line: string) => void;
+  /** For the line of a page that was asked for: never left out (log-share.ts). The day's cap bounds them. Default `log`. */
+  logOpened?: (line: string) => void;
   /** The time limit of showTool; tests give a short one. */
   showMs?: number;
 };
@@ -390,6 +392,7 @@ async function openPage(
   deps: ToolsDeps,
 ): Promise<Response> {
   const log = deps.log ?? (() => {});
+  const logOpened = deps.logOpened ?? log;
   const verdict = await deps.webFetch(token).catch((): FetchVerdict => ({ ok: false, message: '', unchecked: true }));
   if (!verdict.ok) {
     log(webFetchLogLine(workspaceId, url, verdict.unchecked ? 'failed' : 'capped'));
@@ -397,11 +400,11 @@ async function openPage(
   }
   try {
     const page = await fetchPublicPage(url, { fetch: deps.fetch, refusal, ...(deps.resolve ? { resolve: deps.resolve } : {}) });
-    log(webFetchLogLine(workspaceId, page.url, page.status, page.bytes));
+    logOpened(webFetchLogLine(workspaceId, page.url, page.status, page.bytes));
     if (page.status >= 400) return toolText(id, `The page answered ${page.status}.`, true);
     return toolText(id, pageForModel(page));
   } catch (err) {
-    log(webFetchLogLine(workspaceId, url, 'failed'));
+    logOpened(webFetchLogLine(workspaceId, url, 'failed'));
     return toolText(id, err instanceof WebFetchError ? err.message : 'The page could not be fetched.', true);
   }
 }

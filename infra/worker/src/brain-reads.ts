@@ -15,8 +15,11 @@ export const BRAIN_READS_BLOCK = 200;
 /** A list of files costs about 12 times a read (R2's class A and class B requests). */
 const LIST_UNITS = 12;
 
-/** Only the read of one object has no query: any other request counts as a list. */
-export const brainReadUnits = (url: string): number => (new URL(url).search === '' ? 1 : LIST_UNITS);
+/** Only the read of one object names a file and has no query: any other request, also of the bucket alone, counts as a list. */
+export const brainReadUnits = (url: string): number => {
+  const { search, pathname } = new URL(url);
+  return search === '' && /^\/[^/]+\/[^/]/.test(pathname) ? 1 : LIST_UNITS;
+};
 
 /** The workspace of a mount's prefix (`ws/<id>/brain/`, packages/core/madison/brain/store/mount.ts); null for another prefix. */
 export const workspaceOfMount = (prefix: string | undefined): string | null => /^ws\/([^/]+)\/brain\/?$/.exec(prefix ?? '')?.[1] ?? null;

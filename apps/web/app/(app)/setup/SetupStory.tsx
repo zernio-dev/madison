@@ -1,7 +1,7 @@
 'use client';
 
-import { type ReactNode, useEffect, useRef, useState } from 'react';
-import { useMutation, useQueryClient } from '@tanstack/react-query';
+import { type ReactNode, useCallback, useEffect, useRef, useState } from 'react';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 
 import type { NextRuns, SetupAnswer, SetupStory as SetupStoryState, StoryOutcome, StoryStepId } from '@madison/core/madison';
 import { PROVIDER_LABELS } from '@madison/core/madison/providers/providers';
@@ -14,6 +14,7 @@ import { toast } from '@/components/ui/sonner';
 
 import { providerState, useModelStatus } from '../model-provider/model-api';
 import { NewRuleButton } from '../rules/NewRuleButton';
+import { SUGGESTIONS_QUERY } from '../rules/rules-api';
 import { RuleSuggestions } from '../rules/RuleSuggestions';
 import { modelNeedOf } from '../rules/RuleWords';
 import { useZernioLogin } from '../settings/cloud-keys-api';
@@ -26,18 +27,20 @@ import type { ConnectReturnState } from './use-connect-return';
 import { useNoAdAccount } from './use-no-ad-account';
 import { SETUP_KEY } from './use-setup';
 
-/** The name of each step. A line under it only where the person cannot act without it. */
+const MODEL_LINE = 'Madison thinks with your own model.';
+
+/** The name of each step, and one short line that says what it is for. */
 const STEP_TEXT: Record<StoryStepId, { title: string; text: string | null }> = {
-  connect: { title: 'Connect your ads', text: null },
-  claude: { title: 'Log in to Claude', text: null },
-  brain: { title: 'Teach Madison your company', text: null },
-  rules: { title: 'Choose your starter alerts', text: null },
-  done: { title: 'Madison is ready', text: null },
+  connect: { title: 'Connect your ads', text: 'Madison watches the ad accounts that you choose.' },
+  claude: { title: 'Log in to Claude', text: MODEL_LINE },
+  brain: { title: 'Teach Madison your company', text: 'From your website, Madison learns what you sell and to whom.' },
+  rules: { title: 'Choose your starter alerts', text: 'Madison tells you when one of these happens.' },
+  done: { title: 'Madison is ready', text: 'This is what happens next.' },
 };
 
 const RUNTIME_TEXT = {
-  codex: { title: 'Set up OpenAI', text: null },
-  gemini: { title: 'Set up Gemini', text: null },
+  codex: { title: 'Set up OpenAI', text: MODEL_LINE },
+  gemini: { title: 'Set up Gemini', text: MODEL_LINE },
 };
 
 /**
@@ -48,14 +51,14 @@ const RUNTIME_TEXT = {
  * provider before it running, and the step says so. With no answer of the agent, it claims nothing.
  */
 function modelStepText(setup: SetupAnswer, model: ReturnType<typeof useModelStatus>['data']): { title: string; text: string | null } {
-  if (setup.cloud) return { title: 'Choose your model', text: null };
+  if (setup.cloud) return { title: 'Choose your model', text: MODEL_LINE };
   const runtime = setup.model?.runtime;
   const agent = model?.agent;
   // The agent starts and checks the chosen provider; what ran before runs until then (an agent that reports `starting`).
   if (model && agent?.starting) {
     const { chosen } = providerState(model);
     // The panel of the step says what starts, and the last failure when the agent tries a failed one again.
-    if (agent.starting === chosen) return { title: `Set up ${PROVIDER_LABELS[chosen]}`, text: null };
+    if (agent.starting === chosen) return { title: `Set up ${PROVIDER_LABELS[chosen]}`, text: MODEL_LINE };
   }
   if (runtime === 'codex' || runtime === 'gemini') return RUNTIME_TEXT[runtime];
   if (!model || !agent) return STEP_TEXT.claude;
@@ -228,9 +231,25 @@ export function SetupStory({
   const busy = save.isPending || done.isPending;
   const error = save.error ?? done.error;
 
-  const back = index > 0 ? () => (save.reset(), setViewing(story.steps[index - 1]!.id)) : undefined;
+  // "Save and continue" of the model's key: the agent takes a key in a moment, and then the set-up goes on by itself.
+  const [keySaved, setKeySaved] = useState(false);
+  const onKeySaved = useCallback(() => setKeySaved(true), []);
+  const { mutate: keep } = save;
+  useEffect(() => {
+    if (!keySaved || (shown === 'claude' && !step.ready)) return;
+    setKeySaved(false);
+    // Another window, or the story itself, can have gone on already.
+    if (shown === 'claude') keep({ step: 'claude', outcome: 'done' });
+  }, [keySaved, shown, step.ready, keep]);
+
+  // What the step of the alerts leaves undone, for its button.
+  const { data: suggested } = useQuery({ ...SUGGESTIONS_QUERY, enabled: false });
+  const [accepted, setAccepted] = useState(false);
+  const leavesAlerts = !accepted && (suggested?.items.length ?? 0) > 0;
+
+  const back = index > 0 ? () => (save.reset(), setKeySaved(false), setViewing(story.steps[index - 1]!.id)) : undefined;
   const { title, text } = shown === 'claude' ? modelStepText(setup, model.data) : STEP_TEXT[shown];
-  const frame = { number: index + 1, total: story.steps.length, title, text, optional: step.optional, onBack: back, busy };
+  const frame = { number: index + 1, total: story.steps.length, title, text, onBack: back, busy };
   // The step by its name: a slow publish of the brain can end while the person looks at another step.
   const goOn = (id: Exclude<StoryStepId, 'done'>) => () => save.mutate({ step: id, outcome: 'done' });
   const leave = (id: Exclude<StoryStepId, 'done'>) => () => save.mutate({ step: id, outcome: 'skipped' });
@@ -283,9 +302,10 @@ export function SetupStory({
           {...frame}
           onContinue={goOn('claude')}
           canContinue={step.ready}
-          waitFor={cloud ? 'Add a model key first.' : WAIT_FOR[setup.model?.runtime ?? 'claude']}
+          waitFor={keySaved ? 'Madison is checking the key…' : WAIT_FOR[setup.model?.runtime ?? 'claude']}
+          onKeySaved={step.ready ? undefined : onKeySaved}
         >
-          {cloud ? <CloudModelStep ready={step.ready} /> : <Connections setup={setup} guided part="claude" />}
+          {cloud ? <CloudModelStep ready={step.ready} onSaved={onKeySaved} /> : <Connections setup={setup} guided part="claude" />}
         </StoryStep>
       );
       break;
@@ -295,6 +315,7 @@ export function SetupStory({
       body = (
         <StoryStep
           {...frame}
+          text={filled ? text : `${text} You can also do this later on the Brain page.`}
           onContinue={filled ? goOn('brain') : undefined}
           onSkip={filled ? undefined : leave('brain')}
           skipLabel={filesWait ? 'Continue without publishing' : 'Skip'}
@@ -306,8 +327,8 @@ export function SetupStory({
     }
     case 'rules':
       body = (
-        <StoryStep {...frame} onContinue={goOn('rules')}>
-          <RuleSuggestions hideWhenEmpty={false} />
+        <StoryStep {...frame} onContinue={goOn('rules')} continueLabel={leavesAlerts ? 'Continue without these alerts' : 'Continue'}>
+          <RuleSuggestions hideWhenEmpty={false} quiet onAccepted={() => setAccepted(true)} />
           <NewRuleButton needs={modelNeedOf({ setup, owner: true })} />
         </StoryStep>
       );
@@ -316,6 +337,7 @@ export function SetupStory({
       body = (
         <StoryStep
           {...frame}
+          text={hasWorkingAdAccount(setup.ads) ? text : 'One thing is still missing.'}
           continueLabel={done.isPending ? 'Opening…' : 'Open Madison'}
           onContinue={() => done.mutate()}
           canContinue={!held}

@@ -4,6 +4,7 @@
 // folders here, and /opt/madison is made from the lines of the Dockerfile, so that a file missing in the image fails here.
 
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import {
@@ -231,6 +232,23 @@ test('names in HOME that no CLI writes do not stop the chats: not UTF-8, or a fi
   assert.deepEqual(readdirSync(join(home, '.claude/projects/-workspace')), []);
   assert.deepEqual(readdirSync(join(home, '.codex/sessions')), ['2025']);
   assert.equal(readFileSync(join(home, '.codex/sessions/2025/12/21/r.jsonl'), 'utf8'), 'kept');
+});
+
+test('a path in HOME that is too long for one call empties HOME, and the run has its instructions', async () => {
+  rmSync(home, { recursive: true, force: true });
+  mkdirSync(join(home, '.claude/projects/-workspace'), { recursive: true });
+  // Folder by folder, as a shell can make it: the whole path is over 4,096 bytes.
+  const deep = "const fs = require('fs'); for (let i = 0; i < 30; i++) { fs.mkdirSync('d'.repeat(200)); process.chdir('d'.repeat(200)); }";
+  execFileSync(process.execPath, ['-e', deep], { cwd: join(home, '.claude/projects/-workspace') });
+  await copyBrain(local);
+  let emptied = 0;
+  const opts = { kind: 'chat' as const, tools: CHAT_TOOLS, instructions: join(home, '.codex/AGENTS.md'), homeEmptied: () => emptied++ };
+  await layDefaults(local, opts);
+  assert.equal(emptied, 1);
+  assert.deepEqual(readdirSync(home), ['.codex']);
+  assert.match(readFileSync(join(home, '.codex/AGENTS.md'), 'utf8'), /^You are Madison/);
+  await layDefaults(local, opts);
+  assert.equal(emptied, 1);
 });
 
 test('a brain that cannot be read is an error, never a company with no files', async () => {

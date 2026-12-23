@@ -7,7 +7,7 @@ import { test } from 'node:test';
 
 const SCRIPT = new URL('./nothing-left.sh', import.meta.url).pathname;
 const WORKFLOW = readFileSync(new URL('../workflows/cloud-deploy.yml', import.meta.url), 'utf8');
-const STEPS = WORKFLOW.slice(WORKFLOW.indexOf('\n  deploy:\n')).split(/\n(?= {6}- )/);
+const STEPS = WORKFLOW.slice(WORKFLOW.indexOf('\n  deploy:\n'), WORKFLOW.indexOf('\n  clean:\n')).split(/\n(?= {6}- )/);
 const at = (text) => {
   const found = STEPS.findIndex((step) => step.includes(text));
   assert.ok(found > 0, text);
@@ -111,4 +111,12 @@ test('cloud-deploy.yml: the last step of a red run says that the new version is 
     spawnSync('bash', ['-c', script], { env: { PATH: process.env.PATH, REPOSITORY, GITHUB_SHA: 'a'.repeat(40) }, encoding: 'utf8' }).stdout;
   assert.match(say('zernio-dev/madison-dev'), /^::error::The new version of the app IS live, .* To go back: push a revert to main\n$/);
   assert.ok(say('zernio-dev/madison').endsWith(`--ref <older tag> -f replaces=${'a'.repeat(40)}\n`));
+});
+
+test('cloud-deploy.yml: the job that deletes the built app has that right alone, no secret and no code of the repository', () => {
+  const clean = WORKFLOW.slice(WORKFLOW.indexOf('\n  clean:\n'));
+  assert.ok(clean.includes('\n    needs: [build, deploy]\n    if: ${{ always() && !github.event.repository.private }}\n'));
+  assert.ok(clean.includes('\n    permissions:\n      actions: write\n    steps:\n'));
+  assert.doesNotMatch(clean, /secrets|environment:|uses:/);
+  assert.equal(WORKFLOW.match(/actions: write/g).length, 1);
 });

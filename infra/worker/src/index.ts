@@ -31,7 +31,7 @@ import { dropChatImages, readChatImage, saveChatImages } from '../../../packages
 import { sniffImageType } from '../../../packages/core/madison/chat/sniff-image-type.ts';
 import { brainMount } from '../../../packages/core/madison/brain/store/mount.ts';
 import { setCloudChatObjects, type WorkspaceChatObject } from '../../../packages/core/madison/chat/agent-backend.ts';
-import { isMemberEmail } from '../../../packages/core/madison/members/members.ts';
+import { isMemberEmail, roleOf } from '../../../packages/core/madison/members/members.ts';
 import { publishChatReport } from '../../../packages/core/madison/repositories/chat-reports.repository.ts';
 import { readWorkspaceKey } from '../../../packages/core/madison/secrets/workspace-key.ts';
 import { readWorkspaceModelChoice } from '../../../packages/core/madison/secrets/workspace-model-choice.ts';
@@ -39,7 +39,7 @@ import { withMadisonRequest, withMadisonWorkspace } from '../../../packages/core
 import { runCloudAction } from '../../../packages/core/madison/agent-actions/run-cloud-action.ts';
 import { sameSource } from '../../../packages/core/madison/zernio-login/zernio-source.ts';
 import { workspaceZernioCredential } from '../../../packages/core/madison/zernio-login/workspace-credential.ts';
-import { INACTIVITY_MS, homesPrefix, LAUNCH_MS, PLAIN_ID, WORKSPACE_ID } from './config.ts';
+import { INACTIVITY_MS, MAX_STREAMS, homesPrefix, LAUNCH_MS, PLAIN_ID, WORKSPACE_ID } from './config.ts';
 import { handleOutbound, type HookProps } from './outbound.ts';
 import { homeCopies, listHomes } from './home-copies.ts';
 import { workspaceSecrets } from './keys.ts';
@@ -374,6 +374,12 @@ export class WorkspaceObject extends DurableObject<Env> implements WorkspaceLimi
           withWorkspace(workspaceId, (db) => isMemberEmail(db, workspaceId, email), settings),
         );
       },
+      isMemberId: (workspaceId, userId) => {
+        const settings = env as unknown as Record<string, string | undefined>;
+        return withRequestDatabase(env.HYPERDRIVE.connectionString, () =>
+          withWorkspace(workspaceId, async (db) => (await roleOf(db, workspaceId, userId)) !== null, settings),
+        );
+      },
       // A chat's brain edits (ZERNIO-5033): the brain's versions for its writable copy, and what it staged, in the brain
       // bucket outside the brain (chat-staged.ts).
       brainEdits: {
@@ -486,6 +492,7 @@ export class WorkspaceObject extends DurableObject<Env> implements WorkspaceLimi
     if (!WORKSPACE_ID.test(workspaceId) || !PLAIN_ID.test(userId) || !PLAIN_ID.test(chatId) || !Number.isSafeInteger(after) || after < 0)
       return new Response('Bad request', { status: 400 });
     this.bind(workspaceId);
+    if (this.ctx.getWebSockets(`user:${userId}`).length >= MAX_STREAMS) return new Response('Too many open chats', { status: 429 });
     const pair = new WebSocketPair();
     this.ctx.acceptWebSocket(pair[1], [chatTag(chatId), `user:${userId}`]);
     // No await from the accept to the end of the replay: no new event of the chat can fall between the two.
@@ -703,7 +710,7 @@ export class WorkspaceObject extends DurableObject<Env> implements WorkspaceLimi
   async releaseBody(token: string, id: number, kept?: number): Promise<void> {
     return this.core.releaseBody(token, id, kept);
   }
-  async useApproval(token: string, toolName: string, input: Record<string, unknown>): Promise<boolean> {
+  async useApproval(token: string, toolName: string, input: Record<string, unknown>): Promise<boolean | null> {
     return this.core.useApproval(token, toolName, input);
   }
   async hold(token: string, call: { toolName: string; input: Record<string, unknown>; message: string }) {
@@ -761,7 +768,8 @@ export class OutboundHook extends WorkerEntrypoint<Env, HookProps> {
     const host = this.env.WORKSPACE.getByName(props.workspaceId);
     const settings = this.env as unknown as Record<string, string | undefined>;
     // The login or key of this request's call to Zernio: a change that it stages is of that Zernio workspace.
-    let staging: ZernioSource | null = null;
+    // Not known (the login changed while its token was renewed): the change is of no login of now, and can only be discarded.
+    let staging: ZernioSource = { zernioWorkspaceId: null, since: '' };
     return handleOutbound(request, props, {
       // Each key is read for this request, in the workspace's own transaction (the app's login: row-level security).
       secrets: workspaceSecrets(
@@ -777,7 +785,7 @@ export class OutboundHook extends WorkerEntrypoint<Env, HookProps> {
           ),
         async (workspaceId) => {
           const { secret, source } = await zernioOf(this.env)(workspaceId);
-          staging = source;
+          if (source) staging = source;
           return secret;
         },
       ),

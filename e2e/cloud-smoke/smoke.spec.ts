@@ -4,6 +4,7 @@ import { crc32 } from 'node:zlib';
 import { type APIResponse, type BrowserContext, expect, type Page, type Response, test } from '@playwright/test';
 
 import { openAccountMenu } from '../lib/account-menu';
+import { openAfterDeploy } from '../lib/after-deploy';
 import { GEMINI_KEY_REFUSED, KEY_REFUSED, OPENAI_KEY_REFUSED } from '../lib/key-refused';
 
 // The smoke test of a hosted Madison after each deploy (.github/workflows/cloud-deploy.yml). It logs in as the test person
@@ -247,8 +248,11 @@ async function expectZernioClient(page: Page, noted: string): Promise<void> {
 }
 
 test('2. the login page shows the buttons of MADISON_SIGN_IN and the Turnstile widget, and leads to Zernio', async ({ page, context }) => {
+  // The first page of the deployed app in a browser: up to a minute of reloads, and then the waits of the check itself.
+  test.setTimeout(4 * 60_000);
   const mode = signInWith();
-  await page.goto('/');
+  // Ready when Turnstile has drawn its widget: the page works then, and does not only show what the server sent.
+  await openAfterDeploy(page, '/', async () => (await page.locator('[data-turnstile] > *').count()) > 0);
   const zernio = page.getByRole('button', { name: 'Log in with Zernio' });
   const google = page.getByRole('button', { name: /Google/ });
   await expect(mode === 'google' ? google : zernio).toBeVisible();
