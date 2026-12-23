@@ -21,6 +21,7 @@ import { HARNESS_READ_TOOLS } from './harness-tools.ts'
 import { MADISON_SERVER } from './tools.ts'
 import { checkJobConsistency } from './job-checks.ts'
 import { EMPTY_RESULTS, PROMPTS } from './job-prompts.ts'
+import { featureStart, noteRefusedFeature } from './refused-feature.ts'
 import { codexInstructions } from './runtime/instructions.ts'
 import { type CodexServer, codexOnce, isCodexUnauthorized } from './runtime/codex.ts'
 import { type GeminiHost, geminiMcp, geminiOnce, GeminiOnceError } from './runtime/gemini.ts'
@@ -230,7 +231,13 @@ export class JobRunner {
     this.store.markJobRunning(jobId)
     this.log(`job ${jobId} (${job.kind}): started`)
     try {
-      const { result, costUsd } = await this.execute(job)
+      const start = featureStart()
+      const { result, costUsd } = await this.execute(job).catch(async (err: Error) => {
+        // Refused for a field that Claude Code adds by itself: once more, without it. A job only reads, so nothing is done twice.
+        if (!(err instanceof JobError) || !noteRefusedFeature(err.message, start, this.log)) throw err
+        const again = await this.execute(job)
+        return { ...again, costUsd: again.costUsd === null ? err.costUsd : again.costUsd + (err.costUsd ?? 0) }
+      })
       if (costUsd) this.login?.worked()
       this.store.finishJob(jobId, { result, costUsd })
       this.log(`job ${jobId}: succeeded`)

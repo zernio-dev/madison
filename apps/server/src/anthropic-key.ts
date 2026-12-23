@@ -4,7 +4,9 @@
 // `process.env`, and it goes to one place only: the environment of the Claude Code process (`childEnv` in guard.ts).
 // A Claude login in this service's own settings (`.env`) always wins: then the typed key is not used.
 
-// This file imports nothing (guard.ts reads it): the asking for the key is `storedAnthropicKey` in zernio-key.ts.
+// This file imports nothing that reads guard.ts (guard.ts reads it): the asking for the key is `storedAnthropicKey` in zernio-key.ts.
+
+import { forgetRefusedFeature } from './refused-feature.ts'
 
 let held: string | null = null
 /** Claude Code runs as another user with a Claude login of its own (AGENT_USER, docs/user/agent-user.md): it gets no key from here. */
@@ -12,6 +14,8 @@ let ownLogin = false
 
 /** The key that the web app has, or null. */
 export const useAnthropicKey = (key: string | null): void => {
+  // Another key can be of another organization, with other features.
+  if (key !== held) forgetRefusedFeature()
   held = key
 }
 

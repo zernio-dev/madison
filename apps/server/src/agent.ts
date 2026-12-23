@@ -39,6 +39,7 @@ import {
 } from './guard.ts'
 import { InputQueue } from './input-queue.ts'
 import { CARD_KEEPS_PLACE_MS, type CancelReason, RequestRegistry, type Resolution } from './requests.ts'
+import { type FeatureStart, featureStart, noteRefusedFeature } from './refused-feature.ts'
 import type { ChatImages } from './chat-images.ts'
 import { codebase } from './codebase.ts'
 import { LOGIN_NEEDED, LOGIN_NEEDED_MESSAGE, type LoginWatch } from './login.ts'
@@ -175,6 +176,12 @@ type Live = {
   cliState: 'idle' | 'running' | 'requires_action' | null
   /** Claude Code refused its login in the running turn: the turn ends with the sign-in card, not with the CLI's text. */
   loginRefused?: boolean
+  /** Whether this process leaves out what an organization can refuse (refused-feature.ts): fixed at its start. */
+  feature: FeatureStart
+  /** The message of the running turn, until something of its answer came. */
+  unanswered?: UserTurn | null
+  /** It has the message of a process that was refused (sendOnceMore), so its fork is no edit of the person. */
+  onceMore?: boolean
   /** The program's word for the provider's refusal in this turn (`rate_limit`, `billing_error`). */
   modelError?: string | null
   /** The steps that the person refused in this turn: a tool use id, or REFUSED_ON_CARD for a card of the MCP proxy, whose id the CLI does not know. */
@@ -836,6 +843,7 @@ export class SessionManager {
     live.interrupted = false
     live.loginRefused = false
     live.modelError = null
+    live.unanswered = message
     live.declined = new Set()
     if (live.runtime === 'codex') live.codexAccess = this.codexAccessId()
     live.subagents.startTurn()
@@ -1011,6 +1019,7 @@ export class SessionManager {
       proc,
       runtime,
       releaseMcp,
+      feature: featureStart(),
       expectedServers: expected,
       ready: Promise.resolve(),
       turnActive: false,
@@ -1096,6 +1105,7 @@ export class SessionManager {
     live.rewinding = false
     if (/no conversation found/i.test(reason)) return this.store.forgetRewindUndo(live.sessionId)
     if (!this.store.undoRewind(live.sessionId)) this.store.setResumeAt(live.sessionId, null)
+    if (live.onceMore) return
     this.report(
       live.sessionId,
       'a rewind failed',
@@ -1174,6 +1184,7 @@ export class SessionManager {
           return
         }
         if (ev.modelError) live.modelError = ev.modelError
+        if (ev.content.length > 0) live.unanswered = null
         if (ev.content.length > 0) this.store.append(id, 'assistant.message', { messageId: ev.messageId, content: ev.content })
         return
       }
@@ -1206,11 +1217,14 @@ export class SessionManager {
         else if (loginRefused) this.loginNeeded(id)
         else if (status === 'error') {
           const detail = String(m.error)
+          const leftOut = claude && noteRefusedFeature(detail, live.feature, this.log)
+          if (leftOut && this.sendOnceMore(live)) return
           this.report(
             id,
             'the turn ended with an error',
             detail,
-            m.ownWords ? detail : modelText(live, { type: live.modelError, text: detail }),
+            // The next message goes without what was refused: to send it again is all that the person has to do.
+            m.ownWords ? detail : modelText(live, leftOut ? {} : { type: live.modelError, text: detail }),
           )
           this.forgetMissingConversation(id, detail)
           this.abandonRewind(live, detail)
@@ -1399,6 +1413,41 @@ export class SessionManager {
   private report(sessionId: string, where: string, error: unknown, text: string): void {
     const { text: message } = reportError({ where: `session ${sessionId}: ${where}`, error, text, log: this.log })
     this.store.append(sessionId, 'error', { code: 'internal', message })
+  }
+
+  /**
+   * The organization refused a field that Claude Code adds by itself, before any answer: the same message goes once more, to a new process
+   * that leaves the field out. The person sees one turn, and so does the model: the new process goes on from before the message.
+   */
+  private sendOnceMore(live: Live): boolean {
+    const message = live.unanswered
+    if (!message) return false
+    this.beforeLastMessage(live.sessionId)
+    const session = this.store.getSession(live.sessionId)
+    if (!session) return false
+    this.destroyLive(live)
+    try {
+      const next = this.createLive(session)
+      next.onceMore = true
+      this.beginTurn(next, message)
+      next.turnStartedAt = live.turnStartedAt
+    } catch (err) {
+      this.report(live.sessionId, 'the agent process did not start again', err, AGENT_NOT_STARTED)
+      this.finishTurn(live, 'error')
+    }
+    return true
+  }
+
+  /** Takes the conversation back to before the chat's last message, as `rewind` does. Where that is not known, it stays, and has the message twice. */
+  private beforeLastMessage(sessionId: string): void {
+    const last = this.store.lastMessage(sessionId)
+    // A summary since has the message in it.
+    if (!last?.anchor || last.seq <= this.store.getCompactedSeq(sessionId)) return
+    // With no conversation, the chat would start on the provider of new chats.
+    if (!last.anchor.sdkSessionId && this.newChatRuntime() !== 'claude') return
+    this.store.updateSession(sessionId, { sdkSessionId: last.anchor.sdkSessionId })
+    this.store.setResumeAt(sessionId, last.anchor.uuid)
+    this.store.setChainPoint(sessionId, last.anchor)
   }
 
   /** What the chat keeps of a step that failed: the raw text can hold paths, addresses or a server's whole answer. The agent has it. */

@@ -15,6 +15,8 @@ const ORDERS = 'install:check-orders';
 const orders = sql`coalesce(${madisonState.pendingFindings}, '{}'::jsonb)`;
 const rowOf = (workspaceId: string) => and(eq(madisonState.workspaceId, workspaceId), eq(madisonState.customerId, ORDERS));
 export const orderKey = (kind: SweepKind, customerId: string): string => `${kind}:${customerId}`;
+/** The day of the one check a day that runs although one ran in the same hour: the ad account just got its alerts. */
+export const firstCheckKey = (customerId: string): string => `first:${customerId}`;
 
 export async function readSweepOrders(db: MadisonDb, workspaceId: string): Promise<Record<string, unknown>> {
   const [row] = await db.select({ orders: madisonState.pendingFindings }).from(madisonState).where(rowOf(workspaceId));

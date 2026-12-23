@@ -1,6 +1,7 @@
 import { isWorkspaceDeleted } from '@madison/core/db/workspace-deleted';
 import type { MadisonConfig } from '@madison/core/madison/config';
 import { followSpend } from '@madison/core/madison/setup/follow-spend';
+import { addLeftOutRules } from '@madison/core/madison/setup/left-out-rules';
 import { retryMissingRules } from '@madison/core/madison/setup/setup-rules';
 import type { SweepKind } from '@madison/core/madison/types';
 import type { ZernioApi } from '@madison/core/zernio-api/client';
@@ -189,6 +190,7 @@ async function runMessage(
   const now = deps.now ?? (() => new Date());
   const { workspaceId, customerId } = body;
   const hour = new Date(body.hour);
+  const since = body.after ? new Date(body.after) : hour;
   const context = { workspaceId, customerId, hour: body.hour };
   if (now().getTime() - hour.getTime() > STALE_AFTER_MS) {
     logger.warn('Sweep message dropped: it is too old', context);
@@ -209,13 +211,14 @@ async function runMessage(
   // The kinds with no place yet (ended-sweeps.ts), and when they get one.
   const waiting = new Map<SweepKind, Date>();
   let daily: AccountSweepOutcome | undefined;
+  let hourlyNumbers = false;
   const startedAt = now().getTime();
   const stop = new AbortController();
   const timer = setTimeout(() => stop.abort(), MESSAGE_MS);
   try {
     for (const kind of body.kinds) {
       // A second delivery of the message, or a retry after some of its kinds ran: a sweep of the kind ended this hour.
-      const ran = await runtime.withDb((db) => countEndedSweeps(db, { workspaceId, customerId, kind, since: hour }));
+      const ran = await runtime.withDb((db) => countEndedSweeps(db, { workspaceId, customerId, kind, since }));
       if (ran > 0) {
         logger.info('Sweep already ran this hour', { ...context, kind });
         continue;
@@ -267,6 +270,7 @@ async function runMessage(
         return 'not-started';
       }
       if (kind === 'daily' && outcome?.sweepId) daily = outcome;
+      if (outcome?.hourlyNumbers) hourlyNumbers = true;
     }
   } finally {
     clearTimeout(timer);
@@ -278,6 +282,10 @@ async function runMessage(
     await runtime
       .withDb((db) => retryMissingRules({ db, log: logger, clock: now, accounts: [target.config] }))
       .catch((error: unknown) => logger.warn("Madison's own rules were not tried again", { ...context, error: errorText(error) }));
+  if (hourlyNumbers && !stop.signal.aborted)
+    await runtime
+      .withDb((db) => addLeftOutRules({ db, config: target.config, log: logger, clock: now }))
+      .catch((error: unknown) => logger.warn("Madison's hourly rules were not added", { ...context, error: errorText(error) }));
   // After the daily sweep, which read the spend: the usual daily spend, and the money limits of Madison's alerts that follow it.
   // Not before that sweep. With another kind left, the next delivery asks again for the alerts that could not move now.
   if (body.kinds.includes('daily') && left !== 'daily' && !waiting.has('daily')) {

@@ -55,11 +55,11 @@ The checksum finds a broken or cut download. It does not find a release that was
 Get the files of a release. [The list of releases](https://github.com/zernio-dev/madison/releases) has the newest one:
 
 ```sh
-git clone --branch v0.1.3 https://github.com/zernio-dev/madison
+git clone --branch v0.1.4 https://github.com/zernio-dev/madison
 cd madison
 ```
 
-To use the newest code, leave out `--branch v0.1.3`. The steps are the same: your computer then builds the images itself.
+To use the newest code, leave out `--branch v0.1.4`. The steps are the same: your computer then builds the images itself.
 
 Run these in that folder.
 
@@ -127,13 +127,13 @@ docker compose exec -T -w /app/apps/scheduler scheduler sh -c 'ZERNIO_RULES_API_
 
 You can run the second command again at any time: it makes or changes only what is different. If you changed or paused one of Madison's rules (on the Rules page or in Zernio), it lists that rule and asks before it writes over it. Add `--yes` after `--apply`, inside the quotes, to answer yes; with `-T`, as here, there is no terminal to ask, so such a rule is left as it is (the run says so) until you add `--yes`.
 
-**Expect fewer hourly checks.** Three of them need hourly numbers, and today Zernio keeps those for a few ad accounts only. On the others, both commands say `left out, not possible here` for each rule that needs them, and the rest is made. You do not have to fix anything: Monitoring shows "Ads showing" and "Click price spike" in grey, as not available on this ad account, and on Meta "Spend pace" too. On Google, "Spend pace" still runs with the one rule that needs no hourly numbers: by default it then sees only a campaign that spends twice its daily budget in the 3 days after a budget change. With `budgetMultiple: null` under `checks: spend-pace:` of the ad account in `madison.yaml`, it is grey there too.
+**Expect fewer hourly checks.** Some of them need hourly numbers. Zernio keeps those for at most 10 ad accounts of a workspace, and for a limited number of ad accounts in all. On the others, both commands say `left out, not possible here` for each rule that needs them, and the rest is made. You do not have to fix anything: Monitoring shows "Ads showing" in grey, as not available on this ad account, and on Meta "Spend pace" too. When Zernio starts to keep the hourly numbers of your ad account, Monitoring says that these checks are not set up: run the second command again, and it makes the missing rules. "Click price spike" is grey on every ad account that does not have its rule already: Madison makes no new one for now. On Google, "Spend pace" still runs with the one rule that needs no hourly numbers: by default it then sees only a campaign that spends twice its daily budget in the 3 days after a budget change. With `budgetMultiple: null` under `checks: spend-pace:` of the ad account in `madison.yaml`, it is grey there too.
 
-| when      | without hourly numbers too                                                                                                                                                                                                                           | only with hourly numbers                                                                               |
-| --------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------ |
-| each hour | a campaign that the platform or a person stopped; alerts of the ad rules that you made yourself, in Zernio or on the page **Rules**. On Google also: a campaign that spends twice its daily budget in the 3 days after a budget change (the default) | ads that stopped showing; a sudden jump of the click price; money that is spent too fast or too slowly |
-| each day  | the click price against the weeks before; conversions that stopped; people who see the same ad too often. On Google also: campaigns that the budget holds back, search terms with expensive clicks                                                   |                                                                                                        |
-| each week | on Google: search terms and keywords that cost money and bring nothing, keywords that your own negative keywords block, and searches with a word of your brain's list                                                                                |                                                                                                        |
+| when      | without hourly numbers too                                                                                                                                                                                                                           | only with hourly numbers                                             |
+| --------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------- |
+| each hour | a campaign that the platform or a person stopped; alerts of the ad rules that you made yourself, in Zernio or on the page **Rules**. On Google also: a campaign that spends twice its daily budget in the 3 days after a budget change (the default) | ads that stopped showing; money that is spent too fast or too slowly |
+| each day  | the click price against the weeks before; conversions that stopped; people who see the same ad too often. On Google also: campaigns that the budget holds back, search terms with expensive clicks                                                   |                                                                      |
+| each week | on Google: search terms and keywords that cost money and bring nothing, keywords that your own negative keywords block, and searches with a word of your brain's list                                                                                |                                                                      |
 
 So without hourly numbers, Madison does not tell you within hours that ads stopped showing or that a campaign spends too fast, apart from that one case on Google.
 
@@ -251,7 +251,7 @@ Madison runs on Claude by default. In **Settings > Connections**, and in the pan
 
 ## Update
 
-A release is a version, such as 0.1.3. [The list of releases](https://github.com/zernio-dev/madison/releases) says what changed.
+A release is a version, such as 0.1.4. [The list of releases](https://github.com/zernio-dev/madison/releases) says what changed.
 
 **Madison tells you.** When there is a newer release, the side menu has the button **Update to** with its number. It opens the command for your install, which you copy and run in a terminal: Madison never updates by itself. For this, Madison asks `https://github.com/zernio-dev/madison/releases/latest` for the number of the newest release, at most once in 24 hours, and only while you have a page of Madison open. The request has no version, no id, no cookie and no other data of your install: only the name `Madison`, and the same general headers as every program that uses this kind of request. GitHub sees the internet address of your computer, as when you install or update. When GitHub cannot be reached, nothing happens. To turn it off, go to **Settings > Check for new versions**: then Madison asks nothing.
 
@@ -267,10 +267,10 @@ A release is a version, such as 0.1.3. [The list of releases](https://github.com
 
    Go on only when it gives no error. Write down the file, and the last line: that is the version you run now. [`backup.md`](backup.md) says what is in the file.
 
-2. Get the files of the new release, and start it. On `main`, use `git pull` in place of `git checkout v0.1.3`:
+2. Get the files of the new release, and start it. On `main`, use `git pull` in place of `git checkout v0.1.4`:
 
    ```sh
-   git fetch --tags && git checkout v0.1.3 &&
+   git fetch --tags && git checkout v0.1.4 &&
      scripts/setup
    ```
 

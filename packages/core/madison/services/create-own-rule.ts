@@ -4,6 +4,7 @@ import type { MadisonConfig } from '../config';
 import { addOwnRuleId } from '../repositories/own-rules.repository';
 import { CAMPAIGN_STATUS_EVENT, STATUS_CHECK, statusAutomationOf, type MadisonRuleDefinition } from '../rules/definitions';
 import type { MadisonDb } from '../types';
+import { readHourlyWindows } from './read-hourly-windows';
 
 /** A rule or automation that Madison makes for itself: the request to Zernio, and the check it stands for. */
 export type NewOwnRule =
@@ -57,6 +58,24 @@ export function assertOnlyTells({ kind, name, body }: Pick<NewOwnRule, 'kind' | 
   const parsed = allowed[kind].safeParse(body);
   if (!parsed.success)
     throw new Error(`"${name}" is not sent: Madison only makes rules that tell (${parsed.error.issues[0]?.path.join('.') || 'body'})`);
+}
+
+/**
+ * Zernio refused a rule with an hourly window because it keeps no hourly numbers for the ad account: also when it said a moment ago that it
+ * does, as other ad accounts can take the last places. An error of the login or of the number of calls says nothing about that.
+ */
+export async function hasNoPlace({
+  error,
+  ...account
+}: {
+  error: unknown;
+  config: MadisonConfig;
+  client: Pick<ZernioApi, 'get'>;
+}): Promise<boolean> {
+  if (!(error instanceof ZernioApiError) || error.reason !== 'http') return false;
+  const status = error.details.status ?? 500;
+  if (status < 400 || status >= 500 || status === 401 || status === 403) return false;
+  return !(await readHourlyWindows(account));
 }
 
 /** Zernio may have made the rule, and Madison has no id for it: a new try could make a second one. */

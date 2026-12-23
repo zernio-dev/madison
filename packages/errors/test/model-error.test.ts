@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { modelErrorKind, modelErrorText } from '../src/index.ts';
+import { modelErrorKind, modelErrorText, refusesOnlyContextManagement } from '../src/index.ts';
 import { fakeProviderError, leaksIn } from '../src/leaks.ts';
 
 describe('modelErrorKind', () => {
@@ -34,10 +34,25 @@ describe('modelErrorKind', () => {
     ],
     // Madison's own network hook, for an address that is not the run's (infra/worker/src/outbound.ts).
     ["API Error: 421 Madison's sandbox reaches only the model gateway, Zernio and Madison's tools.", 'other'],
+    ['API Error: 400 The requested features are not available for HIPAA-configured organizations: context_management.', 'feature'],
     ['error_max_turns', 'other'],
     ['', 'other'],
   ])('%s', (text, kind) => {
     expect(modelErrorKind({ text })).toBe(kind);
+  });
+
+  it('knows the refusal that a call without the one field of Claude Code gets past', () => {
+    const refusal = (names: string) =>
+      `API Error: 400 The requested features are not available for HIPAA-configured organizations: ${names}.`;
+    expect(refusesOnlyContextManagement(refusal('context_management'))).toBe(true);
+    for (const text of [
+      refusal('code_execution'),
+      refusal('context_management, code_execution'),
+      'context_management: Extra inputs are not permitted',
+      'The requested features are not available for another reason: context_management.',
+      '',
+    ])
+      expect(refusesOnlyContextManagement(text), text).toBe(false);
   });
 
   it('takes the status and the type when the CLI gives them on their own', () => {
@@ -49,7 +64,7 @@ describe('modelErrorKind', () => {
 });
 
 describe('modelErrorText', () => {
-  const KINDS = ['key', 'credit', 'busy', 'down', 'too-long', 'model', 'other'] as const;
+  const KINDS = ['key', 'credit', 'busy', 'down', 'too-long', 'model', 'feature', 'other'] as const;
 
   it('says in full sentences what to do, with nothing private, for each provider, kind and run', () => {
     for (const provider of ['claude', 'codex', 'gemini'] as const)

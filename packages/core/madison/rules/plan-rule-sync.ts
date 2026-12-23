@@ -1,5 +1,5 @@
 import type { RuleIds } from '../repositories/own-rules.repository';
-import { checkOf, type MadisonRuleDefinition } from './definitions';
+import { checkOf, makesNow, type MadisonRuleDefinition } from './definitions';
 
 /** A rule as `GET /api/v1/ads/rules` returns it. */
 export interface StoredRule {
@@ -62,7 +62,7 @@ function storedRuleOf({ check, own, ownIds }: { check: string; own: StoredRule[]
 }
 
 /**
- * What makes the account's rules equal to the definitions: a missing rule is created, a rule under another name is renamed in
+ * What makes the account's rules equal to the definitions: a missing rule is created (`makesNow`), a rule under another name is renamed in
  * place (name only, so its alerts stay), one whose definition differs is updated, and any other enabled rule of Madison is disabled.
  * Madison's rules are the ones in `ownIds`. Every other rule is a person's and gets no step, whatever its name.
  * A rule that already equals its definition gets no step: an update that changes what a rule judges closes its open alerts.
@@ -85,6 +85,7 @@ export function planRuleSync({
     const check = checkOf(definition);
     const existing = storedRuleOf({ check, own, ownIds });
     if (!existing) {
+      if (!makesNow(definition.checkKey)) continue;
       steps.push({ kind: 'create', check, name, body: definition.body });
       continue;
     }

@@ -8,13 +8,15 @@ import type { MadisonDb } from '../types';
  * The save of the check settings of a hosted workspace (setup/check-settings.ts), in one row of `madison_state`. No ad account has this id.
  * `until`: one save holds the row, and lets it go at this time when its process stops. `behind`: some of Madison's alerts at Zernio may
  * not have the settings yet. `rule:<id>`: the marks of what Madison wrote to that alert (`markOf`), so its own change is never taken
- * for a person's. `spend:<ad account>`: the usual daily spend that Madison worked out itself (`SpendNote`).
+ * for a person's. `spend:<ad account>`: the usual daily spend that Madison worked out itself (`SpendNote`). `asked:<ad account>:<check>`:
+ * when Madison asked Zernio to make this rule, until Zernio's clear answer.
  */
 const ROW = 'install:check-save';
 const t = madisonState;
 const kept = sql`coalesce(${t.pendingFindings}, '{}'::jsonb)`;
 const RULE = 'rule:';
 const SPEND = 'spend:';
+const ASKED = 'asked:';
 
 /** The usual daily spend that Madison took for an ad account by itself. A number in the settings that has no such note is a person's. */
 export interface SpendNote {
@@ -135,6 +137,37 @@ export async function noteMadeAlerts(db: MadisonDb, workspaceId: string, written
         updatedAt: new Date(),
       },
     });
+}
+
+interface AskedRule {
+  workspaceId: string;
+  customerId: string;
+  check: string;
+}
+const askedKey = ({ customerId, check }: Omit<AskedRule, 'workspaceId'>) => `${ASKED}${customerId}:${check}`;
+
+/** Just before Madison asks Zernio to make a rule: with no answer, the rule can be there all the same. */
+export async function noteAskedRule(db: MadisonDb, { workspaceId, ...rule }: AskedRule, at: Date): Promise<void> {
+  const values = { [askedKey(rule)]: at.toISOString() };
+  await db
+    .insert(t)
+    .values({ workspaceId, customerId: ROW, pendingFindings: values })
+    .onConflictDoUpdate({ target: [t.workspaceId, t.customerId], set: { pendingFindings: plus(values), updatedAt: new Date() } });
+}
+
+/** Zernio's answer was clear, or the rule was found. */
+export async function endAskedRule(db: MadisonDb, { workspaceId, ...rule }: AskedRule): Promise<void> {
+  await db
+    .update(t)
+    .set({ pendingFindings: sql`${kept} - ${askedKey(rule)}::text` })
+    .where(rowOf(workspaceId));
+}
+
+/** When Madison asked for the rule of this check, if Zernio gave no clear answer. */
+export async function findAskedRule(db: MadisonDb, { workspaceId, ...rule }: AskedRule): Promise<Date | null> {
+  const [row] = await db.select({ values: t.pendingFindings }).from(t).where(rowOf(workspaceId)).limit(1);
+  const at = row?.values?.[askedKey(rule)];
+  return at ? new Date(at) : null;
 }
 
 /** Madison's own number of the usual daily spend of an ad account. The row can be free or held: only this key changes. */

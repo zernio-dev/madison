@@ -3,6 +3,7 @@
 // The answer is a draft. Nothing here saves a rule: only a person does, in the form of the web app.
 
 import { query } from '@anthropic-ai/claude-agent-sdk'
+import type { Options } from '@anthropic-ai/claude-agent-sdk'
 import { chmodSync, mkdtempSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -21,6 +22,7 @@ import {
   ruleDraftSchema,
 } from '@madison/chat-tools'
 import type { CodexLoginWatch } from './codex-login.ts'
+import { shortTurn } from './refused-feature.ts'
 import { type CodexServer, codexOnce, isCodexUnauthorized } from './runtime/codex.ts'
 import { fromStrict, strictSchema } from './runtime/codex-schema.ts'
 import { type GeminiHost, geminiHostOf, geminiOnce, GeminiOnceError, type GeminiSource } from './runtime/gemini.ts'
@@ -99,7 +101,7 @@ export function ruleDraftWriter(
       if (codex) return await draftOnCodex(codex, { cwd, text, customerId, context, signal: abort.signal }, log)
       if (gemini) return await draftOnGemini(gemini, { text, customerId, context, signal: abort.signal }, log)
       const base = smallTurnOptions(cfg, (line) => log(`rule draft: claude stderr: ${line.slice(0, 500)}`), log)
-      const q = run({
+      const turn = {
         prompt: ruleDraftMessage({ text, customerId, context }),
         options: {
           ...base,
@@ -114,9 +116,9 @@ export function ruleDraftWriter(
           maxTurns: DRAFT_MAX_TURNS,
           model: cfg.jobModel ?? undefined,
           abortController: abort,
-        },
-      })
-      for await (const m of q) {
+        } satisfies Options,
+      }
+      for await (const m of shortTurn(run, turn, log)) {
         if (m.type === 'assistant' && isLoginError(m.error)) {
           login?.refused()
           throw new HttpError(409, 'login_needed', NO_CLAUDE_LINE)

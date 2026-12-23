@@ -14,6 +14,7 @@ import { UNATTENDED_MARK } from '@madison/chat-tools'
 import { chatSessionOptions } from '../src/agent.ts'
 import type { Config } from '../src/config.ts'
 import { NO_SHELL_TOOLS } from '../src/guard.ts'
+import { featureStart, forgetRefusedFeature, noteRefusedFeature, refusedFeatureEnv } from '../src/refused-feature.ts'
 import { Store } from '../src/store.ts'
 
 const BIN = process.env.MADISON_TEST_CLAUDE_BIN
@@ -58,6 +59,8 @@ async function run(
   ]
   const offered = new Set<string>()
   let answers = ''
+  /** Whether a call had the field that an organization can refuse (refused-feature.ts). */
+  let sendsField = false
   let step = 0
   const api = createServer((req, res) => {
     let raw = ''
@@ -66,6 +69,7 @@ async function run(
       if (!req.url?.startsWith('/v1/messages') || req.url.includes('count_tokens'))
         return void res.writeHead(200, { 'content-type': 'application/json' }).end('{"input_tokens":1}')
       const body = JSON.parse(raw) as { model: string; stream?: boolean; tools?: { name: string }[]; messages: unknown }
+      sendsField ||= 'context_management' in body
       for (const tool of body.tools ?? []) offered.add(tool.name)
       if (body.tools?.length) answers = JSON.stringify(body.messages)
       const call = body.tools?.length ? steps[step++] : undefined
@@ -139,7 +143,7 @@ async function run(
   } as const
   for await (const event of query({ prompt, options: { ...options, ...mode, env, abortController } })) if (event.type === 'result') break
   assert.ok(step > steps.length, `the model was asked ${step} times`)
-  return { offered: [...offered].filter((name) => !name.startsWith('mcp__')), answers }
+  return { offered: [...offered].filter((name) => !name.startsWith('mcp__')), answers, sendsField }
 }
 
 const TRACES = ['settings-hook', 'skill-hook', 'command', 'write']
@@ -180,6 +184,19 @@ test('the real Claude Code in a chat that a person watches: the hooks, the comma
     TRACES.filter((name) => existsSync(folder.left(name))),
     TRACES,
   )
+})
+
+test('the real Claude Code leaves out the field that an organization can refuse, and works', { skip: !BIN }, async (t) => {
+  assert.equal((await run(t, chatFolder(), 'Check the CPA', 'Check the CPA')).sendsField, true)
+  t.after(forgetRefusedFeature)
+  noteRefusedFeature(
+    'The requested features are not available for HIPAA-configured organizations: context_management.',
+    featureStart(),
+    () => {},
+  )
+  const { sendsField, offered } = await run(t, chatFolder(), 'Check the CPA', 'Check the CPA', [], { extra: refusedFeatureEnv() })
+  assert.equal(sendsField, false)
+  assert.ok(offered.includes('Read'))
 })
 
 /** A chat's folder with each way that a file which the shell user may write can name a program: a skill, a skill's folder as a plugin, and a folder below. */

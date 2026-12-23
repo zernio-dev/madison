@@ -149,15 +149,17 @@ export async function readAlertPlan({
 /**
  * Notes what Madison made its alerts of an ad account from: after it made them, and before the settings of the account go away (another
  * ad account is chosen). Without it, an account that is chosen again has alerts that look changed by a person. It asks Zernio nothing: an
- * alert that a person changed does not fit its mark. Never throws.
+ * alert that a person changed does not fit its mark. `only`: the alerts of these checks. Never throws.
  */
-export async function noteOwnAlerts(db: MadisonDb, config: MadisonConfig): Promise<void> {
+export async function noteOwnAlerts(db: MadisonDb, config: MadisonConfig, only?: ReadonlySet<string>): Promise<void> {
   const { workspaceId, customerId } = config;
   try {
     const ownIds = (await findOwnRuleIds(db, { workspaceId, customerId })) ?? {};
     const made = new Map(madisonRules(config).map((rule) => [checkOf(rule), markOf(rule.body)]));
     const written = Object.fromEntries(
-      Object.entries(ownIds).flatMap(([ruleId, check]) => (made.has(check) ? [[ruleId, [made.get(check)!]]] : [])),
+      Object.entries(ownIds).flatMap(([ruleId, check]) =>
+        made.has(check) && (!only || only.has(check)) ? [[ruleId, [made.get(check)!]]] : [],
+      ),
     );
     if (Object.keys(written).length > 0) await noteMadeAlerts(db, workspaceId, written);
   } catch (error) {

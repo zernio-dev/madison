@@ -19,6 +19,7 @@ import type { BrainImportMode, BrainImportPreview, ImportResult, UndoResult } fr
 import { MAX_FILE_BYTES, MAX_TREE_ENTRIES, type CompanyFile, type CompanyTree, type TreeNode } from '../company-files-types';
 import { brainPathsOf, isEnvFile, isLeftOut } from './brain-paths';
 import { type ImportCheck, type ImportFile, importId, MAX_CHANGE_FILES, MAX_IMPORT_FILES, PART_LIMITS, seenHash } from './import-parts';
+import { inLanes } from './in-lanes';
 import { BrainPathError, checkBrainPath, checkWorkspaceId, fileInTheWay, folderCheck, tooDeep } from './paths';
 import {
   DEFAULT_STORAGE_CAPS,
@@ -71,6 +72,8 @@ const missing = (message: string) => new ApiError({ code: ErrorCodes.RESOURCE_NO
 const conflict = (message: string) => new ApiError({ code: ErrorCodes.INVALID_RESOURCE_STATE, status: 409, message });
 const tooBig = (message: string) => new ApiError({ code: ErrorCodes.PAYLOAD_TOO_LARGE, status: 413, message });
 
+/** Each copy reads and writes at the same time, and a Worker has six connections open at a time. */
+const COPIES_AT_ONCE = 3;
 /** How long a lock holds when its holder stopped half way (a Worker that was ended): then the next change takes it over. Longer than a route may run (300 s). */
 const LOCK_MS = 10 * 60 * 1000;
 /** The end of that time is for putting back what a change wrote: past it, nobody writes under a lock that another can take. */
@@ -617,10 +620,10 @@ export class R2BrainStore implements BrainStore {
     // the removed ones back.
     const logFirst = change.source === 'delete';
     try {
-      for (const path of [...changed, ...removed]) {
+      await inLanes([...changed, ...removed], COPIES_AT_ONCE, async (path) => {
         inTime();
         if (!(await this.copy(this.keyOf(path), `${undoRoot}files/${path}`))) throw stale(path);
-      }
+      });
       await begin?.();
       if (logFirst) await log();
       for (const [path, write] of writes) {

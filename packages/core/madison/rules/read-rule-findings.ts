@@ -6,6 +6,7 @@ import { accountClock, accountDateTime, shiftDate } from '../schedule';
 import {
   BUDGET_LIMITED_RANK,
   budgetLimitedWindow,
+  checkOf,
   CPC_BLOWOUT_WINDOW,
   madisonRules,
   readsHourlyWindow,
@@ -76,7 +77,7 @@ function runSkipReason({ state, context }: { state: RuleCheckState; context: Det
 function gapReasonOf({
   checkKey,
   states,
-  context: { config, hourlyWindows },
+  context: { config, hourlyWindows, noRuleYet },
 }: {
   checkKey: RuleCheckKey;
   states: RuleCheckState[];
@@ -85,6 +86,11 @@ function gapReasonOf({
   const missing = madisonRules(config).filter(
     (rule) => rule.checkKey === checkKey && !states.some((state) => (state.variant ?? null) === rule.variant),
   );
+  const allIn = (checks: ReadonlySet<string> | undefined) =>
+    checks !== undefined && missing.length > 0 && missing.every((rule) => checks.has(checkOf(rule)));
+  if (allIn(noRuleYet?.notMade)) return 'not-made';
+  if (allIn(noRuleYet?.comes)) return states.length === 0 ? 'rule-comes' : null;
+  if (allIn(noRuleYet?.waits)) return states.length === 0 ? 'rule-waits' : null;
   const hourlyInDoubt = hourlyWindows === false || hourlyWindows === null;
   if (!hourlyInDoubt || missing.some(({ body }) => !readsHourlyWindow(body))) return 'rule-missing';
   if (hourlyWindows === null) return 'read-failed';
@@ -409,6 +415,22 @@ function findingsOfState({
   });
 }
 
+/**
+ * A campaign that stopped also spends less than usual: that is one problem. While the check of the impressions tells it, the pace opens
+ * no second one. One that was open before stays until its own rule closes it, and a pace that is still slow when the impressions are back
+ * opens then. An alert without a match opens nothing itself, so it holds nothing back.
+ */
+function onePerStop(findings: DetectedFinding[]): DetectedFinding[] {
+  const stopped = new Set(
+    findings.flatMap(({ checkKey, strength, scope }) => (checkKey === 'zero-delivery' && strength === 'open' ? [scope.campaignId] : [])),
+  );
+  return findings.map((finding) => {
+    const { ratio, overBudget } = finding.evidence;
+    const isSlower = finding.checkKey === 'spend-pace' && typeof ratio === 'number' && ratio < 1 && overBudget !== true;
+    return isSlower && stopped.has(finding.scope.campaignId) ? { ...finding, strength: 'hold' } : finding;
+  });
+}
+
 export interface RuleFindings {
   findings: DetectedFinding[];
   ran: CheckKey[];
@@ -446,5 +468,5 @@ export function readRuleFindings({
     );
     result.ran.push(checkKey);
   }
-  return result;
+  return { ...result, findings: onePerStop(result.findings) };
 }

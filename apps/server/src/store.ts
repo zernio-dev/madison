@@ -423,6 +423,12 @@ export class Store {
     return { seq: row.seq as number, anchor }
   }
 
+  /** The same of the chat's last user message. */
+  lastMessage(sessionId: string): { seq: number; anchor: ChainPoint | null } | null {
+    const row = this.db.prepare('SELECT message_id FROM messages WHERE session_id = ? ORDER BY seq DESC LIMIT 1').get(sessionId)
+    return row ? this.getMessage(sessionId, row.message_id as string) : null
+  }
+
   /** True when a rewind cut the event at `seq` out of the chat (a `session.rewound` cut at or before it, appended after it). */
   wasRemoved(sessionId: string, seq: number): boolean {
     const row = this.db

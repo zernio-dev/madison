@@ -25,6 +25,8 @@ export interface SourceContext {
   changeEventCursor: string | null;
   /** The ids of Madison's own rules and status automation on the account, for a source that reads one of the two. Every other rule is a person's. */
   readOwnRuleIds: (of: 'rules' | 'automations') => Promise<RuleIds>;
+  /** Madison's own rules that are turned off in Zernio, by check (`checkOf`): the rule checks add them. */
+  turnedOff?: Set<string>;
   /** The ids of the people's rules that a person switched off on the Rules page: Madison reads no alert of them. */
   unfollowedRuleIds: ReadonlySet<string>;
   /** Where the ads sync places what a Meta change names; absent, only the live ad sets do. It throws when the sync cannot be read. */

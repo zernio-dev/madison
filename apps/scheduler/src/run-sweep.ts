@@ -32,8 +32,9 @@ import { CHANGE_CHECK_KEY, listLiveFindings, listRecentlyResolvedFindings } from
 import { replaceAudit } from '@madison/core/madison/repositories/keyword-audits.repository';
 import { zernioReads } from '@madison/core/ads/zernio-reads';
 import type { MetaObjects } from '@madison/core/madison/meta-activity';
-import { madisonRules, readsHourlyWindow } from '@madison/core/madison/rules/definitions';
+import { checkOf, madisonRules, type MadisonRuleDefinition, makesNow, readsHourlyWindow } from '@madison/core/madison/rules/definitions';
 import { readHourlyWindows } from '@madison/core/madison/services/read-hourly-windows';
+import { checksToAdd } from '@madison/core/madison/setup/left-out-rules';
 import { ownRuleIdsForSweep } from '@madison/core/madison/services/read-own-rules';
 import { isMissingTable } from '@madison/core/madison/repositories/own-rules.repository';
 import { followedAgain, listRuleFollows, type RuleFollow } from '@madison/core/madison/repositories/rule-follows.repository';
@@ -82,6 +83,8 @@ export interface SweepOutcome {
   counts: ReconcilePlan['counts'] | null;
   /** What the account usually spends a day, in its currency, as the daily sweep read it (usual-spend.ts). Absent when its numbers do not say it. */
   usualSpend?: number;
+  /** Zernio keeps hourly numbers for the ad account, and a rule that reads them is missing: the hourly sweep asked. */
+  hourlyNumbers?: true;
   /** The checks that cannot run until a person sets them up. */
   notSetUp?: CheckKey[];
   error?: string;
@@ -612,6 +615,7 @@ async function execute({
   // A finding of a person's rule that closed before a person last turned the rule's switch stays closed: switched on again, it starts fresh.
   const recentlyResolved = resolved.filter((finding) => !followedAgain({ finding, follows }));
   const carriedCursor = state?.changeEventCursor ?? null;
+  const turnedOff = new Set<string>();
   const context: SourceContext = {
     kind,
     client,
@@ -624,6 +628,7 @@ async function execute({
     slowReadsEnd,
     changeEventCursor: carriedCursor,
     readOwnRuleIds: ownRuleIdsForSweep({ db, config: settings, client, logger }),
+    turnedOff,
     unfollowedRuleIds: new Set(follows.flatMap(({ ruleId, follows: on }) => (on ? [] : [ruleId]))),
     findMetaObjects: (ids) => findMetaObjectsOrThrow({ customerId, ids, logger }),
   };
@@ -639,12 +644,17 @@ async function execute({
   const staffChanged = await recentStaffChangedCampaignIds(db, { kind, config, now, events: inputs['change-events'] ?? [] });
   const goalChangedAt = await recentGoalChanges(db, { kind, now, events: inputs['change-events'] ?? [], config });
   const searchIntents = await readSearchIntents(db, { kind, sweepId, inputs, config, clock, classifier, stop });
-  const hourlyWindows = await hourlyWindowsOf({ kind, config, client, rules: inputs['rule-checks'], logger });
+  const missing = missingRulesOf({ kind, config, rules: inputs['rule-checks'] });
+  // A rule that is there and turned off is another thing: a person can turn it on.
+  const notMade = new Set(missing.flatMap((rule) => (makesNow(rule.checkKey) || turnedOff.has(checkOf(rule)) ? [] : [checkOf(rule)])));
+  const hourlyWindows = await hourlyWindowsOf({ config, client, missing: missing.filter((rule) => !notMade.has(checkOf(rule))), logger });
+  const toAdd = hourlyWindows ? await checksToAdd(db, config) : { comes: new Set<string>(), waits: new Set<string>() };
   const detection = runDetectors({
     kind,
     inputs,
     context: {
       hourlyWindows,
+      noRuleYet: { notMade, ...toAdd },
       now,
       clock,
       config,
@@ -709,7 +719,14 @@ async function execute({
     kind === 'daily' && inputs['campaign-economics'] && inputs['campaign-inventory']
       ? usualSpendOf({ economics: inputs['campaign-economics'], inventory: inputs['campaign-inventory'], today: clock.date })
       : null;
-  return { outcome: spend === null ? outcome : { ...outcome, usualSpend: spend }, requests };
+  return {
+    outcome: {
+      ...outcome,
+      ...(spend !== null && { usualSpend: spend }),
+      ...(!parked && hourlyWindows && { hourlyNumbers: true as const }),
+    },
+    requests,
+  };
 }
 
 /**
@@ -737,22 +754,28 @@ async function findMetaObjectsOrThrow({
   }
 }
 
+/** Madison's rules of the sweep's kind that are not there, or are turned off. None when the rules were not read. */
+const missingRulesOf = ({ kind, config, rules }: { kind: SweepKind; config: MadisonConfig; rules: RuleCheckState[] | undefined }) =>
+  madisonRules(config).filter(
+    ({ checkKey, variant }) =>
+      rules !== undefined &&
+      RULE_CHECK_KIND[checkKey] === kind &&
+      !rules.some((rule) => rule.checkKey === checkKey && (rule.variant ?? null) === variant),
+  );
+
 /** Asked only when an hourly rule is missing, so an account with all its rules costs no extra call. A failed read is null: the check then counts as not read. */
 async function hourlyWindowsOf({
-  kind,
   config,
   client,
-  rules,
+  missing,
   logger,
 }: {
-  kind: SweepKind;
   config: MadisonConfig;
   client: ZernioClient;
-  rules: RuleCheckState[] | undefined;
+  missing: MadisonRuleDefinition[];
   logger: SweepLogger;
 }): Promise<boolean | null | undefined> {
-  const expected = madisonRules(config).filter(({ checkKey }) => RULE_CHECK_KIND[checkKey] === kind);
-  if (!rules || rules.length >= expected.length || !expected.some(({ body }) => readsHourlyWindow(body))) return undefined;
+  if (!missing.some(({ body }) => readsHourlyWindow(body))) return undefined;
   try {
     return await readHourlyWindows({ config, client });
   } catch (error) {

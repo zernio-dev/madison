@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { setZernioReads, type ZernioReads } from '@madison/core/ads/zernio-reads';
 import { companyConfig } from '@madison/core/madison/company-config';
 import { madisonAccounts, madisonConfig, madisonAccount, RULE_CHECK_KIND, type MadisonConfig } from '@madison/core/madison/config';
-import { madisonRules, readsHourlyWindow } from '@madison/core/madison/rules/definitions';
+import { checkOf, madisonRules, readsHourlyWindow } from '@madison/core/madison/rules/definitions';
 import type { MadisonDb, RuleCheckState, StateRow } from '@madison/core/madison/types';
 import { keyword } from '@madison/core/madison/__tests__/keyword-fixtures';
 import { fetchSources, type SourceContext, type SourceResults } from './sources';
@@ -32,6 +32,7 @@ const h = vi.hoisted(() => ({
   listEvents: vi.fn(),
   askSearchIntents: vi.fn(),
   noSearchIntents: false,
+  checksToAdd: vi.fn(),
 }));
 // The test company's settings, or the same without `searchIntents` while `h.noSearchIntents` is set.
 vi.mock('@madison/core/madison/company-config', async (importOriginal) => {
@@ -57,6 +58,7 @@ vi.mock('@madison/core/madison/repositories/agent-jobs.repository', () => ({
   listRecentJobs: h.listRecentJobs,
   hadHourlyReview: h.hadHourlyReview,
 }));
+vi.mock('@madison/core/madison/setup/left-out-rules', () => ({ checksToAdd: h.checksToAdd }));
 vi.mock('@madison/core/madison/repositories/retention.repository', () => ({ pruneHistory: h.pruneHistory }));
 vi.mock('@madison/core/madison/repositories/keyword-audits.repository', () => ({ replaceAudit: h.replaceAudit }));
 vi.mock('@madison/core/madison/ask-search-intents', () => ({ askSearchIntents: h.askSearchIntents }));
@@ -212,6 +214,7 @@ beforeEach(() => {
   h.pruneHistory.mockResolvedValue(PRUNED);
   h.upsertScorecards.mockImplementation(async (_db: MadisonDb, rows: unknown[]) => rows.length);
   vi.mocked(client.get).mockResolvedValue({ hourlyWindows: true } as never);
+  h.checksToAdd.mockResolvedValue({ comes: new Set(), waits: new Set() });
 });
 
 const CHECK_FAILED = /^Something went wrong in Madison, so the check did not finish\. .+ \(Error ID: [A-Z0-9]{8}\)$/;
@@ -665,7 +668,9 @@ describe('runSweep', () => {
         const summaryOf = () => h.finishSweep.mock.lastCall![1].summary;
         vi.mocked(client.get).mockResolvedValue({ hourlyWindows: false } as never);
 
-        expect(await sweepWith(data)).toMatchObject({ status: 'ok' });
+        const outcome = await sweepWith(data);
+        expect(outcome).toMatchObject({ status: 'ok' });
+        expect(outcome.hourlyNumbers).toBeUndefined();
         expect(client.get).toHaveBeenCalledTimes(1);
         expect(vi.mocked(client.get).mock.calls[0].slice(0, 2)).toEqual([
           '/api/v1/ads/rules/hourly-windows',
@@ -674,7 +679,7 @@ describe('runSweep', () => {
         // On Google one spend-pace rule needs no hourly numbers, so that check still runs with it.
         expect(summaryOf().skipReasons).toEqual({
           'zero-delivery': 'not-available',
-          'cpc-blowout': 'not-available',
+          'cpc-blowout': 'not-made',
           ...(platform === 'meta' && { 'spend-pace': 'not-available' }),
         });
         expect(summaryOf().checks['spend-pace']).toBe(platform === 'meta' ? 'skipped' : 'ran');
@@ -710,6 +715,36 @@ describe('runSweep', () => {
       vi.mocked(client.get).mockResolvedValue({ hourlyWindows: true } as never);
       expect((await sweepIt()).notSetUp).toContain('spend-pace');
       expect(opened()).toEqual([]);
+    });
+
+    it('ask nothing for the click price alert that Madison does not make now, and only with no such rule say so', async () => {
+      const sweepIt = async (turnedOff: string[]) => {
+        vi.mocked(client.get).mockClear();
+        const outcome = await run({
+          fetchSources: async (context) => {
+            for (const check of turnedOff) context.turnedOff?.add(check);
+            return without(complete(config, 'hourly'), 'cpc-blowout');
+          },
+        });
+        return [outcome.status, h.finishSweep.mock.lastCall![1].summary.skipReasons, vi.mocked(client.get).mock.calls.length];
+      };
+      expect(await sweepIt([])).toEqual(['ok', { 'cpc-blowout': 'not-made' }, 0]);
+      // One is there, and a person turned it off.
+      expect(await sweepIt(['cpc-blowout'])).toEqual(['checks-not-set-up', { 'cpc-blowout': 'rule-missing' }, 1]);
+    });
+
+    it('say that they come, and tell the consumer, when Zernio keeps the hourly numbers now and they were left out', async () => {
+      const left = madisonRules(config).filter(({ checkKey, body }) => checkKey !== 'cpc-blowout' && readsHourlyWindow(body));
+      h.checksToAdd.mockResolvedValue({ comes: new Set(left.map(checkOf)), waits: new Set() });
+      const names = new Set(left.map(({ body }) => body.name));
+      const all = complete(config, 'hourly')['rule-checks'];
+      const data = all?.status === 'ok' ? all.data.filter(({ ruleId }) => !names.has(ruleId)) : [];
+      const outcome = await run({
+        fetchSources: async () => ({ ...hourlyOk(), 'rule-checks': { status: 'ok', data, rows: data.length } }),
+      });
+      expect(outcome).toMatchObject({ status: 'ok', hourlyNumbers: true });
+      // The one spend-pace rule that needs no hourly numbers still runs.
+      expect(h.finishSweep.mock.lastCall![1].summary.skipReasons).toEqual({ 'zero-delivery': 'rule-comes' });
     });
 
     it('do not hide that every source failed: that sweep stays parked', async () => {
@@ -750,14 +785,14 @@ describe('runSweep', () => {
       });
 
       expect(outcome.status).toBe('checks-not-set-up');
-      expect([...outcome.notSetUp!].sort()).toEqual(['cpc-blowout', 'spend-pace', 'status-flip', 'zero-delivery']);
+      expect([...outcome.notSetUp!].sort()).toEqual(['spend-pace', 'status-flip', 'zero-delivery']);
       expect(h.finishSweep).toHaveBeenCalledWith(
         db,
         expect.objectContaining({
           status: 'ok',
           summary: expect.objectContaining({
             skipReasons: {
-              'cpc-blowout': 'rule-missing',
+              'cpc-blowout': 'not-made',
               'spend-pace': 'rule-missing',
               'zero-delivery': 'rule-missing',
               'status-flip': 'rule-missing',

@@ -13,6 +13,7 @@ export const codexServerOf = (source: CodexSource): CodexServer | null => (typeo
 import type { Config } from './config.ts'
 import { cleanTitle, TITLE_PROMPT, titlePrompt } from '@madison/chat-tools'
 import { childEnv } from './guard.ts'
+import { shortTurn } from './refused-feature.ts'
 import { HttpError } from './types.ts'
 
 const TITLE_TIMEOUT_MS = 15_000
@@ -88,15 +89,13 @@ export function titleWriter(
         if (!title) throw new HttpError(502, 'internal', 'the title call answered no title')
         return title
       }
-      const q = run({
-        prompt: text,
-        options: {
-          ...smallTurnOptions(cfg, (line) => log(`titles: claude stderr: ${line.slice(0, 500)}`), log),
-          cwd,
-          systemPrompt: TITLE_PROMPT,
-          abortController: abort,
-        },
-      })
+      const options: Options = {
+        ...smallTurnOptions(cfg, (line) => log(`titles: claude stderr: ${line.slice(0, 500)}`), log),
+        cwd,
+        systemPrompt: TITLE_PROMPT,
+        abortController: abort,
+      }
+      const q = shortTurn(run, { prompt: text, options }, log)
       for await (const m of q) {
         if (m.type !== 'result') continue
         if (m.subtype !== 'success' || m.is_error) throw new HttpError(502, 'internal', 'the title call failed')

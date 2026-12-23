@@ -51,14 +51,20 @@ function unreadReason({ source, sweep }: { source: SourceKey; sweep: SweepRow })
 const RULE_SKIP_REASONS: Record<RuleSkipReason, string> = {
   'read-failed': 'Could not read what its ad rules need from Zernio.',
   'rule-missing': 'Not set up: what it needs in Zernio is missing or turned off.',
-  'not-available': 'Not available on this ad account: Zernio does not keep its hourly numbers.',
+  'not-available': 'Zernio does not keep hourly numbers for this ad account yet.',
+  'not-made': 'Madison does not make this alert now.',
+  'rule-comes': 'Madison adds this alert by itself.',
+  'rule-waits': 'Madison may only read in Zernio. It adds this alert when it may change rules.',
   'run-failed': "Its ad rule's last run failed.",
   'run-stale': 'Its ad rule has not run when it was due.',
 };
 
-const GAP_STATES: Partial<Record<RuleSkipReason, 'not-set-up' | 'not-available'>> = {
+const GAP_STATES: Partial<Record<RuleSkipReason, CheckStatus['state']>> = {
   'rule-missing': 'not-set-up',
   'not-available': 'not-available',
+  'not-made': 'not-used',
+  'rule-comes': 'not-run',
+  'rule-waits': 'not-run',
 };
 
 /** What no later run can do by itself, unlike a read or a rule run that failed once. */

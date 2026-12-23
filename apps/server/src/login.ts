@@ -4,10 +4,12 @@
 import { query } from '@anthropic-ai/claude-agent-sdk'
 import type { Options } from '@anthropic-ai/claude-agent-sdk'
 import { existsSync } from 'node:fs'
+import { refusesOnlyContextManagement } from '@madison/errors'
 import { agentStatusExec, claudeLogin, claudeVersion, type ClaudeLogin } from './agent-user.ts'
 import { loginSource, withoutLogins } from './anthropic-key.ts'
 import type { Config } from './config.ts'
 import { childEnv } from './guard.ts'
+import { featureStart, forgetRefusedFeature, noteRefusedFeature, resultError } from './refused-feature.ts'
 import { smallTurnOptions } from './titles.ts'
 
 export type LoginState = 'ok' | 'needed' | 'unknown'
@@ -159,6 +161,8 @@ export class LoginWatch {
   async prove(): Promise<{ login: LoginReport; proof: LoginProof | null }> {
     while (this.checking) await this.checking.catch(() => {})
     this.lastProof = null
+    // The new login can be of another organization, with other features.
+    forgetRefusedFeature()
     this.checking = this.ask(true).finally(() => (this.checking = null))
     return { login: await this.checking, proof: this.lastProof }
   }
@@ -254,6 +258,7 @@ export async function proveLogin(
   const abort = new AbortController()
   const timer = setTimeout(() => abort.abort(), PROVE_TIMEOUT_MS)
   let proof: LoginProof = 'unclear'
+  const start = featureStart()
   try {
     const small = smallTurnOptions(cfg, (line) => log(`claude login: stderr: ${line.slice(0, 500)}`), log)
     const options: Options = {
@@ -267,7 +272,11 @@ export async function proveLogin(
     for await (const m of run({ prompt: 'OK?', options })) {
       if (m.type === 'assistant' && m.error) proof = isLoginError(m.error) ? 'refused' : ACCEPTED_ERRORS.has(m.error) ? 'works' : 'unclear'
       if (m.type !== 'result') continue
-      if (m.subtype === 'success' && !m.is_error) proof = 'works'
+      // A feature that is off for the organization is refused only after the login was accepted.
+      const refused = refusesOnlyContextManagement(resultError(m))
+      if ((m.subtype === 'success' && !m.is_error) || refused) proof = 'works'
+      // The login of `claude auth login` does not work here while another one wins.
+      if (which !== 'subscription') noteRefusedFeature(resultError(m), start, log)
       break
     }
   } catch (err) {

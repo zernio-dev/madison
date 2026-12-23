@@ -135,11 +135,11 @@ describe('HealthCard', () => {
 
   it('names the checks that Zernio cannot run on this ad account, and calls them no problem', async () => {
     show([
-      check({ state: 'not-available', reason: 'Not available on this ad account: Zernio does not keep its hourly numbers.' }),
+      check({ state: 'not-available', reason: 'Zernio does not keep hourly numbers for this ad account yet.' }),
       check({ key: 'status-flip', label: 'Campaign status' }),
     ]);
 
-    expect(screen.getByText('Not available on this ad account: Spend pace. Zernio does not keep its hourly numbers.')).toBeTruthy();
+    expect(screen.getByText('Not available: Spend pace. Zernio does not keep hourly numbers for this ad account yet.')).toBeTruthy();
     expect(screen.queryByText(/not set up/)).toBeNull();
     await userEvent.click(screen.getByRole('tab', { name: 'Status' }));
     expect(screen.getByText('1 of 1').className).toContain('font-medium');

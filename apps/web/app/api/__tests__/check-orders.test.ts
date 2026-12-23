@@ -3,7 +3,7 @@ import { PGlite } from '@electric-sql/pglite';
 import { sql } from 'drizzle-orm';
 import { drizzle } from 'drizzle-orm/pglite';
 import { migrate } from 'drizzle-orm/pglite/migrator';
-import { afterAll, beforeAll, beforeEach, expect, it, vi } from 'vitest';
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
 // "Run now" in the cloud, with the real statements on the real migrations: one order per kind, ad account and hour.
 
@@ -25,7 +25,7 @@ import { madisonSweeps } from '@madison/core/db/schema/madison-sweeps';
 import { nextSweepPlace } from '@madison/core/madison/repositories/ended-sweeps';
 import { dropSweepOrders, readFirstOrders, readSweepOrders } from '@madison/core/madison/repositories/sweep-orders';
 import { findFirstGoodSweeps } from '@madison/core/madison/repositories/sweeps.repository';
-import { queueSweep, setCloudSweepQueue } from '@madison/core/madison/services/sweep-queue';
+import { queueFirstCheck, queueSweep, setCloudSweepQueue, type SweepOrder } from '@madison/core/madison/services/sweep-queue';
 import type { MadisonDb } from '@madison/core/madison/types';
 
 const pg = drizzle(new PGlite(), { casing: 'snake_case' });
@@ -217,4 +217,58 @@ it('gives the first order back when the second one could not be stored', async (
   expect(sent).toEqual([]);
   await press();
   expect([...sent].sort()).toEqual(['w1 hourly 1', 'w1 hourly 2']);
+});
+
+describe('the check that reads the first alerts of an ad account', () => {
+  const orders: SweepOrder[] = [];
+  const first = (minutes = 0) => queueFirstCheck({ platform: 'google', customerId: '1', now: new Date(NOW.getTime() + minutes * 60_000) });
+  const ran = (values: Partial<typeof madisonSweeps.$inferInsert> = {}) =>
+    db
+      .insert(madisonSweeps)
+      .values({ workspaceId: 'w1', customerId: '1', kind: 'hourly', trigger: 'cron', status: 'ok', startedAt: NOW, ...values });
+  beforeEach(() => {
+    orders.length = 0;
+    setCloudSweepQueue(async (all) => void orders.push(...all));
+  });
+
+  it('is the one of the hour when none ran yet, and an order that waits is enough', async () => {
+    await first();
+    await first(1);
+    expect(orders).toEqual([{ v: 1, workspaceId: 'w1', customerId: '1', hour: '2026-12-21T14:00:00.000Z', kinds: ['hourly'] }]);
+  });
+
+  it('is one more after a check of this hour, once a day, also with presses at the same time and another login', async () => {
+    await ran();
+    await Promise.all([first(1), first(1), first(2)]);
+    expect(orders).toHaveLength(1);
+    expect(orders[0]).toMatchObject({ customerId: '1', kinds: ['hourly'], after: expect.stringMatching(/^2026-12-21T14:2[12]/) });
+    await ran({ startedAt: new Date(NOW.getTime() + 5 * 60_000) });
+    await first(10);
+    expect(orders).toHaveLength(1);
+    await ran({ startedAt: new Date(NOW.getTime() + 24 * 3_600_000) });
+    await first(24 * 60 + 1);
+    expect(orders).toHaveLength(2);
+    // Another workspace has its own.
+    h.workspace = 'w2';
+    await ran({ workspaceId: 'w2' });
+    await first(1);
+    expect(orders).toHaveLength(3);
+  });
+
+  it('is one more while a check runs, which may have read the alerts before they were there', async () => {
+    await ran({ status: 'running' });
+    await first(1);
+    expect(orders).toEqual([expect.objectContaining({ after: '2026-12-21T14:21:00.000Z' })]);
+  });
+
+  it('can be asked again when the queue did not take it', async () => {
+    await ran();
+    setCloudSweepQueue(async () => {
+      throw new Error('queue down');
+    });
+    await expect(first(1)).rejects.toThrow('queue down');
+    setCloudSweepQueue(async (all) => void orders.push(...all));
+    await first(2);
+    expect(orders).toHaveLength(1);
+  });
 });

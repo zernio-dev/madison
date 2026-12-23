@@ -516,6 +516,20 @@ describe('the set-up as a story', () => {
       await vi.waitFor(() => expect(goOn()).toBeTruthy());
     });
 
+    it('is not one whose list Madison did not read, as it reads others now', async () => {
+      base = live({ complete: false, ads: [none('google', 'not_chosen'), none('meta')] });
+      const fetchNow = vi.mocked(fetch).getMockImplementation()!;
+      const busy = { error: 'Try again in a minute.', details: { reason: 'lists_are_busy' } };
+      vi.mocked(fetch).mockImplementation(async (input, init) =>
+        String(input).includes('ad-accounts') ? Response.json(busy, { status: 503 }) : fetchNow(input, init),
+      );
+      open();
+      await at(1, 'Connect your ads');
+      await vi.waitFor(() => expect(vi.mocked(fetch).mock.calls.some(([url]) => String(url).includes('ad-accounts'))).toBe(true));
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      expect(goOn()).toBeNull();
+    });
+
     it('is one whose only chosen ad account stopped working', async () => {
       base = live({ complete: false, ads: [ads('google', { state: 'reconnect' }), none('meta')] });
       open();

@@ -119,6 +119,75 @@ export async function finishRulesSetup(
     .where(and(eq(t.workspaceId, lease.workspaceId), eq(t.customerId, lease.customerId), eq(t.lockedUntil, lease.until)));
 }
 
+const heldBy = (lease: RulesLease) =>
+  and(eq(t.workspaceId, lease.workspaceId), eq(t.customerId, lease.customerId), eq(t.lockedUntil, lease.until));
+
+/**
+ * Takes the row of an ad account that is `ready`, to add the rules that were left out. In one statement: of two runs only one gets it.
+ * The try counts, with its next one, before it starts: one that stops with its process does not begin again every hour. `failures`: what
+ * the caller read. The row stays `ready`, and keeps its time: the page reads from it when the rules were made.
+ */
+export async function claimLeftOutRules(
+  db: MadisonDb,
+  { workspaceId, customerId, failures, nextTryAt, now, holdMs }: Account & { failures: number; nextTryAt: Date; now: Date; holdMs: number },
+): Promise<RulesLease | null> {
+  const until = new Date(now.getTime() + holdMs);
+  const taken = await db
+    .update(t)
+    .set({ lockedUntil: until, failures: failures + 1, nextTryAt, updatedAt: sql`${t.updatedAt}` })
+    .where(
+      and(
+        eq(t.workspaceId, workspaceId),
+        eq(t.customerId, customerId),
+        eq(t.state, 'ready'),
+        eq(t.failures, failures),
+        or(isNull(t.lockedUntil), lt(t.lockedUntil, now)),
+        or(isNull(t.nextTryAt), lte(t.nextTryAt, now)),
+      ),
+    )
+    .returning({ customerId: t.customerId });
+  return taken.length > 0 ? { workspaceId, customerId, until, failures } : null;
+}
+
+/**
+ * Ends that run. `added`: the rules are there. `failed`: the try and its next one stay as the claim wrote them. `waits`: something that is
+ * no failure stands in the way, so the try does not count; `problem`: only a person can change it.
+ */
+export async function finishLeftOutRules(
+  db: MadisonDb,
+  lease: RulesLease,
+  outcome: 'added' | 'failed' | { waits: Date; problem: string | null },
+): Promise<void> {
+  const ended =
+    outcome === 'added'
+      ? { failures: 0, nextTryAt: null, problem: null, updatedAt: new Date() }
+      : outcome === 'failed'
+        ? { problem: null, updatedAt: sql`${t.updatedAt}` }
+        : { failures: lease.failures, nextTryAt: outcome.waits, problem: outcome.problem, updatedAt: sql`${t.updatedAt}` };
+  await db
+    .update(t)
+    .set({ ...ended, lockedUntil: null })
+    .where(heldBy(lease));
+}
+
+/**
+ * The next hourly check tries the rules that were left out again. After a try that failed, one stays counted: Zernio can have made a rule
+ * then without an answer, and the next try looks for it. A row that a run holds stays as it is.
+ */
+export async function tryLeftOutRulesAgain(db: MadisonDb, { workspaceId, customerId, now }: Account & { now: Date }): Promise<void> {
+  await db
+    .update(t)
+    .set({ failures: sql`least(${t.failures}, 1)`, nextTryAt: null, problem: null, updatedAt: sql`${t.updatedAt}` })
+    .where(
+      and(
+        eq(t.workspaceId, workspaceId),
+        eq(t.customerId, customerId),
+        eq(t.state, 'ready'),
+        or(isNull(t.lockedUntil), lt(t.lockedUntil, now)),
+      ),
+    );
+}
+
 /** After `sync-rules --apply` made the rules of the ad account: a failed row is ready now. A row that a try holds stays as it is. */
 export async function markRulesReady(db: MadisonDb, { workspaceId, customerId, now }: Account & { now: Date }): Promise<void> {
   await db

@@ -85,3 +85,6 @@ export const isReadyToChoose = (account: AdAccountChoice): boolean => isUsable(a
 
 /** `details.reason` of a refused end of the set-up: the person went on without an ad account, and has one to choose now. */
 export const CHOOSE_AD_ACCOUNT = 'choose_ad_account';
+
+/** `details.reason` of a list that Madison did not read, as it reads others of the workspace: it says nothing about the ad accounts. */
+export const LISTS_ARE_BUSY = 'lists_are_busy';

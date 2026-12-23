@@ -305,9 +305,9 @@ for (const provider of ['claude', 'codex', 'gemini'] as const) {
   const model = MODEL[provider];
 
   /** One chat turn on the real CLI: how it ended, what the chat says, and the model calls that left the hook. */
-  const turn = async (answer: (url: string, text?: string) => Response, message = 'How are my ads doing?') => {
+  const turn = async (answer: (url: string, body: string) => Response, message = 'How are my ads doing?') => {
     const h = harness({ deps: { modelChoice: async () => ({ provider, model: null }) } });
-    h.upstream.answer = (url, body) => (url.includes('mcp.zernio.com') ? zernio(body) : answer(url));
+    h.upstream.answer = (url, body) => (url.includes('mcp.zernio.com') ? zernio(body) : answer(url, body));
     // The sandbox finds the skill files that a message names (filesThere).
     h.container.helper = (argv) => {
       const at = argv.findIndex((arg) => arg.includes('for path; do'));
@@ -325,7 +325,7 @@ for (const provider of ['claude', 'codex', 'gemini'] as const) {
     `${provider}: the real CLI starts with the cloud's settings, calls its model through the hook, and answers`,
     { skip: !bin },
     async () => {
-      const { h, calls } = await turn(model.answer);
+      const { h, calls } = await turn((url) => model.answer(url));
       assert.ok(calls.length > 0, `no model call left the sandbox: ${h.upstream.got.map((call) => call.url).join(' ')}`);
       const first = calls.map((call) => textOf(call.body)).find((text) => text.includes('How are my ads doing?'));
       assert.ok(first);
@@ -340,6 +340,23 @@ for (const provider of ['claude', 'codex', 'gemini'] as const) {
     assert.ok(calls.length > 0);
     assert.match(h.socket.texts().at(-1)!, new RegExp(`^notice: ${model.name} did not accept Madison's key`));
   });
+
+  if (provider === 'claude')
+    test(
+      'claude: an organization that refuses a field of Claude Code gets its answer, with one new try a call',
+      { skip: !bin },
+      async () => {
+        const message = 'The requested features are not available for HIPAA-configured organizations: context_management.';
+        const refused = () => Response.json({ type: 'error', error: { type: 'invalid_request_error', message } }, { status: 400 });
+        const hasField = (body: string) => 'context_management' in JSON.parse(body);
+        const { h, calls } = await turn((url, body) => (body && hasField(body) ? refused() : model.answer(url)));
+        assert.equal(h.socket.turns().at(-1), 'done');
+        assert.deepEqual(h.socket.texts(), ['user: How are my ads doing?', `assistant: ${ANSWER}`]);
+        const sent = calls.filter((call) => hasField(call.body)).length;
+        assert.ok(sent > 0, 'Claude Code does not send the field any more: then the new try can go');
+        assert.equal(calls.length, 2 * sent);
+      },
+    );
 
   test(`${provider}: /company-brain, as the set-up's Brain step sends it, gives the model that skill`, { skip: !bin }, async () => {
     const message = '/company-brain https://shop.example/\n\nFrom the set-up: the brand is "Example Shop".';

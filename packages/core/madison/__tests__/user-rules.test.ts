@@ -390,17 +390,20 @@ describe('listUserRules', () => {
     expect(page.unchecked).toContainEqual({ platform: 'google', state: 'finding', rules: 2, asks: false });
   });
 
-  it('sorts no rule while Madison makes its own: the id of a rule is stored after Zernio made it', async () => {
-    const inTenMinutes = new Date(Date.now() + 600_000);
-    h.findRulesSetup.mockResolvedValue({ state: 'making', lockedUntil: inTenMinutes });
-    zernio({ 'GET /automations': list(automation({ id: OWN }), automation({ id: 'e'.repeat(24) })) });
-    const making = await listUserRules({ workspaceId: google.workspaceId });
-    expect([making.items, making.own]).toEqual([[], []]);
-    expect(making.unchecked).toContainEqual({ platform: 'google', state: 'finding', rules: 2, asks: false });
-    // A try that stopped with its process makes nothing any more.
-    h.findRulesSetup.mockResolvedValue({ state: 'making', lockedUntil: new Date(Date.now() - 1000) });
-    expect((await listUserRules({ workspaceId: google.workspaceId })).own).toHaveLength(1);
-  });
+  it.each(['making', 'ready'])(
+    'sorts no rule while Madison makes its own (%s): the id of a rule is stored after Zernio made it',
+    async (state) => {
+      const inTenMinutes = new Date(Date.now() + 600_000);
+      h.findRulesSetup.mockResolvedValue({ state, lockedUntil: inTenMinutes });
+      zernio({ 'GET /automations': list(automation({ id: OWN }), automation({ id: 'e'.repeat(24) })) });
+      const making = await listUserRules({ workspaceId: google.workspaceId });
+      expect([making.items, making.own]).toEqual([[], []]);
+      expect(making.unchecked).toContainEqual({ platform: 'google', state: 'finding', rules: 2, asks: false });
+      // A try that stopped with its process makes nothing any more.
+      h.findRulesSetup.mockResolvedValue({ state, lockedUntil: new Date(Date.now() - 1000) });
+      expect((await listUserRules({ workspaceId: google.workspaceId })).own).toHaveLength(1);
+    },
+  );
 
   it('reads whose rules they are only after Zernio gave them', async () => {
     let read = false;

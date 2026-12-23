@@ -434,15 +434,19 @@ test('setup writes the command of the update that fits how the folder was made',
   assert.deepEqual(words.stdout.split('\n').slice(0, -1), ['@zernio/madison@latest', 'update', '--dir', c.dir]);
 });
 
-test('the default folder of a release needs no --dir', (t) => {
-  const c = install(t, { env: null, folder: 'madison' });
-  writeFileSync(
-    join(c.dir, '.madison-release'),
-    `${/MADISON_VERSION:-([0-9.]+)/.exec(readFileSync(join(c.dir, 'compose.yaml'), 'utf8'))[1]}\n`,
-  );
-  assert.equal(c.run(null, ['--yes', '--no-start'], { HOME: c.root }).status, 0);
-  assert.equal(update(c), 'npx @zernio/madison@latest update');
-});
+// The published images are for the user 1000. Another user says in the environment that images for them are there.
+for (const user of [1000, 1001])
+  test(`the default folder of a release needs no --dir, as the user ${user}`, (t) => {
+    const c = install(t, { env: null, folder: 'madison' });
+    writeFileSync(join(c.root, 'bin/id'), `#!/bin/sh\necho ${user}\n`, { mode: 0o755 });
+    writeFileSync(
+      join(c.dir, '.madison-release'),
+      `${/MADISON_VERSION:-([0-9.]+)/.exec(readFileSync(join(c.dir, 'compose.yaml'), 'utf8'))[1]}\n`,
+    );
+    const { status, said } = c.run(null, ['--yes', '--no-start'], { HOME: c.root, MADISON_UID: String(user) });
+    assert.equal(status, 0, said);
+    assert.equal(update(c), 'npx @zernio/madison@latest update');
+  });
 
 for (const name of ['a $(touch x) b', 'a"b', "a'b", 'a`id`b', 'a\\b', 'a!b', 'a#b', 'a\nb', 'a\u001b[31mb'])
   test(`a folder with ${JSON.stringify(name)} in its name gives no command to paste`, (t) => {

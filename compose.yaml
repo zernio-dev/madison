@@ -17,7 +17,7 @@
 name: madison
 
 x-app: &app
-  image: ghcr.io/zernio-dev/madison-web:${MADISON_VERSION:-0.1.3}
+  image: ghcr.io/zernio-dev/madison-web:${MADISON_VERSION:-0.1.4}
   restart: unless-stopped
   networks: [app, database]
   volumes:
@@ -30,7 +30,7 @@ x-app: &app
         # A missing folder stops the start, in place of an empty one that Docker makes.
         create_host_path: false
 
-x-agent-image: &agent-image ghcr.io/zernio-dev/madison-agent:${MADISON_VERSION:-0.1.3}
+x-agent-image: &agent-image ghcr.io/zernio-dev/madison-agent:${MADISON_VERSION:-0.1.4}
 
 x-app-environment: &app-environment
   DATABASE_URL: postgres://madison:${MADISON_POSTGRES_PASSWORD:?Run scripts/setup first}@postgres:5432/madison

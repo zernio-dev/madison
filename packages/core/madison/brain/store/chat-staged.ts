@@ -6,6 +6,7 @@
 // Outside `ws/<id>/brain/`: the sandbox's read-only mount never shows it, and only the Workspace Durable Object (which
 // writes it after a turn) and the app (which publishes it through the brain store) read it.
 
+import { inLanes } from './in-lanes';
 import { checkBrainPath, checkWorkspaceId } from './paths';
 import type { BrainFiles } from './map';
 import type { R2BucketLike } from './r2';
@@ -62,6 +63,9 @@ const checkChatId = (chatId: string): string => {
 const rootOf = (workspaceId: string, chatId: string): string => `ws/${checkWorkspaceId(workspaceId)}/chat-staged/${checkChatId(chatId)}/`;
 const brainKey = (workspaceId: string, path: string): string => `ws/${checkWorkspaceId(workspaceId)}/brain/${checkBrainPath(path)}`;
 
+/** A Worker has six connections open at a time. */
+const READS_AT_ONCE = 6;
+
 const STATUSES: readonly StagedStatus[] = ['added', 'modified', 'deleted'];
 
 function parseManifest(text: string): StagedEntry[] {
@@ -112,26 +116,23 @@ export async function readChatStaged(bucket: R2BucketLike, workspaceId: string, 
   const root = rootOf(workspaceId, chatId);
   const head = await readStagedEntries(bucket, workspaceId, chatId);
   if (!head) return null;
+  // A file gone from under its manifest, or with other bytes than it names (a turn's write that failed partway), leaves
+  // the set: the person is never asked to publish bytes the card did not show, and the rest of the set still works.
+  const read = await inLanes(head.entries, READS_AT_ONCE, async (entry) => {
+    if (entry.status === 'deleted') return null;
+    const object = await bucket.get(`${root}files/${entry.path}`);
+    if (!object) return null;
+    const data = new Uint8Array(await object.arrayBuffer());
+    return entry.sha256 === undefined || (await sha256Hex(data)) === entry.sha256 ? data : null;
+  });
   const files = new Map<string, Uint8Array>();
   const entries: StagedEntry[] = [];
   const missing: string[] = [];
-  for (const entry of head.entries) {
-    if (entry.status !== 'deleted') {
-      // A file gone from under its manifest, or with other bytes than it names (a turn's write that failed partway), leaves
-      // the set: the person is never asked to publish bytes the card did not show, and the rest of the set still works.
-      const object = await bucket.get(`${root}files/${entry.path}`);
-      if (!object) {
-        missing.push(entry.path);
-        continue;
-      }
-      const data = new Uint8Array(await object.arrayBuffer());
-      if (entry.sha256 !== undefined && (await sha256Hex(data)) !== entry.sha256) {
-        missing.push(entry.path);
-        continue;
-      }
-      files.set(entry.path, data);
-    }
-    entries.push(entry);
+  for (const [index, entry] of head.entries.entries()) {
+    const data = read[index];
+    if (data) files.set(entry.path, data);
+    if (data || entry.status === 'deleted') entries.push(entry);
+    else missing.push(entry.path);
   }
   return { entries, files, version: head.version, ...(missing.length > 0 ? { missing } : {}) };
 }

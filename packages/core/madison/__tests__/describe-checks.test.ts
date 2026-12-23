@@ -125,8 +125,18 @@ describe('describeChecks', () => {
     });
     expect(checksOf({ hourly }).find((c) => c.key === 'zero-delivery')).toMatchObject({
       state: 'not-available',
-      reason: 'Not available on this ad account: Zernio does not keep its hourly numbers.',
+      reason: 'Zernio does not keep hourly numbers for this ad account yet.',
     });
+    const early = sweep({
+      summary: {
+        ...sweep({}).summary!,
+        checks: { 'zero-delivery': 'skipped', 'cpc-blowout': 'skipped' },
+        skipReasons: { 'zero-delivery': 'rule-comes', 'cpc-blowout': 'not-made' },
+      },
+    });
+    const earlyOf = (key: string) => checksOf({ hourly: early }).find((c) => c.key === key);
+    expect(earlyOf('zero-delivery')).toMatchObject({ state: 'not-run', reason: 'Madison adds this alert by itself.' });
+    expect(earlyOf('cpc-blowout')).toMatchObject({ state: 'not-used', reason: 'Madison does not make this alert now.' });
     expect(reasonOf('conversion-health')).toBe("Its ad rule's last run failed.");
     expect(reasonOf('frequency')).toBe('Its ad rule has not run when it was due.');
     expect(reasonOf('budget-limited')).toBe('Skipped on the last run.');

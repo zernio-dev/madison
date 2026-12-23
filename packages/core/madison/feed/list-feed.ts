@@ -11,6 +11,7 @@ import { cloudMode } from '../install-mode';
 import { orderKey, readFirstOrders, readSweepOrders, sweepTurn } from '../repositories/sweep-orders';
 import { findFirstGoodSweeps, findLatestSweepsPerKind } from '../repositories/sweeps.repository';
 import { SWEEP_KINDS } from '../schedule';
+import { withReasonsOfNow } from '../setup/left-out-rules';
 import { nextRunsNow } from '../setup/next-runs';
 import type { CheckStatus, FeedSweep, JobsStatus, SourceFailure, SweepKind, SweepReviewJob, SweepRow } from '../types';
 import { describeChecks, describeFailedSources } from './describe-checks';
@@ -164,7 +165,12 @@ async function readAccount({
   const ended = Object.values(sweepsPerKind.finished);
   // The first good check can end between the two reads.
   const checked = checkedBefore || ended.some((sweep) => sweep?.status === 'ok');
-  const checks = describeChecks({ latestFinished: sweepsPerKind.finished, config: account });
+  const { hourly } = sweepsPerKind.finished;
+  const hourlyNow = hourly && (await withReasonsOfNow(db, account, hourly));
+  const checks = describeChecks({
+    latestFinished: { ...sweepsPerKind.finished, ...(hourlyNow && { hourly: hourlyNow }) },
+    config: account,
+  });
   const unwatched = await readUnwatched({ db, workspaceId, account, checks, finished: sweepsPerKind.finished, now });
   const { platform } = account;
   const status: FeedResponse['status'] = {

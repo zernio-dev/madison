@@ -6,6 +6,7 @@ import { dirname, resolve } from 'node:path'
 import { AGENT_READ_TOOLS, AGENT_WRITE_TOOLS } from './agent-actions.ts'
 import { anthropicKeyFor } from './anthropic-key.ts'
 import { MCP_ENV_PREFIX } from './mcp.ts'
+import { refusedFeatureEnv } from './refused-feature.ts'
 import { readsSecret } from './shell-secrets.ts'
 import {
   ALLOW,
@@ -146,8 +147,9 @@ export function childEnv(base: NodeJS.ProcessEnv = process.env): Record<string, 
   // The Anthropic API key that a person typed in the web app, unless this service's own settings have a Claude login (`anthropic-key.ts`).
   const key = anthropicKeyFor(base)
   if (key) env.ANTHROPIC_API_KEY = key
+  Object.assign(env, refusedFeatureEnv())
   env.ENABLE_CLAUDEAI_MCP_SERVERS = 'false'
-  env.CLAUDE_AGENT_SDK_CLIENT_APP = 'madison-agentd/0.1.3'
+  env.CLAUDE_AGENT_SDK_CLIENT_APP = 'madison-agentd/0.1.4'
   return env
 }
 

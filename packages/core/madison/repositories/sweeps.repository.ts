@@ -172,6 +172,26 @@ export async function findFirstGoodSweeps(db: MadisonDb, { workspaceId }: { work
   return new Map(rows.flatMap((row) => (row.startedAt ? [[row.customerId, row.startedAt] as const] : [])));
 }
 
+/** Whether an hourly check of the ad account, among those still kept, said that Zernio had no hourly numbers for it. */
+export async function hadNoHourlyNumbers(
+  db: MadisonDb,
+  { workspaceId, customerId }: { workspaceId: string; customerId: string },
+): Promise<boolean> {
+  const [row] = await db
+    .select({ id: madisonSweeps.id })
+    .from(madisonSweeps)
+    .where(
+      and(
+        eq(madisonSweeps.workspaceId, workspaceId),
+        eq(madisonSweeps.customerId, customerId),
+        eq(madisonSweeps.kind, 'hourly'),
+        sql`jsonb_path_exists(${madisonSweeps.summary}, '$.skipReasons.* ? (@ == "not-available")')`,
+      ),
+    )
+    .limit(1);
+  return row !== undefined;
+}
+
 /** Per kind, the newest sweep (it may still be running) and the newest one that finished. */
 export async function findLatestSweepsPerKind(
   db: MadisonDb,

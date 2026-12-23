@@ -11,6 +11,10 @@ const h = vi.hoisted(() => ({
   active: vi.fn(async () => {}),
   sweep: vi.fn(),
   setupDone: vi.fn(async () => true),
+  firstCheck: vi.fn(),
+  again: vi.fn(),
+  slot: vi.fn(async (): Promise<(() => Promise<void>) | null> => async () => {}),
+  wait: vi.fn(async () => async () => {}),
   accounts: undefined as unknown,
   /** The Zernio login on file, look by look; the last one stays. */
   sources: [] as unknown[],
@@ -18,6 +22,10 @@ const h = vi.hoisted(() => ({
 }));
 vi.mock('next/server', () => ({ after: h.after }));
 vi.mock('../services/request-sweep', () => ({ requestSweep: h.sweep }));
+vi.mock('../services/sweep-queue', () => ({ queueFirstCheck: h.firstCheck }));
+vi.mock('../repositories/rules-setup.repository', () => ({ tryLeftOutRulesAgain: h.again }));
+// The slots of the workspace, on a real database: apps/web/app/api/__tests__/list-slots.test.ts.
+vi.mock('../setup/list-slots', () => ({ takeListSlot: h.slot, waitForListSlot: h.wait, LET_OTHERS_MS: 0 }));
 vi.mock('../setup/setup-done', () => ({ wasSetupDone: h.setupDone }));
 vi.mock('../workspace-active', () => ({ requireActiveWorkspace: h.active }));
 vi.mock('../setup/setup-rules', () => ({ adoptRulesAfterChoice: h.adopt, startRulesAfterChoice: h.start, readRulesStatus: h.status }));
@@ -37,8 +45,11 @@ vi.mock('../company-config', async (original) => ({
   companyConfig: () => ({ workspace: { id: 'zernio' }, schedules: {}, accounts: h.accounts }),
 }));
 
+import { ApiError } from '../../api/errors';
+import { ErrorCodes } from '../../api/error-codes';
 import { setStoredZernioKey } from '../../zernio-api';
 import { adAccountName, forgetAdAccountNames } from '../setup/ad-account-list';
+import { LISTS_ARE_BUSY } from '../setup/connect-contract';
 import { chooseAdAccount, hasAdAccountToChoose, listAdAccounts, readAdAccountList, tryFailedRulesAgain } from '../setup/connect-ads';
 
 const KEY = 'sk_fake_key';
@@ -70,7 +81,7 @@ type Handler = (body: unknown, query: URLSearchParams) => unknown;
 const calls: { method: string; path: string; body: unknown }[] = [];
 let routes: Record<string, Handler>;
 /** A fake Zernio. A route that is not set is a test failure, not an empty answer. */
-const fakeZernio = vi.fn<typeof fetch>(async (input, init) => {
+const answerOf: typeof fetch = async (input, init) => {
   const url = new URL(String(input));
   const body = init?.body ? JSON.parse(String(init.body)) : undefined;
   const name = `${init?.method} ${url.pathname.replace('/v2', '')}`;
@@ -79,7 +90,8 @@ const fakeZernio = vi.fn<typeof fetch>(async (input, init) => {
   if (!handler) throw new Error(`no fake for ${name}`);
   const answer = handler(body, url.searchParams);
   return answer instanceof Response ? answer : Response.json(answer);
-});
+};
+const fakeZernio = vi.fn<typeof fetch>(answerOf);
 
 beforeEach(() => {
   vi.clearAllMocks();
@@ -225,6 +237,8 @@ describe('connecting an ad platform', () => {
     ]);
     await tryFailedRulesAgain();
     expect(h.start.mock.calls).toEqual([[{ platform: 'google', customerId: '2' }], [{ platform: 'meta', customerId: '4' }]]);
+    // The ad account with its rules gets the tries of its left-out rules again.
+    expect(h.again.mock.calls).toEqual([[{}, expect.objectContaining({ customerId: '1' })]]);
     // Another try holds the last one.
     expect(h.after.mock.calls).toEqual([[expect.any(Promise)]]);
     h.start.mockClear();
@@ -254,6 +268,10 @@ describe('connecting an ad platform', () => {
     // The queue refuses it: the next hour runs the check, and nothing is thrown after the answer.
     h.sweep.mockRejectedValueOnce(new Error('no queue'));
     expect(await tried('ready')).toHaveLength(1);
+    // In the cloud, the order that also runs when a check ended in this hour.
+    vi.stubEnv('MADISON_MODE', 'cloud');
+    expect(await tried('ready')).toEqual([]);
+    expect(h.firstCheck.mock.calls).toEqual([[google]]);
   });
 });
 
@@ -309,29 +327,156 @@ describe('the ad accounts', () => {
     routes['GET /ad-accounts'] = () => failure(400, 'platform_error', 'The login ended');
     await expect(listAdAccounts('google')).rejects.toMatchObject({ status: 409 });
   });
-  it('reads each connection of a slow Zernio, however long all of them take together', async () => {
+  it('gives a list one end for all its calls, and shows what it has read by then', async () => {
     const limits = vi.spyOn(AbortSignal, 'timeout');
     routes['GET /account-health'] = () => page([health('a'), health('c')]);
     await listAdAccounts('google');
-    // The limit of one call, and none for all calls together.
-    expect(new Set(limits.mock.calls.map(([ms]) => ms))).toEqual(new Set([45_000]));
+    // The limit of one call, and the one of all calls together.
+    expect(new Set(limits.mock.calls.map(([ms]) => ms))).toEqual(new Set([45_000, 40_000]));
+    const end = new AbortController();
+    limits.mockImplementation((ms) => (ms === 40_000 ? end.signal : new AbortController().signal));
+    fakeZernio.mockImplementation(async (input, init) => {
+      const url = new URL(String(input));
+      if (url.pathname === '/v2/account-health') return Response.json(page([health('a'), health('c')]));
+      if (url.searchParams.get('connectionId') === id('a')) return Response.json(page([adAccount()]));
+      return new Promise((_, reject) => {
+        const stop = init!.signal!;
+        stop.addEventListener('abort', () => reject(stop.reason));
+        setTimeout(() => end.abort(new DOMException('x', 'TimeoutError')), 5);
+      });
+    });
+    try {
+      expect(await readAdAccountList('google')).toMatchObject({ adAccounts: [{ connectionId: id('a') }], missing: 'some' });
+    } finally {
+      limits.mockRestore();
+      fakeZernio.mockImplementation(answerOf);
+    }
+  });
+  it.each([401, 429, 503])(
+    'asks for no other connection after an answer that meets the next one too (%i), and keeps what it has',
+    async (status) => {
+      routes['GET /account-health'] = () => page(['a', 'c', 'd', 'e', 'f', '1', '2'].map((letter) => health(letter)));
+      const asked = new Set<string | null>();
+      routes['GET /ad-accounts'] = (_body, query) => {
+        asked.add(query.get('connectionId'));
+        return query.get('connectionId') === id('a') ? page([adAccount()]) : failure(status, 'x', 'Not now');
+      };
+      expect(await readAdAccountList('google')).toMatchObject({ adAccounts: [{ customerId: '1234567890' }], missing: 'some' });
+      // The ones that ran already, and the one after the first.
+      expect(asked.size).toBeLessThanOrEqual(4);
+    },
+    15_000,
+  );
+  it('reads one connection at a time when no other slot is free', async () => {
+    h.slot.mockResolvedValue(null);
+    let now = 0;
+    let most = 0;
+    routes['GET /account-health'] = () => page([health('a'), health('c'), health('d')]);
+    fakeZernio.mockImplementation(async (input, init) => {
+      most = Math.max(most, ++now);
+      await new Promise((resolve) => setTimeout(resolve, 2));
+      now -= 1;
+      return answerOf(input, init);
+    });
+    try {
+      expect(await listAdAccounts('google')).toHaveLength(2);
+      expect(most).toBe(1);
+    } finally {
+      fakeZernio.mockImplementation(answerOf);
+      h.slot.mockResolvedValue(async () => {});
+    }
+  });
+  it('sends nothing before the time that a busy Zernio gives, from none of its calls', async () => {
+    routes['GET /account-health'] = () => page([health('a'), health('c'), health('d'), health('e')]);
+    const at: number[] = [];
+    let until = 0;
+    routes['GET /ad-accounts'] = (_body, query) => {
+      if (until === 0 && query.get('connectionId') === id('c')) {
+        until = Date.now() + 1000;
+        return new Response('{}', { status: 429, headers: { 'Retry-After': '1' } });
+      }
+      if (until > 0) at.push(Date.now());
+      return page([adAccount({ platformAdAccountId: query.get('connectionId')!.charCodeAt(0).toString() })]);
+    };
+    fakeZernio.mockImplementation(async (input, init) => {
+      const answer = await answerOf(input, init);
+      // The others answer after the refusal: their lanes go on then.
+      if (!String(input).includes(id('c'))) await new Promise((resolve) => setTimeout(resolve, 10));
+      return answer;
+    });
+    try {
+      expect((await readAdAccountList('google')).adAccounts).toHaveLength(4);
+      expect(at.filter((time) => time < until - 20).length).toBeLessThanOrEqual(1); // the one that was on its way
+      expect(at.filter((time) => time >= until - 20)).toHaveLength(2);
+    } finally {
+      fakeZernio.mockImplementation(answerOf);
+    }
+  });
+  it('shows the pages of a connection that came before one that failed', async () => {
+    routes['GET /account-health'] = () => page([health('a')]);
+    routes['GET /ad-accounts'] = (_body, query) =>
+      query.get('cursor') ? failure(400, 'platform_error', 'Not now') : page([adAccount()], 'next');
+    expect(await readAdAccountList('google')).toMatchObject({ adAccounts: [{ customerId: '1234567890' }], missing: 'some' });
+  });
+  it('takes a choice of the pages that it shows when a later page fails', async () => {
+    const asked: (string | null)[] = [];
+    routes['GET /ad-accounts'] = (_body, query) => {
+      asked.push(query.get('cursor'));
+      return query.get('cursor') ? failure(500, 'x', 'Not now') : page([adAccount()], 'next');
+    };
+    expect(await chooseAdAccount({ platform: 'google', connectionId: id('a'), customerId: '1234567890' })).toMatchObject({ ok: true });
+    expect(asked).toEqual([null]);
+    // One that is on no page that was read says why.
+    routes['GET /ad-accounts'] = (_body, query) =>
+      query.get('cursor') ? failure(400, 'platform_error', 'Not now') : page([adAccount()], 'next');
+    await expect(chooseAdAccount({ platform: 'google', connectionId: id('a'), customerId: '222' })).rejects.not.toMatchObject({
+      status: 404,
+    });
+  });
+  it('asks for no other connection after a later page that says the next one fails too', async () => {
+    h.slot.mockResolvedValue(null);
+    routes['GET /account-health'] = () => page([health('a'), health('c')]);
+    const asked = new Set<string | null>();
+    routes['GET /ad-accounts'] = (_body, query) => {
+      asked.add(query.get('connectionId'));
+      return query.get('cursor') ? failure(401, 'x', 'Not now') : page([adAccount()], 'next');
+    };
+    try {
+      expect(await readAdAccountList('google')).toMatchObject({ adAccounts: [{ customerId: '1234567890' }], missing: 'some' });
+      expect([...asked]).toEqual([id('a')]);
+    } finally {
+      h.slot.mockResolvedValue(async () => {});
+    }
+  });
+  it('starts the time of a list after the wait for its slot', async () => {
+    const limits = vi.spyOn(AbortSignal, 'timeout');
+    h.wait.mockImplementationOnce(async () => {
+      expect(limits).not.toHaveBeenCalled();
+      return async () => {};
+    });
+    await readAdAccountList('google');
+    expect(limits).toHaveBeenCalledWith(40_000);
     limits.mockRestore();
   });
-  it('asks for no other connection after a refused key, a rate limit or no answer, and keeps what it has', async () => {
-    const google = () => page([health('a'), health('c'), health('d')]);
-    routes['GET /account-health'] = google;
-    // The last two can pass: the same call has one second try.
-    for (const [status, asked] of [
-      [401, 2],
-      [429, 3],
-      [503, 3],
-    ] as const) {
-      calls.length = 0;
-      routes['GET /ad-accounts'] = (_body, query) =>
-        query.get('connectionId') === id('a') ? page([adAccount()]) : failure(status, 'x', 'Not now');
-      expect(await listAdAccounts('google')).toHaveLength(1);
-      expect(calls.filter(({ path }) => path === '/v2/ad-accounts')).toHaveLength(asked);
+  it('goes on with the slot that it has when the database gives no other', async () => {
+    h.slot.mockRejectedValue(new Error('no connection to the database'));
+    try {
+      expect(await readAdAccountList('google')).toMatchObject({ adAccounts: [{}, {}], missing: null });
+    } finally {
+      h.slot.mockResolvedValue(async () => {});
     }
+  });
+  it('does not say that there is none to choose when Madison did not read a list', async () => {
+    const connected = [
+      { platform: 'google', state: 'not_chosen' },
+      { platform: 'meta', state: 'not_chosen' },
+    ] as const;
+    const busy = new ApiError({ code: ErrorCodes.TEMPORARILY_UNAVAILABLE, status: 503, message: 'x', details: { reason: LISTS_ARE_BUSY } });
+    h.wait.mockRejectedValueOnce(busy).mockRejectedValueOnce(busy);
+    await expect(hasAdAccountToChoose(connected)).rejects.toMatchObject({ status: 503, details: { reason: LISTS_ARE_BUSY } });
+    // The other list has one.
+    h.wait.mockRejectedValueOnce(busy);
+    expect(await hasAdAccountToChoose(connected)).toBe(true);
   });
   it('has none to choose when only a login that has ended reaches it: the list still shows it', async () => {
     routes['GET /account-health'] = () => page([health('b', { needsReconnect: true })]);

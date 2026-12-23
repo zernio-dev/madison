@@ -129,13 +129,13 @@ interface RulesByAccount {
   complete: boolean;
 }
 
-/** Whether Madison makes its rules on the ad account now: it stores the id of each one only after Zernio made it. */
+/** Whether Madison makes its rules on the ad account now, or adds one that was left out: it stores the id of each one only after Zernio made it. */
 async function makesRules(account: MadisonConfig): Promise<boolean> {
   const row = await findRulesSetup(getDb(), account).catch((error: unknown) => {
     if (isMissingTable(error)) return null;
     throw error;
   });
-  return row?.state === 'making' && row.lockedUntil !== null && row.lockedUntil > new Date();
+  return row !== null && row.lockedUntil !== null && row.lockedUntil > new Date();
 }
 
 /**

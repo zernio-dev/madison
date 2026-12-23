@@ -284,7 +284,7 @@ export function HealthCard({
           >{`Checks not set up at their last run: ${notSetUp}. Madison does not watch these. After you set them up, their next run updates this.`}</Callout>
         ) : null}
         {notAvailable ? (
-          <Callout className="mb-2">{`Not available on this ad account: ${notAvailable}. Zernio does not keep its hourly numbers.`}</Callout>
+          <Callout className="mb-2">{`Not available: ${notAvailable}. Zernio does not keep hourly numbers for this ad account yet.`}</Callout>
         ) : null}
         {view === 'schedule' ? (
           <div className="@container flex flex-1 flex-col justify-center divide-y divide-border">

@@ -16,9 +16,9 @@ export const madisonRulesSetup = pgTable(
     customerId: text().notNull(),
     platform: text().notNull(),
     state: text().$type<RulesSetupState>().notNull(),
-    /** The failed tries since the last one that worked: the next wait grows with them. */
+    /** The failed tries since the last one that worked: the next wait grows with them. On a `ready` row: of the rules that were left out (madison/setup/left-out-rules.ts). */
     failures: integer().notNull().default(0),
-    /** When the scheduler may try again; null unless `failed`. */
+    /** When the scheduler may try again, on a `failed` row, or on a `ready` one with rules that were left out; else null. */
     nextTryAt: timestamp({ withTimezone: true }),
     /** A run holds the row until then. A run that stopped with its process lets it go at this time. */
     lockedUntil: timestamp({ withTimezone: true }),

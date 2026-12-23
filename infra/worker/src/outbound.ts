@@ -39,6 +39,7 @@ import {
   zernioSiteRefusal,
 } from '../../../apps/server/src/zernio-guard.ts';
 import { PLAN_MODE_REFUSAL } from '@madison/chat-tools';
+import { CONTEXT_MANAGEMENT, refusesOnlyContextManagement } from '@madison/errors';
 import { strictStagedChangeIdOf } from '../../../apps/server/src/ad-changes.ts';
 import { AI_HOST, ALLOW_NOT_CHECKED, GATEWAY_PROVIDERS, type GatewayProvider, MAX_MODEL_BODY, TOOLS_HOST, ZERNIO_HOST } from './config.ts';
 import { modelBodyProblem, TOO_MANY_VALUES } from './model-body.ts';
@@ -348,7 +349,8 @@ async function model(
    * Reads and checks the body, and writes it again. A function of its own, whose answer no other function here uses: what it holds on the
    * way is gone while the provider is asked, and the body itself when the provider answers.
    */
-  const readBody = async (): Promise<Response | { body: Uint8Array<ArrayBuffer>; most: ReturnType<typeof reserveFor> }> => {
+  // `cut`: how many bytes at its end hold the field that an organization can refuse (below).
+  const readBody = async (): Promise<Response | { body: Uint8Array<ArrayBuffer>; cut: number; most: ReturnType<typeof reserveFor> }> => {
     const read = await reader.read(request, MAX_MODEL_BODY);
     if ('problem' in read) {
       if (read.problem === 'too large') return refuse('body too large', 'The request is too large.');
@@ -391,11 +393,12 @@ async function model(
       searches()[0]!.max_uses = held;
     }
     // What goes on is what was checked: written again from the parsed object (a key given twice keeps the checked one).
+    const cut = provider === 'anthropic' && isObject(parsed) ? putLast(parsed, CONTEXT_MANAGEMENT) : 0;
     const body = new TextEncoder().encode(JSON.stringify(parsed));
     reader.written(body.byteLength);
-    return { body, most: reserveFor(provider, parsed, body.byteLength) };
+    return { body, cut, most: reserveFor(provider, parsed, body.byteLength) };
   };
-  const sent = request.method === 'POST' ? await readBody() : { body: undefined, most: reserveFor(provider, undefined, 0) };
+  const sent = request.method === 'POST' ? await readBody() : { body: undefined, cut: 0, most: reserveFor(provider, undefined, 0) };
   if (sent instanceof Response) return sent;
   /** The most that the call can use (model-usage.ts). */
   const { most } = sent;
@@ -428,15 +431,24 @@ async function model(
     deps.waitUntil?.(work);
   };
   const target = `https://gateway.ai.cloudflare.com/v1/${encodeURIComponent(accountId)}/${encodeURIComponent(name)}/${provider}${path}${query.size > 0 ? `?${query}` : ''}`;
-  const started = Date.now();
-  const answered = await pass(
-    deps,
-    target,
-    { method: request.method, headers, body: sent.body },
-    MODEL_RESPONSE_HEADERS,
-    `${provider}${path}`,
-  );
-  const { response: res, gatewayCode } = await readGatewayError(answered);
+  let started = Date.now();
+  const ask = async (body: Uint8Array<ArrayBuffer> | undefined) =>
+    readGatewayError(await pass(deps, target, { method: request.method, headers, body }, MODEL_RESPONSE_HEADERS, `${provider}${path}`));
+  let answered = await ask(sent.body);
+  // An organization can have this feature off, and then refuses each call of Claude Code, which adds it by itself. The same call goes
+  // once more without it. The refused one made no tokens, so what is held for the call is for the second one.
+  const refused = sent.cut > 0 && answered.response.status === 400 && refusesOnlyContextManagement(answered.text);
+  // Not for a run that ended meanwhile: it gets the refusal.
+  if (refused && sent.body && (!deps.host.scopeAgain || (await deps.host.scopeAgain(token)))) {
+    deps.log?.(`outbound ai: ${CONTEXT_MANAGEMENT} was refused, sent again without it`);
+    await answered.response.body?.cancel().catch(() => {});
+    const kept = (headers.get('anthropic-beta') ?? '').split(',').filter((beta) => beta && !beta.startsWith('context-management-'));
+    if (kept.length > 0) headers.set('anthropic-beta', kept.join(','));
+    else headers.delete('anthropic-beta');
+    started = Date.now();
+    answered = await ask(withoutLast(sent.body, sent.cut));
+  }
+  const { response: res, gatewayCode } = answered;
   if (gatewayCode !== null) {
     const later = scope.kind === 'chat' ? 'Try again later.' : 'Later checks run as planned.';
     await tellRun(`Madison cannot reach the model right now. This is not a problem with your key. ${later}`);
@@ -723,6 +735,26 @@ async function asked(
     : (held.reason ?? 'A staff member must allow this call on its card in the chat first.');
 }
 
+/** The field that Claude Code sends has about 100 characters. */
+const MAX_LAST_CHARS = 10_000;
+
+/** Puts a field at the end of a request, and says how many bytes of its JSON end with it. 0: it has no such field, or a very long one. */
+function putLast(body: Record<string, unknown>, name: string): number {
+  if (!(name in body) || Object.keys(body).length < 2) return 0;
+  const value = body[name];
+  delete body[name];
+  body[name] = value;
+  const end = `,${JSON.stringify(name)}:${JSON.stringify(value)}}`;
+  return end.length > MAX_LAST_CHARS ? 0 : new TextEncoder().encode(end).byteLength;
+}
+
+/** The same request without the field that `putLast` put at its end. In place: a request can be many megabytes. */
+function withoutLast(body: Uint8Array<ArrayBuffer>, bytes: number): Uint8Array<ArrayBuffer> {
+  const end = body.byteLength - bytes;
+  body[end] = 0x7d; // }
+  return body.subarray(0, end + 1);
+}
+
 /** What is read of an error to see whose it is; a longer or slower one is not the gateway's own, which has about 200 bytes. */
 const MAX_ERROR_BODY = 64 * 1024;
 const ERROR_BODY_MS = 2_000;
@@ -730,11 +762,12 @@ const ERROR_BODY_MS = 2_000;
 /**
  * Whether AI Gateway itself refused the call, in place of the provider: its own errors have `name: "AiGatewayError"` and `success: false`,
  * where a provider's error passes in the provider's shape. The code alone does not say it: 2009 is a refused gateway token, and also a
- * provider's key that was refused ("Credential error"). `gatewayCode` is null for any other answer. The answer goes on with all its bytes.
+ * provider's key that was refused ("Credential error"). `gatewayCode` is null for any other answer.
+ * `text`: the error as it came, empty when it was too long or too slow. The answer goes on with all its bytes.
  */
-async function readGatewayError(answer: Response): Promise<{ response: Response; gatewayCode: string | null }> {
+async function readGatewayError(answer: Response): Promise<{ response: Response; gatewayCode: string | null; text: string }> {
   const json = (answer.headers.get('content-type') ?? '').toLowerCase().includes('json');
-  if (answer.status < 400 || !json || !answer.body) return { response: answer, gatewayCode: null };
+  if (answer.status < 400 || !json || !answer.body) return { response: answer, gatewayCode: null, text: '' };
   const reader = answer.body.getReader();
   const parts: Uint8Array<ArrayBuffer>[] = [];
   let size = 0;
@@ -761,7 +794,8 @@ async function readGatewayError(answer: Response): Promise<{ response: Response;
     // The body broke: `open` keeps the error, and whoever reads the body gets it.
   }
   clearTimeout(timer);
-  const gatewayCode = ended ? gatewayCodeOf(await new Blob(parts).text()) : null;
+  const text = ended ? await new Blob(parts).text() : '';
+  const gatewayCode = gatewayCodeOf(text);
   const body = new ReadableStream<Uint8Array>({
     async pull(controller) {
       const part = parts.shift();
@@ -774,7 +808,7 @@ async function readGatewayError(answer: Response): Promise<{ response: Response;
     },
     cancel: (reason) => reader.cancel(reason).catch(() => {}),
   });
-  return { response: new Response(body, { status: answer.status, headers: answer.headers }), gatewayCode };
+  return { response: new Response(body, { status: answer.status, headers: answer.headers }), gatewayCode, text };
 }
 
 function gatewayCodeOf(text: string): string | null {

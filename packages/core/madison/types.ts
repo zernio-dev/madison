@@ -76,8 +76,16 @@ export type { MadisonAccountChange as AccountChange, MadisonStateRow as StateRow
 export type { MadisonSweepKind as SweepKind, MadisonSweepTrigger as SweepTrigger, MadisonSweepStatus as SweepStatus };
 export type { MadisonSweepReport as SweepReport };
 
-/** Why a check was skipped on a sweep: a rule of the check, or the status automation, is not on the account or is off (`rule-missing`), Zernio cannot run any of its rules on this account (`not-available`), its last run failed or missed its slot, or the check cannot be judged yet. */
-export type RuleSkipReason = 'read-failed' | 'rule-missing' | 'not-available' | 'run-failed' | 'run-stale';
+/** Why a check was skipped on a sweep: a rule of the check, or the status automation, is not on the account or is off (`rule-missing`), Zernio cannot run any of its rules on this account (`not-available`), Madison does not make its rule now and none is there (`not-made`), Madison adds its rules by itself soon (`rule-comes`) or when it may change rules (`rule-waits`), its last run failed or missed its slot, or the check cannot be judged yet. */
+export type RuleSkipReason =
+  | 'read-failed'
+  | 'rule-missing'
+  | 'not-available'
+  | 'not-made'
+  | 'rule-comes'
+  | 'rule-waits'
+  | 'run-failed'
+  | 'run-stale';
 
 /** `skipReasons` names why each skipped rule check was skipped; absent on sweeps stored before it existed and for the other checks, except a status check with no automation. */
 export type SweepSummary = MadisonSweepSummary & { skipReasons?: Partial<Record<MadisonCheckKey, RuleSkipReason>> };
@@ -913,6 +921,11 @@ export interface DetectorContext {
    * missing. Null when that could not be read; absent when no such rule is missing, so nobody asked.
    */
   hourlyWindows?: boolean | null;
+  /**
+   * Of the checks (`checkOf`) with no rule: those that Madison does not make now, those that it adds by itself soon, and those that it
+   * adds when it may change rules.
+   */
+  noRuleYet?: { notMade: ReadonlySet<string>; comes: ReadonlySet<string>; waits: ReadonlySet<string> };
   now: Date;
   clock: AccountClock;
   config: MadisonConfig;

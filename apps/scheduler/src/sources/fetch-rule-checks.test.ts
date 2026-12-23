@@ -174,13 +174,15 @@ describe('fetchRuleChecks', () => {
       rule('r-disabled', name, { enabled: false, createdAt: '2026-10-01T00:00:00.000Z' }),
       rule('r-older', name, { createdAt: '2026-11-01T00:00:00.000Z' }),
     ];
+    const turnedOff = new Set<string>();
     const { context } = contextWith({
       rules: duplicated,
       runs: [run],
       ownIds: { 'r-newer': 'zero-delivery', 'r-disabled': 'zero-delivery', 'r-older': 'zero-delivery' },
     });
 
-    expect((await fetchRuleChecks.fetch(context, {})).map(({ ruleId }) => ruleId)).toEqual(['r-older']);
+    expect((await fetchRuleChecks.fetch({ ...context, turnedOff }, {})).map(({ ruleId }) => ruleId)).toEqual(['r-older']);
+    expect([...turnedOff]).toEqual(['zero-delivery']);
   });
 
   it('reads an event rule from its runs within the lookback: a spike an earlier run matched is still there after it cleared', async () => {

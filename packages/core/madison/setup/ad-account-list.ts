@@ -26,35 +26,52 @@ const adAccountsSchema = z.object({
 
 export async function pages<T>(
   read: (cursor: string | undefined) => Promise<{ data: T[]; pagination: { nextCursor: string | null } }>,
-  /** Called when there are more pages than this reads. */
-  onCut?: () => void,
+  {
+    onCut,
+    isEnough,
+  }: {
+    /** Called when the list is not whole: it has more pages than this reads, or a later page failed (`error`). Without it, a failure is thrown. */
+    onCut?: (error?: unknown) => void;
+    /** No page is read after the one that has what the caller looks for. */
+    isEnough?: (page: T[]) => boolean;
+  } = {},
 ): Promise<T[]> {
   const found: T[] = [];
   let cursor: string | undefined;
   for (let page = 0; page < MAX_PAGES; page++) {
+    let answer: Awaited<ReturnType<typeof read>>;
+    try {
+      answer = await read(cursor);
+    } catch (error) {
+      if (page === 0 || !onCut) throw error;
+      onCut(error);
+      return found;
+    }
     const {
       data,
       pagination: { nextCursor },
-    } = await read(cursor);
+    } = answer;
     found.push(...data);
-    if (!nextCursor) return found;
+    if (!nextCursor || isEnough?.(data)) return found;
     cursor = nextCursor;
   }
   onCut?.();
   return found;
 }
 
-/** The ad accounts that one connection reaches. */
+/** The ad accounts that one connection reaches. `until`: the pages up to the one with this ad account. */
 export async function adAccountsOf(
   zernio: ZernioApi,
   platform: MadisonPlatform,
   connectionId: string,
-  onCut?: () => void,
+  { onCut, until }: { onCut?: (error?: unknown) => void; until?: string } = {},
 ): Promise<AdAccountChoice[]> {
+  // madison.yaml has a Google id with no dashes.
+  const idOf = (id: string) => (platform === 'google' ? id.replace(/\D/g, '') : id);
   const rows = await pages(
     (cursor) =>
       zernio.get('/ad-accounts', { connectionId, platform: AD_ACCOUNT_PLATFORM[platform], limit: PAGE, cursor }, adAccountsSchema),
-    onCut,
+    { onCut, isEnough: until === undefined ? undefined : (page) => page.some((row) => idOf(row.platformAdAccountId) === until) },
   );
   return rows.map(({ platformAdAccountId, name, businessName, currency, timezone }) => ({
     connectionId,
@@ -62,8 +79,7 @@ export async function adAccountsOf(
     businessName,
     currency,
     timeZone: timezone,
-    // madison.yaml has a Google id with no dashes.
-    customerId: platform === 'google' ? platformAdAccountId.replace(/\D/g, '') : platformAdAccountId,
+    customerId: idOf(platformAdAccountId),
   }));
 }
 
@@ -115,7 +131,7 @@ export async function adAccountName(
   if (hit && hit.until > Date.now()) return hit.name;
   let read = reading.get(key);
   if (!read) {
-    const mine: Promise<string | null> = adAccountsOf(zernio, platform, connectionId)
+    const mine: Promise<string | null> = adAccountsOf(zernio, platform, connectionId, { until: customerId })
       .then(
         (list) => {
           const name = list.find((one) => one.customerId === customerId)?.name?.trim() || null;

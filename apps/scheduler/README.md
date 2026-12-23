@@ -112,7 +112,9 @@ A new install has none of Madison's rules, so its checks cannot run. A sweep the
 
 Zernio keeps hourly numbers for some ad accounts only, and refuses a rule that needs them on the others. A check with no rule that Zernio takes is `not-available` on that account. That is no gap: the sweep stays `ok`. The sweep asks Zernio for this only when such a rule is missing.
 
-The row in `madison_sweeps` keeps the status `ok`. The reason is in `summary.skipReasons`: `rule-missing` or `not-available`. To set the checks up, run the sync above, or use Settings on a self-hosted install.
+When Zernio starts to keep the hourly numbers of an ad account, a hosted Madison makes the rules that were left out, after the hourly sweep: until then the check is `rule-comes`. A self-hosted Madison waits for the sync above. Madison makes no new `cpc-blowout` rule now: with none on the account, that check is `not-made`. Neither of the two is a gap.
+
+The row in `madison_sweeps` keeps the status `ok`. The reason is in `summary.skipReasons`: `rule-missing`, `not-available`, `rule-comes` or `not-made`. To set the checks up, run the sync above, or use Settings on a self-hosted install.
 
 ## Shadow mode
 

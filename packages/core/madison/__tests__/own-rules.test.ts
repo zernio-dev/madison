@@ -29,6 +29,9 @@ import { hasRuleWithMadisonName, ownRuleIdsForSweep, readOwnRuleIds } from '../s
 import { planAccountRules, syncAccountRules } from '../services/sync-rules';
 import { assertOnlyTells, newRule, newStatusAutomation } from '../services/create-own-rule';
 
+/** The rules that a sync makes where there is none. */
+const madeNow = (config: MadisonConfig) => madisonRules(config).filter(({ checkKey }) => checkKey !== 'cpc-blowout');
+
 interface Automation {
   id: string;
   name: string;
@@ -111,15 +114,16 @@ const sync = ({
   config,
   api,
   dryRun = false,
-  confirmRewrite,
+  ...rest
 }: {
   config: MadisonConfig;
   api: ZernioApi;
   dryRun?: boolean;
   confirmRewrite?: (lines: string[]) => Promise<boolean>;
+  onlyNew?: boolean;
 }) => {
   const lines: string[] = [];
-  return syncAccountRules({ config, db, api, dryRun, log: (line) => lines.push(line), confirmRewrite }).then(() => lines);
+  return syncAccountRules({ config, db, api, dryRun, log: (line) => lines.push(line), ...rest }).then(() => lines);
 };
 /** An account that an earlier sync wrote: every rule and the status automation, as the sync before ids left them. */
 const liveAccount = (config: MadisonConfig) => ({
@@ -435,9 +439,9 @@ describe('syncAccountRules', () => {
   it('sets up an empty account, stores every id, and then has nothing left to do', async () => {
     const zernio = fakeZernio({ rules: lookalikes(madisonConfig()) });
     await sync({ config: madisonConfig(), api: zernio.api });
-    expect(zernio.writes.map(({ method }) => method)).toEqual(Array(madisonRules(madisonConfig()).length + 1).fill('POST'));
+    expect(zernio.writes.map(({ method }) => method)).toEqual(Array(madeNow(madisonConfig()).length + 1).fill('POST'));
     expect(Object.values(h.rows.get(madisonConfig().customerId)!).sort()).toEqual(
-      [...madisonRules(madisonConfig()).map(checkOf), 'status-flip'].sort(),
+      [...madeNow(madisonConfig()).map(checkOf), 'status-flip'].sort(),
     );
     zernio.writes.length = 0;
     expect(await sync({ config: madisonConfig(), api: zernio.api })).toEqual([]);
@@ -514,6 +518,21 @@ describe('syncAccountRules', () => {
       expect(zernio.writes.filter(({ method }) => method === 'PATCH')).toEqual([]);
     });
 
+    it('with `onlyNew` makes what Madison never made, and nothing that a person deleted or paused', async () => {
+      const live = liveAccount(madisonConfig());
+      const [deleted, never] = live.rules.filter(({ name }) => !name.includes('Cost per click spiked')).splice(0, 2);
+      const zernio = fakeZernio(live);
+      await adopt({ config: madisonConfig(), api: zernio.api });
+      live.rules.splice(live.rules.indexOf(deleted!), 1);
+      live.rules.splice(live.rules.indexOf(never!), 1);
+      live.automations[0]!.status = 'paused';
+      const ids = { ...h.rows.get(madisonConfig().customerId) };
+      delete ids[never!.id];
+      h.rows.set(madisonConfig().customerId, ids);
+      await sync({ config: madisonConfig(), api: zernio.api, confirmRewrite: async () => false, onlyNew: true });
+      expect(zernio.writes).toEqual([{ method: 'POST', path: '/api/v1/ads/rules', body: expect.objectContaining({ name: never!.name }) }]);
+    });
+
     it('never asks on a dry run', async () => {
       const { zernio } = await edited();
       const ask = vi.fn(async () => false);
@@ -560,7 +579,7 @@ describe('syncAccountRules', () => {
     const zernio = fakeZernio({});
     expect(await sync({ config: madisonConfig(), api: zernio.api, dryRun: true })).toEqual([
       expect.stringContaining('No rule with one of Madison'),
-      ...madisonRules(madisonConfig()).map(({ body }) => `${madisonConfig().customerId}: would create ${body.name}`),
+      ...madeNow(madisonConfig()).map(({ body }) => `${madisonConfig().customerId}: would create ${body.name}`),
       expect.stringContaining('would create 10 - (Google)'),
     ]);
     expect(zernio.writes).toEqual([]);
@@ -569,9 +588,9 @@ describe('syncAccountRules', () => {
 
   it('leaves out only the rules Zernio refuses on an account without hourly numbers, on every account, and names them', async () => {
     for (const config of madisonAccounts()) {
-      const refused = madisonRules(config).filter(({ body }) => readsHourlyWindow(body));
+      const refused = madeNow(config).filter(({ body }) => readsHourlyWindow(body));
       const taken = madisonRules(config).filter(({ body }) => !readsHourlyWindow(body));
-      expect([...new Set(refused.map(({ checkKey }) => checkKey))].sort()).toEqual(['cpc-blowout', 'spend-pace', 'zero-delivery']);
+      expect([...new Set(refused.map(({ checkKey }) => checkKey))].sort()).toEqual(['spend-pace', 'zero-delivery']);
       const leftOut = refused.map(({ body }) => expect.stringContaining(`left out, not possible here: create ${body.name}.`));
       const zernio = fakeZernio({ hourlyWindows: false });
       const planned = await sync({ config, api: zernio.api, dryRun: true });
@@ -586,6 +605,33 @@ describe('syncAccountRules', () => {
       expect(await sync({ config, api: zernio.api })).toEqual(leftOut);
       expect(zernio.writes).toEqual([]);
     }
+  });
+
+  it('makes the other rules when another ad account takes the last place of Zernio in the middle', async () => {
+    const config = madisonConfig();
+    const hourly = madeNow(config).filter(({ body }) => readsHourlyWindow(body));
+    const zernio = fakeZernio({});
+    let hasPlace = true;
+    const full = {
+      ...zernio.api,
+      get: async (path: string, ...rest: [Record<string, string>, never]) =>
+        path.endsWith('/hourly-windows') ? { hourlyWindows: hasPlace } : zernio.api.get(path, ...rest),
+      post: async (path: string, body: (typeof hourly)[number]['body'], schema: never) => {
+        if (path.endsWith('/rules') && readsHourlyWindow(body)) {
+          // The first one of them comes in time.
+          if (!hasPlace || body.name !== hourly[0]!.body.name) {
+            hasPlace = false;
+            throw new ZernioApiError('400 every place is taken', 'http', { status: 400 });
+          }
+        }
+        return zernio.api.post(path, body, schema);
+      },
+    } as unknown as ZernioApi;
+    const lines = await sync({ config, api: full });
+    expect(lines.filter((line) => line.includes('left out, not possible here'))).toHaveLength(hourly.length - 1);
+    const left = new Set(hourly.slice(1).map(({ body }) => body.name));
+    expect(zernio.rules.map(({ name }) => name)).toEqual(madeNow(config).flatMap(({ body }) => (left.has(body.name) ? [] : [body.name])));
+    expect(zernio.automations).toHaveLength(1);
   });
 
   it('does not turn off an hourly rule it may not change, and still renames it', async () => {

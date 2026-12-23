@@ -5,7 +5,7 @@ import { momentText } from '../../limits/retry-time';
 import { activeCompanyConfig, activeWorkspaceId } from '../active-workspace';
 import type { MadisonPlatform } from '../config';
 import { nextSweepByHand } from '../repositories/ended-sweeps';
-import { giveSweepOrderBack, orderKey, readSweepOrders, sweepTurn, takeSweepOrder } from '../repositories/sweep-orders';
+import { firstCheckKey, giveSweepOrderBack, orderKey, readSweepOrders, sweepTurn, takeSweepOrder } from '../repositories/sweep-orders';
 import { findLatestSweepsPerKind } from '../repositories/sweeps.repository';
 import { loginNeeded } from '../setup/contract';
 import { readModelLogin } from '../setup/read-setup';
@@ -25,6 +25,8 @@ export interface SweepOrder {
   /** The start of the UTC hour that the check counts in. */
   hour: string;
   kinds: SweepKind[];
+  /** Only a check that started from then on is the one of this order. Absent: one of the hour is. */
+  after?: string;
 }
 type SendOrders = (orders: readonly SweepOrder[]) => Promise<void>;
 
@@ -118,4 +120,37 @@ export async function queueSweep({
     throw error;
   }
   return firstOf(taken);
+}
+
+/**
+ * The first hourly check that reads the alerts which Madison just made on an ad account. A check that ran in this hour did not see them, so
+ * this order asks for one more: once a day for each ad account, whatever the number of presses and logins. An order that still waits
+ * reads the new alerts itself.
+ */
+export async function queueFirstCheck({
+  platform,
+  customerId,
+  now = new Date(),
+}: {
+  platform: MadisonPlatform;
+  customerId: string;
+  now?: Date;
+}): Promise<void> {
+  const db = getDb();
+  const workspaceId = activeWorkspaceId();
+  const { latest } = await findLatestSweepsPerKind(db, { workspaceId, customerId });
+  const last = latest.hourly;
+  const turn = sweepTurn({ last, order: (await readSweepOrders(db, workspaceId))[orderKey('hourly', customerId)], now });
+  if (turn.state !== 'ended' && last?.status !== 'running') return void (await queueSweep({ kind: 'hourly', platform, now }));
+  if (!send) return;
+  await requireActiveWorkspace();
+  const key = firstCheckKey(customerId);
+  if (!(await takeSweepOrder(db, { workspaceId, key, order: now.toISOString().slice(0, 10) }))) return;
+  const hour = new Date(Math.floor(now.getTime() / HOUR_MS) * HOUR_MS).toISOString();
+  try {
+    await send([{ v: 1, workspaceId, customerId, hour, kinds: ['hourly'], after: now.toISOString() }]);
+  } catch (error) {
+    await giveSweepOrderBack(db, { workspaceId, key }).catch(() => undefined);
+    throw error;
+  }
 }

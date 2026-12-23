@@ -27,6 +27,8 @@ function setup(
     approved?: boolean;
     gatewayToken?: string;
     modelAllowed?: (token: string, reserve: number) => Promise<ModelVerdict>;
+    /** The run ended after its call went out. */
+    ended?: boolean;
   } = {},
 ) {
   const modelChecks: string[] = [];
@@ -51,6 +53,7 @@ function setup(
     host: {
       ...FREE,
       scopeOf: async (token) => (token === TOKEN ? scope : null),
+      ...(opts.ended ? { scopeAgain: async () => null } : {}),
       useApproval: async () => opts.approved === true,
       hold: async (_token, call) => {
         holds.push(call);
@@ -821,6 +824,82 @@ test('a key that the provider refuses is not asked again; for other errors the p
     assert.equal(res.status, status);
     assert.equal(res.headers.get('x-should-retry'), told);
   }
+});
+
+test('a call that the organization refuses for one field of Claude Code goes once more without it', async () => {
+  const refusal = (names: string) => {
+    const message = `The requested features are not available for HIPAA-configured organizations: ${names}.`;
+    return Response.json({ type: 'error', error: { type: 'invalid_request_error', message } }, { status: 400 });
+  };
+  const answer = { type: 'message', content: [{ type: 'text', text: 'Fine.' }], usage: { input_tokens: 40, output_tokens: 2 } };
+  const edits = { edits: [{ type: 'clear_thinking_20251015', keep: 'all', note: 'é 🙂' }] };
+  const sent = { model: 'm', context_management: edits, max_tokens: 9, messages: [{ role: 'user', content: 'Grüße, context_management' }] };
+  const { context_management: _left, ...without } = sent;
+  const beta = 'effort-2025-11-24,context-management-2025-06-27,interleaved-thinking-2025-05-14';
+  const call = (body: object) => ({
+    method: 'POST',
+    body: JSON.stringify(body),
+    headers: { 'content-type': 'application/json', 'anthropic-beta': beta },
+  });
+
+  const one = setup();
+  one.upstream.answer = (_url, body) => ('context_management' in JSON.parse(body) ? refusal('context_management') : Response.json(answer));
+  const res = await one.ai('/anthropic/v1/messages', call(sent));
+  assert.deepEqual([res.status, await res.json()], [200, answer]);
+  await one.settle();
+  const [first, second] = one.upstream.got;
+  assert.equal(one.upstream.got.length, 2);
+  assert.deepEqual(JSON.parse(first!.body), sent);
+  assert.deepEqual(JSON.parse(second!.body), without);
+  assert.equal(first!.headers['anthropic-beta'], beta);
+  assert.equal(second!.headers['anthropic-beta'], 'effort-2025-11-24,interleaved-thinking-2025-05-14');
+  // One place is held for both, and only the answer counts: the refused call made no tokens.
+  assert.equal(one.reserves.length, 1);
+  assert.deepEqual(one.tokensUsed, [42]);
+  const lines = one.logs.filter((line) => line.includes('context_management'));
+  assert.deepEqual(lines, ['outbound ai: context_management was refused, sent again without it']);
+
+  // Refused again, or for another feature, or a call without the field: the program gets the refusal as it is.
+  for (const [names, body, calls] of [
+    ['context_management', sent, 2],
+    ['code_execution', sent, 1],
+    ['context_management, code_execution', sent, 1],
+    ['context_management', without, 1],
+  ] as const) {
+    const other = setup();
+    other.upstream.answer = () => refusal(names);
+    const refused = await other.ai('/anthropic/v1/messages', call(body));
+    assert.equal(refused.status, 400);
+    assert.ok((await refused.text()).includes(`organizations: ${names}.`));
+    await other.settle();
+    assert.equal(other.upstream.got.length, calls, names);
+    assert.deepEqual(other.tokensUsed, [0]);
+  }
+  // A run that ended meanwhile sends nothing more. A field that no Claude Code sends, of many kilobytes, is not taken out.
+  const long = { ...sent, context_management: { note: 'x'.repeat(20_000) } };
+  for (const [state, body] of [
+    [setup({ ended: true }), sent],
+    [setup(), long],
+  ] as const) {
+    state.upstream.answer = () => refusal('context_management');
+    assert.equal((await state.ai('/anthropic/v1/messages', call(body))).status, 400);
+    assert.equal(state.upstream.got.length, 1);
+  }
+  // The second call can fail as any call: a gateway failure keeps what is held, once. With no other beta the header goes.
+  const down = setup();
+  down.upstream.answer = (_url, body) =>
+    'context_management' in JSON.parse(body) ? refusal('context_management') : new Response('gateway', { status: 502 });
+  const only = { ...call(sent), headers: { 'content-type': 'application/json', 'anthropic-beta': 'context-management-2025-06-27' } };
+  assert.equal((await down.ai('/anthropic/v1/messages', only)).status, 502);
+  await down.settle();
+  assert.deepEqual(down.tokensUsed, down.reserves);
+  assert.equal(down.reserves.length, 1);
+  assert.equal('anthropic-beta' in down.upstream.got[1]!.headers, false);
+
+  const wrong = setup();
+  wrong.upstream.answer = () => Response.json({ type: 'error', error: { message: 'messages: bad' } }, { status: 400 });
+  assert.equal((await wrong.ai('/anthropic/v1/messages', call(sent))).status, 400);
+  assert.equal(wrong.upstream.got.length, 1);
 });
 
 test('a Zernio read passes, with the workspace token added', async () => {

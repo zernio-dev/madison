@@ -554,6 +554,12 @@ function definitionOf({
   };
 }
 
+/**
+ * Whether Madison makes the rule of a check where there is none. It makes no new `cpc-blowout` rule. One that is there stays: it is read,
+ * and it follows the settings of the ad account.
+ */
+export const makesNow = (checkKey: RuleCheckKey): boolean => checkKey !== 'cpc-blowout';
+
 /** The ad rules an account's `ruleChecks` name, one or two per check, on its own ad account. */
 export function madisonRules(config: MadisonConfig): MadisonRuleDefinition[] {
   return config.ruleChecks.flatMap((checkKey) =>

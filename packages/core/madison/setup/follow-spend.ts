@@ -253,7 +253,7 @@ export async function followSpend({
     return nothing;
   }
   const row = await findRulesSetup(db, config);
-  if (row?.state === 'making' && row.lockedUntil && row.lockedUntil > now) return nothing;
+  if (row?.lockedUntil && row.lockedUntil > now) return nothing;
   await requireActiveWorkspace();
   const why = await readOnlyReason();
   if (why) {

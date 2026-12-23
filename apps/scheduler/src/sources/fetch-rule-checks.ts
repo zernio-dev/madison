@@ -212,6 +212,7 @@ async function readMadisonRules(context: SourceContext): Promise<MadisonRule[]> 
         )
       ).rules,
   );
+  for (const { id, enabled } of rules) if (!enabled && Object.hasOwn(ownIds, id)) context.turnedOff?.add(ownIds[id]!);
   const byCheck = new Map<string, MadisonRule>();
   for (const rule of rules.filter(({ id, enabled }) => enabled && Object.hasOwn(ownIds, id)).sort(oldestFirst)) {
     const check = ruleOfCheck({ check: ownIds[rule.id], config });

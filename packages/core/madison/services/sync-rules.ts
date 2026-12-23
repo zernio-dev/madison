@@ -3,7 +3,9 @@ import type { ZernioApi } from '../../zernio-api/client';
 import type { MadisonConfig } from '../config';
 import { findOwnRuleIds, isMissingTable, type RuleIds } from '../repositories/own-rules.repository';
 import {
+  checkOf,
   madisonRules,
+  makesNow,
   type MadisonRuleDefinition,
   readEveryAutomation,
   readEveryRule,
@@ -15,7 +17,7 @@ import { watchesOtherAdAccount } from '../rules/adopt-rules';
 import { planRuleSync, sameJson, type RuleSyncStep, type StoredRule } from '../rules/plan-rule-sync';
 import type { MadisonDb } from '../types';
 import { refuseDeleted } from '../workspace-exit/refuse-deleted';
-import { createOwnRule, newRule, newStatusAutomation } from './create-own-rule';
+import { createOwnRule, hasNoPlace, newRule, newStatusAutomation } from './create-own-rule';
 import { readHourlyWindows } from './read-hourly-windows';
 import { findRulesToAdopt, readOwnRuleIds } from './read-own-rules';
 
@@ -52,6 +54,8 @@ interface SyncContext {
    * turned off). Absent: no question, as before. A rule that is not confirmed stays as it is, and the rest of the sync goes on.
    */
   confirmRewrite?: (lines: string[]) => Promise<boolean>;
+  /** Makes only what Madison never made here: a rule or a status automation that a person deleted stays deleted, and a paused one paused. */
+  onlyNew?: boolean;
 }
 
 function describe(step: RuleSyncStep): string {
@@ -119,19 +123,35 @@ export async function splitRefused({
   return { kept: steps.filter((step) => !hourly.includes(step)), refused: hourly };
 }
 
+const leftOut = (step: RuleSyncStep) =>
+  `left out, not possible here: ${describe(step)}. Zernio does not keep hourly numbers for this ad account`;
+
 /** `splitRefused`, and the log names each rule that is left out. */
 async function withoutRefused({ context, steps }: { context: SyncContext; steps: RuleSyncStep[] }): Promise<RuleSyncStep[]> {
   const { config, api, log } = context;
   const { kept, refused } = await splitRefused({ config, api, steps });
-  for (const step of refused)
-    log(`${config.customerId}: left out, not possible here: ${describe(step)}. Zernio does not keep hourly numbers for this ad account`);
+  for (const step of refused) log(`${config.customerId}: ${leftOut(step)}`);
   return kept;
 }
 
 async function run({ context, steps }: { context: SyncContext; steps: RuleSyncStep[] }): Promise<void> {
+  const { config, api, dryRun, log } = context;
+  let noPlace = false;
   for (const step of steps) {
-    context.log(`${context.config.customerId}: ${context.dryRun ? 'would ' : ''}${describe(step)}`);
-    if (!context.dryRun) await apply({ context, step });
+    if (noPlace && writesHourlyWindow(step)) {
+      log(`${config.customerId}: ${leftOut(step)}`);
+      continue;
+    }
+    log(`${config.customerId}: ${dryRun ? 'would ' : ''}${describe(step)}`);
+    if (dryRun) continue;
+    try {
+      await apply({ context, step });
+    } catch (error) {
+      // Zernio's last place went to another ad account since the steps were planned: the other rules are made all the same.
+      if (!writesHourlyWindow(step) || !(await hasNoPlace({ error, config, client: api }))) throw error;
+      noPlace = true;
+      log(`${config.customerId}: ${leftOut(step)}`);
+    }
   }
 }
 
@@ -160,6 +180,7 @@ async function statusStepOf({ config, api, ownIds }: { config: MadisonConfig; ap
 /** The event automation the status-flip check reads, kept equal to `statusAutomationOf`: a paused one is turned back on. */
 async function syncStatusAutomation({ context, ownIds }: { context: SyncContext; ownIds: RuleIds }): Promise<void> {
   const { config, api, dryRun, log } = context;
+  if (context.onlyNew && Object.values(ownIds).includes(STATUS_CHECK)) return;
   const { name, wanted, existing, change } = await statusStepOf({ config, api, ownIds });
   if (!change) return;
   if (!existing) {
@@ -201,8 +222,9 @@ export async function planAccountRules({
   api: Pick<ZernioApi, 'get'>;
   ownIds: RuleIds;
 }): Promise<AccountRulePlan> {
-  const definitions = madisonRules(config);
   const stored = await readStoredRules({ config, api });
+  const there = new Set(stored.flatMap(({ id }) => (Object.hasOwn(ownIds, id) ? [ownIds[id]] : [])));
+  const definitions = madisonRules(config).filter((rule) => makesNow(rule.checkKey) || there.has(checkOf(rule)));
   const { kept, refused } = await splitRefused({ config, api, steps: planRuleSync({ definitions, stored, ownIds }) });
   const { name, change } = await statusStepOf({ config, api, ownIds });
   // A refused rule is a create or an update of a rule that is wanted, and this ad account cannot have it: it is not counted.
@@ -263,7 +285,9 @@ async function confirmed({ context, steps }: { context: SyncContext; steps: Rule
  */
 export async function syncAccountRules(context: SyncContext): Promise<void> {
   const ownIds = await ownIdsOf(context);
-  const planned = await withoutRefused({ context, steps: await planSteps({ context, ownIds }) });
+  const made = new Set(context.onlyNew ? Object.values(ownIds) : []);
+  const wanted = (await planSteps({ context, ownIds })).filter((step) => step.kind !== 'create' || !made.has(step.check));
+  const planned = await withoutRefused({ context, steps: wanted });
   const steps = await confirmed({ context, steps: planned });
   await run({ context, steps });
   if (!context.dryRun && steps.some(({ kind }) => kind === 'create')) {

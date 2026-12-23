@@ -4,7 +4,7 @@ import { ApiError } from '@madison/core/api/errors';
 import { ErrorCodes } from '@madison/core/api/error-codes';
 import { logger } from '@madison/core/logger';
 import { getDb } from '../../db';
-import { envZernioKey, ZernioApiError } from '../../zernio-api';
+import { envZernioKey, type ZernioApi, ZernioApiError } from '../../zernio-api';
 import { activeWorkspaceId } from '../active-workspace';
 import type { MadisonPlatform } from '../config';
 import { cloudMode } from '../install-mode';
@@ -16,13 +16,15 @@ import {
   type ChosenAdAccount,
   type SavedAdAccount,
 } from '../services/agent-client';
+import { tryLeftOutRulesAgain } from '../repositories/rules-setup.repository';
 import { requestSweep } from '../services/request-sweep';
+import { queueFirstCheck } from '../services/sweep-queue';
 import { noteOwnAlerts } from '../services/update-own-alerts';
 import { requireActiveWorkspace } from '../workspace-active';
 import type { ZernioSource } from '../workspace-chat-rpc';
 import { workspaceContext } from '../workspace-context';
 import { changeWorkspaceSettings, withoutSettingsAdAccount, withSettingsAdAccount } from '../workspace-settings-write';
-import { isReadyToChoose, isUsable, type AdAccountChoice, type MissingAdAccounts } from './connect-contract';
+import { isReadyToChoose, isUsable, type AdAccountChoice, type MissingAdAccounts, LISTS_ARE_BUSY } from './connect-contract';
 import type { AdsConnection } from './contract';
 import { readZernioSource } from '../zernio-login/known-workspace';
 import { type LockingDb, takeLoginLock } from '../zernio-login/lock';
@@ -30,6 +32,7 @@ import { sameSource } from '../zernio-login/zernio-source';
 import { adAccountsOf, PAGE, pagination, pages, rememberAdAccountName } from './ad-account-list';
 import { lookForAlertsBehind, withRulesTimes } from './check-settings';
 import { withNotedSpend } from './follow-spend';
+import { LET_OTHERS_MS, takeListSlot, waitForListSlot } from './list-slots';
 import { adoptRulesAfterChoice, readRulesStatus, startRulesAfterChoice } from './setup-rules';
 import { chosenAccounts } from './setup-access';
 import { wasSetupDone } from './setup-done';
@@ -57,44 +60,83 @@ const isOfOneConnection = (status: number | undefined): boolean =>
   status !== undefined && status >= 400 && status < 500 && ![401, 408, 429].includes(status);
 const accountsSchema = z.object({ data: z.array(accountSchema), pagination });
 
+/** The end of a whole list, before the page stops to wait: what is read then is the list, and the page says that some are missing. */
+const LIST_MS = 40_000;
+/** With no free slot for this long, a person hears it, with time left to read a list. */
+const SLOT_WAIT_MS = 15_000;
+/** Besides the first. The slots of the workspace are the limit (list-slots.ts); a list takes more only when they are free. */
+const MORE_LANES = 2;
+
 /**
  * Every ad account that the key reaches on one platform, for the person to pick from. A connection that gives no list, such as one
- * whose login has ended, does not hide the ad accounts of the others: the list fails only when it would be empty.
+ * whose login has ended, does not hide the ad accounts of the others: the list fails only when it would be empty. It reads up to three
+ * connections at a time.
  */
-export function readAdAccountList(platform: MadisonPlatform): Promise<{ adAccounts: AdAccountChoice[]; missing: MissingAdAccounts }> {
-  return ask(async (zernio) => {
+export async function readAdAccountList(platform: MadisonPlatform): Promise<{ adAccounts: AdAccountChoice[]; missing: MissingAdAccounts }> {
+  const read = async (zernio: ZernioApi) => {
     let missing: MissingAdAccounts = null;
-    const cut = () => {
+    let failure: unknown;
+    let stopped = false;
+    // A list with a page that failed keeps the pages before it.
+    const cut = (error?: unknown) => {
       missing = 'some';
+      if (error === undefined) return;
+      failure ??= error;
+      logger.warn('[madison/setup] a later page of a list of ad accounts not read', { platform, status: statusOf(error) });
     };
     const connections = await pages(
       (cursor) => zernio.get('/account-health', { platform: CONNECTION_PLATFORM[platform], limit: PAGE, cursor }, accountsSchema),
-      cut,
+      { onCut: cut },
     );
     // An ad account that two connections reach is listed once, with a connection that works.
     connections.sort((a, b) => Number(a.needsReconnect) - Number(b.needsReconnect));
-    const found: AdAccountChoice[] = [];
-    // One after the other: a key that reaches many connections must not meet Zernio's rate limit.
-    let failure: unknown;
-    for (const { id, needsReconnect } of connections) {
+    // In the order of the connections, whichever answers first.
+    const lists: AdAccountChoice[][] = connections.map(() => []);
+    let next = 0;
+    const readNext = async () => {
+      const index = next++;
+      const { id, needsReconnect } = connections[index]!;
       try {
-        const accounts = await adAccountsOf(zernio, platform, id, cut);
-        found.push(...(needsReconnect ? accounts.map((account) => ({ ...account, loginEnded: true as const })) : accounts));
+        const accounts = await adAccountsOf(zernio, platform, id, {
+          onCut: (error) => {
+            cut(error);
+            if (error !== undefined && !isOfOneConnection(statusOf(error))) stopped = true;
+          },
+        });
+        lists[index] = needsReconnect ? accounts.map((account) => ({ ...account, loginEnded: true as const })) : accounts;
       } catch (error) {
         failure ??= error;
         const status = statusOf(error);
         logger.warn('[madison/setup] the ad accounts of a connection not read', { platform, status });
         if (needsReconnect && isOfOneConnection(status)) missing ??= 'ended';
         else missing = 'some';
-        if (!isOfOneConnection(status)) break;
+        if (!isOfOneConnection(status)) stopped = true;
       }
-    }
+    };
+    const isLeft = () => !stopped && next < connections.length;
+    const lane = async () => {
+      while (isLeft()) await readNext();
+    };
+    // Only with a slot that is free, and it gives the slot back after each connection: another list may wait for its first one.
+    const more = async () => {
+      while (isLeft()) {
+        const free = await takeListSlot().catch(() => null);
+        if (!free) return;
+        await (isLeft() ? readNext() : Promise.resolve()).finally(free);
+        if (isLeft()) await new Promise((resolve) => setTimeout(resolve, LET_OTHERS_MS));
+      }
+    };
+    await Promise.all([lane(), ...Array.from({ length: Math.min(MORE_LANES, connections.length - 1) }, more)]);
+    const found = lists.flat();
     if (failure && found.length === 0) throw failure;
     return {
       adAccounts: found.filter(({ customerId }, index) => found.findIndex((other) => other.customerId === customerId) === index),
       missing,
     };
-  });
+  };
+  // The wait comes first, so that it takes nothing from the time of the list.
+  const free = await waitForListSlot(SLOT_WAIT_MS);
+  return ask(read, { allMs: LIST_MS }).finally(free);
 }
 
 /** The same list, for a caller that takes what is there. */
@@ -103,13 +145,18 @@ export const listAdAccounts = async (platform: MadisonPlatform): Promise<AdAccou
 
 /**
  * Whether the person has an ad account to choose, on a platform that is connected. One that Madison cannot work on, one behind a login
- * that has ended, and a list that Zernio does not give count as none: a login of an ad platform that does not work stops nobody.
+ * that has ended, and a list that Zernio does not give count as none: a login of an ad platform that does not work stops nobody. A list
+ * that Madison did not ask for, as it reads others now, says nothing: then this fails.
  */
 export async function hasAdAccountToChoose(ads: readonly Pick<AdsConnection, 'platform' | 'state'>[]): Promise<boolean> {
   const connected = ads.filter(({ state }) => state !== 'missing');
   const lists = await Promise.allSettled(connected.map(({ platform }) => listAdAccounts(platform)));
-  return lists.some((list) => list.status === 'fulfilled' && list.value.some(isReadyToChoose));
+  if (lists.some((list) => list.status === 'fulfilled' && list.value.some(isReadyToChoose))) return true;
+  const busy = lists.find((list) => list.status === 'rejected' && isBusy(list.reason));
+  if (busy?.status === 'rejected') throw busy.reason;
+  return false;
 }
+const isBusy = (error: unknown): boolean => error instanceof ApiError && error.details?.reason === LISTS_ARE_BUSY;
 
 /**
  * Self-hosted: the agent service writes madison.yaml in the company folder (this app has it read-only). Hosted with many
@@ -225,7 +272,8 @@ export async function chooseAdAccount({
     const connection = await zernio.get(`/accounts/${connectionId}/health`, {}, accountSchema);
     const account =
       connection.platform === CONNECTION_PLATFORM[platform]
-        ? (await adAccountsOf(zernio, platform, connectionId)).find((one) => one.customerId === customerId)
+        ? // The list offers what it has read of a connection, so a page after the one with this ad account stops no choice.
+          (await adAccountsOf(zernio, platform, connectionId, { until: customerId })).find((one) => one.customerId === customerId)
         : undefined;
     return account && { ...account, profileId: connection.profileId };
   });
@@ -273,11 +321,13 @@ function keepAfterAnswer(done: Promise<void>): void {
 /**
  * An owner just gave Madison the right to change ads and rules at Zernio: the rules that a try before could not make are tried again
  * now, after the answer, so that the page does not ask for a right that Madison has. Then the hourly check reads them: at once when none
- * ended in this hour, else at the next hour, as the page says. A suspended workspace throws, as at the choice.
+ * ended in this hour, else once more that day (`queueFirstCheck`). The hourly rules that were left out get their tries again too.
+ * A suspended workspace throws, as at the choice.
  */
 export async function tryFailedRulesAgain(): Promise<void> {
   await requireActiveWorkspace();
   for (const { platform, customerId, state } of await readRulesStatus()) {
+    if (state === 'ready') await tryLeftOutRulesAgain(getDb(), { workspaceId: activeWorkspaceId(), customerId, now: new Date() });
     if (state !== 'failed') continue;
     const started = await startRulesAfterChoice({ platform, customerId });
     if (started) keepAfterAnswer(started.done.then(() => checkNewRules({ platform, customerId })));
@@ -286,12 +336,14 @@ export async function tryFailedRulesAgain(): Promise<void> {
 
 /**
  * Asks for one hourly check of an ad account whose rules were just made. The end of the set-up starts the first one, so there is none
- * before it. A check that runs, waits or ended in this hour is the answer itself, and no second one starts. Never throws.
+ * before it. In the cloud a check that ended in this hour did not see them, and one more runs. Never throws.
  */
 async function checkNewRules({ platform, customerId }: { platform: MadisonPlatform; customerId: string }): Promise<void> {
   try {
     const made = (await readRulesStatus()).some((rules) => rules.customerId === customerId && rules.state === 'ready');
-    if (made && (await wasSetupDone())) await requestSweep({ kind: 'hourly', platform });
+    if (!made || !(await wasSetupDone())) return;
+    if (cloudMode()) await queueFirstCheck({ platform, customerId });
+    else await requestSweep({ kind: 'hourly', platform });
   } catch (error) {
     logger.warn('[setup] no check started for the new rules: the next hour runs it', { platform, error: String(error) });
   }

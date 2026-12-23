@@ -7,9 +7,11 @@ const h = vi.hoisted(() => ({
   retryRules: vi.fn(),
   followSpend: vi.fn(),
   forget: vi.fn(),
+  addRules: vi.fn(),
 }));
 vi.mock('../run-scheduled', () => ({ sweep: h.sweep }));
 vi.mock('@madison/core/madison/setup/setup-rules', () => ({ retryMissingRules: h.retryRules }));
+vi.mock('@madison/core/madison/setup/left-out-rules', () => ({ addLeftOutRules: h.addRules }));
 vi.mock('@madison/core/madison/setup/follow-spend', () => ({ followSpend: h.followSpend }));
 vi.mock('@madison/core/madison/repositories/ended-sweeps', () => ({ countEndedSweeps: h.countSweeps, nextSweepPlace: h.nextPlace }));
 vi.mock('@madison/core/madison/repositories/sweep-orders', () => ({ dropSweepOrders: h.forget }));
@@ -52,6 +54,7 @@ beforeEach(() => {
   h.forget.mockResolvedValue(undefined);
   h.nextPlace.mockResolvedValue(null);
   h.retryRules.mockResolvedValue(undefined);
+  h.addRules.mockResolvedValue(undefined);
   h.followSpend.mockResolvedValue({ again: false });
   h.sweep.mockResolvedValue([{ sweepId: 's1', status: 'ok', counts: null, customerId: '111', platform: 'google' }]);
 });
@@ -80,6 +83,16 @@ describe('consumeSweeps', () => {
     h.countSweeps.mockImplementation(async (_db: unknown, { kind }: { kind: string }) => (kind === 'hourly' ? 1 : 0));
     expect(await consumeSweeps([message()], deps())).toEqual(['done']);
     expect(h.sweep.mock.calls.map(([input]) => input.kind)).toEqual(['daily']);
+  });
+
+  it('runs a check once more in the hour for an order that names a later start, and not twice', async () => {
+    const after = '2026-12-21T06:05:30.000Z';
+    const order = { ...BODY, kinds: ['hourly'], after };
+    expect(await consumeSweeps([message(order)], deps())).toEqual(['done']);
+    expect(h.countSweeps.mock.calls[0]![1]).toMatchObject({ kind: 'hourly', since: new Date(after) });
+    h.countSweeps.mockResolvedValue(1);
+    expect(await consumeSweeps([message(order)], deps())).toEqual(['done']);
+    expect(h.sweep).toHaveBeenCalledOnce();
   });
 
   it('drops a wrong body without a retry, and the others of the batch still run', async () => {
@@ -169,6 +182,21 @@ describe('consumeSweeps', () => {
     expect(logs).toContainEqual([
       'warn',
       "Madison's own rules were not tried again",
+      expect.objectContaining({ error: 'the table is locked' }),
+    ]);
+  });
+  it('adds the hourly rules that were left out only after a check that heard of hourly numbers, and a failure is one line', async () => {
+    await consumeSweeps([message()], deps());
+    expect(h.addRules).not.toHaveBeenCalled();
+    h.sweep.mockResolvedValue([{ sweepId: 's1', status: 'ok', counts: null, customerId: '111', platform: 'google', hourlyNumbers: true }]);
+    h.addRules.mockRejectedValue(new Error('the table is locked'));
+    expect(await consumeSweeps([message()], deps())).toEqual(['done']);
+    expect(h.addRules).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ db: { workspaceId: 'acme' }, config, clock: expect.any(Function) }),
+    );
+    expect(logs).toContainEqual([
+      'warn',
+      "Madison's hourly rules were not added",
       expect.objectContaining({ error: 'the table is locked' }),
     ]);
   });

@@ -573,8 +573,10 @@ describe('a workspace that is not ready', () => {
     h.suspended = true;
     await expect(follow(250)).rejects.toThrow('suspended');
     h.suspended = false;
-    h.making = { state: 'making', lockedUntil: new Date(NOW.getTime() + 60_000) };
-    await follow(250);
+    for (const state of ['making', 'ready']) {
+      h.making = { state, lockedUntil: new Date(NOW.getTime() + 60_000) };
+      await follow(250);
+    }
     h.making = null;
     h.onClaim = () => {
       h.settings = settings({ dailySpend: 400 });

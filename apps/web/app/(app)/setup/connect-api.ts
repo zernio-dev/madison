@@ -1,6 +1,7 @@
 import type { MadisonPlatform } from '@madison/core/madison/config';
 import {
   CHOOSE_AD_ACCOUNT,
+  LISTS_ARE_BUSY,
   type AdAccountChoice,
   type ConnectOutcome,
   type ConnectReturn,
@@ -15,7 +16,7 @@ import { leaveWhenSignedOut } from '@/libs/auth/signed-out';
 import { failedRequest } from '@/libs/failed-request';
 import { timedFetch } from '@/libs/timed-fetch';
 
-import { deleteJson, getJson, postJson, readError } from '../paged-list';
+import { deleteJson, postJson, readError } from '../paged-list';
 
 const API = '/api/setup';
 /** Just over the limit of the route (`maxDuration`, 60 s), whose own answer has the better words. */
@@ -31,8 +32,16 @@ async function putJson<T>(url: string, body: unknown, problem: string): Promise<
 /** `agentKnows` is false when a person must change the agent's own list of ad accounts. */
 type Saved = { agentKnows: boolean };
 
-export const listAdAccounts = (platform: MadisonPlatform) =>
-  getJson<{ adAccounts: AdAccountChoice[]; missing?: MissingAdAccounts }>(`${API}/ad-accounts?platform=${platform}`);
+/** Madison did not read this list, as it reads others of the workspace now. */
+export class ListsAreBusy extends Error {}
+
+export async function listAdAccounts(platform: MadisonPlatform): Promise<{ adAccounts: AdAccountChoice[]; missing?: MissingAdAccounts }> {
+  const response = await timedFetch(`${API}/ad-accounts?platform=${platform}`, { cache: 'no-store' });
+  leaveWhenSignedOut(response);
+  if (response.ok) return response.json();
+  const { message, details } = await failedRequest(response);
+  throw (details as { reason?: string } | undefined)?.reason === LISTS_ARE_BUSY ? new ListsAreBusy(message) : new Error(message);
+}
 export const forgetAdAccount = (platform: MadisonPlatform) => deleteJson<Saved>(`${API}/ad-accounts?platform=${platform}`);
 
 export const chooseAdAccount = (platform: MadisonPlatform, { connectionId, customerId }: AdAccountChoice) =>

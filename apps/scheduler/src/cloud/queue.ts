@@ -14,6 +14,8 @@ export interface SweepMessage {
   customerId: string;
   hour: string;
   kinds: SweepKind[];
+  /** Only a sweep that started from then on counts as the one of this message. Absent: one of the hour does. */
+  after?: string;
 }
 
 /** The check of a message's body on receipt: a body that does not pass is dropped, never retried. */
@@ -26,6 +28,7 @@ export const sweepMessageSchema = z.strictObject({
     .array(z.enum(SWEEP_KINDS_IN_ORDER))
     .min(1)
     .refine((kinds) => new Set(kinds).size === kinds.length, { error: 'names a kind twice' }),
+  after: z.iso.datetime().optional(),
 });
 
 /** What sends messages: a queue's producer. */

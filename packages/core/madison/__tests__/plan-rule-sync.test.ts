@@ -70,9 +70,20 @@ describe('planRuleSync', () => {
       expect(planRuleSync({ definitions: rules, stored: [...people, ...own], ownIds: idsOfAll(own, rules) })).toEqual([]);
       // With none of Madison's rules left, it makes them again and still leaves the others alone.
       expect(planRuleSync({ definitions: rules, stored: people, ownIds: idsOfAll(own, rules) }).map(({ kind }) => kind)).toEqual(
-        rules.map(() => 'create'),
+        rules.filter(({ checkKey }) => checkKey !== 'cpc-blowout').map(() => 'create'),
       );
     }
+  });
+
+  it('makes no new click price rule, and one that is there stays and follows its definition', () => {
+    const blowout = definitions.find(({ checkKey }) => checkKey === 'cpc-blowout')!;
+    expect(planRuleSync({ definitions: [blowout], stored: [], ownIds: {} })).toEqual([]);
+    const there = storedOf(blowout);
+    expect(planRuleSync({ definitions: [blowout], stored: [there], ownIds: idsOf([there, blowout]) })).toEqual([]);
+    const older = storedOf(blowout, { cooldownMinutes: 30 });
+    expect(planRuleSync({ definitions: [blowout], stored: [older], ownIds: idsOf([older, blowout]) })).toEqual([
+      expect.objectContaining({ kind: 'update', ruleId: older.id }),
+    ]);
   });
 
   it('renames a rule under another name in place, sending the name alone so its alerts stay', () => {

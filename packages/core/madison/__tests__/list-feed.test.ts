@@ -13,6 +13,7 @@ const h = vi.hoisted(() => ({
   readSweepOrders: vi.fn(),
   readFirstOrders: vi.fn(),
   findRulesSetup: vi.fn(),
+  findOwnRuleIds: vi.fn(),
 }));
 vi.mock('@madison/core/db', () => ({ getDb: () => ({ fake: true }) }));
 vi.mock('@madison/core/ads', () => ({ listAdSetNames: h.listAdSetNames }));
@@ -29,6 +30,10 @@ vi.mock('../repositories/sweep-orders', async (original) => ({
   readFirstOrders: h.readFirstOrders,
 }));
 vi.mock('../repositories/rules-setup.repository', () => ({ findRulesSetup: h.findRulesSetup }));
+vi.mock('../repositories/own-rules.repository', async (original) => ({
+  ...(await original<object>()),
+  findOwnRuleIds: h.findOwnRuleIds,
+}));
 vi.mock('../repositories/agent-jobs.repository', () => ({
   listJobCosts: h.listJobCosts,
   findLastFailedJob: h.findLastFailedJob,
@@ -75,6 +80,7 @@ beforeEach(() => {
   h.readFirstOrders.mockResolvedValue({});
   h.findFirstGoodSweeps.mockResolvedValue(new Map());
   h.findRulesSetup.mockResolvedValue(null);
+  h.findOwnRuleIds.mockResolvedValue(null);
   h.findLatestSnapshot.mockResolvedValue({
     id: 'snap',
     takenAt: NOW,
@@ -278,6 +284,21 @@ describe('listFeed', () => {
       // Nothing ran yet: that is the first check, which has its own words.
       expect(await read({})).toBeNull();
       expect(h.findRulesSetup).not.toHaveBeenCalled();
+    });
+
+    it('are no reason to call an alert missing that Madison adds itself: the page says it before the next check', async () => {
+      vi.stubEnv('MADISON_MODE', 'cloud');
+      const company = parseCompanyConfig({ raw: { ...companyConfig(), workspace: { id: 'zernio' } }, source: 'the settings of the test' });
+      h.findOwnRuleIds.mockResolvedValue({ r1: 'cpc-drift', r2: 'spend-pace (budget change)' });
+      const old = ended(Object.fromEntries(HOURLY.map((key) => [key, 'rule-missing'])), ['status-flip', 'user-rule']);
+      const { status } = await runInWorkspaceContext({ workspaceId: 'zernio', company, zernioKey: null }, async () => {
+        const made = { state: 'ready', made: 8, failures: 0, problem: null };
+        expect(await read({ [GOOGLE]: old, [META]: old }, { [GOOGLE]: made, [META]: made })).toBeNull();
+        return listFeed({ workspaceId: 'zernio', platform: 'google', now: NOW });
+      });
+      expect(status.checks.filter(({ state }) => state === 'not-set-up')).toEqual([]);
+      const zero = status.checks.find(({ key }) => key === 'zero-delivery');
+      expect(zero).toMatchObject({ state: 'not-run', reason: 'Madison adds this alert by itself.' });
     });
 
     it('are those with nothing made, also when a rule of a person works, with the reason of the last try', async () => {

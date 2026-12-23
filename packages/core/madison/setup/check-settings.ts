@@ -206,7 +206,7 @@ async function planOf(change: Change): Promise<AccountPlan[]> {
   const plans: AccountPlan[] = [];
   for (const { before, after } of pairs) {
     const row = await findRulesSetup(db, after);
-    if (row?.state === 'making' && row.lockedUntil && row.lockedUntil > new Date()) throw MAKING();
+    if (row?.lockedUntil && row.lockedUntil > new Date()) throw MAKING();
     try {
       const plan = await planAccount({ before, after, written });
       if (plan) plans.push({ config: after, ...plan });

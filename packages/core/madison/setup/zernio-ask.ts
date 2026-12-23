@@ -35,14 +35,28 @@ function passes(method: ZernioApiRequest<unknown>['method'], { reason, details: 
   return reason === 'rate-limited' || (method === 'GET' && (reason === 'network' || (reason === 'http' && status >= 500)));
 }
 
-/** Zernio's client, with one second try for a failure that passes. `allMs` is an end for all its calls together. */
+/**
+ * Zernio's client, with one second try for a failure that passes. `allMs` is an end for all its calls together. When Zernio was busy and
+ * says how long, no call of this client goes out before then: a longer wait than a person has ends each of them with that same answer.
+ */
 function patient(zernio: ZernioApi, allMs?: number): ZernioApi {
   const end = allMs === undefined ? undefined : AbortSignal.timeout(allMs);
+  let busy: { until: number; error: ZernioApiError } | null = null;
+  const quiet = async (): Promise<void> => {
+    while (busy && busy.until > Date.now()) {
+      const pause = busy.until - Date.now();
+      if (pause > LONGEST_PAUSE_S * 1000) throw busy.error;
+      await new Promise((resolve) => setTimeout(resolve, pause));
+    }
+  };
   const once = async <T>(call: ZernioApiRequest<T>): Promise<T> => {
+    await quiet();
     const started = Date.now();
     try {
       return await zernio.request({ ...call, stop: end });
     } catch (error) {
+      if (error instanceof ZernioApiError && error.reason === 'rate-limited')
+        busy = { until: Math.max(busy?.until ?? 0, Date.now() + (error.details.retryAfterSeconds ?? PAUSE_S) * 1000), error };
       if (error instanceof ZernioApiError)
         failedCalls.set(error, { route: `${call.method} ${call.path.replace(/\/[^/]*\d[^/]*/g, '/{id}')}`, ms: Date.now() - started });
       throw error;
@@ -106,7 +120,7 @@ function relayed(error: unknown): unknown {
 
 /**
  * One run of calls to Zernio with the key of this install; a refusal becomes an error that a person can read. With `allMs` the run ends
- * after it. A list that asks each connection has no such end: its last connections would never be read.
+ * after it: a list gives what it has read by then.
  */
 export async function ask<T>(call: (zernio: ZernioApi) => Promise<T>, { allMs }: { allMs?: number } = {}): Promise<T> {
   try {

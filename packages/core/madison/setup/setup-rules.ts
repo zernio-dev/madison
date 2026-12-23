@@ -193,11 +193,11 @@ async function makeRules({
   await step(() => seeConnection({ config, v2 }), problemOf);
   // An empty stored row counts as none.
   const own = await step(() => ownIdsOf({ db, config, api }), problemOf);
-  const sync = async (confirmRewrite?: () => Promise<boolean>) => {
+  const sync = async (rest: { confirmRewrite?: () => Promise<boolean>; onlyNew?: boolean } = {}) => {
     // Another run took the row (this one held it past its time): that run makes the rules.
     if (!(await step(mark, problemOf))) throw new LostRow();
     return step(
-      () => syncAccountRules({ config, db, api, dryRun: false, log: (line) => log.info(`[setup] ${line}`), confirmRewrite }),
+      () => syncAccountRules({ config, db, api, dryRun: false, log: (line) => log.info(`[setup] ${line}`), ...rest }),
       whyNotMade,
     );
   };
@@ -205,8 +205,8 @@ async function makeRules({
     if (!finish) return 0;
     if (await step(() => hasRuleWithMadisonName({ config, client: api, known: new Set(Object.keys(own)) }), problemOf))
       throw new RulesNotMade(UNKNOWN_RULE, 'a rule with one of its names is there, and it is not known as its own', true);
-    // Every update, rename or disable of a rule it knows is declined: only the missing ones are made.
-    await sync(async () => false);
+    // Every update, rename or disable of a rule it knows is declined, and one that a person deleted stays deleted.
+    await sync({ confirmRewrite: async () => false, onlyNew: true });
     const known = await findOwnRuleIds(db, { workspaceId: config.workspaceId, customerId: config.customerId }).catch(() => null);
     return Object.keys(known ?? {}).length;
   }
@@ -236,7 +236,7 @@ async function finishesSet(db: MadisonDb, config: MadisonConfig): Promise<boolea
 }
 
 /** How long one try holds the ad account. A sync asks Zernio once for each rule, which takes some minutes at most. */
-const HOLD_MS = 15 * 60 * 1000;
+export const HOLD_MS = 15 * 60 * 1000;
 /** The waits after the 1st, 2nd and 3rd failure in a row, in minutes. The last one repeats. */
 const RETRY_MINUTES = [5, 30, 120, 360];
 
