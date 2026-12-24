@@ -392,6 +392,56 @@ html[data-nav='light'] .nav {
   gap: 6px;
 }
 
+/* The number rolls like an odometer (StarLink.tsx): each digit is a column of ten, moved to its digit. */
+.nav__count {
+  display: inline-flex;
+  font-variant-numeric: tabular-nums;
+}
+
+/* A window of one line and a little more, that fades at the top and bottom: a digit that rolls comes in and goes out softly.
+   The little more is the empty space above and below a glyph, so the digits beside the shown one stay unseen at rest. */
+.nav__wheel {
+  --wheel-fade: 6px;
+  display: inline-block;
+  /* 24px is the line of the link, for a browser without the unit lh. */
+  height: calc(24px + 2 * var(--wheel-fade));
+  height: calc(1lh + 2 * var(--wheel-fade));
+  margin-block: calc(-1 * var(--wheel-fade));
+  padding-block: var(--wheel-fade);
+  overflow: hidden;
+  /* The fade goes on into the empty space of the line, and stops where the shown glyph starts. */
+  mask-image: linear-gradient(transparent, #000 calc(2 * var(--wheel-fade)) calc(100% - 2 * var(--wheel-fade)), transparent);
+}
+
+.nav__reel {
+  display: flex;
+  flex-direction: column;
+  /* The pixel font draws the 1 narrower than the other digits: each is centred in the width of the widest. */
+  text-align: center;
+  transition: transform 1.2s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+/* A new star: the mark jumps once. */
+.nav__star-mark.is-bumped {
+  animation: nav-star-bump 0.6s cubic-bezier(0.34, 1.56, 0.64, 1);
+}
+
+@keyframes nav-star-bump {
+  40% {
+    transform: scale(1.5) rotate(-15deg);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .nav__reel {
+    transition: none;
+  }
+
+  .nav__star-mark.is-bumped {
+    animation: none;
+  }
+}
+
 .nav__links a:hover,
 .nav__github:hover {
   color: var(--text-primary);
@@ -1851,6 +1901,12 @@ html[data-nav='light'] .nav {
   /* The star and the number say it without the word. */
   .nav__github.has-stars .nav__star {
     display: none;
+  }
+
+  /* The digits stand centred in their columns, so the number looks a little further from the star than the gap says:
+     the mark gets as much air before the star. */
+  .nav__github.has-stars .nav__stars {
+    margin-left: 2px;
   }
 }
 

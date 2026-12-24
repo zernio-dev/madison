@@ -1,5 +1,5 @@
 const REPO = 'https://api.github.com/repos/zernio-dev/madison';
-/** GitHub answers 60 questions an hour for one address, so a visit asks one time. '0' is a visit that got no number. */
+/** GitHub answers 60 questions an hour for one address, so a new page of a visit does not ask again, and an open page asks every REFRESH_MS. '0' is a visit that got no number. */
 const KEPT = 'madison-github-stars';
 const WAIT_MS = 4000;
 
@@ -39,6 +39,24 @@ export async function githubStars(storage: Kept | null, get: typeof fetch = fetc
   const count = await ask(get);
   try {
     storage?.setItem(KEPT, String(count ?? 0));
+  } catch {
+    // A full or closed storage: the next page asks again.
+  }
+  return count;
+}
+
+/** How often an open page asks again, while it is shown: about 40 of GitHub's 60 an hour. */
+export const REFRESH_MS = 90_000;
+
+/** The longest wait after GitHub refused: a page that keeps asking would keep the limit spent. */
+export const MAX_WAIT_MS = 15 * 60_000;
+
+/** A new number for a page that stays open: it asks GitHub, and keeps a number for the next page of the visit. Null keeps the old one. */
+export async function freshStars(storage: Kept | null, get: typeof fetch = fetch): Promise<number | null> {
+  const count = await ask(get);
+  if (count === null) return null;
+  try {
+    storage?.setItem(KEPT, String(count));
   } catch {
     // A full or closed storage: the next page asks again.
   }

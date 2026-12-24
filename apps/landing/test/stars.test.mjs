@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
-import { githubStars, shortCount } from '../lib/stars.ts';
+import { freshStars, githubStars, shortCount } from '../lib/stars.ts';
 
 const storage = () => {
   const kept = new Map();
@@ -97,4 +97,15 @@ test('the short form from 1,000 never says more than there are', () => {
     99999: '99k',
   };
   for (const [count, words] of Object.entries(short)) assert.equal(shortCount(Number(count)), words);
+});
+
+test('an open page asks again, keeps a new number for the next page, and keeps the old one on a refusal', async () => {
+  const visit = storage();
+  assert.equal(await githubStars(visit, github(json({ stargazers_count: 47 })).get), 47);
+  const fresh = github(json({ stargazers_count: 48 }));
+  assert.equal(await freshStars(visit, fresh.get), 48);
+  assert.equal(fresh.asked.length, 1);
+  assert.equal(await githubStars(visit, github(json({})).get), 48);
+  assert.equal(await freshStars(visit, github(json({ message: 'rate limit' }, 403)).get), null);
+  assert.equal(await githubStars(visit, github(json({})).get), 48);
 });
