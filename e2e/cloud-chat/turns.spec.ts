@@ -221,7 +221,7 @@ test('three chats and a job work at the same time, each with its own files; more
   // Its place goes to the chat that waits, with nobody doing anything.
   await expect.poll(() => sandboxesSince(stopped).length, { timeout: 60_000 }).toBe(1);
   // The next one moves up. When the alarm looks right now, it reads the limit already.
-  const limit = fifth.getByText(/^You reached Madison's limit \(4 chat turns per day\)\. It starts again/);
+  const limit = fifth.getByText(/^This workspace reached its limit of 4 messages a day\. It starts again/);
   await expect(fifth.getByText('Next in line', { exact: true }).or(limit).first()).toBeVisible();
   const again = await second.newPage();
   // A sandbox starts now: Docker's change of the network can cut the request.

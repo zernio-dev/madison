@@ -6,6 +6,7 @@ const h = vi.hoisted(() => ({
   undo: vi.fn(),
   adopt: vi.fn(),
   start: vi.fn(),
+  note: vi.fn(async (..._last: unknown[]) => {}),
   status: vi.fn(),
   after: vi.fn(),
   active: vi.fn(async () => {}),
@@ -13,22 +14,33 @@ const h = vi.hoisted(() => ({
   setupDone: vi.fn(async () => true),
   firstCheck: vi.fn(),
   again: vi.fn(),
+  settings: vi.fn(async () => {}),
+  behind: vi.fn(async (_customerId: string) => {}),
   slot: vi.fn(async (): Promise<(() => Promise<void>) | null> => async () => {}),
   wait: vi.fn(async () => async () => {}),
   accounts: undefined as unknown,
   /** The Zernio login on file, look by look; the last one stays. */
   sources: [] as unknown[],
   load: vi.fn(),
+  /** What the store has of the owner's Zernio login. */
+  login: { state: 'none' } as object,
 }));
 vi.mock('next/server', () => ({ after: h.after }));
 vi.mock('../services/request-sweep', () => ({ requestSweep: h.sweep }));
 vi.mock('../services/sweep-queue', () => ({ queueFirstCheck: h.firstCheck }));
 vi.mock('../repositories/rules-setup.repository', () => ({ tryLeftOutRulesAgain: h.again }));
+vi.mock('../setup/follow-spend', async (original) => ({
+  ...(await original<object>()),
+  withNotedSpend: async () => (same: object) => same,
+}));
 // The slots of the workspace, on a real database: apps/web/app/api/__tests__/list-slots.test.ts.
 vi.mock('../setup/list-slots', () => ({ takeListSlot: h.slot, waitForListSlot: h.wait, LET_OTHERS_MS: 0 }));
+vi.mock('../setup/login-rules', () => ({ noteLastLogin: h.note }));
 vi.mock('../setup/setup-done', () => ({ wasSetupDone: h.setupDone }));
 vi.mock('../workspace-active', () => ({ requireActiveWorkspace: h.active }));
 vi.mock('../setup/setup-rules', () => ({ adoptRulesAfterChoice: h.adopt, startRulesAfterChoice: h.start, readRulesStatus: h.status }));
+vi.mock('../setup/check-settings', async (original) => ({ ...(await original<object>()), lookForAlertsBehind: h.behind }));
+vi.mock('../workspace-settings-write', async (original) => ({ ...(await original<object>()), changeWorkspaceSettings: h.settings }));
 vi.mock('../services/agent-client', () => ({
   saveCompanyAdAccount: h.save,
   removeCompanyAdAccount: h.remove,
@@ -39,6 +51,7 @@ vi.mock('../zernio-login/known-workspace', async (original) => ({
   ...(await original<object>()),
   readZernioSource: async () => (h.sources.length > 1 ? h.sources.shift() : (h.sources[0] ?? null)),
 }));
+vi.mock('../zernio-login/login', async (original) => ({ ...(await original<object>()), readZernioLogin: async () => h.login }));
 vi.mock('../secrets/zernio-key', async (original) => ({ ...(await original<object>()), loadZernioKey: h.load }));
 vi.mock('../company-config', async (original) => ({
   ...(await original<typeof import('../company-config')>()),
@@ -48,8 +61,9 @@ vi.mock('../company-config', async (original) => ({
 import { ApiError } from '../../api/errors';
 import { ErrorCodes } from '../../api/error-codes';
 import { setStoredZernioKey } from '../../zernio-api';
+import { WORKSPACE_STORE } from '../workspace-context';
 import { adAccountName, forgetAdAccountNames } from '../setup/ad-account-list';
-import { LISTS_ARE_BUSY } from '../setup/connect-contract';
+import { LISTS_ARE_BUSY, ZERNIO_CHANGED } from '../setup/connect-contract';
 import { chooseAdAccount, hasAdAccountToChoose, listAdAccounts, readAdAccountList, tryFailedRulesAgain } from '../setup/connect-ads';
 
 const KEY = 'sk_fake_key';
@@ -124,6 +138,40 @@ describe('self-hosted, when the Zernio login changes in another tab', () => {
   });
   afterEach(() => setStoredZernioKey(null));
 
+  it('saves nothing that the login does not reach now, or that Zernio has no currency for, and says why', async () => {
+    h.sources = [ONE];
+    routes['GET /ad-accounts'] = () => page([adAccount({ platformAdAccountId: '999' })]);
+    await expect(choose()).rejects.toMatchObject({
+      status: 404,
+      message: 'This login does not reach that ad account now. Choose another one, or connect the login again.',
+    });
+    routes['GET /ad-accounts'] = () => page([adAccount({ currency: null })]);
+    await expect(choose()).rejects.toMatchObject({
+      status: 409,
+      message: 'Zernio has no currency or time zone for this ad account yet, so it is not saved. Try again in a few minutes.',
+    });
+    expect(h.save).not.toHaveBeenCalled();
+  });
+
+  it('says that the list of ad accounts came too late, and that a login ended which is no key', async () => {
+    routes['GET /account-health'] = () => {
+      throw new DOMException('no time left', 'TimeoutError');
+    };
+    await expect(listAdAccounts('google')).rejects.toMatchObject({
+      status: 502,
+      message: 'Zernio did not send your ad accounts in time.',
+    });
+    routes['GET /account-health'] = () => failure(401, 'unauthorized', 'No');
+    h.login = { state: 'connected', login: {} };
+    const ended = { status: 409, details: { zernioPage: 'settings' } };
+    await expect(listAdAccounts('google')).rejects.toMatchObject({
+      ...ended,
+      message: 'Your Zernio connection has ended. Connect again: your settings stay.',
+    });
+    h.login = { state: 'none' };
+    await expect(listAdAccounts('google')).rejects.toMatchObject({ ...ended, message: expect.stringContaining('or change its key.') });
+  });
+
   it('saves with the same login, and with a new one of the same Zernio workspace', async () => {
     for (const sources of [[ONE], [ONE, login('zw-1', '2026-12-02')]]) {
       h.sources = sources;
@@ -140,7 +188,11 @@ describe('self-hosted, when the Zernio login changes in another tab', () => {
     ['a login that names no workspace', [login(null, '2026-12-01'), login(null, '2026-12-02')]],
   ])('saves nothing when there is %s before the save', async (_name, sources) => {
     h.sources = sources;
-    await expect(choose()).rejects.toMatchObject({ status: 409, message: expect.stringContaining('Reload the page and choose it again') });
+    await expect(choose()).rejects.toMatchObject({
+      status: 409,
+      message: 'Your Zernio login changed, so the ad account is not saved. Choose it again.',
+      details: { reason: ZERNIO_CHANGED },
+    });
     expect(h.save).not.toHaveBeenCalled();
     expect(h.adopt).not.toHaveBeenCalled();
   });
@@ -236,7 +288,10 @@ describe('connecting an ad platform', () => {
       { platform: 'meta', customerId: '4', state: 'failed' },
     ]);
     await tryFailedRulesAgain();
-    expect(h.start.mock.calls).toEqual([[{ platform: 'google', customerId: '2' }], [{ platform: 'meta', customerId: '4' }]]);
+    expect(h.start.mock.calls).toEqual([
+      [{ platform: 'google', customerId: '2', check: true }],
+      [{ platform: 'meta', customerId: '4', check: true }],
+    ]);
     // The ad account with its rules gets the tries of its left-out rules again.
     expect(h.again.mock.calls).toEqual([[{}, expect.objectContaining({ customerId: '1' })]]);
     // Another try holds the last one.
@@ -268,6 +323,12 @@ describe('connecting an ad platform', () => {
     // The queue refuses it: the next hour runs the check, and nothing is thrown after the answer.
     h.sweep.mockRejectedValueOnce(new Error('no queue'));
     expect(await tried('ready')).toHaveLength(1);
+    // An order on the queue does what follows itself.
+    vi.clearAllMocks();
+    h.start.mockResolvedValueOnce({ done: Promise.resolve(), ordered: true });
+    h.status.mockResolvedValue([{ ...google, state: 'failed' }]);
+    await tryFailedRulesAgain();
+    expect([h.after, h.sweep, h.firstCheck].map((call) => call.mock.calls.length)).toEqual([0, 0, 0]);
     // In the cloud, the order that also runs when a check ended in this hour.
     vi.stubEnv('MADISON_MODE', 'cloud');
     expect(await tried('ready')).toEqual([]);
@@ -293,6 +354,21 @@ describe('the ad accounts', () => {
       ['222', 'Acme', id('a')],
     ]);
     expect((await readAdAccountList('google')).missing).toBeNull();
+  });
+  it('marks the one that Madison works on now, by its connection and not by its ad account alone', async () => {
+    const inUse = async (socialAccountId: string) => {
+      h.accounts = [
+        { platform: 'google', customerId: '1234567890', profileId: id('1'), socialAccountId, timeZone: 'UTC', currency: 'EUR' },
+      ];
+      return (await listAdAccounts('google')).map((account) => account.inUse);
+    };
+    expect(await inUse(id('a'))).toEqual([true, undefined]);
+    // The one of now has ended: the one that works is listed, and it is another one.
+    expect(await inUse(id('b'))).toEqual([undefined, undefined]);
+    // Both work, and Zernio names the other one first: the one of now is listed.
+    routes['GET /account-health'] = () => page([health('b', { profileId: id('2') }), health('a')]);
+    expect(await inUse(id('a'))).toEqual([true, undefined]);
+    expect(await inUse(id('f'))).toEqual([undefined, undefined]);
   });
   it('has one to choose only when Madison can work on it: not one with no currency, and not a list that Zernio does not give', async () => {
     const google = [{ platform: 'google', state: 'not_chosen' }] as const;
@@ -494,6 +570,48 @@ describe('the ad accounts', () => {
       timeZone: 'Europe/Madrid',
     });
   });
+  describe('with an ad account that is chosen already', () => {
+    const facts = { customerId: '1234567890', profileId: id('1'), currency: 'EUR', timeZone: 'Europe/Madrid' };
+    const stored = (connection: string) => [{ platform: 'google', socialAccountId: connection, ...facts }];
+    beforeEach(() => {
+      for (const save of [h.save, h.remove]) save.mockReset().mockResolvedValue({ ok: true, agentKnows: true });
+    });
+    const choose = () => chooseAdAccount({ platform: 'google', connectionId: id('a'), customerId: '1234567890' });
+
+    it('passes on that the person asks for the usual alerts', async () => {
+      h.accounts = stored(id('a'));
+      await chooseAdAccount({ platform: 'google', connectionId: id('a'), customerId: '1234567890', usual: true });
+      expect(h.note.mock.lastCall).toEqual([{}, { workspaceId: 'zernio', customerId: '1234567890' }, id('a')]);
+      // The order goes to the queue at the start: what it is compared with is there before.
+      const [note, save, start] = [h.note, h.save, h.start].map((step) => step.mock.invocationCallOrder.at(-1)!);
+      expect([note! < save!, save! < start!]).toEqual([true, true]);
+      expect(h.start).toHaveBeenLastCalledWith({ platform: 'google', customerId: '1234567890', picked: true, usual: true, isNew: false });
+    });
+    it.each([
+      ['a new ad account', null, 1],
+      ['another connection', 'b', 1],
+      ['the same connection', 'a', 0],
+    ])('compares the alerts with the settings of now in the cloud: %s', async (_name, letter, times) => {
+      vi.stubEnv('MADISON_MODE', 'cloud');
+      const company = { workspace: { id: 'one' }, schedules: {}, accounts: letter ? stored(id(letter)) : [] };
+      vi.stubGlobal(WORKSPACE_STORE, { getStore: () => ({ workspaceId: 'one', company, zernioKey: KEY }) });
+      h.start.mockResolvedValue({ done: Promise.resolve() });
+      h.after.mockReset();
+      h.settings.mockClear();
+      h.behind.mockClear();
+      await choose();
+      await Promise.all(h.after.mock.calls.map(([done]) => done));
+      expect(h.settings).toHaveBeenCalledTimes(1);
+      expect(h.behind).toHaveBeenCalledTimes(times);
+      expect(h.start).toHaveBeenLastCalledWith(expect.objectContaining({ isNew: times === 1 }));
+      // An order on the queue does it itself.
+      h.start.mockResolvedValue({ done: Promise.resolve(), ordered: true });
+      h.behind.mockClear();
+      await choose();
+      await Promise.all(h.after.mock.calls.map(([done]) => done));
+      expect(h.behind).not.toHaveBeenCalled();
+    });
+  });
   it('asks for the connection and its ad accounts at the same time', async () => {
     const asked: string[] = [];
     let answer = () => {};
@@ -522,14 +640,14 @@ describe('the ad accounts', () => {
     } as unknown as Parameters<typeof adAccountName>[0];
     expect(await adAccountName(noLookUp, 'google', id('a'), '1234567890')).toBe('Acme');
   });
-  it("takes the rules of the chosen ad account as Madison's right after the save, starts to make them, and does neither for a choice that was refused", async () => {
+  it('answers right after the save: the read of the rules that are there and the making of new ones never hold it back, and a refused choice starts neither', async () => {
     const order: string[] = [];
+    h.note.mockImplementationOnce(async () => {
+      order.push('note');
+    });
     h.save.mockImplementation(async () => {
       order.push('save');
       return { ok: true, agentKnows: true };
-    });
-    h.adopt.mockImplementation(async () => {
-      order.push('adopt');
     });
     h.start.mockImplementation(async () => {
       order.push('start');
@@ -540,14 +658,19 @@ describe('the ad accounts', () => {
       agentKnows: true,
     });
     // The answer does not wait for the rules: their try never ends here.
-    expect(order).toEqual(['save', 'adopt', 'start']);
-    expect(h.adopt).toHaveBeenCalledWith({ platform: 'google', customerId: '1234567890' });
-    expect(h.start).toHaveBeenCalledWith({ platform: 'google', customerId: '1234567890' });
-    h.adopt.mockClear();
+    expect(order).toEqual(['note', 'save', 'start']);
+    // Madison's own part of it is in the try (setup-rules.ts), not in the answer.
+    expect(h.adopt).not.toHaveBeenCalled();
+    expect(h.start).toHaveBeenCalledWith({ platform: 'google', customerId: '1234567890', picked: true, usual: false, isNew: false });
     h.start.mockClear();
     await expect(chooseAdAccount({ platform: 'google', connectionId: id('a'), customerId: '999' })).rejects.toMatchObject({ status: 404 });
     expect(h.adopt).not.toHaveBeenCalled();
     expect(h.start).not.toHaveBeenCalled();
+  });
+  it('saves nothing when Madison cannot note the last login first: the page would say that the alerts are ready', async () => {
+    h.note.mockRejectedValueOnce(new Error('no database'));
+    await expect(chooseAdAccount({ platform: 'google', connectionId: id('a'), customerId: '1234567890' })).rejects.toThrow('no database');
+    expect([h.save.mock.calls, h.start.mock.calls]).toEqual([[], []]);
   });
   it("hands the try of Madison's rules to `after`, so that a Worker keeps it going after the answer", async () => {
     const done = new Promise<void>(() => undefined);

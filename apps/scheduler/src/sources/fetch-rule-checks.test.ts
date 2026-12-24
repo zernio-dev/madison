@@ -303,3 +303,40 @@ describe('fetchRuleChecks', () => {
     expect(await read({ times: null, everyMinutes: 60 })).not.toHaveProperty('runsAt');
   });
 });
+
+describe('whether an alert of Madison is on the login', () => {
+  const look = async (responses: Responses) => {
+    const { context, calls } = contextWith(responses);
+    context.madisonRulesHere = { any: null };
+    await fetchRuleChecks.fetch(context, {}).catch(() => {});
+    return { any: context.madisonRulesHere.any, lists: calls.filter(({ path }) => path === '/api/v1/ads/rules').length };
+  };
+  it.each<[string, Responses, boolean | null]>([
+    ['one of them is there', {}, true],
+    ['one is there and turned off', { rules: [rule('r-drift', 'x', { enabled: false })] }, true],
+    ["only a person's rules are there", { rules: [rule('r-mine', 'Pause losers')] }, false],
+    [
+      'only one that reads hourly numbers is there',
+      { rules: [rule('r-hourly', 'x')], ownIds: { 'r-hourly': 'zero-delivery', 'r-other': 'cpc-drift' } },
+      null,
+    ],
+    ['the list is empty', { rules: [] }, false],
+    ['Madison knows none of its own', { ownIds: {}, rules: [] }, null],
+  ])('%s', async (_name, responses, any) => {
+    expect(await look(responses)).toEqual({ any, lists: 1 });
+  });
+  it('is not known when a page of the list fails', async () => {
+    const { context } = contextWith({ rules: Array.from({ length: 150 }, (_, index) => rule(`r-${index}`, 'x')) });
+    context.madisonRulesHere = { any: null };
+    const { get } = context.client;
+    context.client = {
+      ...context.client,
+      get: async (path, params, schema) => {
+        if (params?.skip && params.skip !== '0') throw new Error('the second page did not come');
+        return get(path, params, schema);
+      },
+    };
+    await expect(fetchRuleChecks.fetch(context, {})).rejects.toThrow('the second page');
+    expect(context.madisonRulesHere.any).toBeNull();
+  });
+});

@@ -1,4 +1,4 @@
-import type { ReactNode } from 'react';
+import type { ReactNode, Ref } from 'react';
 
 import { StatusPill } from '@/components/ui/status-pill';
 import { cn } from '@/libs/utils/cn';
@@ -21,8 +21,10 @@ export function ConnectionRow({
   actions = null,
   pill = true,
   tight = false,
+  ref,
   children,
 }: {
+  ref?: Ref<HTMLDivElement>;
   icon: ReactNode;
   title: string;
   /** The row's name for a screen reader, when the title alone does not say which row it is. */
@@ -45,7 +47,7 @@ export function ConnectionRow({
   children?: ReactNode;
 }) {
   return (
-    <div className="flex flex-wrap items-center gap-x-4 gap-y-3 px-4 py-3" role="group" aria-label={label}>
+    <div ref={ref} className="flex flex-wrap items-center gap-x-4 gap-y-3 px-4 py-3" role="group" aria-label={label}>
       <div className={cn('flex min-w-0 flex-1 items-center gap-3', tight ? 'basis-20' : 'basis-56')}>
         {icon}
         <div className="min-w-0">

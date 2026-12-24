@@ -25,8 +25,12 @@ export interface SourceContext {
   changeEventCursor: string | null;
   /** The ids of Madison's own rules and status automation on the account, for a source that reads one of the two. Every other rule is a person's. */
   readOwnRuleIds: (of: 'rules' | 'automations') => Promise<RuleIds>;
+  /** Rule id -> the marks (`markOf`) of what Madison itself wrote to its rules. Absent: nothing noted them. */
+  readWrittenMarks?: () => Promise<Record<string, string[]>>;
   /** Madison's own rules that are turned off in Zernio, by check (`checkOf`): the rule checks add them. */
   turnedOff?: Set<string>;
+  /** Whether Madison's alerts are on the login (`hasAlertsOf`). The rule checks say it after they read the whole list; null: not known. */
+  madisonRulesHere?: { any: boolean | null };
   /** The ids of the people's rules that a person switched off on the Rules page: Madison reads no alert of them. */
   unfollowedRuleIds: ReadonlySet<string>;
   /** Where the ads sync places what a Meta change names; absent, only the live ad sets do. It throws when the sync cannot be read. */
@@ -42,6 +46,8 @@ export type SourceResult<T> =
       status: 'failed';
       error: string;
       rateLimited: boolean;
+      /** Zernio's answer: why it can be another one some hours later (`passingReason`), or null when only a person can repair it. Absent: not of Zernio. */
+      passing?: string | null;
       /** What the source reads is not set up in Zernio: a later sweep fails too, until a person sets it up. */ notSetUp?: true;
     }
   | { status: 'skipped'; error: string };

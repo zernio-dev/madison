@@ -176,9 +176,20 @@ export function conflictOf(error: unknown): StagedConflict | null {
   return conflict && Array.isArray(conflict.files) && conflict.files.length > 0 ? conflict : null;
 }
 
-/** Editing a message: the chat goes back to just before it. The edited text is then sent as a new message. */
-export async function rewindToMessage({ sessionId, messageId }: { sessionId: string; messageId: string }): Promise<void> {
-  await request(`/sessions/${sessionId}/rewind`, withJson('POST', { messageId }));
+/**
+ * Editing a message: the chat goes back to just before it. The edited text is then sent as a new message. `ifNothingDone`: the same message
+ * goes out once more, so a hosted Madison refuses when a call was made for it.
+ */
+export async function rewindToMessage({
+  sessionId,
+  messageId,
+  ifNothingDone = false,
+}: {
+  sessionId: string;
+  messageId: string;
+  ifNothingDone?: boolean;
+}): Promise<void> {
+  await request(`/sessions/${sessionId}/rewind`, withJson('POST', { messageId, ...(ifNothingDone && { ifNothingDone }) }));
 }
 
 export async function interruptTurn(sessionId: string): Promise<void> {

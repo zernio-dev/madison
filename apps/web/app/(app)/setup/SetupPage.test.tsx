@@ -24,7 +24,11 @@ const h = vi.hoisted(() => ({
   /** `window.location.replace`: a full load. */
   load: vi.fn(),
 }));
-vi.mock('next/navigation', () => ({ usePathname: () => h.pathname, useRouter: () => h.router }));
+vi.mock('next/navigation', () => ({
+  usePathname: () => h.pathname,
+  useRouter: () => h.router,
+  useSearchParams: () => new URLSearchParams(),
+}));
 vi.mock('@/components/ui/sonner', () => ({ toast: h.toast }));
 vi.mock('@/libs/auth/client', () => ({ authClient: { signOut: vi.fn() } }));
 
@@ -597,6 +601,7 @@ describe('SetupPage', () => {
     fetchMock.mockImplementation(() => new Promise(() => {}));
     open();
     await act(() => vi.advanceTimersByTimeAsync(20_000));
+    expect(screen.getByText('Loading your set-up…')).toBeTruthy();
     expect(screen.queryByRole('button', { name: 'Open Monitoring' })).toBeNull();
     expect(leftFor()).toEqual([]);
     expect(skipCookie()).toBe(false);

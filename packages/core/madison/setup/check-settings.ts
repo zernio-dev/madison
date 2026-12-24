@@ -25,6 +25,7 @@ import {
 } from '../repositories/check-save.repository';
 import { type AlertPlan, changesAlerts, updateAlert } from '../services/update-own-alerts';
 import { ownRulesApis } from '../user-rules/zernio-rules-api';
+import type { MadisonDb } from '../types';
 import { requireActiveWorkspace } from '../workspace-active';
 import { accountsOf, changeWorkspaceSettings, isRaw, previewWorkspaceSettings, type Raw } from '../workspace-settings-write';
 import type { AlertChanges, CheckSettings, CheckSettingsSaved, DailyTime, WeeklyTime } from './check-settings-contract';
@@ -239,6 +240,12 @@ const changesOf = (plans: AccountPlan[]): AlertChanges => ({
     .slice(0, 20),
 });
 
+/** The hold of a save ended before it stored the settings. */
+class HoldLost extends Error {}
+
+const TOO_LONG = () =>
+  new ApiError({ code: ErrorCodes.PROVIDER_UNAVAILABLE, message: 'The settings are not saved: Zernio took too long. Save again.' });
+
 const OTHER_ALERTS = () =>
   new ApiError({
     code: ErrorCodes.INVALID_RESOURCE_STATE,
@@ -290,13 +297,34 @@ export async function saveCheckSettings(input: unknown): Promise<CheckSettingsSa
     if (seen !== version) throw OTHER_ALERTS();
     const marks: Record<string, string[]> = Object.assign({}, ...plans.map((plan) => plan.marks));
     if (names.length > 0 && !(await noteAlertWrites(db, { workspaceId, until, written: marks }))) throw SAVING();
+    // Not `inTime` when the hold was over for a moment: a try that makes alerts can have started then, with the settings before this save.
+    const longer = async (on: MadisonDb) => {
+      const before = new Date(until!);
+      const next = await holdCheckSave(on, { workspaceId, until: until!, now: new Date(), holdMs: HOLD_MS });
+      return { next, inTime: next !== null && new Date() < before };
+    };
     const changed = await changeAlerts(plans, async () => {
-      const next = await holdCheckSave(db, { workspaceId, until: until!, now: new Date(), holdMs: HOLD_MS });
+      const { next, inTime } = await longer(db);
+      // Also when it came too late: the row has the new time, and this save lets it go at its end.
       until = next ?? until;
-      return next !== null;
+      return inTime;
     });
-    const saved = changed === names.length;
-    if (saved && change.times) await changeWorkspaceSettings('checks', withChange(change));
+    let saved = changed === names.length;
+    if (saved && change.times) {
+      // In one transaction with the store: a try that looks for this save meanwhile waits for its end (`isCheckSaveHeld`).
+      let next: string | null = null;
+      await changeWorkspaceSettings('checks', withChange(change), async (tx) => {
+        const held = await longer(tx);
+        // The transaction goes back then, and the row keeps the time from before.
+        if (!held.inTime) throw new HoldLost();
+        next = held.next;
+      }).catch((error: unknown) => {
+        if (!(error instanceof HoldLost)) throw error;
+        if (changed === 0) throw TOO_LONG();
+        saved = false;
+      });
+      until = next ?? until;
+    }
     if (saved) written = Object.assign({}, ...plans.map((plan) => plan.final));
     return {
       saved,
@@ -305,9 +333,11 @@ export async function saveCheckSettings(input: unknown): Promise<CheckSettingsSa
       kept,
       problem: saved
         ? null
-        : change.alerts
-          ? 'Zernio did not take every change.'
-          : 'Zernio did not take every change, so the setting is not saved.',
+        : changed === names.length
+          ? 'The alerts are changed, but the settings are not saved: Zernio took too long.'
+          : change.alerts
+            ? 'Zernio did not take every change.'
+            : 'Zernio did not take every change, so the setting is not saved.',
       settings: { ...(await readCheckSettings()), alertsBehind: !saved },
     };
   } finally {

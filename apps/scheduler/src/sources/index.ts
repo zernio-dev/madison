@@ -18,6 +18,7 @@ import { fetchMetaCampaigns } from './meta/fetch-meta-campaigns';
 import { fetchMetaChangeEvents } from './meta/fetch-meta-change-events';
 import { fetchMetaCampaignEconomics, fetchMetaCampaignInventory } from './meta/fetch-meta-daily';
 import { OutOfTimeError } from '../time-limit';
+import { passingReason } from './passing-reason';
 import { NotSetUpError, type Source, type SourceContext, type SourceResults } from './types';
 
 export type { Source, SourceContext, SourceLogger, SourceResult, SourceResults } from './types';
@@ -83,6 +84,7 @@ export async function fetchSources(context: SourceContext): Promise<SourceResult
                   log: (line) => context.logger.warn(line),
                 }),
           rateLimited: limited,
+          ...(error instanceof ZernioApiError && { passing: passingReason(error) }),
           ...(error instanceof NotSetUpError && { notSetUp: true }),
         },
       });

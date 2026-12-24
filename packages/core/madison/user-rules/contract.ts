@@ -452,13 +452,15 @@ export interface RulesElsewhere {
 /**
  * An ad account with no check of Madison's that the page knows. `finding`: Madison has not found its own rules there yet, or makes them
  * now, so the `rules` that Zernio has on it are in no list of the page: each can be a person's or Madison's. `asks`: one of them asks
- * before it changes ads, so a change can wait for approval. `none`: Madison never made a rule there.
+ * before it changes ads, so a change can wait for approval. `none`: Madison never made a rule there. `failed`: the last try to make
+ * its rules failed or stopped, and none is on its way; `problem` says why, for a person.
  */
 export interface UncheckedAccount {
   platform: MadisonPlatform;
   state: 'finding' | 'none';
   rules: number;
   asks: boolean;
+  failed?: { problem: string | null };
 }
 
 export interface UserRulesPage {

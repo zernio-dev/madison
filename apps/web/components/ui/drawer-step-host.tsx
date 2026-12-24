@@ -34,6 +34,9 @@ export function openDrawerCount(): number {
 
 const DrawerStepHostContext = createContext<DrawerStepHost | null>(null)
 
+/** Whether a step covers the drawer's own view. A step itself starts without it. */
+export const DrawerCoveredContext = createContext(false)
+
 export const useNearestDrawerHost = (): DrawerStepHost | null => useContext(DrawerStepHostContext)
 
 /**
@@ -107,7 +110,7 @@ export function DrawerStepLayer({ state, children }: { state: HostState; childre
     <DrawerStepHostContext.Provider value={host}>
       {/* Before the children, so the layer's ref is set when a child step that is open from the start looks for it. */}
       <div ref={(node) => { layerRef.current = node }} data-drawer-step-layer="" className={cn("absolute inset-0 z-[1] overflow-x-hidden bg-background look-v2:bg-popover", !active && "hidden")} />
-      <div className={cn("contents", active && "invisible")} inert={active}>{children}</div>
+      <div className={cn("contents", active && "invisible")} inert={active}><DrawerCoveredContext.Provider value={active}>{children}</DrawerCoveredContext.Provider></div>
     </DrawerStepHostContext.Provider>
   )
 }

@@ -5,19 +5,27 @@ import type { MadisonPlatform } from '@madison/core/madison/config';
 import type { ZernioConnectFrom } from '@madison/core/madison/setup/cloud-keys-contract';
 
 import { MADISON_PLATFORM_LABELS, useWatchedAccounts, type WatchedAccount } from './platform';
-import { AllowChanges, CHANGES_WAIT } from './settings/ZernioLoginField';
+import { useAccessNeed } from './settings/access-need';
+import { AllowChanges, CHANGES_WAIT, VIEWS_ONLY } from './settings/ZernioLoginField';
 import { useCloudKeys } from './settings/cloud-keys-api';
 
 const namesOf = (platforms: readonly MadisonPlatform[]) => platforms.map((platform) => MADISON_PLATFORM_LABELS[platform]).join(' and ');
 
-/** What an empty list of problems means: nothing is wrong (`checked`), nothing on the platforms that are checked (`only`), or nothing yet. */
-export function emptyOf({ status: { unwatched, firstCheck }, accounts }: Pick<FeedResponse, 'status' | 'accounts'>): {
+/**
+ * What an empty list of problems means: nothing is wrong (`checked`), nothing on the platforms that are checked (`only`), or nothing yet.
+ * `soFar`: the daily alerts of one of them were not judged yet, so nothing says that all is fine.
+ */
+export interface Empty {
   checked: boolean;
   only: string | null;
-} {
+  soFar?: boolean;
+}
+
+export function emptyOf({ status: { unwatched, firstCheck }, accounts }: Pick<FeedResponse, 'status' | 'accounts'>): Empty {
   const waits = notChecked(accounts).length > 0;
   const checked = unwatched?.checked ?? (waits ? accounts.flatMap((one) => (one.firstCheck === 'done' ? [one.platform] : [])) : []);
-  return { checked: firstCheck === 'done' && !unwatched && !waits, only: checked.length > 0 ? namesOf(checked) : null };
+  const soFar = accounts.some((one) => one.dailyWaits && one.firstCheck === 'done' && !unwatched?.platforms.includes(one.platform));
+  return { checked: firstCheck === 'done' && !unwatched && !waits, only: checked.length > 0 ? namesOf(checked) : null, soFar };
 }
 
 /** The ad accounts that no check has read well yet: their empty lists say nothing. */
@@ -35,7 +43,9 @@ export function notCheckedText({ accounts, next }: { accounts: FeedResponse['acc
 }
 
 export const SETTING_UP = 'Madison is setting up its checks';
-export const OWNER_ALLOWS = 'An owner allows it in Settings.';
+/** Where no try left a reason. */
+export const ALERTS_MISSING = "Madison's alerts in Zernio are missing or turned off.";
+export const OWNER_ALLOWS = 'Ask an owner of the workspace to allow it.';
 
 /** One platform of two has its name, because Madison watches the other one. `gone`: the alerts were there before. */
 export function notWatched({
@@ -63,9 +73,15 @@ export function useReadsOnly({ enabled }: { enabled: boolean }): 'asking' | 'own
   return keys?.canChange ? 'owner' : 'member';
 }
 
-/** What a login that may only read keeps Madison from, and the way to change it. */
+/** What a login that may only read keeps Madison from, and the way to change it, which the bar over the page can have already. */
 export function ReadsOnly({ by, from }: { by: 'owner' | 'member'; from: ZernioConnectFrom }) {
-  if (by === 'member') return <p>{OWNER_ALLOWS}</p>;
+  if (useAccessNeed()?.kind === 'right') return <p>Madison can only view your ads.</p>;
+  if (by === 'member')
+    return (
+      <p>
+        {VIEWS_ONLY} {OWNER_ALLOWS}
+      </p>
+    );
   return (
     <div className="space-y-3">
       <p>{CHANGES_WAIT}</p>
@@ -91,7 +107,7 @@ export function useUnwatched({ unwatched, kinds }: FeedResponse['status'], { clo
   if (state === 'made') return { state, title: "Madison's checks are set up", act: null };
   const act =
     readsOnly === 'asking' ? null : readsOnly === 'no' ? (
-      <p>{problem ?? "Madison's alerts in Zernio are missing or turned off."}</p>
+      <p>{problem ?? ALERTS_MISSING}</p>
     ) : (
       <ReadsOnly by={readsOnly} from="monitoring" />
     );

@@ -12,7 +12,7 @@ import { ClaudeLoginCard } from '../claude-login/ClaudeLoginCard';
 import { type OnSignedIn, useClaudeLogin } from '../claude-login/claude-login-api';
 import { NoModelGiven, useModelNeed } from '../model-provider/model-need';
 import { ModelLine } from '../model-provider/ModelLine';
-import { CLOUD_KEYS_KEY, useCloudKeys } from '../settings/cloud-keys-api';
+import { CLOUD_KEYS_KEY, saveCloudModel, useCloudKeys } from '../settings/cloud-keys-api';
 import { ErrorBanner } from '../paged-list';
 import {
   ChatApiError,
@@ -62,6 +62,7 @@ import {
   type ModelFix,
   openChatState,
   openFix,
+  saidNothingAfter,
   type StagedFile,
   waitingPlan,
 } from './transcript';
@@ -81,6 +82,8 @@ type Mode = ChatSession['permissionMode'];
 const RECONNECT_NOTICE_MS = 4000;
 /** A queued message that met another chat's turn is tried again after this. */
 const CONFLICT_RETRY_MS = 5000;
+
+const modelChanged = (name: string) => `All chats now use ${name}. Change it in Settings.`;
 
 /**
  * A conversation started in plan mode is shown only once the service has it in plan mode; when that fails it is
@@ -163,6 +166,9 @@ export function MadisonChat({
    */
   const [refused, setRefused] = useState<{ id: string; atSeq: number | null } | null>(null);
   const [tries, setTries] = useState<SecondTry[]>([]);
+  /** The chat whose card changed the model of the workspace, and its last entry then. */
+  const [modelChange, setModelChange] = useState<{ sessionId: string; after: number; name: string } | null>(null);
+  const changingModel = useRef(false);
   const secondTry = tries.find((one) => one.sessionId === sessionId) ?? null;
   const sendsAgain = secondTry?.going === true;
   // They are only in this page: the browser asks before it closes or reloads it.
@@ -320,7 +326,7 @@ export function MadisonChat({
   const reconnectingAWhile = useLasting(connection === 'reconnecting', RECONNECT_NOTICE_MS);
   const waiting = queuedIn(queue, sessionId);
   const failedLogin = sessionId ? loginFailure(transcript) : null;
-  const failedTurn = sessionId ? failedMessage(transcript, { hosted: cloud }) : null;
+  const failedTurn = sessionId ? failedMessage(transcript, { hosted: cloud, now: Date.now() - clockAhead }) : null;
   // Only an owner of a hosted workspace changes its key and its model.
   const toFix = sessionId ? (openFix(transcript)?.fix ?? null) : null;
   const hasError = sessionId !== null && transcript.items.some(({ kind }) => kind === 'error');
@@ -406,7 +412,7 @@ export function MadisonChat({
     // What a call did before the login failed would be done twice: then only the person sends the message again.
     if (auto && (resentByItself.current === once || !didNothingAfter(transcript.items, failed))) return;
     if (auto) resentByItself.current = once;
-    await sendOnceMore(failed, { auto, before: 'Claude works again. ' });
+    await sendOnceMore(failed, { auto, afterWork: !auto, before: 'Claude works again. ' });
   };
   /** A message that the service refused goes back to the front of the queue. */
   const keepRefused = (message: QueuedMessage, error: Error, atSeq: number) => {
@@ -417,15 +423,45 @@ export function MadisonChat({
     if (!conflict) return fail(error);
     setTimeout(() => setRefused((current) => (current?.id === message.id ? null : current)), CONFLICT_RETRY_MS);
   };
-  const fixFor = ({ what, provider }: ModelFix): ChatFix => {
+  /**
+   * The press on the card of a used-up model: the whole workspace changes to the other one, and the message goes out once more when Madison
+   * neither did nor said anything for it.
+   */
+  const changeModel = async ({ model, name }: { model: string | null; name: string }) => {
+    if (!sessionId || changingModel.current) return;
+    changingModel.current = true;
+    const failed = failedTurn && !mustQueue && saidNothingAfter(transcript.items, failedTurn.message) ? failedTurn.message : null;
+    setActionError(null);
+    try {
+      queryClient.setQueryData(CLOUD_KEYS_KEY, await saveCloudModel({ provider: 'gemini', model }));
+      setModelChange({ sessionId, after: transcript.lastSeq, name });
+      if (failed) await sendOnceMore(failed);
+    } catch (error) {
+      // With no answer the choice can still be saved: the page looks again.
+      void queryClient.invalidateQueries({ queryKey: CLOUD_KEYS_KEY });
+      fail(error as Error);
+    } finally {
+      changingModel.current = false;
+    }
+  };
+  const fixFor = ({ what, provider, otherModel }: ModelFix): ChatFix | null => {
+    // Not when the workspace runs on another provider meanwhile. When it has this model already, "Try again" is enough. And as that button,
+    // not before the page is connected: the press could not send the message then.
+    if (cloud && otherModel && !ofSetup && keys?.model.provider === 'gemini')
+      return mustQueue || keys.model.model === otherModel.model
+        ? null
+        : { label: `Switch to ${otherModel.name}`, onPress: () => changeModel(otherModel) };
     // The id of the model is in Settings only, which is closed during the set-up: there the panel offers each provider.
     if (cloud && what === 'model' && !ofSetup) return { label: 'Change model', href: '/settings#keys' };
     const details = { reason: MODEL_NEEDED, provider: cloud && what !== 'model' ? provider : null };
     const label = { 'add-key': 'Add key', login: cloud ? 'Change key' : 'Log in again', key: 'Change key', model: 'Change model' }[what];
     return { label, onOpen: () => void needModel({ details }, { onReady: () => {} }) };
   };
-  /** The chat goes back to before this message, whose turn did nothing, and the message goes out once more. */
-  const sendOnceMore = async (failed: NonNullable<typeof failedTurn>['message'], { auto = false, before = '' } = {}) => {
+  /**
+   * The chat goes back to before this message, whose turn did nothing, and the message goes out once more. The service of a hosted chat looks
+   * too, and refuses when something was done. `afterWork`: the person sends it again also then.
+   */
+  const sendOnceMore = async (failed: NonNullable<typeof failedTurn>['message'], { auto = false, afterWork = false, before = '' } = {}) => {
     if (!sessionId) return;
     const images = await sentImageFiles(failed.messageId).catch(() => []);
     if (openFailure.current !== failed.messageId) return;
@@ -440,7 +476,7 @@ export function MadisonChat({
     const thisTry = { sessionId, messageId: failed.messageId, draft };
     setTries((current) => withTry(current, { ...thisTry, going: true, unsure: unsureBefore }));
     try {
-      await rewindToMessage({ sessionId, messageId: failed.messageId });
+      await rewindToMessage({ sessionId, messageId: failed.messageId, ...(!afterWork && { ifNothingDone: true }) });
     } catch (error) {
       const status = error instanceof ChatApiError ? error.status : null;
       // A sure answer to this try says nothing of an earlier one: that can have taken the chat back since.
@@ -448,7 +484,7 @@ export function MadisonChat({
       setTries((current) => (unsure ? withTry(current, { ...thisTry, going: false, unsure }) : withoutTry(current, sessionId)));
       // 404: the message is gone from the chat, so it was sent again already, or an earlier try took the chat back.
       // 409 also says that the chat is busy: another open page can have sent it just now. By itself, this page then sends nothing,
-      // and the card has Send again. A hosted chat can always go back, so there it says nothing else.
+      // and the card has Send again. In a hosted chat it can also say that Madison did something for the message: nothing goes out then.
       if (status === 409 && (auto || openFailure.current !== failed.messageId)) return;
       if (status === 409 && !cloud) {
         if (await send(draft)) setTries((current) => withoutTry(current, sessionId));
@@ -531,7 +567,10 @@ export function MadisonChat({
   return (
     <ReportsProvider value={reportsContext}>
       {/* The app shell pads every page by one gutter; the chat's panels reach its edges, so it takes that padding back. */}
-      <div ref={layoutRef} className="-m-(--size-page-gutter) flex h-[calc(100%+2*var(--size-page-gutter))] min-h-0 text-foreground">
+      <div
+        ref={layoutRef}
+        className="-m-(--size-page-gutter) flex h-[calc(100%+2*var(--size-page-gutter))] min-h-0 text-foreground max-md:flex-col"
+      >
         {ofSetup ? null : (
           <ConversationSidebar
             userId={userId}
@@ -559,7 +598,7 @@ export function MadisonChat({
             onSetRoutineEnabled={routines.setEnabled}
           />
         )}
-        <section aria-label="Chat with Madison" className="flex min-w-0 flex-1 flex-col">
+        <section aria-label="Chat with Madison" className="flex min-h-0 min-w-0 flex-1 flex-col">
           {ofSetup ? (
             <div className="border-b border-border px-(--size-page-gutter) py-2">
               <Button asChild size="sm" variant="ghost">
@@ -590,6 +629,7 @@ export function MadisonChat({
             edit={edit}
             onSignedIn={resendAfterLogin}
             fix={toFix && owner ? fixFor(toFix) : null}
+            note={modelChange?.sessionId === sessionId ? { after: modelChange.after, message: modelChanged(modelChange.name) } : null}
             owner={owner}
             ofSetup={ofSetup}
             onTryAgain={failedTurn && !mustQueue && !needsOtherChat ? () => sendOnceMore(failedTurn.message) : null}

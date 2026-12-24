@@ -122,6 +122,17 @@ export async function finishRulesSetup(
 const heldBy = (lease: RulesLease) =>
   and(eq(t.workspaceId, lease.workspaceId), eq(t.customerId, lease.customerId), eq(t.lockedUntil, lease.until));
 
+/** The run makes nothing now. The row stays `making`, as that of an order (`until` is over from the start): the next run takes it. */
+export async function letRulesSetupGo(db: MadisonDb, lease: RulesLease, until: Date): Promise<void> {
+  await db.update(t).set({ lockedUntil: until }).where(heldBy(lease));
+}
+
+/** Whether the try still holds the row: when not, another run took it, and this one must make nothing. */
+export async function holdsRules(db: MadisonDb, lease: RulesLease): Promise<boolean> {
+  const rows = await db.select({ customerId: t.customerId }).from(t).where(heldBy(lease)).limit(1);
+  return rows.length > 0;
+}
+
 /**
  * Takes the row of an ad account that is `ready`, to add the rules that were left out. In one statement: of two runs only one gets it.
  * The try counts, with its next one, before it starts: one that stops with its process does not begin again every hour. `failures`: what

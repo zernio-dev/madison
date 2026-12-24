@@ -88,6 +88,16 @@ export async function claimCheckSave(
   return taken.length > 0 ? until : null;
 }
 
+/**
+ * Whether a save has the row now. A save that stopped with its process lets it go at its time. One that stores the settings holds the row
+ * again in the same transaction, and `share` waits for the end of that: the answer is then of after it.
+ */
+export async function isCheckSaveHeld(db: MadisonDb, workspaceId: string): Promise<boolean> {
+  const [row] = await db.select({ values: t.pendingFindings }).from(t).where(rowOf(workspaceId)).limit(1).for('share');
+  const until = row?.values?.until;
+  return until !== undefined && new Date(until) > new Date();
+}
+
 /** Holds the row for longer, before each change at Zernio. Null when another save has it: then this one must stop. */
 export async function holdCheckSave(
   db: MadisonDb,

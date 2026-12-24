@@ -81,8 +81,9 @@ function write({ method, pathname, text }) {
  *   delayMs      Every answer waits this long first.
  *   connections  [{ id, platform: 'googleads' | 'metaads', displayName, needsReconnect }]. Not set: the two of the compose check.
  *   adAccounts   { "<connection id>": [{ id, name, businessName, currency, timezone }] }. Not set: one for each of the two.
- *   connectLogin 'connected' (the first value) | 'denied' | { code, message }, a failure with that code: how the fake's sign-in page (`/__login/<id>`, opened by the person's browser) ends. A
- *                connected one adds a new connection with one ad account, and sends the browser back to the `redirectUrl` that Madison gave.
+ *   connectLogin 'connected' (the first value) | 'same' | 'denied' | { code, message }, a failure with that code: how the fake's sign-in page (`/__login/<id>`, opened by the person's browser) ends. A
+ *                connected one adds a new connection with one ad account, and sends the browser back to the `redirectUrl` that Madison gave. 'same':
+ *                the person took the login of a connection that ended, and it works again.
  *   nextConnects [{ delayMs?, status?, code?, message?, details? }]: the next answers of `POST /v2/connections`, each used once. One with a
  *                `status` is a refusal in the error shape of v2; one without only waits `delayMs` and then opens the login. Not set: none.
  *   noProfile    true: `GET /v2/profiles` lists none, as for a Zernio account that has no profile yet, and `POST /v2/profiles` makes the one
@@ -280,6 +281,20 @@ function finishLogin(id) {
   if (refused) {
     Object.assign(login, { status: 'failed', error: refused.error });
     for (const [name, value] of Object.entries({ ...refused.params, platform: login.platform })) back.searchParams.set(name, value);
+  } else if (scenario.connectLogin === 'same') {
+    const connections = connectionsNow();
+    const ended = connections.find(({ platform, needsReconnect }) => platform === login.platform && needsReconnect);
+    if (!ended) return [404, 'No connection of this platform has ended'];
+    scenario.connections = connections.map(({ id: connectionId, platform, displayName, needsReconnect }) => ({
+      id: connectionId,
+      platform,
+      displayName,
+      needsReconnect: needsReconnect && connectionId !== ended.id,
+    }));
+    Object.assign(login, { status: 'connected', accountId: ended.id });
+    back.searchParams.set('connected', login.platform);
+    back.searchParams.set('accountId', ended.id);
+    back.searchParams.set('profileId', PROFILE_ID);
   } else if (scenario.connectLogin !== 'connected') {
     const error = scenario.connectLogin === 'denied' ? LOGIN_DENIED : scenario.connectLogin;
     Object.assign(login, { status: 'failed', error });
@@ -582,7 +597,10 @@ function scenarioAnswer({ method, pathname, query, text, headers }) {
   if (pathname === '/api/v1/ads/rules') {
     const where = `${query.get('accountId')}|${query.get('adAccountId')}`;
     if (method === 'GET') {
-      const rules = kept.rules.get(where) ?? [];
+      // With no connection in the question, Zernio gives the rules of all of them on the ad account.
+      const rules = query.has('accountId')
+        ? (kept.rules.get(where) ?? [])
+        : [...kept.rules].flatMap(([key, list]) => (key.endsWith(`|${query.get('adAccountId')}`) ? list : []));
       return [
         200,
         { rules: rules.slice(Number(query.get('skip') ?? 0), Number(query.get('skip') ?? 0) + Number(query.get('limit') ?? 100)) },

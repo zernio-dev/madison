@@ -28,6 +28,9 @@ const h = vi.hoisted(() => ({
   finish: vi.fn(),
   find: vi.fn(),
   mark: vi.fn(),
+  letGo: vi.fn(),
+  saveHeld: vi.fn(),
+  readAgain: vi.fn(),
   rows: new Map<string, Row>(),
 }));
 vi.mock('../../logger', () => ({ logger: { info: h.info, warn: h.warn, error: h.error } }));
@@ -43,7 +46,20 @@ vi.mock('../repositories/rules-setup.repository', () => ({
   finishRulesSetup: h.finish,
   findRulesSetup: h.find,
   markMakingRules: h.mark,
+  letRulesSetupGo: h.letGo,
   MAKING_RULES: -1,
+}));
+vi.mock('../repositories/check-save.repository', async (original) => ({ ...(await original<object>()), isCheckSaveHeld: h.saveHeld }));
+vi.mock('../workspace-settings-write', async (original) => ({ ...(await original<object>()), readWorkspaceSettingsAgain: h.readAgain }));
+// The look at a login has its own tests, with a database (apps/scheduler/src/cloud/login-rules.test.ts). Here nobody chose another one.
+vi.mock('../repositories/login-rules.repository', () => ({ readLoginNote: async () => null, replaceLoginNote: async () => true }));
+vi.mock('../setup/login-rules', () => ({
+  isOpen: () => false,
+  isOfAnother: () => false,
+  lookEnded: () => ({}),
+  startLook: () => ({}),
+  lookAtLogin: vi.fn(),
+  makeOnLogin: vi.fn(),
 }));
 vi.mock('../services/read-own-rules', () => ({ findRulesToAdopt: h.findRulesToAdopt, ruleWithMadisonName: h.hasNamed }));
 vi.mock('../services/sync-rules', () => ({ syncAccountRules: h.sync }));
@@ -53,10 +69,11 @@ vi.mock('../setup/setup-access', () => ({
   readOnlyReason: h.readOnly,
   seeConnection: h.seeConnection,
   textOf: (error: unknown) => (error instanceof Error ? error.message : String(error)),
-  problemOf: () => 'Madison could not read the rules of this ad account. Look again.',
+  problemOf: (_error: unknown, otherwise = 'Known words of a failure.') => otherwise,
 }));
 
 import type { RulesLease } from '../repositories/rules-setup.repository';
+import { type RulesOrder, setCloudRulesQueue } from '../setup/rules-queue';
 import {
   adoptRulesAfterChoice,
   nextTryAfter,
@@ -121,6 +138,10 @@ function fakeTable() {
     row.made = -1;
     return true;
   });
+  h.letGo.mockImplementation(async (_db: unknown, lease: RulesLease, until: Date) => {
+    h.rows.get(lease.customerId)!.lockedUntil = until;
+  });
+  h.saveHeld.mockResolvedValue(false);
 }
 
 beforeEach(() => {
@@ -136,6 +157,9 @@ beforeEach(() => {
 });
 
 afterEach(() => vi.unstubAllEnvs());
+
+const BUSY = 'Zernio was busy, so Madison could not finish the alerts.';
+const AGAIN = 'Madison tries again by itself.';
 
 describe('adoptRulesAfterChoice', () => {
   beforeEach(() => h.findOwnRuleIds.mockResolvedValue(null));
@@ -196,8 +220,8 @@ const syncMakes = () =>
     h.findOwnRuleIds.mockResolvedValue({ 'r-1': 'a', 'r-2': 'b', 'r-3': 'c' });
   });
 const lines = (spy: typeof h.info) => spy.mock.calls.map(([message]) => String(message));
-const start = async (account: MadisonConfig) => {
-  const started = await startRulesAfterChoice({ platform: account.platform, customerId: account.customerId });
+const start = async (account: MadisonConfig, picked = false) => {
+  const started = await startRulesAfterChoice({ platform: account.platform, customerId: account.customerId, picked });
   await started?.done;
   return started;
 };
@@ -307,7 +331,7 @@ describe('startRulesAfterChoice', () => {
     }
     const row = h.rows.get(google.customerId)!;
     expect(row).toMatchObject({ state: 'failed', failures: 1, nextTryAt: new Date('2026-12-16T10:05:00.000Z') });
-    expect(row.problem).toBe('Madison could not make all its rules, and some may be made already.');
+    expect(row.problem).toBe('Madison could not finish the alerts. Madison tries again by itself.');
     expect(lines(h.warn)).toContain(
       `Madison's rules for google account ${google.customerId}: failed: POST /api/v1/ads/rules: 500 with a secret detail; next try at 2026-12-16T10:05:00.000Z`,
     );
@@ -321,8 +345,7 @@ describe('startRulesAfterChoice', () => {
     expect(h.rows.get(google.customerId)).toMatchObject({
       state: 'failed',
       nextTryAt: null,
-      problem:
-        "Madison could not make all its rules, and some may be made already. The self-hosting guide has the command that makes the rest: see Madison's rules.",
+      problem: 'Madison could not finish the alerts. Choose the ad account again to make the rest.',
     });
     expect(lines(h.warn)).toContain(
       `Madison's rules for google account ${google.customerId}: failed: POST /api/v1/ads/rules: 500; no next try: some of them are made, and sync-rules does the rest`,
@@ -333,19 +356,92 @@ describe('startRulesAfterChoice', () => {
     await retryMissingRules({ db: { fake: 'db' } as never, log: { info: vi.fn(), warn: vi.fn() } });
     expect(h.claim).not.toHaveBeenCalled();
   });
-  it('names a rule that Zernio may have made with no id stored', async () => {
-    h.sync.mockRejectedValueOnce(
-      new UnconfirmedRuleError(
-        'Zernio did not confirm that it created "3 - Clicks": if it is there, delete it in Zernio before you try again',
-      ),
-    );
+  it('makes the rest of a first set that stopped when the person chooses the ad account again, with creates only, and not before', async () => {
+    h.sync.mockImplementationOnce(async () => {
+      h.findOwnRuleIds.mockResolvedValue({ 'r-1': 'a' });
+      throw new Error('POST /api/v1/ads/rules: 500');
+    });
+    await start(google, true);
+    h.sync.mockClear();
+    // An owner gave Madison a right at Zernio, or the hourly run came: nobody chose, and sync-rules may be at work.
+    h.sync.mockRejectedValue(new Error('nobody chose'));
+    await retryMissingRules({ db: { fake: 'db' } as never, log: { info: vi.fn(), warn: vi.fn() } });
+    expect(h.sync).not.toHaveBeenCalled();
+    h.sync.mockReset();
+    syncMakes();
+    await start(google, true);
+    expect(h.sync).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ onlyNew: true, confirmRewrite: expect.any(Function) }));
+    const { confirmRewrite } = (h.sync.mock.lastCall as unknown as [{ confirmRewrite: () => Promise<boolean> }])[0];
+    expect(await confirmRewrite()).toBe(false);
+    expect(h.rows.get(google.customerId)).toMatchObject({ state: 'ready', made: 3, problem: null });
+  });
+  it('makes the rest also when the process stopped in the middle', async () => {
+    h.findOwnRuleIds.mockResolvedValue({ 'r-1': 'a' });
+    h.rows.set(google.customerId, {
+      state: 'making',
+      failures: 0,
+      nextTryAt: null,
+      lockedUntil: new Date(Date.now() - 1000),
+      made: -1,
+      problem: null,
+    });
+    await start(google, true);
+    expect(h.sync).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ onlyNew: true }));
+    expect(h.rows.get(google.customerId)?.state).toBe('ready');
+  });
+  it('makes nothing after a set that was made, or that sync-rules made: a person may have deleted a rule since', async () => {
+    h.findOwnRuleIds.mockResolvedValue({ 'r-1': 'a' });
+    await start(google, true);
+    await start(google, true);
+    expect(h.sync).not.toHaveBeenCalled();
+    expect(h.rows.get(google.customerId)?.state).toBe('ready');
+  });
+  it('makes no rest without a choice, and promises none where no set was begun', async () => {
+    h.findOwnRuleIds.mockResolvedValue({ 'r-1': 'a' });
+    h.rows.set(google.customerId, { state: 'failed', failures: 1, nextTryAt: null, lockedUntil: null, made: -1, problem: 'x' });
     await start(google);
-    expect(h.rows.get(google.customerId)?.problem).toContain('delete it in Zernio before you try again');
+    expect(h.sync).not.toHaveBeenCalled();
+    h.rows.delete(google.customerId);
+    h.seeConnection.mockRejectedValueOnce(new Error('busy'));
+    await start(google, true);
+    expect(h.rows.get(google.customerId)?.problem).toContain('The self-hosting guide has the command that makes the rest');
+  });
+  it('names a rule that Zernio may have made with no id stored', async () => {
+    h.sync.mockRejectedValueOnce(new UnconfirmedRuleError('Zernio did not confirm that it created "3 - Clicks"'));
+    await start(google);
+    expect(h.rows.get(google.customerId)?.problem).toContain('Zernio did not confirm that it created "3 - Clicks".');
   });
   it('says that Zernio is busy', async () => {
     h.sync.mockRejectedValueOnce(new ZernioApiError('429 slow down', 'rate-limited', { status: 429 }));
     await start(google);
-    expect(h.rows.get(google.customerId)?.problem).toBe('Zernio was busy, so some alerts can be missing.');
+    expect(h.rows.get(google.customerId)?.problem).toBe(`${BUSY} ${AGAIN}`);
+  });
+  it('says the same when Zernio is busy at the first read, and names another failure of that read', async () => {
+    h.seeConnection.mockRejectedValueOnce(new ZernioApiError('429 slow down', 'rate-limited', { status: 429 }));
+    await start(google);
+    expect(h.rows.get(google.customerId)?.problem).toBe(`${BUSY} ${AGAIN}`);
+    h.seeConnection.mockRejectedValueOnce(new ZernioApiError('500', 'http', { status: 500 }));
+    await start(google);
+    expect(h.rows.get(google.customerId)?.problem).toBe(`Madison could not read the rules of this ad account in Zernio. ${AGAIN}`);
+  });
+  it('promises no new try when Zernio was busy after some alerts: the choice makes the rest', async () => {
+    h.sync.mockImplementationOnce(async () => {
+      h.findOwnRuleIds.mockResolvedValue({ 'r-1': 'a' });
+      throw new ZernioApiError('429 slow down', 'rate-limited', { status: 429 });
+    });
+    await start(google);
+    expect(h.rows.get(google.customerId)).toMatchObject({
+      nextTryAt: null,
+      problem: `${BUSY} Choose the ad account again to make the rest.`,
+    });
+  });
+  it.each([
+    [401, 'Madison could not finish the alerts. Known words of a failure.'],
+    [403, 'Madison could not finish the alerts. Zernio does not let Madison make alerts on this ad account.'],
+  ])('says what is wrong when Zernio refuses with %s, and not that a new try helps', async (status, problem) => {
+    h.sync.mockRejectedValueOnce(new ZernioApiError(String(status), 'http', { status }));
+    await start(google);
+    expect(h.rows.get(google.customerId)?.problem).toBe(problem);
   });
   it('never throws: an ad account that is not in the settings, or a database that does not answer, is one line in the log', async () => {
     h.accounts = [];
@@ -368,6 +464,106 @@ describe('startRulesAfterChoice', () => {
     await start(google);
     expect(h.sync).toHaveBeenCalledOnce();
     expect(h.rows.get(google.customerId)).toMatchObject({ state: 'ready', failures: 0 });
+  });
+});
+
+describe('startRulesAfterChoice for an ad account that the person picked', () => {
+  beforeEach(() => {
+    h.findOwnRuleIds.mockResolvedValue(null);
+    h.findRulesToAdopt.mockResolvedValue({});
+    syncMakes();
+  });
+  const pick = () => startRulesAfterChoice({ platform: 'google', customerId: google.customerId, picked: true });
+
+  it('answers before the read of the rules that are there ended, and makes the rules only after that read', async () => {
+    let answer!: (ids: object) => void;
+    h.findRulesToAdopt.mockReturnValueOnce(new Promise((resolve) => (answer = resolve)));
+    const started = await pick();
+    expect(h.rows.get(google.customerId)?.state).toBe('making');
+    await vi.waitFor(() => expect(h.findRulesToAdopt).toHaveBeenCalledOnce());
+    expect(h.readOnly).not.toHaveBeenCalled();
+    answer({});
+    await started?.done;
+    expect(h.sync).toHaveBeenCalledOnce();
+    expect(h.rows.get(google.customerId)).toMatchObject({ state: 'ready', made: 3 });
+  });
+  it('makes the rules also after a read that failed', async () => {
+    h.findRulesToAdopt.mockRejectedValueOnce(new Error('Zernio did not answer'));
+    await (
+      await pick()
+    )?.done;
+    expect(h.sync).toHaveBeenCalledOnce();
+  });
+  it('finishes a set left part made also when the read of its ids fails once', async () => {
+    vi.stubEnv('MADISON_MODE', 'cloud');
+    h.rows.set(google.customerId, { state: 'failed', failures: 1, nextTryAt: null, lockedUntil: null, made: -1, problem: 'x' });
+    // The adoption reads them, then the question of a part-made set, then the try.
+    h.findOwnRuleIds.mockResolvedValue(ids).mockResolvedValueOnce(ids).mockRejectedValueOnce(new Error('the connection was cut'));
+    await (
+      await pick()
+    )?.done;
+    expect(h.sync).toHaveBeenCalledOnce();
+    expect(h.rows.get(google.customerId)).toMatchObject({ state: 'ready', made: 3 });
+  });
+  it('takes the rules that are there as its own also when another try holds the ad account', async () => {
+    h.claim.mockResolvedValueOnce(null);
+    h.findRulesToAdopt.mockResolvedValue(ids);
+    await (
+      await pick()
+    )?.done;
+    expect(h.insert).toHaveBeenCalledOnce();
+    expect(h.sync).not.toHaveBeenCalled();
+  });
+});
+
+describe('startRulesAfterChoice with a queue (the cloud)', () => {
+  const orders: RulesOrder[] = [];
+  beforeEach(() => {
+    vi.stubEnv('MADISON_MODE', 'cloud');
+    orders.length = 0;
+    h.findOwnRuleIds.mockResolvedValue(null);
+    h.findRulesToAdopt.mockResolvedValue({});
+    syncMakes();
+    setCloudRulesQueue(async (order) => void orders.push(order));
+  });
+  afterEach(() => setCloudRulesQueue(null));
+  const press = (over: object = {}) => startRulesAfterChoice({ platform: 'google', customerId: google.customerId, ...over });
+
+  it('sends one order, asks Zernio nothing itself, and the row says "making" while nobody holds it', async () => {
+    const started = await press({ picked: true, isNew: true });
+    await started?.done;
+    expect(started?.ordered).toBe(true);
+    const { workspaceId, customerId } = google;
+    expect(orders).toEqual([
+      { v: 1, make: 'rules', workspaceId, customerId, at: expect.any(String), picked: true, usualOn: null, isNew: true, check: false },
+    ]);
+    expect([h.findRulesToAdopt, h.readOnly, h.sync].map((call) => call.mock.calls.length)).toEqual([0, 0, 0]);
+    const row = h.rows.get(customerId)!;
+    expect(row.state).toBe('making');
+    expect(row.lockedUntil!.getTime()).toBeLessThan(Date.now());
+  });
+  it('sends the order also while another try holds the ad account, and leaves that try its row', async () => {
+    const until = new Date(Date.now() + 60_000);
+    h.rows.set(google.customerId, { state: 'making', failures: 0, nextTryAt: null, lockedUntil: until, made: -1, problem: null });
+    expect((await press({ check: true }))?.ordered).toBe(true);
+    expect(orders).toEqual([expect.objectContaining({ picked: false, check: true })]);
+    expect(h.rows.get(google.customerId)?.lockedUntil).toEqual(until);
+  });
+  it('makes the rules in this process when the order does not reach the queue', async () => {
+    setCloudRulesQueue(async () => {
+      throw new Error('the queue does not answer');
+    });
+    const started = await press();
+    expect(started?.ordered).toBeUndefined();
+    await started?.done;
+    expect(h.sync).toHaveBeenCalledOnce();
+    expect(h.rows.get(google.customerId)).toMatchObject({ state: 'ready', made: 3 });
+  });
+  it('leaves the rules of a lost order to the next hourly check, which does not wait for the end of a hold', async () => {
+    await press();
+    await retryMissingRules({ db: { fake: 'db' } as never, log: { info: vi.fn(), warn: vi.fn() }, accounts: [google] });
+    expect(h.sync).toHaveBeenCalledOnce();
+    expect(h.rows.get(google.customerId)).toMatchObject({ state: 'ready', made: 3 });
   });
 });
 
@@ -534,7 +730,7 @@ describe('retryMissingRules', () => {
       expect(h.sync).not.toHaveBeenCalled();
       expect(h.rows.get(google.customerId)).toEqual(other);
       expect(lines(log.warn)).toEqual([
-        `Madison's rules for google account ${google.customerId}: stopped before the first rule: another run holds the ad account now`,
+        `Madison's rules for google account ${google.customerId}: stopped: another run holds the ad account now`,
       ]);
     });
     it('finishes a set that an earlier version left part made (made is null), also a failed one with no next try, once', async () => {
@@ -588,7 +784,7 @@ describe('retryMissingRules', () => {
         state: 'failed',
         nextTryAt: at(5),
         made: -1,
-        problem: 'Madison could not make all its rules, and some may be made already. Madison tries again later.',
+        problem: 'Madison could not finish the alerts. Madison tries again by itself.',
       });
       syncMakes();
       await runAt(5);

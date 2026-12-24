@@ -55,6 +55,9 @@ export interface MessageEdit {
   save: (messageId: string, text: string) => Promise<boolean>;
 }
 
+/** A line of this page alone, after the entry `after`. */
+type ChatNote = { after: number; message: string };
+
 const ENTERS = 'animate-in fade-in-0 slide-in-from-bottom-1 duration-300 ease-out motion-reduce:animate-none';
 /** Each step stays up this long, so a quick one between two others does not flash past. */
 const STEP_MIN_MS = 1500;
@@ -154,8 +157,11 @@ function AssistantBlocks({
 }
 
 type TryAgain = () => Promise<void>;
-/** A failure that an owner can repair: the field of the key opens here, or the model in Settings. */
-export type ChatFix = { label: string; onOpen: () => void } | { label: string; href: string };
+/** A failure that an owner can repair: the field of the key opens here, the model in Settings, or the button does it (`onPress`). */
+export type ChatFix =
+  | { label: string; onOpen: () => void }
+  | { label: string; href: string }
+  | { label: string; onPress: () => Promise<void> };
 
 function FixButton({ fix }: { fix: ChatFix }) {
   if ('href' in fix)
@@ -164,6 +170,7 @@ function FixButton({ fix }: { fix: ChatFix }) {
         <Link href={fix.href}>{fix.label}</Link>
       </Button>
     );
+  if ('onPress' in fix) return <WaitButton onPress={fix.onPress}>{fix.label}</WaitButton>;
   return (
     <Button type="button" size="sm" variant="outline" onClick={fix.onOpen}>
       {fix.label}
@@ -171,7 +178,7 @@ function FixButton({ fix }: { fix: ChatFix }) {
   );
 }
 
-function TryAgainButton({ onTryAgain }: { onTryAgain: TryAgain }) {
+function WaitButton({ onPress, children }: { onPress: () => Promise<void>; children: string }) {
   const [waiting, setWaiting] = useState(false);
   return (
     <Button
@@ -182,10 +189,10 @@ function TryAgainButton({ onTryAgain }: { onTryAgain: TryAgain }) {
       disabled={waiting}
       onClick={() => {
         setWaiting(true);
-        void onTryAgain().finally(() => setWaiting(false));
+        void onPress().finally(() => setWaiting(false));
       }}
     >
-      Try again
+      {children}
     </Button>
   );
 }
@@ -206,11 +213,13 @@ function ErrorNote({
     <Callout
       tone="danger"
       title={failed ? STATE_LABELS.failed : undefined}
+      // Beside the text, two buttons leave a phone one word a line. "Try again" can come later than the first one, which must not move then.
+      actionBelow={fix !== null}
       action={
         fix || onTryAgain ? (
           <div className="flex flex-wrap gap-2">
             {fix ? <FixButton fix={fix} /> : null}
-            {onTryAgain ? <TryAgainButton onTryAgain={onTryAgain} /> : null}
+            {onTryAgain ? <WaitButton onPress={onTryAgain}>Try again</WaitButton> : null}
           </div>
         ) : undefined
       }
@@ -395,7 +404,15 @@ function entryKey(item: TranscriptItem): string {
 }
 
 /** Stored entries, then messages still streaming that no stored block has opened yet, then the message this tab is sending. */
-function threadEntries({ transcript, outgoing }: { transcript: Transcript; outgoing: OutgoingMessage | null }): TranscriptItem[] {
+function threadEntries({
+  transcript,
+  outgoing,
+  note,
+}: {
+  transcript: Transcript;
+  outgoing: OutgoingMessage | null;
+  note: ChatNote | null;
+}): TranscriptItem[] {
   const opened = new Set(transcript.items.flatMap((item) => (item.kind === 'assistant' ? [item.messageId] : [])));
   const streamingOnly = Object.entries(transcript.streaming)
     .filter(([messageId, text]) => text && !opened.has(messageId))
@@ -406,6 +423,9 @@ function threadEntries({ transcript, outgoing }: { transcript: Transcript; outgo
     (item, index) =>
       item.kind !== 'turn' || item.status === 'interrupted' || (item.status === 'error' && !isReason(transcript.items[index - 1])),
   );
+  const at = note ? shown.filter(({ seq }) => seq <= note.after).length : 0;
+  // Between two stored entries.
+  if (note) shown.splice(at, 0, { kind: 'info', seq: note.after + 0.5, message: note.message });
   return mergeAssistantRuns([...shown, ...streamingOnly, ...sending]);
 }
 
@@ -517,6 +537,7 @@ export function ChatThread({
   onSignedIn = null,
   onTryAgain = null,
   fix = null,
+  note = null,
   owner = false,
   sessionId = null,
   cloud = false,
@@ -543,6 +564,8 @@ export function ChatThread({
   onTryAgain?: TryAgain | null;
   /** What an owner can change after the failure at the end of the chat (`openFix`). */
   fix?: ChatFix | null;
+  /** What a press in this chat changed. */
+  note?: ChatNote | null;
   /** The reader can change the key and the model: an error says so. */
   owner?: boolean;
   /** The chat shown: where its stored images are fetched from. */
@@ -560,11 +583,11 @@ export function ChatThread({
         <ErrorState message="This conversation did not load" onRetry={onReload} retryLabel="Try again" />
       </div>
     );
-  const entries = threadEntries({ transcript, outgoing });
+  const entries = threadEntries({ transcript, outgoing, note });
   const failures = reasons(transcript);
   const permissions = permissionStates(transcript.items);
   const openLogin = outgoing ? null : loginFailure(transcript);
-  const openFailure = outgoing ? null : failedMessage(transcript);
+  const openFailure = outgoing ? null : failedMessage(transcript, { now: Date.now() - clockAhead });
   const toFix = outgoing ? null : openFix(transcript);
   // Only while the turn runs: a list the log left behind (a turn that never ended) is not shown on an idle chat.
   const subagents = state === 'working' || state === 'waiting' ? transcript.subagents : null;

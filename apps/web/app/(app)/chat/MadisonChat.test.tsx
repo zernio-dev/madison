@@ -31,7 +31,8 @@ const h = vi.hoisted(() => ({
       onSignedIn: (how: { auto: boolean }) => Promise<void>;
       onTryAgain: (() => Promise<void>) | null;
       onReload: (() => void) | null;
-      fix: object | null;
+      fix: { label: string; onPress?: () => Promise<void> } | null;
+      note: { after: number; message: string } | null;
       owner: boolean;
     },
   },
@@ -45,7 +46,10 @@ const h = vi.hoisted(() => ({
   },
   active: { current: '65f0000000000000000000ab' as string | null },
   panel: { current: null as unknown as { open: boolean; onReady: () => void; onClose: () => void } },
-  keys: undefined as { canChange: boolean; keys?: { anthropic: { state: string } } } | undefined,
+  keys: undefined as
+    | { canChange: boolean; model?: { provider: string; model: string | null }; keys?: { anthropic: { state: string } } }
+    | undefined,
+  saveModel: vi.fn(),
   setup: undefined as { modelNone?: true } | undefined,
   staged: {
     current: null as unknown as {
@@ -64,7 +68,7 @@ const h = vi.hoisted(() => ({
   rewindToMessage: vi.fn(),
 }));
 vi.mock('../setup/use-setup', () => ({ SETUP_KEY: ['setup'], useSetup: () => ({ data: h.setup }) }));
-vi.mock('../settings/CloudKeysNotice', () => ({ WhoDoes: ({ what }: { what: string }) => <>An owner {what} in Settings.</> }));
+vi.mock('../settings/CloudKeysNotice', () => ({ AskOwner: ({ to }: { to: string }) => <>Ask an owner to {to}.</> }));
 vi.mock('../model-provider/ModelPanel', () => ({
   ModelPanel: (props: typeof h.panel.current) => {
     h.panel.current = props;
@@ -87,7 +91,11 @@ vi.mock('./use-conversations', () => ({
     remove: vi.fn(),
   }),
 }));
-vi.mock('../settings/cloud-keys-api', () => ({ CLOUD_KEYS_KEY: ['keys'], useCloudKeys: () => ({ data: h.keys }) }));
+vi.mock('../settings/cloud-keys-api', () => ({
+  CLOUD_KEYS_KEY: ['keys'],
+  useCloudKeys: () => ({ data: h.keys }),
+  saveCloudModel: h.saveModel,
+}));
 vi.mock('./use-routines', () => ({
   useRoutines: () => ({
     routines: [],
@@ -532,7 +540,7 @@ describe('MadisonChat with no model', () => {
     h.sendMessage.mockRejectedValueOnce(none());
     await send();
     await act(async () => h.panel.current.onClose());
-    expect(line()?.textContent).toBe('Madison needs an AI key to answer. An owner adds it in Settings.');
+    expect(line()?.textContent).toBe('Madison needs an AI key to answer. Ask an owner to add it.');
     expect(screen.queryByRole('button', { name: 'Add AI key' })).toBeNull();
   });
 
@@ -755,7 +763,7 @@ describe('MadisonChat after a turn that failed', () => {
       stream([...failed(), stored(10, 'session.rewound', { messageId: FAILED_ID, seq: 1 })]),
     );
     await act(async () => tryAgain!());
-    expect(h.rewindToMessage).toHaveBeenCalledExactlyOnceWith({ sessionId: SESSION_ID, messageId: FAILED_ID });
+    expect(h.rewindToMessage).toHaveBeenCalledExactlyOnceWith({ sessionId: SESSION_ID, messageId: FAILED_ID, ifNothingDone: true });
     await waitFor(() => expect(h.sendMessage).toHaveBeenCalledOnce());
     expect(h.sendMessage.mock.calls[0]![0].draft.text).toBe('Check spend');
   });
@@ -967,6 +975,158 @@ describe('MadisonChat after a turn that failed', () => {
   });
 });
 
+describe('MadisonChat after the model is used up for today', () => {
+  const FAILED_ID = '65f0000000000000000000cd';
+  const LITE = { model: 'gemini-3.5-flash-lite', name: 'Gemini 3.5 Flash-Lite' };
+  const LINE = 'All chats now use Gemini 3.5 Flash-Lite. Change it in Settings.';
+  const failed = ({ between = [] as ChatEvent[], didNothing = true, otherModel = LITE as object | null } = {}) => [
+    stored(1, 'user.message', { messageId: FAILED_ID, text: 'Check spend', images: [], userEmail: 'staff@example.com' }),
+    ...between,
+    stored(8, 'error', { code: 'cloud_notice', message: 'Used up for today.', kind: 'day', provider: 'gemini', otherModel }),
+    stored(9, 'turn.completed', { status: 'error', result: null, ...(didNothing ? { didNothing } : {}) }),
+  ];
+  const keys = (over: object = {}) => ({ canChange: true, model: { provider: 'gemini', model: null }, ...over });
+  let rerender: () => void;
+  const open = (events = failed(), { ofSetup = false } = {}) => {
+    rerender = show(true, ofSetup);
+    stream(events);
+    rerender();
+    return h.thread.current;
+  };
+  beforeEach(() => {
+    h.keys = keys();
+    h.saveModel.mockImplementation(async (model: object) => (h.keys = keys({ model })));
+    h.rewindToMessage.mockImplementation(async () =>
+      stream([...failed(), stored(10, 'session.rewound', { messageId: FAILED_ID, seq: 1 })]),
+    );
+  });
+
+  it('changes the model of the workspace, says it in one line, and sends the message once more', async () => {
+    const { fix } = open();
+    expect(fix!.label).toBe('Switch to Gemini 3.5 Flash-Lite');
+    expect(h.thread.current.note).toBeNull();
+    await act(async () => fix!.onPress!());
+    expect(h.saveModel).toHaveBeenCalledExactlyOnceWith({ provider: 'gemini', model: LITE.model });
+    expect(h.sendMessage.mock.calls.map(([call]) => call.draft.text)).toEqual(['Check spend']);
+    expect(h.saveModel.mock.invocationCallOrder[0]).toBeLessThan(h.sendMessage.mock.invocationCallOrder[0]!);
+    expect(h.thread.current.note).toEqual({ after: 9, message: LINE });
+  });
+
+  it('has the button only when the page is connected, so that a press always sends the message', () => {
+    h.session.current = { ...h.session.current, connection: 'reconnecting' };
+    expect(open().fix).toBeNull();
+    h.session.current = { ...h.session.current, connection: 'live' };
+    rerender();
+    expect(h.thread.current.fix).toMatchObject({ label: 'Switch to Gemini 3.5 Flash-Lite' });
+  });
+
+  it('sends it one time after two quick presses', async () => {
+    const { fix } = open();
+    await act(async () => void (await Promise.all([fix!.onPress!(), fix!.onPress!()])));
+    expect(h.saveModel).toHaveBeenCalledOnce();
+    expect(h.rewindToMessage).toHaveBeenCalledOnce();
+    expect(h.sendMessage).toHaveBeenCalledOnce();
+  });
+
+  it.each([
+    ['a word', { between: [stored(2, 'assistant.message', { messageId: 'a1', content: [{ type: 'text', text: 'I look.' }] })] }],
+    ['a call', { didNothing: false }],
+  ])('changes the model and does not send the message again after %s', async (_name, over) => {
+    const { fix } = open(failed(over));
+    await act(async () => fix!.onPress!());
+    expect(h.saveModel).toHaveBeenCalledOnce();
+    expect(h.rewindToMessage).not.toHaveBeenCalled();
+    expect(h.sendMessage).not.toHaveBeenCalled();
+    expect(h.thread.current.note?.message).toBe(LINE);
+  });
+
+  it('changes the model and sends nothing when the service says that something was done', async () => {
+    const { ChatApiError } = await vi.importActual<typeof import('./chat-api')>('./chat-api');
+    h.rewindToMessage.mockRejectedValue(
+      new ChatApiError({ message: 'Madison may have worked on this message already.', status: 409, param: null }),
+    );
+    const { fix } = open();
+    await act(async () => fix!.onPress!());
+    expect(h.rewindToMessage).toHaveBeenCalledExactlyOnceWith({ sessionId: SESSION_ID, messageId: FAILED_ID, ifNothingDone: true });
+    expect(h.sendMessage).not.toHaveBeenCalled();
+    expect(h.thread.current.note?.message).toBe(LINE);
+    expect(screen.getByText('Madison may have worked on this message already.')).toBeTruthy();
+  });
+
+  it('keeps the message for "Send again" when the model changed and the sending fails', async () => {
+    const { ChatApiError } = await vi.importActual<typeof import('./chat-api')>('./chat-api');
+    h.sendMessage.mockRejectedValue(new ChatApiError({ message: 'Madison did not answer.', status: 500, param: null }));
+    const { fix } = open();
+    await act(async () => fix!.onPress!());
+    expect(h.sendMessage).toHaveBeenCalledOnce();
+    expect(h.thread.current.note?.message).toBe(LINE);
+    expect(screen.getByText('Madison did not answer.')).toBeTruthy();
+    expect(screen.getByRole('region', { name: 'Queued messages' }).textContent).toContain('Check spend');
+  });
+
+  it('sends nothing and says nothing of a change when the model is not saved', async () => {
+    h.saveModel.mockRejectedValue(new Error('The choice is not saved. Try again.'));
+    const { fix } = open();
+    await act(async () => fix!.onPress!());
+    expect(h.rewindToMessage).not.toHaveBeenCalled();
+    expect(h.thread.current.note).toBeNull();
+    expect(screen.getByText('The choice is not saved. Try again.')).toBeTruthy();
+    // The button works again.
+    h.saveModel.mockImplementation(async (model: object) => (h.keys = keys({ model })));
+    await act(async () => h.thread.current.fix!.onPress!());
+    expect(h.sendMessage).toHaveBeenCalledOnce();
+  });
+
+  it('goes back to the default model as a workspace that chose none', async () => {
+    const otherModel = { model: 'gemini-3.8-flash', name: 'Gemini 3.8 Flash', isDefault: true };
+    h.keys = keys({ model: { provider: 'gemini', model: LITE.model } });
+    const { fix } = open(failed({ otherModel }));
+    expect(fix!.label).toBe('Switch to Gemini 3.8 Flash');
+    await act(async () => fix!.onPress!());
+    expect(h.saveModel).toHaveBeenCalledExactlyOnceWith({ provider: 'gemini', model: null });
+    expect(h.thread.current.note?.message).toBe('All chats now use Gemini 3.8 Flash. Change it in Settings.');
+    cleanup();
+    // It runs on the default already.
+    expect(open(failed({ otherModel })).fix).toBeNull();
+  });
+
+  it('sends nothing and says nothing in another chat that the person opened while the model is saved', async () => {
+    const { fix } = open();
+    let saved!: () => void;
+    h.saveModel.mockImplementation((model: object) => new Promise((resolve) => (saved = () => resolve((h.keys = keys({ model }))))));
+    let press!: Promise<void>;
+    await act(async () => void (press = fix!.onPress!()));
+    h.active.current = '65f0000000000000000000ff';
+    stream([]);
+    await act(async () => rerender());
+    await act(async () => {
+      saved();
+      await press;
+    });
+    expect(h.sendMessage).not.toHaveBeenCalled();
+    expect(h.thread.current.note).toBeNull();
+  });
+
+  it('offers no other model when both are used up, to a member, during the set-up, or when the workspace changed meanwhile', () => {
+    const fixOf = (...how: Parameters<typeof open>) => {
+      const { fix } = open(...how);
+      cleanup();
+      return fix;
+    };
+    const settings = { label: 'Change model', href: '/settings#keys' };
+    expect(fixOf(failed({ otherModel: null }))).toEqual(settings);
+    expect(fixOf(failed(), { ofSetup: true })).toMatchObject({ label: 'Change model' });
+    h.keys = keys({ canChange: false });
+    expect(fixOf()).toBeNull();
+    h.keys = keys({ model: { provider: 'claude', model: null } });
+    expect(fixOf()).toEqual(settings);
+    // Another chat changed it: "Try again" is enough.
+    h.keys = keys({ model: { provider: 'gemini', model: LITE.model } });
+    expect(fixOf()).toBeNull();
+    expect(h.thread.current.onTryAgain).not.toBeNull();
+  });
+});
+
 describe('MadisonChat after a missing Claude login', () => {
   const login = { state: 'needed', setup: 'computer', kind: null, setting: null };
   const failed = (messageId: string, images: unknown[] = []) => [
@@ -998,7 +1158,7 @@ describe('MadisonChat after a missing Claude login', () => {
       await h.thread.current.onSignedIn({ auto: true });
     });
 
-    expect(h.rewindToMessage).toHaveBeenCalledWith({ sessionId: SESSION_ID, messageId: FAILED_ID });
+    expect(h.rewindToMessage).toHaveBeenCalledWith({ sessionId: SESSION_ID, messageId: FAILED_ID, ifNothingDone: true });
     await waitFor(() => expect(h.sendMessage).toHaveBeenCalled());
     expect(h.sendMessage.mock.calls.map(([call]) => call.draft.text)).toEqual(['Check spend']);
     expect(screen.getByRole('region', { name: 'Queued messages' }).textContent).toContain('And Google?');
@@ -1015,7 +1175,7 @@ describe('MadisonChat after a missing Claude login', () => {
     await act(async () => void (await h.thread.current.onSignedIn({ auto: true })));
     expect(h.rewindToMessage).not.toHaveBeenCalled();
     await act(async () => void (await h.thread.current.onSignedIn({ auto: false })));
-    expect(h.rewindToMessage).toHaveBeenCalledOnce();
+    expect(h.rewindToMessage).toHaveBeenCalledExactlyOnceWith({ sessionId: SESSION_ID, messageId: FAILED_ID });
   });
 
   it.each([

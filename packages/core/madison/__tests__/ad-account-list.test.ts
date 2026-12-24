@@ -112,6 +112,20 @@ describe('adAccountName', () => {
     get.mockResolvedValue(list([row('123', 'Example Shop')]));
     expect(await adAccountName(zernio, 'google', 'conn-1', '123')).toBe('Example Shop');
   });
+  it('starts a new read when one never ends, as when a hosted Madison is stopped in the middle of it', async () => {
+    get.mockReturnValueOnce(new Promise(() => {}));
+    const first = adAccountName(zernio, 'google', 'conn-1', '123', 3000);
+    await vi.advanceTimersByTimeAsync(3000);
+    expect(await first).toBeNull();
+    get.mockResolvedValue(list([row('123', 'Example Shop')]));
+    // A long list can still end: the page does not ask for it again.
+    await vi.advanceTimersByTimeAsync(MINUTE);
+    expect(await adAccountName(zernio, 'google', 'conn-1', '123', 3000)).toBeNull();
+    expect(get).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(MINUTE);
+    expect(await adAccountName(zernio, 'google', 'conn-1', '123', 3000)).toBe('Example Shop');
+    expect(get).toHaveBeenCalledTimes(2);
+  });
   it('a read that ends after the cache was forgotten does not remove the read that came after it', async () => {
     let finishOld!: (answer: unknown) => void;
     let failOld!: (error: Error) => void;

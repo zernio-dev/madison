@@ -1,6 +1,9 @@
 import { modelErrorText } from '@madison/errors';
 import { fakeProviderError, fakeSecretsIn } from '@madison/errors/leaks';
 import { describe, expect, it } from 'vitest';
+import { MemoryCounterStore } from '@madison/core/limits/counters';
+import { WorkspaceLimits } from '@madison/core/limits/enforce';
+import { type Caps, readCaps } from '@madison/core/limits/policy';
 import { localMoment } from '@madison/core/limits/retry-time';
 import type { ChatEvent } from '@madison/core/madison';
 import { clockText } from './chat-state';
@@ -51,9 +54,9 @@ describe('chat transcript', () => {
   it("says a limit of the day that ended a turn in Madison's words, with the time in the person's own zone", () => {
     const at = new Date('2026-12-22T00:00:00Z');
     const limit = (moment: string) =>
-      `You reached Madison's daily limit (2,000,000 model tokens). It starts again ${moment}. Your key is fine.`;
+      `This workspace reached the most AI use that Madison allows in a day. It starts again ${moment}. Your key is fine.`;
     const told = play([stored(1, 'error', { code: 'cloud_notice', message: limit('at 2026-12-22 00:00 UTC') })]);
-    expect(told.items).toEqual([{ kind: 'error', seq: 1, message: limit(localMoment(at)) }]);
+    expect(told.items).toEqual([{ kind: 'error', seq: 1, message: limit(localMoment(at)), opensAt: at.getTime() }]);
   });
 
   it('builds a turn from its stored events and follows the session status and mode', () => {
@@ -140,6 +143,55 @@ describe('chat transcript', () => {
       [asked, reason, over(), { ...asked, seq: 10 }],
     ])
       expect(failedMessage(play(events))).toBeNull();
+  });
+  it('offers no new try at a limit before the moment that it starts again', () => {
+    const opens = Date.parse('2026-12-22T00:00:00Z');
+    const stopped = (message: string) =>
+      play([
+        stored(1, 'user.message', { messageId: 'u1', text: 'Hi', images: [], userEmail: 'mia@example.com' }),
+        stored(2, 'error', { code: 'cloud_notice', message }),
+        stored(3, 'turn.completed', { status: 'error', result: null, didNothing: true }),
+      ]);
+    for (const message of [
+      'This workspace reached the most AI use that Madison allows in a day. It starts again at 2026-12-22 00:00 UTC. Your key is fine.',
+      'This workspace reached its limit of 300 messages a day. It starts again at 2026-12-22 00:00 UTC.',
+      'Stopped: this workspace reached its limit of 2 hours of agent time a day. It starts again at 2026-12-22 00:00 UTC.',
+      'Madison read as many files of the brain as she can in a day. It starts again at 2026-12-22 00:00 UTC.',
+      // The words of an older Madison, in the chats that are stored.
+      "You reached Madison's daily limit (2,000,000 model tokens). It starts again at 2026-12-22 00:00 UTC. Your key is fine.",
+      "You reached Madison's limit (300 chat turns per day). It starts again at 2026-12-22 00:00 UTC.",
+      'Madison read as many files of the brain today as one day allows. Go on at 2026-12-22 00:00 UTC.',
+    ]) {
+      expect(failedMessage(stopped(message), { hosted: true, now: opens - 1 })).toBeNull();
+      expect(failedMessage(stopped(message), { hosted: true, now: opens })).toMatchObject({ seq: 2 });
+    }
+    // With no moment in the message, a new try can work at once.
+    expect(failedMessage(stopped('Google is busy now.'), { hosted: true, now: 0 })).toMatchObject({ seq: 2 });
+  });
+  it('offers no new try at a limit of 0, which no moment ends', async () => {
+    const caps: (keyof Caps)[] = [
+      'turnsPerHour',
+      'turnsPerDay',
+      'sandboxHoursPerDay',
+      'infraUsdPerMonth',
+      'sandboxes',
+      'modelTokensPerDay',
+    ];
+    for (const cap of caps) {
+      const store = new MemoryCounterStore();
+      const limits = new WorkspaceLimits({ workspaceId: 'acme', caps: { ...readCaps({}), [cap]: 0 }, status: 'active', store });
+      const refusals = [await limits.canStartTurn(), await limits.canWakeSandbox(0), await limits.canCallModel()];
+      const messages = refusals.flatMap((answer) => (answer.ok ? [] : [answer.message]));
+      expect(messages, cap).not.toEqual([]);
+      for (const message of messages) {
+        const chat = play([
+          stored(1, 'user.message', { messageId: 'u1', text: 'Hi', images: [], userEmail: 'mia@example.com' }),
+          stored(2, 'error', { code: 'cloud_notice', message }),
+          stored(3, 'turn.completed', { status: 'error', result: null, didNothing: true }),
+        ]);
+        expect(failedMessage(chat, { hosted: true, now: Date.parse('2100-01-01T00:00:00Z') }), message).toBeNull();
+      }
+    }
   });
   it('knows what an owner can change after the last failure', () => {
     const end = stored(9, 'turn.completed', { status: 'error', result: null });

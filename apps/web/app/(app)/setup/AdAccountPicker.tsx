@@ -19,7 +19,7 @@ const searchText = ({ name, customerId, businessName }: AdAccountChoice) =>
 
 function detailOf(account: AdAccountChoice): string {
   const known = isUsable(account) ? `${account.currency} · ${account.timeZone}` : 'Its currency or time zone is not known yet';
-  return [account.loginEnded && 'Login ended', account.customerId, account.businessName, known].filter(Boolean).join(' · ');
+  return [account.loginEnded && 'Connection ended', account.customerId, account.businessName, known].filter(Boolean).join(' · ');
 }
 
 /** What the list says when it has no rows: it stands in the middle of the list. */

@@ -64,7 +64,7 @@ describe('the notice over the open app', () => {
     h.people = as('member');
     expect(show({ cloud: true, zernio: 'wrong_key' })).toBeNull();
     expect(document.body.textContent).toBe(
-      'A connection of Madison does not work. Ana (ana@example.org), the owner of the workspace, repairs it in Settings.',
+      'A connection of Madison does not work. Ask Ana (ana@example.org), the owner of the workspace, to repair it.',
     );
     cleanup();
     expect(show({ cloud: true, ads: [NONE] }), 'a member can look at the ad accounts').toEqual(['Open Ad accounts', '/ad-accounts']);

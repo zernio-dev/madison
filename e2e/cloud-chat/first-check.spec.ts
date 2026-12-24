@@ -7,7 +7,8 @@ import { shot } from '../lib/ui';
 import { newOwner, openApp, sql, workspaceOf } from './people';
 
 // The first check of a new person, from the last page of the set-up to Monitoring: it waits, runs, ends well and fails. The app puts the
-// real order on its queue. No scheduler reads the queue here, so this file writes the runs that the scheduler would. The person is made up.
+// real order on its queue. The scheduler of this suite runs no check (configs.mjs), so this file writes the runs that it would. The person
+// is made up.
 test.describe.configure({ mode: 'serial' });
 
 const NOOR: Person = { sub: 'g-noor', email: 'noor@example.org', email_verified: true, name: 'Noor Example' };
@@ -65,7 +66,7 @@ test('from the last page of the set-up: the first check waits, runs, and brings 
   await expect(headline(page, FIRST)).toBeVisible({ timeout: 60_000 });
   expect(orders()).toContain(`hourly:${GOOGLE}`);
   expect(runs()).toBe('0');
-  await expect(page.getByText('Nothing to fix right now.')).toHaveCount(0);
+  await expect(page.getByText(/^Nothing to fix (right now|so far)\.$/)).toHaveCount(0);
   await shot(page, 'first-check-waits');
 
   starts();
@@ -75,14 +76,36 @@ test('from the last page of the set-up: the first check waits, runs, and brings 
   await expect(button(page, 'daily')).toBeEnabled();
   await shot(page, 'first-check-runs');
 
+  // The scheduler makes the alerts of the chosen ad account by itself, the daily ones too. The words below depend on them.
+  const own = `madison_own_rules WHERE workspace_id = '${workspaceOf(NOOR)}' AND customer_id = '${GOOGLE}'`;
+  const setUp = `SELECT state FROM madison_rules_setup WHERE workspace_id = '${workspaceOf(NOOR)}' AND customer_id = '${GOOGLE}'`;
+  await expect.poll(() => sql(setUp), { timeout: 60_000 }).toBe('ready');
+  expect(sql(`SELECT count(*) FROM ${own} AND rule_checks::text LIKE '%cpc-drift%'`)).toBe('1');
+
   change(`status = 'ok', finished_at = now(), summary = ${FOUND(2)}`);
-  // No press and no new load.
-  await expect(headline(page, 'No open problems')).toBeVisible({ timeout: 30_000 });
-  await expect(page.getByText('Nothing to fix right now.')).toBeVisible();
+  // No press and no new load. No daily check has judged the daily alerts: nothing says that all is fine.
+  await expect(headline(page, 'No open problems so far')).toBeVisible({ timeout: 30_000 });
+  await expect(page.getByText('Not every daily check has run yet.')).toHaveCount(1);
+  await expect(page.getByText('Nothing to fix so far.')).toBeVisible();
   await expect(button(page)).toBeEnabled();
   await expect(page.getByText(FIRST)).toHaveCount(0);
   await expect(page.getByText(/checks? did not run/)).toHaveCount(0);
   await shot(page, 'first-check-ended');
+  await page.goto('/');
+  await expect(headline(page, 'No open problems so far')).toBeVisible({ timeout: 60_000 });
+  await shot(page, 'no-problems-so-far');
+  await page.getByRole('tab', { name: 'Signals', exact: true }).click();
+  await expect(page.getByText('No open problems so far.', { exact: true })).toBeVisible();
+  await shot(page, 'no-problems-so-far-signals');
+
+  // With no alert of Madison on the ad account, no daily one waits.
+  sql(`DELETE FROM ${own}`);
+  await page.goto('/');
+  await expect(headline(page, 'No open problems')).toBeVisible({ timeout: 60_000 });
+  await expect(page.getByText('Nothing to fix right now.')).toBeVisible();
+  await expect(page.getByText(/so far|Not every daily check/)).toHaveCount(0);
+  await shot(page, 'no-problems');
+  await openRuns(page);
 
   // A press just after: that check, with its time and what it found, and no second one.
   await awayFromTheHour(page);
@@ -104,7 +127,7 @@ test('the first check fails: the page says so, with the next time', async ({ pag
   await page.goto('/');
   await expect(headline(page, 'Your first check did not finish')).toBeVisible({ timeout: 60_000 });
   await expect(page.getByText(/^Madison tries again at \d\d:\d\d\.$/)).toBeVisible();
-  await expect(page.getByText('Nothing to fix right now.')).toHaveCount(0);
+  await expect(page.getByText(/^Nothing to fix (right now|so far)\.$/)).toHaveCount(0);
   await shot(page, 'first-check-failed');
 });
 

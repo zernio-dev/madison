@@ -20,7 +20,11 @@ export default defineConfig({
   globalTimeout: 27 * 60_000,
   timeout: 4 * 60_000,
   expect: { timeout: 15_000 },
-  reporter: [['list'], ['html', { open: 'never', outputFolder: '../playwright-report' }]],
+  reporter: [
+    ['list'],
+    ['html', { open: 'never', outputFolder: '../playwright-report' }],
+    ...(part ? [['../lib/ran.mjs', { files: CHAT_PARTS[part] }] as const] : []),
+  ],
   outputDir: '../test-results',
   use: {
     baseURL: 'http://127.0.0.1:3100',

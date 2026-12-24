@@ -58,7 +58,7 @@ test('the deploy checks each of these Workers, and gives the app Worker its doma
   const workflow = read('.github/workflows/cloud-deploy.yml');
   const checked = /workers-dev-off\.mjs ([a-z -]+)\n/.exec(workflow)[1].split(' ');
   assert.deepEqual(checked.sort(), configs.map((config) => config.name).sort());
-  assert.match(workflow, /wrangler deploy --secrets-file "\$secrets_file" "\$\{vars\[@\]\}" --domain "\$host"/);
+  assert.match(workflow, /wrangler deploy --no-experimental-provision --secrets-file "\$secrets_file" "\$\{vars\[@\]\}" --domain "\$host"/);
 });
 
 test('all off and no answer: a line for each, without the address', async () => {

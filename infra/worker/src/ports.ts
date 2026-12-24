@@ -116,9 +116,12 @@ export type Reservation = { tokens: number; at: number };
  * May a model call go on (with its reservation), or a refusal for the CLI. `unchecked` (a 503, which the CLIs try again):
  * the limits could not be read, or (`wait`) other calls' open reservations hold the cap for a moment.
  */
-/** `model`: the one that the run goes on with, in place of Gemini's first one (busyModel). */
+/**
+ * `model`: the one that the run goes on with, in place of Gemini's first one (busyModel). `leaveOut`: the organization refused a field of
+ * Claude Code in this run (noteRefusedField), so the call goes without it.
+ */
 export type ModelVerdict =
-  | { ok: true; reserved?: Reservation; model?: string }
+  | { ok: true; reserved?: Reservation; model?: string; leaveOut?: true }
   | { ok: false; message: string; unchecked?: true; wait?: true };
 
 export type HookHost = {
@@ -129,6 +132,8 @@ export type HookHost = {
   scopeOf(token: string): Promise<Scope | 'too many' | null>;
   /** The same, for a request that waited after its first question: not counted again. */
   scopeAgain?(token: string): Promise<Scope | null>;
+  /** The organization of the key refused the field that Claude Code adds by itself: the later calls of the run go without it. */
+  noteRefusedField?(token: string): Promise<void>;
   /** Before a tool call of the run that holds `token` goes on: from now on its turn did something. */
   noteCall?(token: string): Promise<void>;
   /** Room in the memory of the hook for a large body of the run that holds `token` (request-body.ts); null: no run holds it. */
@@ -175,7 +180,12 @@ export type HookHost = {
   noteModelRefusal?(token: string, message: string | null): Promise<void>;
   /** Google is busy with Gemini's first model: the model that this call, and the rest of the run, goes on with. Null: none, it stays. */
   busyModel?(token: string): Promise<string | null>;
+  /** What the provider answered to a model call of a job (workspace.ts `busyJob`). A call with no answer is not told. */
+  noteJobAnswer?(token: string, model: string, answer: ModelAnswer): Promise<void>;
 };
+
+/** `good`: tokens came. `busy`: too much to do now, no tokens. `refused`: the key, the credit, a limit or the request. `failed`: any other error. */
+export type ModelAnswer = 'good' | 'busy' | 'refused' | 'failed';
 
 /** A process that `exec` started (a subset of the Workers `ExecProcess`). */
 export type ProcessLike = {

@@ -18,6 +18,8 @@ export interface MadisonSweepSummary {
     refreshed: number;
     /** Only on sweeps from when a finding could be snoozed. */ unsnoozed?: number;
   };
+  /** A daily check that read nothing and is tried once more on its day (madison/second-check.ts). */
+  second?: { hour: string; of: string; why: string };
 }
 
 export interface MadisonDailyReport {

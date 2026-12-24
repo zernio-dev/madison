@@ -14,20 +14,37 @@ vi.mock('../repositories/secrets.repository', () => {
     deleteSecret: async ({ wrote }: Tx, row: { workspaceId: string; name: string }) => void wrote.set(keyOf(row), null),
   };
 });
+// The choice of "Read only", which has a row of its own: with the rows above, so a commit that is lost loses both.
+vi.mock('../repositories/read-only-choice.repository', () => {
+  const keyOf = (workspaceId: string) => `${workspaceId}|read-only-choice`;
+  return {
+    readReadOnlyChoice: async ({ wrote }: Tx, workspaceId: string, of: string | null) => {
+      const key = keyOf(workspaceId);
+      const row = wrote.has(key) ? wrote.get(key) : h.rows.get(key);
+      const choice = row && (JSON.parse(row.sealed) as { since: string; zernioWorkspaceId: string | null });
+      return choice && choice.zernioWorkspaceId === of ? choice.since : null;
+    },
+    saveReadOnlyChoice: async ({ wrote }: Tx, workspaceId: string, choice: object) =>
+      void wrote.set(keyOf(workspaceId), { sealed: JSON.stringify(choice), last4: '' }),
+    removeReadOnlyChoice: async ({ wrote }: Tx, workspaceId: string) => void wrote.set(keyOf(workspaceId), null),
+  };
+});
 
 const audited = vi.hoisted(() => [] as unknown[]);
 vi.mock('../audit-log', () => ({ recordAudit: async (_db: unknown, entry: unknown) => void audited.push(entry) }));
 
 import { WorkspaceDeletedError } from '../../db/workspace-deleted';
+import { readReadOnlyChoice, saveReadOnlyChoice } from '../repositories/read-only-choice.repository';
 import {
   exchangeZernioCode,
   refreshZernioTokens,
   revokeZernioToken,
   ZERNIO_IDENTITY_SCOPES,
   ZERNIO_LOGIN_SCOPES,
+  ZERNIO_READ_SCOPES,
   type ZernioOAuthClient,
 } from '../zernio-login/client';
-import { connectZernioLogin, disconnectZernioLogin, newZernioLogin } from '../zernio-login/connect';
+import { type ConnectIntent, connectZernioLogin, disconnectZernioLogin, newZernioLogin } from '../zernio-login/connect';
 import { freshZernioToken } from '../zernio-login/fresh-token';
 import { readZernioIdentity } from '../zernio-login/identity';
 import { type LockingDb, takeLoginLock } from '../zernio-login/lock';
@@ -199,7 +216,6 @@ describe("Zernio's token endpoint", () => {
   });
 
   it.each([
-    ['a login that is over', [400, { error: 'invalid_grant' }], 'refused'],
     ['a client that Zernio does not know', [401, { error: 'invalid_client' }], 'client'],
     ['another no', [400, { error: 'invalid_request' }], 'unavailable'],
     ['a rate limit, whatever it says', [429, { error: 'invalid_grant' }], 'unavailable'],
@@ -210,6 +226,20 @@ describe("Zernio's token endpoint", () => {
     ['no answer', new Error('ECONNRESET'), 'unavailable'],
   ] as Array<[string, [number, unknown] | Error, string]>)('%s is told apart', async (_name, answer, why) => {
     expect(await refreshZernioTokens(client, 'refresh-1', { fetch: zernio(answer).fetch })).toEqual({ ok: false, why });
+  });
+
+  it.each([
+    ['Refresh token expired. Start a new authorization.', 'expired'],
+    ['Refresh token reused. Use your newest refresh token, or start a new authorization.', 'reused'],
+    ['Refresh token is no longer valid', 'no longer valid'],
+    ['client_id mismatch. Send the client_id this refresh token was issued to.', 'other client'],
+    ['Refresh token expired for mia@example.com', 'other'],
+    ['Unknown token refresh-1', 'other'],
+    [undefined, 'other'],
+    [{ text: 'Refresh token expired' }, 'other'],
+  ])('a login that is over, with "%s", is of the kind "%s"', async (error_description, kind) => {
+    const { fetch } = zernio([400, { error: 'invalid_grant', error_description }]);
+    expect(await refreshZernioTokens(client, 'refresh-1', { fetch })).toEqual({ ok: false, why: 'refused', kind });
   });
 
   it('gives up after its time limit', async () => {
@@ -353,6 +383,30 @@ describe('freshZernioToken', () => {
     const later = { now: () => new Date(NOW.getTime() + 21_000) };
     expect(await ask(world, answers, later)).toEqual({ kind: 'token', token: 'access-2' });
     expect(asked.map(({ form }) => form.refresh_token)).toEqual(['refresh-1', 'refresh-1']);
+  });
+
+  it('writes one line with the kind of a clear no, and nothing of its text, the token or the workspace', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      const refused = async (error_description: string) => {
+        await put(login({ accessExpiresAt: inMinutes(10) }));
+        const { fetch } = zernio([400, { error: 'invalid_grant', error_description }]);
+        // The second look asks Zernio nothing, and writes nothing.
+        for (const _look of [1, 2]) expect(await ask(processes(), fetch)).toEqual({ kind: 'reconnect' });
+      };
+      await refused('Refresh token revoked. Start a new authorization.');
+      await refused('No login of mia@example.com for refresh-1 in ws-a');
+      expect(warn.mock.calls).toEqual([
+        ['[zernio-login] Zernio refused to renew a login: revoked'],
+        ['[zernio-login] Zernio refused to renew a login: other'],
+      ]);
+      warn.mockClear();
+      await put(login({ accessExpiresAt: inMinutes(10) }));
+      await ask(processes(), zernio([503, {}]).fetch);
+      expect(warn).not.toHaveBeenCalled();
+    } finally {
+      warn.mockRestore();
+    }
   });
 
   it('asks a person to connect again only after a clear no, and then does not ask Zernio any more', async () => {
@@ -640,7 +694,16 @@ describe('connectZernioLogin', () => {
       'stored',
       'refresh-1',
     ],
-  ] as Array<[string, ZernioLogin | null, ZernioLogin, 'sign-in' | 'connect', string, string | null]>)(
+    ['"Allow changes" that brings the right', login({ scope: READS }), next({ scope: WRITES }), 'allow', 'stored', 'refresh-1'],
+    [
+      '"Allow changes" with a read-only answer never takes the right away',
+      login({ scope: WRITES }),
+      next({ scope: READS }),
+      'allow',
+      'kept-may-write',
+      'refresh-new',
+    ],
+  ] as Array<[string, ZernioLogin | null, ZernioLogin, ConnectIntent, string, string | null]>)(
     '%s',
     async (_name, before, given, intent, outcome, revoked) => {
       if (before) await put(before);
@@ -683,6 +746,132 @@ describe('connectZernioLogin', () => {
     });
   const revoked = (asked: ReturnType<typeof zernio>['asked']) =>
     asked.filter(({ url }) => url.endsWith('/revoke')).map(({ form }) => form.token);
+
+  describe('"Read only", which an owner chose in Settings', () => {
+    const CHOSEN = inMinutes(-60);
+    /** A login that only reads, and the choice beside it. */
+    const putChosen = async (over: Partial<ZernioLogin> = {}) => {
+      const before = login({ scope: READS, ...over });
+      await put(before);
+      await transaction((tx) => saveReadOnlyChoice(tx, WS, { since: CHOSEN, zernioWorkspaceId: before.zernioWorkspaceId }));
+      return before;
+    };
+    const stored = async () => {
+      const read = await readRow();
+      return 'login' in read ? read.login : null;
+    };
+    /** The row itself, also where it does not count. */
+    const choiceRow = (of: string | null = 'zw-1') => transaction((tx) => readReadOnlyChoice(tx, WS, of));
+
+    it('goes down only with its own button: the login of before ends, and the choice has the time of the login', async () => {
+      await put(login({ scope: WRITES }));
+      const { asked, fetch } = zernio(GOOD, [200, null]);
+      const given = next({ scope: READS });
+      expect(await connect(given, { intent: 'read-only', fetch })).toBe('stored');
+      expect(revoked(asked)).toEqual(['refresh-1']);
+      expect(await stored()).toEqual(given);
+      expect(await readStatus()).toMatchObject({ readOnlyChosen: true, rightMark: given.connectedAt });
+    });
+
+    it.each([
+      ['sign-in', false],
+      ['connect', false],
+      ['sign-in', true],
+      ['connect', true],
+    ] as const)('stays through a login of another owner that may write: %s, ended: %s', async (intent, isEnded) => {
+      const before = await putChosen(isEnded ? ended : {});
+      const { asked, fetch } = isEnded ? zernio([200, null]) : zernio(GOOD, [200, null]);
+      expect(await connect(next({ scope: WRITES, connectedBy: 'user-2' }), { intent, fetch })).toBe('kept-read-only');
+      expect(await stored()).toEqual(before);
+      expect(await readStatus()).toMatchObject({ readOnlyChosen: true, rightMark: CHOSEN });
+      expect(revoked(asked)).toEqual(['refresh-new']);
+    });
+
+    it('stays the same choice through each later login that only reads, of any owner', async () => {
+      await putChosen(ended);
+      const first = next({ scope: READS, connectedBy: 'user-2', connectedAt: inMinutes(-5) });
+      expect(await connect(first, { fetch: zernio([200, null]).fetch })).toBe('stored');
+      expect(await stored()).toEqual(first);
+      expect(await readStatus()).toMatchObject({ readOnlyChosen: true, rightMark: CHOSEN });
+      const second = next({ scope: READS, connectedAt: inMinutes(-1) });
+      expect(await connect(second, { intent: 'connect', fetch: zernio(GOOD, [200, null]).fetch })).toBe('stored');
+      expect(await stored()).toEqual(second);
+      expect(await readStatus()).toMatchObject({ readOnlyChosen: true, rightMark: CHOSEN });
+    });
+
+    it('stays through a renewal of the tokens', async () => {
+      await putChosen({ accessExpiresAt: inMinutes(0) });
+      const { fetch } = zernio([200, { access_token: 'access-2', refresh_token: 'refresh-2', expires_in: 3600, scope: READS }]);
+      await freshZernioToken({ workspaceId: WS, transaction, clientOf: () => client, settings, now: () => NOW, fetch });
+      expect(await stored()).toMatchObject({ accessToken: 'access-2' });
+      expect(await readStatus()).toMatchObject({ readOnlyChosen: true, rightMark: CHOSEN });
+    });
+
+    it('stays, with its first time, when "Allow changes" brings no right', async () => {
+      await putChosen();
+      const given = next({ scope: READS });
+      expect(await connect(given, { intent: 'allow', fetch: zernio(GOOD, [200, null]).fetch })).toBe('stored');
+      expect(await stored()).toEqual(given);
+      expect(await readStatus()).toMatchObject({ readOnlyChosen: true, rightMark: CHOSEN });
+      for (const intent of ['sign-in', 'connect'] as const)
+        expect(await connect(next({ scope: WRITES }), { intent, fetch: zernio(GOOD, [200, null]).fetch })).toBe('kept-read-only');
+    });
+
+    it('is not there beside a login that may write, as an older Madison can store one, and does not come back after it', async () => {
+      await putChosen();
+      const written = login({ scope: WRITES, consent: 'consent-2', refreshToken: 'refresh-2' });
+      await put(written);
+      expect(await choiceRow()).toBe(CHOSEN);
+      expect(await readStatus()).toMatchObject({ mayWrite: true, readOnlyChosen: false, rightMark: 'consent-2' });
+      await put({ ...written, ...ended });
+      expect(await connect(next({ scope: READS }), { intent: 'connect', fetch: zernio([200, null]).fetch })).toBe('stored');
+      expect(await choiceRow()).toBeNull();
+      expect(await readStatus()).toMatchObject({ mayWrite: false, readOnlyChosen: false });
+      expect(await connect(next({ scope: WRITES }), { fetch: zernio(GOOD, [200, null]).fetch })).toBe('stored');
+    });
+
+    it('goes with Disconnect, and both stay when the commit fails', async () => {
+      const world = processes();
+      const install = { workspaceId: WS, transaction: world.transaction, clientOf: () => client, settings, actorUserId: 'user-2' };
+      await putChosen();
+      world.state.commit = 'lost';
+      await expect(disconnectZernioLogin(install)).rejects.toThrow('the commit failed');
+      expect(await readStatus()).toMatchObject({ state: 'connected', readOnlyChosen: true });
+      world.state.commit = 'good';
+      expect(await disconnectZernioLogin({ ...install, fetch: zernio([200, null]).fetch })).toBe('ended');
+      expect(await choiceRow()).toBeNull();
+      const given = next({ scope: WRITES });
+      expect(await connect(given, { intent: 'connect' })).toBe('stored');
+      expect(await stored()).toEqual(given);
+    });
+
+    it('is of the login of one Zernio workspace, also of one that Zernio did not name', async () => {
+      await putChosen();
+      await put(login({ scope: READS, zernioWorkspaceId: 'zw-2' }));
+      expect(await readStatus()).toMatchObject({ readOnlyChosen: false });
+      await putChosen({ zernioWorkspaceId: null });
+      expect(await readStatus()).toMatchObject({ readOnlyChosen: true, rightMark: CHOSEN });
+      // The next login has the name: the choice goes on with it.
+      expect(await connect(next({ scope: READS }), { intent: 'connect', fetch: zernio(GOOD, [200, null]).fetch })).toBe('stored');
+      expect(await readStatus()).toMatchObject({ zernioWorkspaceId: 'zw-1', readOnlyChosen: true, rightMark: CHOSEN });
+    });
+
+    it('ends with the right that "Allow changes" brings, whichever owner presses it', async () => {
+      await putChosen();
+      const given = next({ scope: WRITES, connectedBy: 'user-2' });
+      expect(await connect(given, { intent: 'allow', fetch: zernio(GOOD, [200, null]).fetch })).toBe('stored');
+      expect(await stored()).toEqual(given);
+      expect(await choiceRow()).toBeNull();
+      // And the next login may write again with no question.
+      const later = next({ scope: WRITES });
+      expect(await connect(later, { intent: 'connect', fetch: zernio(GOOD, [200, null]).fetch })).toBe('stored');
+      expect(await stored()).toEqual(later);
+    });
+
+    it('asks Zernio for no right to write', () => {
+      expect(ZERNIO_READ_SCOPES.split(' ')).toEqual(ZERNIO_LOGIN_SCOPES.split(' ').filter((scope) => !scope.endsWith(':write')));
+    });
+  });
 
   it('ends the new login when it cannot be stored, and keeps the one before', async () => {
     await put(login(ended));

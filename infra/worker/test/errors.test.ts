@@ -168,7 +168,8 @@ const asksModel: Program = async ({ exec, out, request }) => {
 };
 
 test("Madison's own limit is told as the limit, not as a refused key", async () => {
-  const message = "You reached Madison's daily limit (1,000,000 model tokens). It starts again at 2026-12-22 00:00 UTC. Your key is fine.";
+  const message =
+    'This workspace reached the most AI use that Madison allows in a day. It starts again at 2026-12-22 00:00 UTC. Your key is fine.';
   const h = harness({ limiter: { allow: async () => ({ ok: true }), canCallModel: async () => ({ ok: false, message }) } });
   h.container.programs = [asksModel];
   await h.send('chat-1', 'Hi');
@@ -262,7 +263,7 @@ test('a call that waits for other model calls of the workspace is told as that',
   h.container.programs = [asksModel];
   await h.send('chat-1', 'Hi');
   await h.settle();
-  assert.match(lastNotice(h), /^Other model calls of this workspace are still running\. Try again in a minute\. \(Error ID: /);
+  assert.match(lastNotice(h), /^Madison still works on other answers of this workspace\. Try again in a minute\. \(Error ID: /);
 });
 
 test("a job whose limits check does not work says when Madison tries again: nobody sends a job's message", async () => {
@@ -332,23 +333,33 @@ test('only a result that says success ends an earlier error', () => {
   assert.equal(end('error_during_execution')?.succeeded, undefined);
 });
 
-test('the end of a failed turn says that nothing was done only when no call began', async () => {
+/** What the workspace answers when the page wants to send the chat's last message once more. */
+const onceMore = async (h: Harness) => {
+  const { messageId } = h.socket.of('user.message').at(-1)!.payload as { messageId: string };
+  const answer = await h.workspace.rewindChat({ chatId: 'chat-1', messageId, ifNothingDone: true });
+  return answer.ok ? 'goes back' : answer.status;
+};
+
+test('the end of a failed turn says that nothing was done only when no call began, and only then the message can go out again', async () => {
   const say = (content: unknown[]) => JSON.stringify({ type: 'assistant', message: { content } });
   const failed = refusedLines(529, 'overloaded_error').slice(1);
-  const sent = toolCall('ad_campaigns_list_ad_campaigns', {});
+  const toZernio =
+    (call: string) =>
+    async ({ exec, request }: Parameters<Program>[0]) =>
+      void (await request(runAddresses(exec).zernio, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: call,
+      }));
+  const readsFile = [
+    say([{ type: 'tool_use', id: 't1', name: 'Read', input: { file_path: 'notes.md' } }]),
+    JSON.stringify({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 't1', content: 'a' }] } }),
+  ];
   for (const [name, didNothing, program] of [
     ['only words', true, async ({ out }) => out(say([{ type: 'text', text: 'I look.' }]))],
     ['a call with no result', undefined, async ({ out }) => out(say([{ type: 'tool_use', id: 't1', name: 'Bash', input: {} }]))],
-    [
-      'a call that the program did not say',
-      undefined,
-      async ({ exec, request }) =>
-        void (await request(runAddresses(exec).zernio, {
-          method: 'POST',
-          headers: { 'content-type': 'application/json' },
-          body: sent,
-        })),
-    ],
+    ['a tool that read a file', undefined, async ({ out }) => readsFile.forEach(out)],
+    ['a call that the program did not say', undefined, toZernio(toolCall('ad_campaigns_list_ad_campaigns', {}))],
     [
       "a call of Madison's own tools that the program did not say",
       undefined,
@@ -373,6 +384,14 @@ test('the end of a failed turn says that nothing was done only when no call bega
     await h.settle();
     const end = h.socket.of('turn.completed').at(-1)!.payload as { status: string; didNothing?: true };
     assert.deepEqual([end.status, end.didNothing], ['error', didNothing], name);
+    assert.equal(await onceMore(h), didNothing ? 'goes back' : 409, name);
+    // Only once: the message is gone from the chat then. After a call it stays, and a person can still edit it.
+    if (didNothing) assert.equal(await onceMore(h), 404, name);
+    else {
+      assert.equal(h.socket.of('session.rewound').length, 0, name);
+      const { messageId } = h.socket.of('user.message')[0]!.payload as { messageId: string };
+      assert.equal((await h.workspace.rewindChat({ chatId: 'chat-1', messageId })).ok, true, name);
+    }
   }
   // Gemini can leave out the id of a call: the chat has no step for it, and it counts too.
   const gemini = harness({ deps: { modelChoice: async () => ({ provider: 'gemini', model: null }) } });
@@ -423,6 +442,55 @@ test('a chat that holds an answered card never says that a failed turn did nothi
     await h.settle();
     const last = () => h.socket.of('turn.completed').at(-1)!.payload as { status: string; didNothing?: true };
     assert.deepEqual([last().status, last().didNothing], ['error', asks ? undefined : true], name);
+    // The answered card is a change at Zernio: sent once more, the message would do it twice.
+    assert.equal(await onceMore(h), asks ? 409 : 'goes back', name);
+  }
+});
+
+/** Two messages, and no call for either of them. `again`: what the workspace answers when the first one wants to go out again. */
+const twoFailed = async () => {
+  const h = harness();
+  const fails: Program = async ({ out }) => {
+    out(claudeLines('sess-1', '')[0]!);
+    for (const line of refusedLines(529, 'overloaded_error').slice(1)) out(line);
+    return 1;
+  };
+  h.container.programs = [fails, fails];
+  for (const text of ['How are my ads?', 'And on Google?']) {
+    await h.send('chat-1', text);
+    await h.settle();
+  }
+  const [first, second] = h.socket.of('user.message').map(({ payload }) => (payload as { messageId: string }).messageId);
+  const again = async () => {
+    const answer = await h.workspace.rewindChat({ chatId: 'chat-1', messageId: first!, ifNothingDone: true });
+    return answer.ok ? 'goes back' : `${answer.status} ${answer.message}`;
+  };
+  return { h, second: second!, again };
+};
+const WORKED = '409 Madison may have worked on this message already. Read the chat, then write what is still missing.';
+
+test('a message goes out again only while it is the last one, also when an edit took the newer one away', async () => {
+  const { h, second, again } = await twoFailed();
+  assert.equal(await again(), '409 This chat has a newer message. Read it first.');
+  assert.equal((await h.workspace.rewindChat({ chatId: 'chat-1', messageId: second })).ok, true);
+  assert.equal(await again(), 'goes back');
+});
+
+test('a message goes out again only when each turn for it says that nothing was done', async () => {
+  for (const [name, change, answer] of [
+    ['two ends', '', 'goes back'],
+    ['no end', "DELETE FROM events WHERE type = 'turn.completed'", WORKED],
+    [
+      'a call in the first turn',
+      `UPDATE events SET payload = '{"status":"error"}' WHERE seq = (SELECT min(seq) FROM events WHERE type = 'turn.completed')`,
+      WORKED,
+    ],
+  ] as const) {
+    const { h, again } = await twoFailed();
+    // Both turns are for the first message then.
+    h.sql.exec("DELETE FROM events WHERE seq = (SELECT max(seq) FROM events WHERE type = 'user.message')");
+    if (change) h.sql.exec(change);
+    assert.equal(await again(), answer, name);
   }
 });
 

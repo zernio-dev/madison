@@ -18,6 +18,16 @@ import { adoptWorkspace } from '@madison/core/madison/cloud/adopt';
 import { checkInvite, createInvite, type MembersDb } from '@madison/core/madison/members/members';
 import { ZERNIO_IDENTITY_SCOPES } from '@madison/core/madison/zernio-login/client';
 
+const rules = vi.hoisted(() => ({ tryAgain: vi.fn(async () => {}), opened: [] as string[] }));
+vi.mock('@madison/core/madison/setup/connect-ads', () => ({ tryFailedRulesAgain: rules.tryAgain }));
+vi.mock('@madison/core/madison/workspaces', async (original) => ({
+  ...(await original<object>()),
+  withMadisonRequest: async (workspaceId: string, run: () => Promise<unknown>) => {
+    rules.opened.push(workspaceId);
+    return run();
+  },
+}));
+
 import { createCloudAuth } from '../cloud-auth';
 import type { CloudAuthConfig, CloudSignIn } from '../config';
 import { cookieHeader, createTestDatabase, MADISON, ZERNIO } from './sign-in-harness';
@@ -175,6 +185,8 @@ beforeEach(async () => {
   await db.delete(madisonSignups);
   await db.delete(madisonAuthVerifications);
   connected.mockReset().mockResolvedValue('stored');
+  rules.tryAgain.mockReset().mockResolvedValue(undefined);
+  rules.opened.length = 0;
   added.mockClear();
   neverConnected.mockReset().mockResolvedValue(true);
   vi.stubEnv('ZERNIO_URL', ZERNIO);
@@ -379,6 +391,40 @@ describe('a browser that another person used before', () => {
     const { landing, callback } = await signIn(authOf('both'), 'zernio', ANA, little);
     expect([landing, onward(callback).holds]).toEqual(['/', null]);
     expect(setCookie(callback, 'madison_zernio_known')).toMatch(/^madison_zernio_known=1;/);
+  });
+
+  it.each(['kept-read-only', 'kept-may-write'] as const)(
+    'one round: an owner who gave another right than Madison keeps reads it where they land (%s)',
+    async (kept) => {
+      await seed({ email: 'ana@example.org', zernio: ANA.sub });
+      neverConnected.mockResolvedValue(false);
+      connected.mockResolvedValue(kept);
+      const { landing, callback } = await signIn(authOf('both'), 'zernio', ANA);
+      expect(landing).toBe(`/?zernio=${kept}`);
+      expect(setCookie(callback, 'madison_zernio_known')).toMatch(/^madison_zernio_known=1;/);
+      expect(rules.tryAgain).not.toHaveBeenCalled();
+      // The page of an invite goes on as it is.
+      const invited = await signIn(authOf('both'), 'zernio', ANA, { body: { callbackURL: '/join?next=%2Frules' } });
+      expect(invited.landing).toBe('/join?next=%2Frules');
+    },
+  );
+
+  it('one round: a login that brings the right to change ads tries the alerts at once, and one that only reads does not', async () => {
+    await seed({ email: 'ana@example.org', zernio: ANA.sub });
+    neverConnected.mockResolvedValue(false);
+    // Alerts that cannot be tried now do not cost the login.
+    rules.tryAgain.mockRejectedValue(new Error('no database'));
+    const { landing, callback } = await signIn(authOf('both'), 'zernio', ANA);
+    expect(landing).toBe('/');
+    expect(setCookie(callback, 'better-auth.session_token')).toBeDefined();
+    expect(rules.opened).toEqual(['adopted']);
+    expect(rules.tryAgain).toHaveBeenCalledOnce();
+    // After the login is stored.
+    expect(rules.tryAgain.mock.invocationCallOrder[0]!).toBeGreaterThan(connected.mock.invocationCallOrder[0]!);
+    await signIn(authOf('both'), 'zernio', ANA, { zernio: { scope: 'accounts:read ads:read email' } });
+    connected.mockResolvedValue('kept');
+    await signIn(authOf('both'), 'zernio', ANA);
+    expect(rules.tryAgain).toHaveBeenCalledOnce();
   });
 
   it('one round: a workspace that nobody can say it of', async () => {

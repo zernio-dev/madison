@@ -4,12 +4,16 @@ import { checkOf, madisonRules, readEveryRule, ruleOfCheck } from '@madison/core
 import { judgesSearchObjects } from '@madison/core/madison/rules/group-search-matches';
 import { sameJson } from '@madison/core/madison/rules/plan-rule-sync';
 import { isEventCheck } from '@madison/core/madison/rules/read-rule-findings';
+import { storedRuleSchema } from '@madison/core/madison/services/sync-rules';
+import { hasAlertsOf } from '@madison/core/madison/setup/login-rules';
+import { markOf } from '@madison/core/madison/services/update-own-alerts';
 import type { RuleCheckState, RuleMatch } from '@madison/core/madison/types';
 import type { Source, SourceContext } from './types';
 
 const rulesSchema = z.object({
   rules: z.array(
-    z.object({
+    // The mark of a rule is made from all of it.
+    z.looseObject({
       id: z.string(),
       name: z.string(),
       enabled: z.boolean(),
@@ -18,7 +22,7 @@ const rulesSchema = z.object({
       conditions: z.unknown().optional(),
       lifecycle: z.unknown().optional(),
       schedule: z
-        .object({ times: z.array(z.object({ at: z.string().regex(/^\d\d:\d\d$/) })).nullish() })
+        .looseObject({ times: z.array(z.looseObject({ at: z.string().regex(/^\d\d:\d\d$/) })).nullish() })
         .optional()
         .catch(undefined),
     }),
@@ -199,6 +203,15 @@ export async function readOpenAlerts(context: SourceContext): Promise<Alert[]> {
 type Judged = Pick<z.infer<typeof rulesSchema>['rules'][number], 'filters' | 'conditions' | 'lifecycle'>;
 const judged = ({ filters, conditions, lifecycle }: Judged) => ({ filters: filters ?? [], conditions, lifecycle: lifecycle ?? {} });
 
+/**
+ * Whether Madison itself wrote this version of the rule. Its definition can be a newer one: after a new usual daily spend, a rule with an
+ * open alert keeps its old limits until the alert closes (setup/follow-spend.ts).
+ */
+function isWritten(rule: { id: string }, marks: Record<string, string[]>): boolean {
+  const { data } = storedRuleSchema.safeParse(rule);
+  return data !== undefined && Object.hasOwn(marks, rule.id) && marks[rule.id]!.includes(markOf(data));
+}
+
 const oldestFirst = (a: { createdAt: string; id: string }, b: { createdAt: string; id: string }) =>
   a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id);
 
@@ -219,17 +232,23 @@ async function readMadisonRules(context: SourceContext): Promise<MadisonRule[]> 
         )
       ).rules,
   );
+  if (context.madisonRulesHere && Object.keys(ownIds).length > 0)
+    context.madisonRulesHere.any = hasAlertsOf(config, { rules, own: ownIds });
   for (const { id, enabled } of rules) if (!enabled && Object.hasOwn(ownIds, id)) context.turnedOff?.add(ownIds[id]!);
   const byCheck = new Map<string, MadisonRule>();
   const written = new Map(madisonRules(config).map((definition) => [checkOf(definition), definition.body]));
+  let marks: Record<string, string[]> | undefined;
   for (const rule of rules.filter(({ id, enabled }) => enabled && Object.hasOwn(ownIds, id)).sort(oldestFirst)) {
     const check = ruleOfCheck({ check: ownIds[rule.id], config });
     if (!check || RULE_CHECK_KIND[check.checkKey] !== context.kind) continue;
     const key = `${check.checkKey}:${check.variant ?? ''}`;
     const [runsAt] = (rule.schedule?.times ?? []).map(({ at }) => at).sort();
+    if (byCheck.has(key)) continue;
     const body = written.get(ownIds[rule.id]!);
-    const asMade = body !== undefined && sameJson(judged(rule), judged(body));
-    if (!byCheck.has(key)) byCheck.set(key, { ruleId: rule.id, ...check, madeAt: rule.createdAt, asMade, ...(runsAt && { runsAt }) });
+    const asMade =
+      body !== undefined &&
+      (sameJson(judged(rule), judged(body)) || isWritten(rule, (marks ??= (await context.readWrittenMarks?.()) ?? {})));
+    byCheck.set(key, { ruleId: rule.id, ...check, madeAt: rule.createdAt, asMade, ...(runsAt && { runsAt }) });
   }
   return [...byCheck.values()];
 }

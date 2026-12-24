@@ -33,11 +33,12 @@ const account = (platform: 'google' | 'meta', customerId: string | number, extra
   ...extra,
 });
 
-const found = (settings: unknown) => ({ settings, lastChecks: new Map<string, Date>() });
+const found = (settings: unknown) => ({ settings, lastChecks: new Map<string, Date>(), secondChecks: new Map() });
 
 describe('readCloudWorkspaces', () => {
   it("reads each active workspace's schedules and accounts, under its own id", async () => {
     const last = new Date('2026-12-21T09:10:00Z');
+    const second = { hour: '2026-12-21T10:00:00.000Z', of: '2026-12-21T07:00:00.000Z', why: 'answer 503' };
     const readSettings = vi.fn(async () => ({
       settings: {
         workspace: { id: 'something-else', name: 'Acme' },
@@ -45,6 +46,7 @@ describe('readCloudWorkspaces', () => {
         schedules: { timeZone: 'Europe/Madrid', daily: '0 8 * * *', weekly: 'off' },
       },
       lastChecks: new Map([['1234567890', last]]),
+      secondChecks: new Map([['1234567890', second]]),
     }));
     const warn = vi.fn();
     expect(await readCloudWorkspaces(['acme'], { warn }, { readSettings })).toEqual([
@@ -52,8 +54,8 @@ describe('readCloudWorkspaces', () => {
         id: 'acme',
         schedules: { timeZone: 'Europe/Madrid', hourly: '7 * * * *', daily: '0 8 * * *', weekly: null },
         accounts: [
-          { customerId: '1234567890', enabled: true, lastCheckAt: last },
-          { customerId: 'act_1', enabled: false, lastCheckAt: null },
+          { customerId: '1234567890', enabled: true, lastCheckAt: last, timeZone: 'Europe/Madrid', second },
+          { customerId: 'act_1', enabled: false, lastCheckAt: null, timeZone: 'Europe/Madrid' },
         ],
       },
     ]);
@@ -114,16 +116,17 @@ describe('poolWorkspaceReads', () => {
 
   it("reads one workspace's settings and its last checks in its own withWorkspace, with the entry's mode", async () => {
     const mode = { MADISON_MODE: 'cloud' };
-    // Both statements get this row: the settings, and one ad account with no time.
+    // Every statement gets this row: the settings, one ad account with no time, and one with no second try.
     h.rows = [[{ accounts: [] }, null]];
-    expect(await poolWorkspaceReads(mode).readSettings('acme')).toEqual({ settings: { accounts: [] }, lastChecks: new Map() });
+    expect(await poolWorkspaceReads(mode).readSettings('acme')).toEqual(found({ accounts: [] }));
     expect(h.withWorkspace).toHaveBeenCalledWith('acme', expect.any(Function), mode);
     const [settings, checks] = h.statements.map(({ text }) => text.replace(/\s+/g, ' '));
     expect(settings).toContain('from "madison_workspace_settings" where "madison_workspace_settings"."workspace_id" = $1 limit $2');
     expect(h.statements[0].values).toEqual(['acme', 1]);
     expect(checks).toContain('group by "madison_sweeps"."customer_id"');
     expect(h.statements[1].values.slice(0, 2)).toEqual(['acme', 'hourly']);
+    expect(h.statements[2].values.slice(0, 2)).toEqual(['acme', 'daily']);
     h.rows = [];
-    expect(await poolWorkspaceReads(mode).readSettings('new-one')).toEqual({ settings: null, lastChecks: new Map() });
+    expect(await poolWorkspaceReads(mode).readSettings('new-one')).toEqual(found(null));
   });
 });

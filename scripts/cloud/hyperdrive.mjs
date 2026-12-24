@@ -23,6 +23,9 @@
 //     (cloud-deploy.yml, before the migrations) sets each config's origin_connection_limit from the database's
 //     max_connections (sizeOriginLimits), by PATCH of that one field: origin, password and cache stay. Checks them after.
 //
+//   node scripts/cloud/hyperdrive.mjs missing-queues <wrangler.json[c]> ...
+//     (cloud-deploy.yml, before the migrations) fails when a config names a queue that the account does not have. Changes nothing.
+//
 //   node scripts/cloud/hyperdrive.mjs drop-undeployed <wrangler.json>
 //     (cloud-deploy.yml, right before the app Worker's deploy) leaves out each Durable Object binding whose class lives
 //     in another Worker that does not exist yet (the workspace Worker waits for its own secrets): Cloudflare refuses a
@@ -115,6 +118,25 @@ export async function dropUndeployedClasses(api, config) {
   }
   if (!warnings.length) return { config, warnings };
   return { config: { ...config, durable_objects: { ...config.durable_objects, bindings: kept } }, warnings };
+}
+
+/**
+ * The queues that the Worker configs name (to send to, to read from, for failed messages) and the account does not have.
+ * Only reads. It fails when the list cannot be read.
+ */
+export async function missingQueues(api, configs) {
+  const named = configs.flatMap(({ queues }) => [
+    ...(queues?.producers ?? []).map((producer) => producer.queue),
+    ...(queues?.consumers ?? []).flatMap((consumer) => [consumer.queue, consumer.dead_letter_queue]),
+  ]);
+  const names = [...new Set(named.filter(Boolean))];
+  const missing = [];
+  // One by one, by name: the list of all queues comes in pages.
+  for (const name of names) {
+    const found = await api('GET', `/queues?name=${encodeURIComponent(name)}`);
+    if (!found.some((queue) => queue.queue_name === name)) missing.push(name);
+  }
+  return { names, missing };
 }
 
 /** `<config>=<role>:<PASSWORD_ENV>` */
@@ -363,6 +385,18 @@ async function main([command, ...rest], env) {
     for (const warning of warnings) console.log(warning);
     return;
   }
+  if (command === 'missing-queues' && rest.length) {
+    const { names, missing } = await missingQueues(
+      api,
+      rest.map((path) => parseJsonc(readFileSync(path, 'utf8'))),
+    );
+    if (missing.length)
+      throw new Error(
+        `Nothing was changed: the account has no queue ${missing.join(', ')}. A deploy creates none. Make it by hand with "wrangler queues create <name>", then deploy again`,
+      );
+    console.log(names.length ? `every queue exists: ${names.join(', ')}` : 'no queue');
+    return;
+  }
   if (command === 'drop-undeployed' && rest.length === 1) {
     const { config, warnings } = await dropUndeployedClasses(api, parseJsonc(readFileSync(rest[0], 'utf8')));
     writeFileSync(rest[0], `${JSON.stringify(config, null, 2)}\n`);
@@ -371,7 +405,7 @@ async function main([command, ...rest], env) {
     return;
   }
   throw new Error(
-    'Usage: hyperdrive.mjs check|upsert [--repoint] <config>=<role>:<PASSWORD_ENV> ... | fill <wrangler.json[c]> [<out.json>] | limit <max_connections> <reserved> | drop-undeployed|missing-classes <wrangler.json>',
+    'Usage: hyperdrive.mjs check|upsert [--repoint] <config>=<role>:<PASSWORD_ENV> ... | fill <wrangler.json[c]> [<out.json>] | limit <max_connections> <reserved> | drop-undeployed|missing-classes <wrangler.json> | missing-queues <wrangler.json[c]> ...',
   );
 }
 

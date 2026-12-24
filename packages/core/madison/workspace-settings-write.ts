@@ -54,6 +54,13 @@ export async function previewWorkspaceSettings(change: (settings: Raw) => Raw): 
   return changed({ settings: row?.settings ?? {}, change, workspaceId }).parsed;
 }
 
+/** Reads the stored settings again for the rest of this request: another one can have saved since it began. */
+export async function readWorkspaceSettingsAgain(): Promise<void> {
+  const company = await previewWorkspaceSettings((settings) => settings);
+  const context = workspaceContext();
+  if (context) context.company = { ...company, workspace: { ...company.workspace, id: context.workspaceId } };
+}
+
 /**
  * Applies `change` to the settings of the workspace of this request, checks the result as madison.yaml is checked, and
  * stores it, in one transaction that locks the row: two changes at once do not lose one. The rest of the request reads

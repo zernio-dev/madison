@@ -100,7 +100,12 @@ async function cloudMember({ session, user }: SessionOf): Promise<{ workspaceId:
   if (!workspaceId) return null;
   const member = await cloudMembershipDb()
     .then((db) => isMemberOf(db, user.id, workspaceId))
-    .catch((error: unknown) => membershipsAway('the membership check', error));
+    .catch((error: unknown) => {
+      if (!isWorkspaceDeleted(error)) return membershipsAway('the membership check', error);
+      // Its delete began in this second: from then on nobody is a member of it.
+      console.info('[auth] the workspace is being deleted: nobody is let in');
+      return false;
+    });
   return member ? { workspaceId } : null;
 }
 

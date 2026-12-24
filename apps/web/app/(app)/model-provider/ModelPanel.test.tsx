@@ -210,7 +210,7 @@ describe('the panel of the model in a hosted workspace', () => {
   it('tells a member who adds the model, with no field', async () => {
     canChange = false;
     show();
-    expect(await screen.findByText(/Nina Example \(nina@example\.org\), the owner of the workspace, adds the model/)).toBeTruthy();
+    expect(await screen.findByText(/Ask Nina Example \(nina@example\.org\), the owner of the workspace, to add the model/)).toBeTruthy();
     expect(screen.queryByRole('button', { name: 'Save' })).toBeNull();
     expect(screen.queryByLabelText(/API key/)).toBeNull();
   });
@@ -294,7 +294,7 @@ describe('the bar over Monitoring', () => {
     canChange = false;
     bar();
     expect(await screen.findByText(TITLE)).toBeTruthy();
-    expect(await screen.findByText(/Nina Example \(nina@example\.org\), the owner of the workspace, adds it/)).toBeTruthy();
+    expect(await screen.findByText(/Ask Nina Example \(nina@example\.org\), the owner of the workspace, to add it/)).toBeTruthy();
     expect(screen.queryByRole('button')).toBeNull();
   });
 

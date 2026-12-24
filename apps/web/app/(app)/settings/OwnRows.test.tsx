@@ -541,7 +541,7 @@ describe('Zernio in Settings of a self-hosted Madison', () => {
     ['stored', {}, 'Connected', 'API key', ['Change', 'Use your Zernio login']],
     ['stored', { zernio: 'wrong_key' }, 'Key refused', 'API key', ['Change', 'Use your Zernio login']],
     ['none', { zernio: 'no_key' }, 'Not connected', null, ['Log in with Zernio', 'Use an API key']],
-    ['reconnect', { zernio: 'no_key' }, 'Login ended', null, ['Reconnect Zernio', 'Use an API key']],
+    ['reconnect', { zernio: 'no_key' }, 'Connection ended', null, ['Reconnect Zernio', 'Use an API key']],
     ['env', {}, 'Connected', 'Key from Madison’s settings', []],
   ] as const)('with "%s" %o: the state, what is in use, and the next step first', (source, over, state, detail, names) => {
     zernio(source, over);

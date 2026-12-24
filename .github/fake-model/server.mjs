@@ -16,6 +16,8 @@ import { createServer } from 'node:http';
 import { smallestValue } from './schema-value.mjs';
 
 export const ANSWER = 'Hello from the fake model.';
+/** What it says as Gemini: the same as the fake Gemini CLI next to this file. */
+const GEMINI_ANSWER = 'Hello from the fake Gemini.';
 
 /**
  * The run of the set-up's Brain step (`From the set-up: the brand is ...`, apps/web/libs/setup/brain-build.ts), played with no
@@ -280,6 +282,28 @@ function reply({ messages = [], tools = [], system }) {
   return { type: 'text', text: ANSWER };
 }
 
+/** What Google answers when a key has used all its calls of the day to a model: the CLI reads the day from the name of the limit. */
+const usedUpToday = (model) => ({
+  error: {
+    code: 429,
+    message: 'You exceeded your current quota, please check your plan and billing details.',
+    status: 'RESOURCE_EXHAUSTED',
+    details: [
+      {
+        '@type': 'type.googleapis.com/google.rpc.QuotaFailure',
+        violations: [
+          {
+            quotaMetric: 'generativelanguage.googleapis.com/generate_content_free_tier_requests',
+            quotaId: 'GenerateRequestsPerDayPerProjectPerModel-FreeTier',
+            quotaDimensions: { location: 'global', model },
+            quotaValue: '20',
+          },
+        ],
+      },
+    ],
+  },
+});
+
 const server = createServer(async (request, response) => {
   let body = '';
   for await (const chunk of request) body += chunk;
@@ -306,6 +330,26 @@ const server = createServer(async (request, response) => {
         },
       });
     return json(200, { models: [{ name: 'models/gemini-fake', displayName: 'Fake' }] });
+  }
+  const gemini = /^\/v1beta\/models\/([\w.-]+):(generateContent|streamGenerateContent)$/.exec(pathname);
+  if (request.method === 'POST' && gemini) {
+    const [, model, call] = gemini;
+    const key = String(request.headers['x-goog-api-key'] ?? '');
+    // A key with `UsedUpAll` has no calls left today to any model, one with `UsedUpFirst` none to Gemini 3.8 Flash.
+    const usedUp = key.includes('UsedUpAll') || (key.includes('UsedUpFirst') && model === 'gemini-3.8-flash');
+    // `read-first` in the message: the calls end only after one tool, which reads a file. The instructions and the tools name the same
+    // words, so only the conversation counts.
+    const parts = (JSON.parse(body).contents ?? []).flatMap((content) => content.parts ?? []);
+    const asked = parts.some((part) => part.text?.includes('read-first'));
+    const reads = call === 'streamGenerateContent' && asked && !parts.some((part) => part.functionResponse);
+    if (usedUp && !reads) return json(429, usedUpToday(model));
+    const part = reads ? { functionCall: { name: 'read_file', args: { file_path: 'notes.md' } } } : { text: GEMINI_ANSWER };
+    const answer = {
+      candidates: [{ content: { role: 'model', parts: [part] }, finishReason: 'STOP', index: 0 }],
+      usageMetadata: { promptTokenCount: 1, candidatesTokenCount: 1, totalTokenCount: 2 },
+    };
+    if (call === 'generateContent') return json(200, answer);
+    return response.writeHead(200, { 'Content-Type': 'text/event-stream' }).end(`data: ${JSON.stringify(answer)}\r\n\r\n`);
   }
   if (request.method !== 'POST' || pathname !== '/v1/messages')
     return json(404, { type: 'error', error: { type: 'not_found_error', message: `The fake model has no ${request.method} ${pathname}` } });

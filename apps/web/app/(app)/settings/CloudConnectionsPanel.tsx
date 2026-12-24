@@ -8,7 +8,8 @@ import type { AdsConnection } from '@madison/core/madison';
 import { CLOUD_PROVIDER_KEYS, CLOUD_PROVIDER_LABELS, type CloudKeys } from '@madison/core/madison/setup/cloud-keys-contract';
 
 import { Button } from '@/components/ui/button';
-import { Megaphone, Plug, RefreshCw } from '@/components/ui/icons';
+import { ZernioMark } from '@/components/shell/ZernioLogo';
+import { Megaphone, RefreshCw } from '@/components/ui/icons';
 import { Skeleton } from '@/components/ui/skeleton';
 import { useWait } from '@/hooks/use-wait';
 import { PlatformTile } from '@/libs/platform-icons';
@@ -23,6 +24,7 @@ import { cloudZernioText, KEY_TEXT, needsFix, usesZernioKey } from './connection
 import { Problem } from './Problem';
 import { SettingsPanel } from './SettingsPanel';
 import { useZernioAnswer } from './use-zernio-answer';
+import { useConnectZernio } from './ZernioLoginField';
 
 /** The way to the place that fixes a connection, only for an owner and only when something is to be done. `label`: its full name, where the text leaves out the name beside it. */
 function Fix({ shown, href, label, children }: { shown: boolean; href: string; label?: string; children: ReactNode }) {
@@ -88,6 +90,7 @@ export function CloudConnectionsPanel() {
   const { data: keys, isPending: keysPending } = useCloudKeys();
   const answer = useZernioAnswer();
   const { waiting, problem, run } = useWait();
+  const allow = useConnectZernio('settings');
   const checkAgain = () =>
     run(
       () => Promise.all([SETUP_KEY, CLOUD_KEYS_KEY].map((queryKey) => queryClient.refetchQueries({ queryKey }, { throwOnError: true }))),
@@ -115,6 +118,7 @@ export function CloudConnectionsPanel() {
   const zernio = cloudZernioText(keys, answer.setup, answer.reading);
   const byKey = usesZernioKey(keys);
   const connects = keys.zernioLogin?.state === 'none' ? 'Connect' : 'Connect again';
+  const mayAllow = canChange && zernio.label === 'View only';
   const chosen = ads.filter(({ customerId }) => customerId !== null);
   return (
     <SettingsPanel
@@ -133,13 +137,17 @@ export function CloudConnectionsPanel() {
       ) : null}
       <div className="divide-y divide-border @container">
         <ConnectionRow
-          icon={<PlatformTile platform="zernio" glyph={Plug} />}
+          icon={<PlatformTile platform="zernio" glyph={ZernioMark} />}
           title="Zernio"
           name={keys.zernioLogin?.workspaceName ?? null}
-          tight={!(canChange && needsFix(zernio))}
+          tight={!mayAllow && !(canChange && needsFix(zernio))}
           text={zernio}
           actions={
-            byKey ? (
+            mayAllow ? (
+              <Button type="button" size="sm" variant="outline" loading={allow.waiting} onClick={() => void allow.connect('allow')}>
+                Allow changes
+              </Button>
+            ) : byKey ? (
               <Fix shown={canChange && needsFix(zernio)} href={keyHref('zernio')}>
                 {keys.keys.zernio.state === 'set' ? 'Change key' : 'Add key'}
               </Fix>
@@ -153,7 +161,9 @@ export function CloudConnectionsPanel() {
               </Fix>
             )
           }
-        />
+        >
+          {allow.problem ? <Problem>{allow.problem}</Problem> : null}
+        </ConnectionRow>
         <ModelRow keys={keys} />
         {chosen.map((connection) => (
           <AdsRow key={connection.platform} connection={connection} canChange={canChange} />

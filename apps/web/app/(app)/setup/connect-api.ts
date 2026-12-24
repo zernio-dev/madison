@@ -2,6 +2,8 @@ import type { MadisonPlatform } from '@madison/core/madison/config';
 import {
   CHOOSE_AD_ACCOUNT,
   LISTS_ARE_BUSY,
+  NOT_CONNECTED,
+  ZERNIO_CHANGED,
   type AdAccountChoice,
   type ConnectOutcome,
   type ConnectReturn,
@@ -25,9 +27,23 @@ const CONNECT_LIMIT_MS = 65 * 1000;
 async function putJson<T>(url: string, body: unknown, problem: string): Promise<T> {
   const response = await timedFetch(url, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
   leaveWhenSignedOut(response);
-  if (!response.ok) throw new Error(await readError(response, problem));
-  return response.json() as Promise<T>;
+  if (response.ok) return response.json() as Promise<T>;
+  const reason = await refusedFor(response);
+  const text = await readError(response, problem);
+  throw reason === ZERNIO_CHANGED ? new ZernioChanged(text) : new Error(text);
 }
+
+/** The reason that a refusal names for the page (`details.reason`), and the answer can still be read after it. */
+async function refusedFor(response: Response): Promise<string | undefined> {
+  const body = (await response
+    .clone()
+    .json()
+    .catch(() => null)) as { details?: { reason?: string } } | null;
+  return body?.details?.reason;
+}
+
+/** The ad account is not saved: it was chosen from the list of another Zernio login, so only a new list helps. */
+export class ZernioChanged extends Error {}
 
 /** `agentKnows` is false when a person must change the agent's own list of ad accounts. */
 type Saved = { agentKnows: boolean };
@@ -43,8 +59,12 @@ export async function listAdAccounts(platform: MadisonPlatform): Promise<{ adAcc
 }
 export const forgetAdAccount = (platform: MadisonPlatform) => deleteJson<Saved>(`${API}/ad-accounts?platform=${platform}`);
 
-export const chooseAdAccount = (platform: MadisonPlatform, { connectionId, customerId }: AdAccountChoice) =>
+type Chosen = Pick<AdAccountChoice, 'connectionId' | 'customerId'>;
+export const chooseAdAccount = (platform: MadisonPlatform, { connectionId, customerId }: Chosen) =>
   putJson<Saved>(`${API}/ad-accounts`, { platform, connectionId, customerId }, 'The ad account is not saved. Try again.');
+/** The ad account and its login stay, and the usual alerts that are not on this login are made. */
+export const makeUsualAlerts = (platform: MadisonPlatform, { connectionId, customerId }: Chosen) =>
+  putJson<Saved>(`${API}/ad-accounts`, { platform, connectionId, customerId, usual: true }, 'Madison did not start. Try again.');
 
 /** The person has something to do in Zernio first, on this page of it. */
 export class DoInZernioFirst extends Error {
@@ -108,17 +128,18 @@ export const saveZernioKey = (key: string) => putJson<{ ok: true }>(`${API}/zern
 /** The server refused the end: the person went on without an ad account, and has one to choose now. */
 export class AdAccountToChoose extends Error {}
 
+/** The server refused the end: Zernio, or the ad account, does not work any more. The first step says what is wrong. */
+export class NotConnected extends Error {}
+
 /** The person pressed "Open Madison": the set-up page does not come back. */
 export async function finishSetup(): Promise<void> {
   const response = await timedFetch(`${API}/done`, { method: 'POST' });
   leaveWhenSignedOut(response);
   if (response.ok) return;
-  const body = (await response
-    .clone()
-    .json()
-    .catch(() => null)) as { details?: { reason?: string } } | null;
+  const reason = await refusedFor(response);
   const problem = await readError(response, 'Madison could not save that the set-up is done. Try again.');
-  throw body?.details?.reason === CHOOSE_AD_ACCOUNT ? new AdAccountToChoose(problem) : new Error(problem);
+  if (reason === NOT_CONNECTED) throw new NotConnected(problem);
+  throw reason === CHOOSE_AD_ACCOUNT ? new AdAccountToChoose(problem) : new Error(problem);
 }
 
 /** Continue or Skip on a step of the first-run page, or `{ brainRun: null, was }` to forget the brain build `was`. Answers the story. */

@@ -7,6 +7,7 @@ import {
   dropUndeployedClasses,
   fillIds,
   HEADROOM,
+  missingQueues,
   originOf,
   parseJsonc,
   parseUpsert,
@@ -298,6 +299,30 @@ test('dropUndeployedClasses leaves out a binding to a Worker that does not exist
   const odd = { name: 'x', durable_objects: { bindings: [{ name: 'W', class_name: 'C', script_name: '../tokens' }] } };
   await assert.rejects(dropUndeployedClasses(fakeCloudflare().api, odd), /not a Worker name/);
   assert.deepEqual((await dropUndeployedClasses(fakeCloudflare().api, { name: 'x' })).warnings, []);
+});
+
+test('missingQueues names each queue of a config that the account does not have, and only reads', async () => {
+  const calls = [];
+  const api = async (method, path) => {
+    calls.push(`${method} ${path}`);
+    // Like Cloudflare it can answer with more than the name asked for: only the same name counts.
+    return [{ queue_name: 'here' }, { queue_name: 'new-queue-old' }];
+  };
+  const configs = [
+    { queues: { producers: [{ binding: 'A', queue: 'here' }] } },
+    { queues: { producers: [{ binding: 'A', queue: 'new-queue' }], consumers: [{ queue: 'here', dead_letter_queue: 'failed-ones' }] } },
+    {},
+  ];
+  assert.deepEqual(await missingQueues(api, configs), {
+    names: ['here', 'new-queue', 'failed-ones'],
+    missing: ['new-queue', 'failed-ones'],
+  });
+  assert.deepEqual(calls, ['GET /queues?name=here', 'GET /queues?name=new-queue', 'GET /queues?name=failed-ones']);
+  assert.deepEqual(await missingQueues(api, [{}]), { names: [], missing: [] });
+  const refused = async () => {
+    throw new Error('GET /queues: HTTP 403');
+  };
+  await assert.rejects(missingQueues(refused, configs), /HTTP 403/);
 });
 
 test('sizeOriginLimits sizes from the live max_connections and always leaves room for the deploy', () => {

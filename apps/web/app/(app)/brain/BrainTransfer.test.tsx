@@ -195,6 +195,7 @@ describe('BrainTransfer', () => {
     fetchMock.mockReturnValueOnce(new Promise<Response>((resolve) => (answer = resolve)));
     await userEvent.click(dialog.getByRole('button', { name: 'Import' }));
     expect(await dialog.findByRole('button', { name: 'Importing…' })).toBeTruthy();
+    expect(dialog.getByText(/^Saving \d+ files?…$/).textContent).toBe('Saving 2 files…');
     expect(dialog.getAllByRole<HTMLButtonElement>('radio').map(({ disabled }) => disabled)).toEqual([true, true]);
     // Not on a button that is off now: Tab would leave the panel from there.
     expect(document.activeElement?.closest('[data-slot="drawer-body"]')).toBeTruthy();

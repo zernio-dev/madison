@@ -4,18 +4,25 @@ const h = vi.hoisted(() => ({
   sweep: vi.fn(),
   countSweeps: vi.fn(),
   nextPlace: vi.fn(),
+  findSecond: vi.fn(),
   retryRules: vi.fn(),
   followSpend: vi.fn(),
   forget: vi.fn(),
   addRules: vi.fn(),
   settleLate: vi.fn(),
+  stuck: vi.fn(),
 }));
 vi.mock('../run-scheduled', () => ({ sweep: h.sweep }));
 vi.mock('@madison/core/madison/setup/setup-rules', () => ({ retryMissingRules: h.retryRules }));
 vi.mock('@madison/core/madison/setup/left-out-rules', () => ({ addLeftOutRules: h.addRules }));
+vi.mock('@madison/core/madison/setup/stuck-setup', () => ({ stuckSetup: h.stuck }));
 vi.mock('@madison/core/madison/setup/spike-rule', () => ({ settleLateRules: h.settleLate }));
 vi.mock('@madison/core/madison/setup/follow-spend', () => ({ followSpend: h.followSpend }));
-vi.mock('@madison/core/madison/repositories/ended-sweeps', () => ({ countEndedSweeps: h.countSweeps, nextSweepPlace: h.nextPlace }));
+vi.mock('@madison/core/madison/repositories/ended-sweeps', () => ({
+  countEndedSweeps: h.countSweeps,
+  nextSweepPlace: h.nextPlace,
+  findSecondCheck: h.findSecond,
+}));
 vi.mock('@madison/core/madison/repositories/sweep-orders', () => ({ dropSweepOrders: h.forget }));
 
 const { consumeSweeps, MAX_ATTEMPTS, MESSAGE_MS, NEXT_KIND_MS } = await import('./consume');
@@ -24,7 +31,7 @@ type Deps = Parameters<typeof consumeSweeps>[1];
 
 const NOW = new Date('2026-12-21T06:08:00Z');
 const BODY = { v: 1, workspaceId: 'acme', customerId: '111', hour: '2026-12-21T06:00:00.000Z', kinds: ['hourly', 'daily'] };
-const config = { workspaceId: 'acme', customerId: '111', enabled: true, platform: 'google' };
+const config = { workspaceId: 'acme', customerId: '111', enabled: true, platform: 'google', timeZone: 'UTC' };
 
 function message(body: unknown = BODY, attempts = 1) {
   return { id: `m${Math.random()}`, body, attempts, ack: vi.fn(), retry: vi.fn() };
@@ -56,6 +63,7 @@ beforeEach(() => {
   h.forget.mockResolvedValue(undefined);
   h.nextPlace.mockResolvedValue(null);
   h.retryRules.mockResolvedValue(undefined);
+  h.stuck.mockResolvedValue(null);
   h.addRules.mockResolvedValue(undefined);
   h.settleLate.mockResolvedValue(undefined);
   h.followSpend.mockResolvedValue({ again: false });
@@ -107,6 +115,73 @@ describe('consumeSweeps', () => {
     h.countSweeps.mockResolvedValue(1);
     expect(await consumeSweeps([message(order)], deps())).toEqual(['done']);
     expect(h.sweep).toHaveBeenCalledOnce();
+  });
+
+  describe('the second try of a daily check', () => {
+    const second = { hour: '2026-12-21T09:00:00.000Z', of: BODY.hour, why: 'answer 503' };
+    const again = { ...BODY, hour: second.hour, kinds: ['daily'], after: BODY.hour };
+    const later = { now: () => new Date('2026-12-21T09:20:00Z') };
+    beforeEach(() => {
+      h.countSweeps.mockResolvedValue(1);
+      h.findSecond.mockResolvedValue(second);
+    });
+
+    it('runs beside the first one, which the turn knows, with one line of the reason and the result', async () => {
+      const run = deps(later);
+      expect(await consumeSweeps([message(again)], run)).toEqual(['done']);
+      expect(h.findSecond.mock.calls[0]![1]).toEqual({ workspaceId: 'acme', customerId: '111', kind: 'daily', since: new Date(BODY.hour) });
+      expect(h.sweep).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({
+          kind: 'daily',
+          turn: { messageId: expect.any(String), again: false, since: new Date(BODY.hour), second },
+        }),
+      );
+      expect(run.limiter.startSweep).toHaveBeenCalledExactlyOnceWith({ workspaceId: 'acme', hour: new Date(second.hour) });
+      expect(logs).toContainEqual([
+        'info',
+        'Second try of a daily check',
+        { workspaceId: 'acme', customerId: '111', hour: second.hour, reason: 'answer 503', result: 'ok' },
+      ]);
+    });
+
+    it('does not warn again of a set-up of the rules that waits for a person: the first check of the day did', async () => {
+      h.stuck.mockResolvedValue({ how: 'waits', failures: 4 });
+      expect(await consumeSweeps([message(again)], deps(later))).toEqual(['done']);
+      expect(h.sweep).toHaveBeenCalledOnce();
+      expect(h.stuck).toHaveBeenCalled();
+      expect(logs.filter(([level]) => level === 'warn')).toEqual([]);
+    });
+
+    it('does not run when it ran before, when the first check noted none, or when its day is over', async () => {
+      h.countSweeps.mockResolvedValueOnce(2);
+      expect(await consumeSweeps([message(again)], deps(later))).toEqual(['done']);
+      h.findSecond.mockResolvedValueOnce(null);
+      expect(await consumeSweeps([message(again)], deps(later))).toEqual(['done']);
+      h.findSecond.mockResolvedValueOnce({ ...second, of: '2026-12-21T05:00:00.000Z' });
+      expect(await consumeSweeps([message(again)], deps(later))).toEqual(['done']);
+      expect(await consumeSweeps([message(again)], deps({ now: () => new Date('2026-12-22T00:01:00Z') }))).toEqual(['done']);
+      expect(h.sweep).not.toHaveBeenCalled();
+    });
+
+    it('is not for the message of the first check that comes twice, and an account that is off meanwhile gets none', async () => {
+      expect(await consumeSweeps([message({ ...BODY, kinds: ['daily'] })], deps(later))).toEqual(['done']);
+      const off = deps({ ...later, resolve: vi.fn(async () => ({ config: { ...config, enabled: false } as never, client: {} as never })) });
+      expect(await consumeSweeps([message(again)], off)).toEqual(['dropped']);
+      expect(h.sweep).not.toHaveBeenCalled();
+    });
+
+    it('only the check of the hour in the schedule may note one: a person who starts one in another hour sends the same message', async () => {
+      h.countSweeps.mockResolvedValue(0);
+      const schedules = { timeZone: 'UTC', hourly: '7 * * * *', daily: '20 6 * * *', weekly: null };
+      const resolve = (own: object) => vi.fn(async () => ({ config: config as never, client: {} as never, ...own }));
+      const run = (hour: string, own: object) =>
+        consumeSweeps([message({ ...BODY, hour, kinds: ['daily'] })], deps({ ...later, resolve: resolve(own) }));
+      await run('2026-12-21T06:00:00.000Z', { schedules });
+      await run('2026-12-21T07:00:00.000Z', { schedules });
+      await run('2026-12-21T06:00:00.000Z', { schedules: { ...schedules, daily: null } });
+      await run('2026-12-21T06:00:00.000Z', {});
+      expect(h.sweep.mock.calls.map(([{ turn }]) => turn.planned)).toEqual([true, false, false, false]);
+    });
   });
 
   it('drops a wrong body without a retry, and the others of the batch still run', async () => {
@@ -208,6 +283,24 @@ describe('consumeSweeps', () => {
       "Madison's own rules were not tried again",
       expect.objectContaining({ error: 'the table is locked' }),
     ]);
+  });
+  it('warns of a set-up of the rules that stopped each hour, and of one that waits for a person with the daily check only', async () => {
+    const hourly = () => message({ ...BODY, kinds: ['hourly'] });
+    const said = () => logs.filter(([, line]) => String(line).startsWith('A set-up of the rules'));
+    h.stuck.mockResolvedValueOnce({ how: 'stopped', failures: 2 });
+    await consumeSweeps([hourly()], deps());
+    expect(said()).toEqual([['warn', 'A set-up of the rules stopped before its end', { failures: 2 }]]);
+    logs = [];
+    h.stuck.mockResolvedValue({ how: 'waits', failures: 4 });
+    await consumeSweeps([hourly()], deps());
+    expect(said()).toEqual([]);
+    await consumeSweeps([message()], deps());
+    expect(said()).toEqual([['warn', 'A set-up of the rules failed and waits for a person', { failures: 4 }]]);
+    // The look only tells: the try runs without it.
+    h.retryRules.mockClear();
+    h.stuck.mockRejectedValue(new Error('no answer'));
+    expect(await consumeSweeps([message()], deps())).toEqual(['done']);
+    expect(h.retryRules).toHaveBeenCalledTimes(1);
   });
   it('settles the late rules once an hour, only with the setting, and a failure is one line', async () => {
     h.settleLate.mockRejectedValue(new Error('Zernio 500'));

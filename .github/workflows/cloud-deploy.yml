@@ -75,6 +75,8 @@ jobs:
           DEV_REPOSITORY: ${{ vars.CLOUD_DEV_REPOSITORY }}
         run: .github/ci/deploy-target.sh
       - uses: ./.github/actions/setup
+        with:
+          cache: "false"
       # No secret here: the build output may be read by anyone who can read the run.
       - name: Build the Worker
         run: pnpm --filter @madison/web cloud:build
@@ -153,6 +155,8 @@ jobs:
           fetch-depth: 0
       # The install gives wrangler (apps/web's, at the version of the lock file) and the workspace Worker's packages.
       - uses: ./.github/actions/setup
+        with:
+          cache: "false"
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: cloud-web
@@ -232,6 +236,18 @@ jobs:
             echo "::error::The variable CLOUD_URL must be a host of a domain (zone) in this Cloudflare account, not a workers.dev address"
             exit 1
           fi
+      # A deploy creates nothing in Cloudflare: a person makes a new queue or bucket by hand, first. By itself wrangler makes each one
+      # that a config names and the account does not have, so every `wrangler deploy` here has --no-experimental-provision. This
+      # step only reads: a missing queue stops the run before the migrations, not between two Workers.
+      - name: Refuse a queue that does not exist
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          set -euo pipefail
+          mapfile -d '' configs < <(find apps/web/dist -name wrangler.json -print0)
+          configs+=(infra/worker/wrangler.jsonc apps/scheduler/wrangler.jsonc)
+          node scripts/cloud/hyperdrive.mjs missing-queues "${configs[@]}" 2>&1 | sed -u -E -f "$GITHUB_WORKSPACE/.github/ci/public-log.sed"
       # The database first: the new version may need a new column, and the old one keeps working with an added one.
       # MADISON_MIGRATIONS_URL is the `postgres` login, which may change the schema (the Workers' logins come through
       # Hyperdrive); it changes the database here only.
@@ -345,7 +361,7 @@ jobs:
           echo "Worker secrets set by this deploy: $(jq -r 'keys | join(", ")' "$secrets_file")"
           # The vars that wrangler.jsonc leaves empty ("set at deploy"): the account's R2 endpoint and the account id.
           # wrangler hides --var values in its output.
-          pnpm --dir apps/web exec wrangler deploy --config "$GITHUB_WORKSPACE/infra/worker/wrangler.deploy.json" \
+          pnpm --dir apps/web exec wrangler deploy --no-experimental-provision --config "$GITHUB_WORKSPACE/infra/worker/wrangler.deploy.json" \
             --secrets-file "$secrets_file" \
             --var "R2_ENDPOINT:https://$CLOUDFLARE_ACCOUNT_ID.r2.cloudflarestorage.com" \
             --var "AI_GATEWAY_ACCOUNT_ID:$CLOUDFLARE_ACCOUNT_ID" 2>&1 | sed -u -E -f "$GITHUB_WORKSPACE/.github/ci/public-log.sed"
@@ -436,7 +452,7 @@ jobs:
           # other custom domains. The token needs Zone › Workers Routes › Edit on the zone.
           host="${VAR_BETTER_AUTH_URL#https://}"
           echo "Custom domain: $host"
-          pnpm exec wrangler deploy --secrets-file "$secrets_file" "${vars[@]}" --domain "$host" 2>&1 | sed -u -E -f "$GITHUB_WORKSPACE/.github/ci/public-log.sed"
+          pnpm exec wrangler deploy --no-experimental-provision --secrets-file "$secrets_file" "${vars[@]}" --domain "$host" 2>&1 | sed -u -E -f "$GITHUB_WORKSPACE/.github/ci/public-log.sed"
       # The scheduler's Worker (apps/scheduler/wrangler.jsonc): the hourly cron and the sweeps' queue consumer, after the
       # database and the app. Its config, with the Hyperdrive ids set, is written as JSON beside its wrangler.jsonc.
       - name: Deploy the scheduler Worker
@@ -478,7 +494,7 @@ jobs:
           fi
           echo "Worker secrets set by this deploy: $(jq -r 'keys | join(", ")' "$secrets_file")"
           # Its only var, MADISON_MODE, is in its config. No ZERNIO_URL, as for the app: both use Zernio's public address.
-          pnpm exec wrangler deploy --config wrangler.deploy.json --secrets-file "$secrets_file" 2>&1 | sed -u -E -f "$GITHUB_WORKSPACE/.github/ci/public-log.sed"
+          pnpm exec wrangler deploy --no-experimental-provision --config wrangler.deploy.json --secrets-file "$secrets_file" 2>&1 | sed -u -E -f "$GITHUB_WORKSPACE/.github/ci/public-log.sed"
       - name: Smoke check
         id: health
         env:

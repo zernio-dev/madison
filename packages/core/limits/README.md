@@ -8,21 +8,21 @@ The hosting platform has no hard billing cap, so Madison enforces its own caps. 
 
 The defaults are public and live in `policy.ts`. The hosted service sets its own values with the `MADISON_CAP_*` variables (`packages/config/.env.schema`), as variables or secrets of the Workers that read them: the app Worker (the admin page, the sign-up) and the workspace Worker (the object's turns, jobs and sweeps). Give a per-workspace cap the same value on both, or the admin page shows another number than the object enforces. The hosted deploy (`.github/workflows/cloud-deploy.yml`) sets only `MADISON_CAP_SIGNUPS_PER_DAY`, on the app Worker, from its GitHub variable, and 200 (the default) when that is not set; 0 closes sign-ups (only members and invite links get in). A wrong value throws `CapConfigError`; it never becomes "no cap".
 
-| Cap                          | Default                                     | When it is reached                                                              |
-| ---------------------------- | ------------------------------------------- | ------------------------------------------------------------------------------- |
-| Infra spend per workspace    | $2 per month                                | Chat and jobs pause until next month; reads stay open                           |
-| Sandbox time                 | 2 h awake per day, 4 sandboxes at once      | A turn or job is stopped with a message; a new one is refused until 00:00 UTC   |
-| Turn and job length          | 10 min per turn, 15 min per job             | It is stopped with a message                                                    |
-| Turns                        | 60 per hour, 300 per day                    | "You reached Madison's limit (...). It starts again at 2026-12-21 15:00 UTC."   |
-| Sweeps and jobs              | 1 sweep per hour, 20 job runs per day       | The run waits in its queue (`queue: true`)                                      |
-| Storage                      | 500 MB brain and images, 25 MB per file     | The upload is refused                                                           |
-| Web fetches                  | 200 pages per day (web_fetch)               | web_fetch is refused until 00:00 UTC                                            |
-| Web searches                 | 5 per chat turn, on the workspace's own key | The model request is refused for the rest of the run                            |
-| Model tokens                 | 2M per day, on the workspace's own key      | The call is refused until 00:00 UTC                                             |
-| Sign-ups (all workspaces)    | 200 per day                                 | New people join the waitlist                                                    |
-| Kill switch (all workspaces) | $100 of infra per day                       | Sign-ups pause, new jobs queue, staff get one page that day; chat keeps working |
+| Cap                          | Default                                     | When it is reached                                                                |
+| ---------------------------- | ------------------------------------------- | --------------------------------------------------------------------------------- |
+| Infra spend per workspace    | $2 per month                                | Chat and jobs pause until next month; reads stay open                             |
+| Sandbox time                 | 2 h awake per day, 4 sandboxes at once      | A turn or job is stopped with a message; a new one is refused until 00:00 UTC     |
+| Turn and job length          | 10 min per turn, 15 min per job             | It is stopped with a message                                                      |
+| Turns                        | 60 per hour, 300 per day                    | "This workspace reached its limit of 60 messages an hour. It starts again at ..." |
+| Sweeps and jobs              | 1 sweep per hour, 20 job runs per day       | The run waits in its queue (`queue: true`)                                        |
+| Storage                      | 500 MB brain and images, 25 MB per file     | The upload is refused                                                             |
+| Web fetches                  | 200 pages per day (web_fetch)               | web_fetch is refused until 00:00 UTC                                              |
+| Web searches                 | 5 per chat turn, on the workspace's own key | The model request is refused for the rest of the run                              |
+| Model tokens                 | 2M per day, on the workspace's own key      | The call is refused until 00:00 UTC                                               |
+| Sign-ups (all workspaces)    | 200 per day                                 | New people join the waitlist                                                      |
+| Kill switch (all workspaces) | $100 of infra per day                       | Sign-ups pause, new jobs queue, staff get one page that day; chat keeps working   |
 
-A message says the exact moment in UTC, with the zone (`try again at 2026-12-22 00:00 UTC`), so it is right in a history or an email too. The app's pages show it in the person's own time, with the day when it is not today (`retry-time.ts`). The windows themselves are UTC hours, days and months.
+A message says the exact moment in UTC, with the zone (`It starts again at 2026-12-22 00:00 UTC`), so it is right in a history or an email too. The app's pages show it in the person's own time, with the day when it is not today (`retry-time.ts`). The windows themselves are UTC hours, days and months.
 
 ## Stop the whole service
 

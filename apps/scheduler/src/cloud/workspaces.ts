@@ -5,6 +5,8 @@ import { madisonSweeps } from '@madison/core/db/schema/madison-sweeps';
 import { madisonWorkspaceSettings, madisonWorkspaces } from '@madison/core/db/schema/madison-tenancy';
 import { parseCompanyConfig } from '@madison/core/madison/company-schema';
 import { cloudMode } from '@madison/core/madison/install-mode';
+import { listSecondChecks } from '@madison/core/madison/repositories/ended-sweeps';
+import type { SecondCheck } from '@madison/core/madison/second-check';
 import type { CloudWorkspace } from './dispatch';
 
 export interface WorkspaceReadLogger {
@@ -15,8 +17,8 @@ export interface WorkspaceReadLogger {
 export interface WorkspaceReads {
   /** The ids of the `active` workspaces. */
   listIds(): Promise<string[]>;
-  /** A workspace's company settings, read in that workspace; null before set-up writes them. And its last hourly checks. */
-  readSettings(workspaceId: string): Promise<{ settings: unknown; lastChecks: LastChecks }>;
+  /** A workspace's company settings, read in that workspace; null before set-up writes them. And its last hourly checks, and the second tries that wait. */
+  readSettings(workspaceId: string): Promise<{ settings: unknown; lastChecks: LastChecks; secondChecks: ReadonlyMap<string, SecondCheck> }>;
 }
 
 /** When the last hourly check of each ad account started. One with none in the last days is not in it. */
@@ -50,7 +52,7 @@ export function poolWorkspaceReads(settings: Record<string, string | undefined>)
             .from(madisonWorkspaceSettings)
             .where(eq(madisonWorkspaceSettings.workspaceId, workspaceId))
             .limit(1);
-          if (!row?.settings) return { settings: null, lastChecks: new Map() };
+          if (!row?.settings) return { settings: null, lastChecks: new Map(), secondChecks: new Map() };
           const checks = await db
             .select({ customerId: madisonSweeps.customerId, startedAt: max(madisonSweeps.startedAt) })
             .from(madisonSweeps)
@@ -64,6 +66,7 @@ export function poolWorkspaceReads(settings: Record<string, string | undefined>)
             .groupBy(madisonSweeps.customerId);
           return {
             settings: row.settings,
+            secondChecks: await listSecondChecks(db, { workspaceId, now: new Date() }),
             lastChecks: new Map(checks.flatMap(({ customerId, startedAt }) => (startedAt ? [[customerId, startedAt]] : []))),
           };
         },
@@ -93,7 +96,7 @@ export async function readCloudWorkspaces(
       if (isWorkspaceDeleted(error)) return null;
       throw error;
     }
-    const { settings, lastChecks } = found;
+    const { settings, lastChecks, secondChecks } = found;
     if (!isObject(settings) || !Array.isArray(settings.accounts) || settings.accounts.length === 0) return null;
     let company: ReturnType<typeof parseCompanyConfig>;
     try {
@@ -116,10 +119,12 @@ export async function readCloudWorkspaces(
         daily: company.schedules.daily,
         weekly: company.schedules.weekly,
       },
-      accounts: (company.accounts ?? []).map(({ customerId, enabled }) => ({
+      accounts: (company.accounts ?? []).map(({ customerId, enabled, timeZone }) => ({
         customerId,
         enabled: enabled ?? true,
         lastCheckAt: lastChecks.get(customerId) ?? null,
+        timeZone,
+        ...(secondChecks.has(customerId) && { second: secondChecks.get(customerId) }),
       })),
     };
   };

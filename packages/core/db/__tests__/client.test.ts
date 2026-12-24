@@ -43,6 +43,32 @@ describe('createPool', () => {
     expect(warn).toHaveBeenCalledWith('Postgres connection lost', { error });
   });
 
+  it('says nothing of a closed socket on an idle connection, and still warns of it on one in use and of every other error', () => {
+    const warn = vi.spyOn(logger, 'warn').mockImplementation(() => {});
+    const pool = createPool(CONNECTION_STRING);
+    const { client } = fakeClient(() => Promise.resolve());
+    const closed = new TypeError('This socket has been closed.');
+    // As pg-pool does it: an idle connection tells its own listener, and then the pool.
+    const failIdle = (error: Error) => {
+      client.emit('error', error);
+      pool.emit('error', error, client);
+    };
+    pool.emit('connect', client);
+    pool.emit('acquire', client);
+    client.emit('error', closed);
+    expect(warn.mock.calls).toEqual([['Postgres connection lost', { error: closed }]]);
+    warn.mockClear();
+    pool.emit('release', undefined as unknown as Error, client);
+    expect(() => failIdle(closed)).not.toThrow();
+    expect(warn).not.toHaveBeenCalled();
+    const other = new Error('This socket has been closed. The server went away');
+    failIdle(other);
+    expect(warn.mock.calls).toEqual([
+      ['Postgres connection lost', { error: other }],
+      ['Postgres idle connection lost', { error: other }],
+    ]);
+  });
+
   it('ends a connection whose query timed out, once, and logs why', async () => {
     const warn = vi.spyOn(logger, 'warn').mockImplementation(() => {});
     const pool = createPool(CONNECTION_STRING);

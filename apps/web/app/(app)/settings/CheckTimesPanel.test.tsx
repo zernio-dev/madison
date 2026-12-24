@@ -107,6 +107,19 @@ describe('the times of the checks', () => {
     expect(items.map((item) => item.textContent)).toEqual(['Spend (Google)', 'Spend (Meta)']);
   });
 
+  it('names no alert when all are changed and only the settings are not saved', async () => {
+    alerts = { change: ['1 - Spend'], kept: [], closes: false, refused: [], version: 'v1' };
+    const problem = 'The alerts are changed, but the settings are not saved: Zernio took too long.';
+    saves = [{ saved: false, changed: 1, old: [], kept: [], problem, settings: { ...plain, alertsBehind: true } }];
+    show();
+    await chooseNine();
+    await userEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name: 'Save' }));
+    const alert = within(await screen.findByRole('alert'));
+    expect(alert.getByText(problem)).toBeTruthy();
+    expect(alert.queryByText(/Still as before/)).toBeNull();
+    expect(alert.getByRole('button', { name: 'Try again' })).toBeTruthy();
+  });
+
   it('names the alerts that are left when Zernio stops half way, with Try again', async () => {
     alerts = { change: ['1 - Spend', '2 - Clicks'], kept: [], closes: false, refused: [], version: 'v1' };
     const stopped = {

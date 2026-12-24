@@ -57,8 +57,8 @@ export function allowedCall(call: { toolName: string; input: Record<string, unkn
 }
 
 /** The events that still count: `session.rewound` takes away those from its cut on. In the order of the chat. */
-export function currentEvents(events: Iterable<ChatEvent>): ChatEvent[] {
-  const kept: ChatEvent[] = [];
+export function currentEvents<E extends Pick<ChatEvent, 'seq' | 'type' | 'payload'>>(events: Iterable<E>): E[] {
+  const kept: E[] = [];
   for (const event of events) {
     const from = event.payload.seq;
     if (event.type === 'session.rewound' && typeof from === 'number') while (kept.length > 0 && kept.at(-1)!.seq >= from) kept.pop();

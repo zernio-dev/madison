@@ -10,7 +10,15 @@ import { NoAnswerError } from '@/libs/timed-fetch';
 
 import { MADISON_PLATFORM_LABELS } from '../platform';
 
-import { chooseAdAccount, DoInZernioFirst, forgetAdAccount, listAdAccounts, startConnect } from './connect-api';
+import {
+  chooseAdAccount,
+  DoInZernioFirst,
+  forgetAdAccount,
+  listAdAccounts,
+  makeUsualAlerts,
+  startConnect,
+  ZernioChanged,
+} from './connect-api';
 import { rememberLogin } from './started-login';
 
 /** What the person does or waits for on the row. */
@@ -29,6 +37,8 @@ export type ConnectStep =
 export interface RowProblem {
   text: string;
   retry: () => void;
+  /** The name of the button, where it does another thing than the step that failed. */
+  retryText?: string;
   /** What shows that it is over: a login of the platform, or another ad account (a save with no answer that was done). */
   overWith: 'login' | 'account' | null;
   /** The page of Zernio where the person does what is missing. The row's own button starts the login again. */
@@ -144,7 +154,9 @@ export function useConnectAds({
     } catch (error) {
       setProblem({
         text: reasonOf(error),
-        retry: () => void save(work, said),
+        ...(error instanceof ZernioChanged
+          ? { retry: () => void showAccounts(), retryText: 'Load again' }
+          : { retry: () => void save(work, said) }),
         overWith: error instanceof NoAnswerError ? 'account' : null,
       });
     } finally {
@@ -187,6 +199,8 @@ export function useConnectAds({
     connect,
     choose: (account: AdAccountChoice) =>
       save(() => chooseAdAccount(platform, account), `${label}: ${account.name ?? account.customerId} is chosen.`),
+    makeUsual: (account: Pick<AdAccountChoice, 'connectionId' | 'customerId'>) =>
+      save(() => makeUsualAlerts(platform, account), `${label}: Madison makes the usual alerts now.`),
     askChange: (to: AdAccountChoice) => setStep({ kind: 'change', to }),
     askRemove: () => setStep({ kind: 'remove' }),
     forget: () => save(() => forgetAdAccount(platform), `${label}: the ad account is removed.`),

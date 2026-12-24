@@ -1,16 +1,20 @@
 // @vitest-environment jsdom
+import type { ReactElement } from 'react';
 import { act, cleanup, fireEvent, render, type RenderOptions, screen, within } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AdsConnection, SetupAnswer } from '@madison/core/madison';
 
 import { AdAccountsView } from '../ad-accounts/AdAccountsView';
+import { toast } from '@/components/ui/sonner';
+import { AccessBar } from '../settings/AccessBar';
 import { SetupPage } from './SetupPage';
 import { forgetLogin, rememberLogin, startedLogin } from './started-login';
 
 vi.mock('next/navigation', () => ({
   usePathname: () => '/ad-accounts',
   useRouter: () => ({ refresh: vi.fn(), push: vi.fn(), replace: vi.fn() }),
+  useSearchParams: () => new URLSearchParams(),
 }));
 
 const STATE = 'a'.repeat(32);
@@ -51,6 +55,7 @@ const ACME = {
   businessName: null,
   currency: 'EUR',
   timeZone: 'Europe/Madrid',
+  inUse: true,
 };
 const login = (status: 'connected' | 'failed' | 'pending', message: string | null = null, platform = 'google') =>
   Response.json({ platform, status, message });
@@ -271,7 +276,7 @@ describe('coming back from the login of an ad platform', () => {
   });
 
   it('a check that Zernio refuses, as Madison’s own connection ended, has the one button to connect it again', async () => {
-    const error = 'Madison’s connection with Zernio does not work any more. Connect Zernio again.';
+    const error = 'Your Zernio connection has ended. Connect again: your settings stay.';
     logins = [() => Response.json({ error, details: { zernioPage: 'connection' } }, { status: 409 })];
     rememberLogin({ state: STATE, platform: 'google', again: false });
     comeBackTo(`?connect=${STATE}`);
@@ -308,6 +313,232 @@ describe('coming back from the login of an ad platform', () => {
     await row('Google Ads');
     expect(screen.queryByText('Hello')).toBeNull();
     expect(looks()).toEqual([]);
+  });
+});
+
+describe('back from a new login of an ad account that is chosen already', () => {
+  const ENDED: AdsConnection = { ...ad('google'), state: 'reconnect', customerId: '123' };
+  const WORKS: AdsConnection = { ...ENDED, state: 'connected', adAccountName: 'Acme' };
+  const worked = (more: object = {}) => Response.json({ platform: 'google', status: 'connected', message: null, ...more });
+  const STILL_USES =
+    'The new login is connected, but ad account 123 still uses the one that ended. Try again with the login of this ad account.';
+  /** Each state that the row shows, in order. */
+  let states: string[];
+  let watch: MutationObserver;
+  const scrolls = vi.fn();
+  /** `then`: what each look at Zernio answers after the first one of the page. `quick`: that first one did not wait for Zernio. */
+  const back = (then = async () => Response.json(current), quick = false, page?: ReactElement) => {
+    current = { ...setup, ads: [ENDED, ad('meta')] };
+    let first = true;
+    setupAnswers = () => {
+      if (!first) return then();
+      first = false;
+      return Promise.resolve(Response.json(quick ? { ...current, later: true } : current));
+    };
+    rememberLogin({ state: STATE, platform: 'google', again: true });
+    comeBackTo(`?connect=${STATE}&connected=googleads`);
+    open(page);
+  };
+  const said = vi.spyOn(toast, 'success');
+  const saysBack = () =>
+    vi.waitFor(() => expect(said).toHaveBeenCalledExactlyOnceWith('Google Ads is connected again.', { duration: 4000 }));
+  const settled = () => vi.waitFor(() => expect(screen.queryByText('Connecting your account…')).toBeNull(), { timeout: 5000 });
+
+  beforeEach(() => {
+    states = [];
+    watch = new MutationObserver(() => {
+      const shown = screen.queryByRole('group', { name: 'Google Ads' });
+      for (const label of ['Connection ended', 'Connected', 'Old connection'])
+        if (shown && within(shown).queryByText(label) && states.at(-1) !== label) states.push(label);
+    });
+    watch.observe(document.body, { subtree: true, childList: true, characterData: true });
+    accounts = () => Response.json({ adAccounts: [{ ...ACME, loginEnded: true }] });
+    scrolls.mockClear();
+    said.mockClear();
+    Object.assign(Element.prototype, { scrollIntoView: scrolls });
+  });
+  afterEach(() => {
+    watch.disconnect();
+    Reflect.deleteProperty(Element.prototype, 'scrollIntoView');
+  });
+
+  it('it worked: says so once Zernio shows the login of this ad account as working', async () => {
+    let answer: () => void = () => {};
+    logins = [() => worked({ ofChosen: true })];
+    back(() => new Promise((resolve) => (answer = () => resolve(Response.json({ ...current, ads: [WORKS, ad('meta')] })))));
+    const google = await row('Google Ads');
+    await google.findByText('Connecting your account…');
+    await vi.waitFor(() => expect(asked.filter((url) => url === '/api/setup').length).toBeGreaterThan(1));
+    // The login ended well, and nobody has looked at the ad account yet.
+    expect(said).not.toHaveBeenCalled();
+    expect(google.queryByText('Connected')).toBeNull();
+    act(() => answer());
+    await saysBack();
+    expect((await row('Google Ads')).getByText('Connected')).toBeTruthy();
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(scrolls).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['another login', { ofChosen: false }, STILL_USES],
+    [
+      'Zernio does not say which',
+      {},
+      'The new login is connected, but ad account 123 still needs its own login. Try again with the login of this ad account.',
+    ],
+    [
+      'the same login, that Zernio still has as ended',
+      { ofChosen: true },
+      'Zernio still says that the Google Ads connection has ended. Try again.',
+    ],
+  ])('the ad account has the ended login all the same: %s', async (_name, more, text) => {
+    // The row is there before the login has its answer, and Zernio needs a moment for the look after it.
+    let answer: () => void = () => {};
+    logins = [
+      () => new Promise((resolve) => (answer = () => resolve(worked(more)))),
+      () => Response.json({ url: '#login', state: 'b'.repeat(32) }),
+    ];
+    back(() => new Promise((resolve) => setTimeout(() => resolve(Response.json(current)), 50)));
+    await (await row('Google Ads')).findByText('Connection ended');
+    act(() => answer());
+    expect(await screen.findByText(text)).toBeTruthy();
+    // At no moment it looked as if the ad account was back.
+    expect(states).toEqual(['Connection ended']);
+    expect(said).not.toHaveBeenCalled();
+    expect(scrolls).toHaveBeenCalledExactlyOnceWith({ block: 'nearest' });
+    fireEvent.click((await row('Google Ads')).getByRole('button', { name: /^Try again/ }));
+    await vi.waitFor(() => expect(startedLogin()).toMatchObject({ state: 'b'.repeat(32), again: true }));
+  });
+
+  it('keeps the problem and its button while the list of ad accounts is read again, when the person comes back to the window', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    logins = [() => worked({ ofChosen: false })];
+    back();
+    await screen.findByText(STILL_USES);
+    const lists = () => asked.filter((url) => url.startsWith('/api/setup/ad-accounts')).length;
+    const before = lists();
+    accounts = () => new Promise<Response>(() => {});
+    await later(40_000);
+    act(() => {
+      window.dispatchEvent(new Event('visibilitychange'));
+    });
+    await vi.waitFor(() => expect(lists()).toBeGreaterThan(before));
+    await later(1000);
+    expect(screen.getByText(STILL_USES)).toBeTruthy();
+    const again = (await row('Google Ads')).getByRole('button', { name: /^Try again/ });
+    expect(again.hasAttribute('disabled') || again.getAttribute('aria-busy') === 'true').toBe(false);
+    vi.useRealTimers();
+  });
+
+  it('another login that reaches the ad account: offers the switch, and no other login', async () => {
+    // The list that the page asked for before the login ended never comes. The one after it has the new connection.
+    const reaches = () => Response.json({ adAccounts: [{ ...ACME, inUse: undefined, connectionId: 'd'.repeat(24) }] });
+    const lists = [
+      () => new Promise<Response>(() => {}),
+      () => new Promise<Response>((resolve) => setTimeout(() => resolve(reaches()), 50)),
+    ];
+    accounts = () => (lists.length > 1 ? lists.shift()! : lists[0]!)();
+    let answer: () => void = () => {};
+    logins = [() => new Promise((resolve) => (answer = () => resolve(worked({ ofChosen: false }))))];
+    back();
+    await (await row('Google Ads')).findByText('Connection ended');
+    await vi.waitFor(() => expect(lists).toHaveLength(1));
+    let told = false;
+    const tells = new MutationObserver(() => (told ||= screen.queryByText(STILL_USES) !== null));
+    tells.observe(document.body, { subtree: true, childList: true, characterData: true });
+    act(() => answer());
+    expect(await (await row('Google Ads')).findByRole('button', { name: 'Switch connection of Google Ads' })).toBeTruthy();
+    await settled();
+    tells.disconnect();
+    // Not for a moment either.
+    expect(told).toBe(false);
+    expect(screen.queryByText(STILL_USES)).toBeNull();
+    expect(states).toEqual(['Connection ended', 'Old connection']);
+  });
+
+  it.each([
+    ['a full look before it', false],
+    ['a quick look before it, that says nothing about the new login', true],
+  ])('the look at the ad account has no answer: says so, and Try again only looks again: %s', async (_name, quick) => {
+    logins = [() => worked({ ofChosen: false })];
+    back(async () => Response.json({ error: 'down' }, { status: 502 }), quick);
+    const google = await row('Google Ads');
+    expect(await google.findByText('Madison could not check the Google Ads login. Try again.')).toBeTruthy();
+    expect(said).not.toHaveBeenCalled();
+    current = { ...current, ads: [WORKS, ad('meta')] };
+    setupAnswers = async () => Response.json(current);
+    fireEvent.click(google.getByRole('button', { name: /^Try again/ }));
+    await saysBack();
+    expect(looks()).toHaveLength(1);
+  });
+
+  it.each([
+    [
+      'the person did not allow it',
+      { message: 'access_denied', denied: true },
+      'The new Google Ads login is not connected, because access was not allowed. Try again and allow access to your ad accounts.',
+    ],
+    ['the platform refused', { message: 'Google said no.' }, 'The new Google Ads login is not connected. Google said no.'],
+  ])('it failed: %s', async (_name, more, text) => {
+    logins = [() => Response.json({ platform: 'google', status: 'failed', ...more })];
+    back();
+    expect(await (await row('Google Ads')).findByText(text)).toBeTruthy();
+    expect(states).toEqual(['Connection ended']);
+    expect(scrolls).toHaveBeenCalledOnce();
+  });
+
+  describe('with the bar over the page, that has the same login', () => {
+    const page = (
+      <AccessBar>
+        <AdAccountsView canChange />
+      </AccessBar>
+    );
+    const BAR = 'Your Google Ads connection has ended. Madison can’t check these ads.';
+    beforeEach(() => {
+      const others = globalThis.fetch;
+      const zernioLogin = {
+        state: 'connected',
+        workspaceName: 'Acme',
+        mayWrite: true,
+        readOnlyChosen: false,
+        barClosed: false,
+        connectedBy: 'u',
+      };
+      const keys = { keys: {}, model: { provider: 'claude', model: null }, canStore: true, canChange: true, zernioLogin };
+      vi.stubGlobal('fetch', async (...ask: Parameters<typeof fetch>) =>
+        String(ask[0]) === '/api/settings/keys' ? Response.json(keys) : others(...ask),
+      );
+    });
+
+    it('it worked: the bar goes with the ended login of the row', async () => {
+      let answer: () => void = () => {};
+      logins = [() => new Promise((resolve) => (answer = () => resolve(worked({ ofChosen: true }))))];
+      back(async () => Response.json({ ...current, ads: [WORKS, ad('meta')] }), false, page);
+      await screen.findByText(BAR);
+      act(() => answer());
+      await saysBack();
+      await vi.waitFor(() => expect(screen.queryByText(BAR)).toBeNull());
+      expect((await row('Google Ads')).getByText('Connected')).toBeTruthy();
+    });
+
+    it('another login: the bar stays, and the row says why', async () => {
+      logins = [() => worked({ ofChosen: false })];
+      back(undefined, false, page);
+      expect(await screen.findByText(STILL_USES)).toBeTruthy();
+      expect(await screen.findByText(BAR)).toBeTruthy();
+      expect(said).not.toHaveBeenCalled();
+    });
+  });
+
+  it('does not move the page of a person who scrolled it already', async () => {
+    let answer: (response: Response) => void = () => {};
+    logins = [() => new Promise<Response>((resolve) => (answer = resolve))];
+    back();
+    await row('Google Ads');
+    fireEvent.scroll(document.body.firstElementChild!);
+    answer(login('failed', 'Google said no.'));
+    expect(await screen.findByText('The new Google Ads login is not connected. Google said no.')).toBeTruthy();
+    expect(scrolls).not.toHaveBeenCalled();
   });
 });
 

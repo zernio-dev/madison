@@ -9,6 +9,7 @@ const h = vi.hoisted(() => ({
   loadZernioKey: vi.fn(),
   readCompanyStatus: vi.fn(),
   readStoryRecord: vi.fn(),
+  hadFirstChecks: vi.fn(),
   nextRuns: { hourly: '2026-12-20T17:07:00.000Z', daily: '2026-12-21T05:20:00.000Z', weekly: null, timeZone: 'Europe/Madrid' },
 }));
 vi.mock('@madison/core/logger', () => ({ logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() } }));
@@ -19,7 +20,8 @@ vi.mock('@madison/core/madison', () => ({
   loadZernioKey: h.loadZernioKey,
   readCompanyStatus: h.readCompanyStatus,
   readStoryRecord: h.readStoryRecord,
-  storyOf: ({ record }: { record: unknown }) => ({ record }),
+  hadFirstChecks: h.hadFirstChecks,
+  storyOf: ({ record }: { record: object }) => ({ record, ...('current' in record ? { current: record.current } : {}) }),
 }));
 vi.mock('@madison/core/madison/setup/next-runs', () => ({ nextRunsNow: () => h.nextRuns }));
 vi.mock('@madison/core/db', () => ({ getDb: vi.fn() }));
@@ -93,6 +95,15 @@ describe('/api/setup', () => {
     const answer = await (await GET(look())).json();
     expect(answer.story).toBeNull();
     expect(answer.nextRuns).toEqual(nextRuns);
+  });
+  it('says on the last step only that the first check ran', async () => {
+    h.hadFirstChecks.mockResolvedValue(true);
+    expect(await (await GET(look())).json()).not.toHaveProperty('checked');
+    expect(h.hadFirstChecks).not.toHaveBeenCalled();
+    h.readStoryRecord.mockResolvedValue({ ...record, current: 'done' });
+    expect(await (await GET(look())).json()).toMatchObject({ checked: true });
+    h.hadFirstChecks.mockResolvedValue(false);
+    expect(await (await GET(look())).json()).not.toHaveProperty('checked');
   });
   it('answers 401 to a caller who is logged out', async () => {
     h.requireStaffApi.mockRejectedValue(new ApiError({ code: ErrorCodes.MISSING_CREDENTIALS, status: 401, message: 'Log in first' }));

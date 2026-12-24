@@ -7,7 +7,8 @@ import type { SetupAnswer, ZernioKeyStatus } from '@madison/core/madison';
 import { PROVIDER_LABELS } from '@madison/core/madison/providers/providers';
 
 import { Button } from '@/components/ui/button';
-import { KeyRound, Plug } from '@/components/ui/icons';
+import { ZernioMark } from '@/components/shell/ZernioLogo';
+import { KeyRound } from '@/components/ui/icons';
 import { PlatformTile } from '@/libs/platform-icons';
 
 import { codexLoginOf, type CodexUses } from '../model-provider/codex-login';
@@ -262,11 +263,11 @@ function ZernioState({
 }) {
   return (
     <ConnectionRow
-      icon={<PlatformTile platform="zernio" glyph={Plug} />}
+      icon={<PlatformTile platform="zernio" glyph={ZernioMark} />}
       title="Zernio"
       detail={describeKey(status)}
       // The pill says the state, and the button beside it what to do.
-      text={status?.source === 'reconnect' ? { ...text, label: 'Login ended' } : text}
+      text={status?.source === 'reconnect' ? { ...text, label: 'Connection ended' } : text}
       actions={actions}
     >
       {children}

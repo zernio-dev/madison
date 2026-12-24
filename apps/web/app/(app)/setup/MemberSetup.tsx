@@ -15,7 +15,7 @@ import { keepAskedPage, takeAskedPage } from '@/libs/setup/after-setup';
 import { useCloudKeys } from '../settings/cloud-keys-api';
 import { MemberNote, ownersNamed } from '../settings/MemberNote';
 import { useWorkspacePeople } from '../settings/workspace-people';
-import { CANNOT_MAKE_ALERTS } from '../settings/ZernioLoginField';
+import { VIEWS_ONLY } from '../settings/ZernioLoginField';
 import { OWNER_ALLOWS } from '../unwatched';
 
 /** The owner finishes the set-up in another browser: this page asks the server again until then. */
@@ -74,7 +74,7 @@ function MemberStatus() {
       <MemberNote />
       {keys?.zernioLogin?.state === 'connected' && !keys.zernioLogin.mayWrite ? (
         <p className="text-sm text-foreground">
-          {CANNOT_MAKE_ALERTS} {OWNER_ALLOWS}
+          {VIEWS_ONLY} {OWNER_ALLOWS}
         </p>
       ) : null}
       {rows.length > 0 ? (

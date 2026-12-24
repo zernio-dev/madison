@@ -34,7 +34,7 @@ export {
   madisonSweepBodySchema,
 } from './schemas';
 export { setCampaignNote } from './services/set-campaign-note';
-export { startFirstChecks } from './services/first-check';
+export { hadFirstChecks, startFirstChecks } from './services/first-check';
 export { requestSweep } from './services/request-sweep';
 export { requestReview, requestSignalReview } from './services/request-review';
 export { type AlertFacts, readAlertFacts } from './services/read-alert-facts';

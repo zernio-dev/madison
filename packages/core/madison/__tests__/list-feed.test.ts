@@ -5,6 +5,7 @@ const h = vi.hoisted(() => ({
   listEventScopes: vi.fn(),
   findLatestSweepsPerKind: vi.fn(),
   findFirstGoodSweeps: vi.fn(),
+  hasJudgedDaily: vi.fn(),
   findLatestSnapshot: vi.fn(),
   listAdSetNames: vi.fn(),
   listJobCosts: vi.fn(),
@@ -15,6 +16,7 @@ const h = vi.hoisted(() => ({
   findRulesSetup: vi.fn(),
   findOwnRuleIds: vi.fn(),
   findOwnRules: vi.fn(),
+  readLoginSight: vi.fn(),
 }));
 vi.mock('@madison/core/db', () => ({ getDb: () => ({ fake: true }) }));
 vi.mock('@madison/core/ads', () => ({ listAdSetNames: h.listAdSetNames }));
@@ -24,6 +26,7 @@ vi.mock('../repositories/snapshots.repository', () => ({ findLatestSnapshot: h.f
 vi.mock('../repositories/sweeps.repository', () => ({
   findLatestSweepsPerKind: h.findLatestSweepsPerKind,
   findFirstGoodSweeps: h.findFirstGoodSweeps,
+  hasJudgedDaily: h.hasJudgedDaily,
 }));
 vi.mock('../repositories/sweep-orders', async (original) => ({
   ...(await original<object>()),
@@ -36,6 +39,10 @@ vi.mock('../repositories/own-rules.repository', async (original) => ({
   findOwnRuleIds: h.findOwnRuleIds,
   findOwnRules: h.findOwnRules,
 }));
+vi.mock('../repositories/login-rules.repository', async (original) => ({
+  ...(await original<object>()),
+  readLoginSight: h.readLoginSight,
+}));
 vi.mock('../repositories/agent-jobs.repository', () => ({
   listJobCosts: h.listJobCosts,
   findLastFailedJob: h.findLastFailedJob,
@@ -46,6 +53,7 @@ import { companyConfig } from '../company-config';
 import { parseCompanyConfig } from '../company-schema';
 import { listFeed } from '../feed/list-feed';
 import { madisonConfig } from '../config';
+import { CHECKS_BY_KIND } from '../detectors';
 import { checkOf, madisonRules } from '../rules/definitions';
 import { runInWorkspaceContext } from '../workspace-context-store';
 
@@ -83,9 +91,11 @@ beforeEach(() => {
   h.readSweepOrders.mockResolvedValue({});
   h.readFirstOrders.mockResolvedValue({});
   h.findFirstGoodSweeps.mockResolvedValue(new Map());
+  h.hasJudgedDaily.mockResolvedValue(false);
   h.findRulesSetup.mockResolvedValue(null);
   h.findOwnRuleIds.mockResolvedValue(null);
   h.findOwnRules.mockResolvedValue(null);
+  h.readLoginSight.mockResolvedValue({ seen: null, none: null });
   h.findLatestSnapshot.mockResolvedValue({
     id: 'snap',
     takenAt: NOW,
@@ -373,6 +383,35 @@ describe('listFeed', () => {
       expect(zero).toMatchObject({ state: 'not-run', reason: 'Madison adds this alert by itself.' });
     });
 
+    it('says of no alert that Madison adds it, on a login where the last check found none of the others', async () => {
+      vi.stubEnv('MADISON_MODE', 'cloud');
+      const company = parseCompanyConfig({ raw: { ...companyConfig(), workspace: { id: 'zernio' } }, source: 'the settings of the test' });
+      h.findOwnRuleIds.mockResolvedValue({ r1: 'cpc-drift', r2: 'spend-pace (budget change)' });
+      h.readLoginSight.mockImplementation(async (_db: unknown, { socialAccountId }: { socialAccountId: string }) => ({
+        seen: null,
+        none: { login: socialAccountId },
+      }));
+      const old = ended(Object.fromEntries(HOURLY.map((key) => [key, 'rule-missing'])), ['status-flip', 'user-rule']);
+      const { status } = await runInWorkspaceContext({ workspaceId: 'zernio', company, zernioKey: null }, async () => {
+        const made = { state: 'ready', made: 8, failures: 0, problem: null };
+        await read({ [GOOGLE]: old, [META]: old }, { [GOOGLE]: made, [META]: made });
+        return listFeed({ workspaceId: 'zernio', platform: 'google', now: NOW });
+      });
+      expect(status.checks.find(({ key }) => key === 'zero-delivery')).toMatchObject({ state: 'not-set-up' });
+      expect(JSON.stringify(status)).not.toContain('adds this alert');
+    });
+
+    it('never read the note of the login on an own server, so a read that fails takes no page down', async () => {
+      h.findOwnRuleIds.mockResolvedValue({ r1: 'cpc-drift', r2: 'spend-pace (budget change)' });
+      h.readLoginSight.mockRejectedValue(new Error('the database does not answer'));
+      const old = ended(Object.fromEntries(HOURLY.map((key) => [key, 'rule-missing'])), ['status-flip', 'user-rule']);
+      const made = { state: 'ready', made: 8, failures: 0, problem: null };
+      await read({ [GOOGLE]: old, [META]: old }, { [GOOGLE]: made, [META]: made });
+      const { status } = await listFeed({ workspaceId: 'zernio', platform: 'google', now: NOW });
+      expect(status.checks.find(({ key }) => key === 'zero-delivery')).toMatchObject({ state: 'not-set-up' });
+      expect(h.readLoginSight).not.toHaveBeenCalled();
+    });
+
     it('are not there for alerts that Madison adds itself, and the page says why they wait, in the words of now', async () => {
       vi.stubEnv('MADISON_MODE', 'cloud');
       const company = parseCompanyConfig({ raw: { ...companyConfig(), workspace: { id: 'zernio' } }, source: 'the settings of the test' });
@@ -387,8 +426,60 @@ describe('listFeed', () => {
       const zero = status.checks.find(({ key }) => key === 'zero-delivery');
       expect(zero).toMatchObject({
         state: 'not-run',
-        reason: 'Madison may only read in Zernio. An owner can allow changes in Settings, then Madison adds this alert.',
+        reason: 'Madison can only view your ads. An owner can allow changes in Settings, then Madison adds this alert.',
       });
+    });
+
+    it('says that an alert is turned off or deleted when one of its rules is gone and Madison adds the others itself', async () => {
+      vi.stubEnv('MADISON_MODE', 'cloud');
+      const company = parseCompanyConfig({ raw: { ...companyConfig(), workspace: { id: 'zernio' } }, source: 'the settings of the test' });
+      const ruleChecks = { r1: 'cpc-drift', r2: 'spend-pace (budget change)' };
+      h.findOwnRuleIds.mockResolvedValue(ruleChecks);
+      h.findOwnRules.mockResolvedValue({ ruleChecks, updatedAt: minutes(-60) });
+      const reasons = { 'spend-pace': 'rule-missing', 'zero-delivery': 'rule-comes', 'cpc-blowout': 'not-made' };
+      const daily = sweepRow({
+        kind: 'daily',
+        startedAt: minutes(-10),
+        summary: { checks: { 'cpc-drift': 'ran' }, counts: {}, sources: {} },
+      });
+      const paceOf = async (ran: string[], said: Record<string, string> = reasons, failures = 0) => {
+        const left = Object.fromEntries(Object.entries(said).filter(([key]) => !ran.includes(key)));
+        const finished = { ...ended(left, ['user-rule', ...ran]).finished, daily };
+        const { status } = await runInWorkspaceContext({ workspaceId: 'zernio', company, zernioKey: null }, async () => {
+          const ready = { state: 'ready', made: 8, failures, problem: null, updatedAt: minutes(-60) };
+          await read({ [GOOGLE]: { finished } }, { [GOOGLE]: ready });
+          return listFeed({ workspaceId: 'zernio', platform: 'google', now: NOW });
+        });
+        return status.checks.find(({ key }) => key === 'spend-pace');
+      };
+      expect(await paceOf(['cpc-blowout'])).toMatchObject({
+        state: 'not-set-up',
+        reason: 'Turned off or deleted in Zernio.',
+        gone: true,
+      });
+      // No other alert worked in that run: Zernio can also have hidden them all.
+      const alone = await paceOf([]);
+      expect(alone).toMatchObject({ state: 'not-set-up' });
+      expect(alone).not.toHaveProperty('gone');
+      // The tries to add the others were used up at that check, so it called them missing too. Nobody deleted the one that was made.
+      const usedUp = { 'spend-pace': 'rule-missing', 'cpc-blowout': 'not-made' };
+      const before = await paceOf(['zero-delivery'], usedUp, 99);
+      expect(before).toMatchObject({ state: 'not-set-up' });
+      expect(before).not.toHaveProperty('gone');
+      // A person repaired the right since: Madison tries again.
+      const since = await paceOf(['zero-delivery'], usedUp, 1);
+      expect(since).toMatchObject({ state: 'not-run', reason: 'Madison adds this alert by itself.' });
+      expect(since).not.toHaveProperty('gone');
+    });
+
+    it('are told also on a self-hosted Madison whose update did not finish, with no table of its own alerts', async () => {
+      const noTable = new Error('Failed query', { cause: Object.assign(new Error('no such relation'), { code: '42P01' }) });
+      const missing = Object.fromEntries([...HOURLY, 'status-flip'].map((key) => [key, 'rule-missing']));
+      for (const read of [h.findOwnRuleIds, h.findOwnRules]) read.mockRejectedValue(noTable);
+      expect(await read({ [GOOGLE]: ended(missing) })).toMatchObject({ state: 'missing', problem: null });
+      // Any other fault of the database is one.
+      for (const read of [h.findOwnRuleIds, h.findOwnRules]) read.mockRejectedValue(new Error('connection lost'));
+      await expect(read({ [GOOGLE]: ended(missing) })).rejects.toThrow('connection lost');
     });
 
     it('says of a check that a person turned its alerts off or deleted them, only when Madison made all of them before that run', async () => {
@@ -445,7 +536,9 @@ describe('listFeed', () => {
 
     it.each([
       ['a run makes it now', { state: 'making', lockedUntil: minutes(5), updatedAt: NOW }, 'making'],
-      ['the run that made it stopped', { state: 'making', lockedUntil: minutes(-1), updatedAt: NOW }, 'missing'],
+      ['the run that made it stopped', { state: 'making', lockedUntil: minutes(-1), updatedAt: minutes(-16) }, 'missing'],
+      ['an order waits on the queue', { state: 'making', lockedUntil: minutes(-3), updatedAt: minutes(-2) }, 'making'],
+      ['an order and the check after it are lost', { state: 'making', lockedUntil: minutes(-101), updatedAt: minutes(-100) }, 'missing'],
       ['made after the last check', { state: 'ready', updatedAt: minutes(-2) }, 'made'],
       ['made before the last check, and gone since', { state: 'ready', updatedAt: minutes(-30) }, 'missing'],
     ])('%s', async (_name, row, state) => {
@@ -602,6 +695,128 @@ describe('listFeed', () => {
         platforms: ['google'],
       });
     });
+  });
+  describe('the daily alerts that no check has judged yet', () => {
+    const GOOGLE = '1234567890';
+    const META = 'act_1234567890';
+    const hourly = sweepRow({ summary: { checks: { 'status-flip': 'ran', 'spend-pace': 'ran' }, counts: {}, sources: {} } });
+    const DAILY = ['cpc-drift', 'conversion-health', 'budget-limited', 'term-cpc-outlier', 'frequency'];
+    /** The last daily check: what it said of each alert; the others ran. */
+    const daily = (skipReasons: Record<string, string>, overrides: object = {}) => {
+      const checks = Object.fromEntries(DAILY.map((key) => [key, key in skipReasons ? 'skipped' : 'ran']));
+      return sweepRow({ kind: 'daily', summary: { checks, counts: {}, sources: {}, skipReasons }, ...overrides });
+    };
+    const every = (reason: string) => Object.fromEntries(DAILY.map((key) => [key, reason]));
+    /** The ad accounts whose daily alerts wait, with the last daily check of each one, and the alerts that Madison made. */
+    const waiting = async (dailyOf: Record<string, object | undefined>, made: string[] = ['cpc-drift']) => {
+      h.findLatestSweepsPerKind.mockImplementation(async (_db: unknown, { customerId }: { customerId: string }) => {
+        const last = dailyOf[customerId];
+        return { latest: {}, finished: { hourly, ...(last && { daily: last }) } };
+      });
+      h.findOwnRuleIds.mockResolvedValue(Object.fromEntries(made.map((check, index) => [`r${index}`, check])));
+      const { accounts } = await listFeed({ workspaceId: 'zernio', now: NOW });
+      return accounts.flatMap(({ platform, dailyWaits }) => (dailyWaits ? [platform] : []));
+    };
+
+    it('wait before the first daily check, and after one that found only new alerts', async () => {
+      expect(await waiting({})).toEqual(['google', 'meta']);
+      expect(await waiting({ [GOOGLE]: daily(every('first-run')), [META]: daily(every('first-run')) })).toEqual(['google', 'meta']);
+    });
+
+    it('wait on the new ad account only, next to one whose daily alerts were judged', async () => {
+      expect(await waiting({ [GOOGLE]: daily({}) })).toEqual(['meta']);
+    });
+
+    it('wait no more after one daily check that worked, whatever became of one alert', async () => {
+      for (const reason of ['first-run', 'not-available', 'rule-missing', 'run-failed', 'run-stale', 'read-failed']) {
+        const one = daily({ 'cpc-drift': reason });
+        expect(await waiting({ [GOOGLE]: one, [META]: one }), reason).toEqual([]);
+      }
+      expect(h.hasJudgedDaily).not.toHaveBeenCalled();
+      // A later one that failed, or that could not read an alert, does not bring it back, also next to a new alert.
+      h.hasJudgedDaily.mockResolvedValue(true);
+      const failed = daily({}, { status: 'failed', summary: null });
+      expect(await waiting({ [GOOGLE]: failed, [META]: failed })).toEqual([]);
+      const mixed = daily({ ...every('not-available'), 'cpc-drift': 'run-failed', 'conversion-health': 'first-run' });
+      expect(await waiting({ [GOOGLE]: mixed, [META]: mixed })).toEqual([]);
+      const none = daily(every('not-available'));
+      expect(await waiting({ [GOOGLE]: none, [META]: none })).toEqual([]);
+    });
+
+    it('wait on after a first daily check that failed, until one has worked', async () => {
+      const failed = daily({}, { status: 'failed', summary: null });
+      expect(await waiting({ [GOOGLE]: failed, [META]: failed })).toEqual(['google', 'meta']);
+      // Next to an ad account whose daily alerts were judged before.
+      h.hasJudgedDaily.mockImplementation(async (_db: unknown, { customerId }: { customerId: string }) => customerId === GOOGLE);
+      expect(await waiting({ [GOOGLE]: failed, [META]: failed })).toEqual(['meta']);
+      // Madison made no daily alert: a check that failed says nothing of one.
+      expect(await waiting({ [GOOGLE]: failed, [META]: failed }, [])).toEqual([]);
+    });
+
+    it('do not wait where Madison made none, as without the right to change alerts', async () => {
+      expect(await waiting({}, [])).toEqual([]);
+      expect(await waiting({}, ['spend-pace (budget change)'])).toEqual([]);
+      const missing = daily(every('rule-missing'));
+      expect(await waiting({ [GOOGLE]: missing, [META]: missing }, [])).toEqual([]);
+    });
+
+    it('do not wait when no daily check comes: the ad account is off, or the daily checks are', async () => {
+      vi.stubEnv('MADISON_MODE', 'cloud');
+      const raw = companyConfig();
+      const inCloud = (over: object) => {
+        const company = parseCompanyConfig({ raw: { ...raw, ...over, workspace: { id: 'zernio' } }, source: 'the settings of the test' });
+        return runInWorkspaceContext({ workspaceId: 'zernio', company, zernioKey: null }, () => waiting({}));
+      };
+      expect(await inCloud({})).toEqual(['google', 'meta']);
+      expect(await inCloud({ accounts: raw.accounts!.map((account) => ({ ...account, enabled: false })) })).toEqual([]);
+      expect(await inCloud({ schedules: { ...raw.schedules, daily: 'off' } })).toEqual([]);
+    });
+
+    it('are no reason for a page that does not open, on a self-hosted Madison with no table of its own alerts', async () => {
+      const noTable = new Error('Failed query', { cause: Object.assign(new Error('no such relation'), { code: '42P01' }) });
+      h.findLatestSweepsPerKind.mockResolvedValue({ latest: {}, finished: { hourly } });
+      h.findOwnRuleIds.mockRejectedValue(noTable);
+      const { accounts } = await listFeed({ workspaceId: 'zernio', now: NOW });
+      expect(accounts.some(({ dailyWaits }) => dailyWaits)).toBe(false);
+    });
+  });
+  it('counts the checks that did not run of each ad account, and none of one that is switched off', async () => {
+    const failed = sweepRow({ status: 'failed' });
+    const ran = sweepRow({
+      summary: {
+        checks: Object.fromEntries(CHECKS_BY_KIND.hourly.map((check) => [check, 'ran'])),
+        counts: {},
+        sources: {},
+      },
+    });
+    const counts = async (google: unknown, meta: unknown, platform?: 'google' | 'meta') => {
+      h.findLatestSweepsPerKind.mockImplementation(async (_db: unknown, { customerId }: { customerId: string }) => {
+        const hourly = customerId === '1234567890' ? google : meta;
+        return { latest: { hourly }, finished: { hourly } };
+      });
+      const { accounts, status } = await listFeed({ workspaceId: 'zernio', platform, now: NOW });
+      return {
+        each: accounts.map(({ checksNotRun }) => checksNotRun),
+        first: status.checks.filter(({ state }) => state === 'skipped').length,
+      };
+    };
+    expect(await counts(ran, ran)).toEqual({ each: [undefined, undefined], first: 0 });
+    // The card has the checks of the first one: the number of the other one says that something is wrong there.
+    const meta = await counts(ran, failed);
+    expect(meta).toEqual({ each: [undefined, expect.any(Number)], first: 0 });
+    expect(meta.each[1]).toBeGreaterThan(0);
+    // The same number as the card has with that platform picked.
+    expect(await counts(ran, failed, 'meta')).toEqual({ each: [meta.each[1]], first: meta.each[1] });
+    const google = await counts(failed, ran);
+    expect(google).toEqual({ each: [google.first, undefined], first: expect.any(Number) });
+    expect(google.first).toBeGreaterThan(0);
+    expect((await counts(failed, failed)).each).toEqual([google.first, meta.each[1]]);
+
+    const raw = companyConfig();
+    const accounts = raw.accounts!.map((account) => ({ ...account, enabled: account.platform === 'meta' }));
+    const company = parseCompanyConfig({ raw: { ...raw, accounts, workspace: { id: 'zernio' } }, source: 'the settings of the test' });
+    const { each } = await runInWorkspaceContext({ workspaceId: 'zernio', company, zernioKey: null }, () => counts(failed, failed));
+    expect(each).toEqual([undefined, meta.each[1]]);
   });
   it('lists the sources the latest finished run of each kind could not read', async () => {
     const daily = sweepRow({

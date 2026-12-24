@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { AREAS, allAreas, areasFor, changedFiles } from './areas.mjs';
+import { AREAS, allAreas, areasFor, changedFiles, filesOf } from './areas.mjs';
 
 const only = (files) =>
   Object.entries(areasFor(files))
@@ -142,4 +142,60 @@ test('ci.yml: the outputs of `changes` are the areas, and `check` needs every ot
     .map((name) => name.trim())
     .filter(Boolean);
   assert.deepEqual(needs.sort(), jobs.filter((job) => job !== 'check').sort());
+});
+
+test('a job has the files of its area, and the files that run every area', () => {
+  const files = filesOf('landing');
+  for (const file of ['/apps/landing/', '/package.json', '/pnpm-lock.yaml', '/.github/ci/', '/.github/workflows/ci.yml'])
+    assert.ok(files.includes(file), file);
+  assert.equal(files.includes('/packages/'), false);
+  assert.throws(() => filesOf('no-area'), /no area/);
+});
+
+test('--only leaves the files of the area in the checkout, git shows no change, and what the install made stays', async () => {
+  const { execFileSync } = await import('node:child_process');
+  const { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const { fileURLToPath } = await import('node:url');
+  const dir = mkdtempSync(join(tmpdir(), 'areas-only-'));
+  const git = (...args) =>
+    execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.com', ...args], { cwd: dir, encoding: 'utf8' });
+  try {
+    for (const file of ['apps/landing/a.ts', 'apps/web/b.ts', 'packages/core/c.ts', 'package.json', '.gitignore', '.github/ci/areas.mjs']) {
+      mkdirSync(join(dir, file, '..'), { recursive: true });
+      writeFileSync(join(dir, file), file === '.gitignore' ? 'node_modules/\n' : 'x\n');
+    }
+    git('init', '-q');
+    git('add', '-A');
+    git('commit', '-q', '-m', 'a');
+    mkdirSync(join(dir, 'node_modules'));
+    writeFileSync(join(dir, 'node_modules/d.js'), 'x\n');
+    execFileSync(process.execPath, [fileURLToPath(new URL('areas.mjs', import.meta.url)), '--only', 'landing'], { cwd: dir });
+    const there = ['apps/landing/a.ts', 'package.json', '.github/ci/areas.mjs', 'node_modules/d.js', 'apps/web/b.ts', 'packages/core/c.ts'];
+    assert.deepEqual(
+      there.map((file) => existsSync(join(dir, file))),
+      [true, true, true, true, false, false],
+    );
+    assert.equal(git('status', '--porcelain', '--untracked-files=no'), '');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+// A job that keeps every file proves nothing about its list, and a job that does not count its tests can lose them.
+test('ci.yml: the job of each area keeps only the files of its area, and counts its tests', async () => {
+  const { readFileSync } = await import('node:fs');
+  const text = readFileSync(new URL('../workflows/ci.yml', import.meta.url), 'utf8');
+  for (const area of Object.keys(AREAS)) {
+    const from = text.indexOf(`\n  ${area}:\n`);
+    const next = /\n {2}[\w-]+:\n/g;
+    next.lastIndex = from + area.length + 4;
+    const job = text.slice(from, next.exec(text).index);
+    assert.ok(job.includes(`\n          area: ${area}\n`), `${area}: area`);
+    assert.ok(
+      new RegExp(`/${area === 'web' ? 'test-parts' : 'count-tests'}\\.mjs"? ${area} `).test(job),
+      `${area}: does not count its tests`,
+    );
+  }
 });

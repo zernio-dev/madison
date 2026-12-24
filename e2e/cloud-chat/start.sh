@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Starts a hosted Madison as the cloud runs it, on a CI runner, for the browser suite of cloud chats (*.spec.ts here): the built app
-# Worker and the workspace Worker (its Durable Object, and its sandbox container in Docker) under one `wrangler dev`, with a local Postgres
-# and a local R2. Everything outside is a fake, and there is no real key: .github/fake-internet, fake-google, fake-model, fake-zernio.
+# Worker, the workspace Worker (its Durable Object, and its sandbox container in Docker) and the scheduler Worker, which only makes
+# Madison's alerts here (configs.mjs), under one `wrangler dev`, with a local Postgres and a local R2. Everything outside is a fake,
+# and there is no real key: .github/fake-internet, fake-google, fake-model, fake-zernio.
 #
 # It needs Docker, sudo, and the app built before (`pnpm --filter @madison/web cloud:build`). It is for a runner that is thrown away: it
 # opens port 443 to programs without root, turns IPv6 off for new network interfaces, and gives the sandbox container
@@ -57,6 +58,7 @@ export MADISON_MIGRATIONS_URL="postgres://madison:$OWNER_PASSWORD@127.0.0.1:5432
 DATABASE_URL="$MADISON_MIGRATIONS_URL" MADISON_MIGRATE_ON_START=1 node packages/core/db/migrate.ts
 MADISON_MODE=cloud node packages/core/db/roles.ts
 export WEB_DATABASE_URL="postgres://madison_web:$MADISON_WEB_PASSWORD@127.0.0.1:5432/madison"
+export SCHEDULER_DATABASE_URL="postgres://madison_scheduler:$MADISON_SCHEDULER_PASSWORD@127.0.0.1:5432/madison"
 export STAFF_DATABASE_URL="postgres://madison_staff:$MADISON_STAFF_PASSWORD@127.0.0.1:5432/madison"
 
 # --- The names that the Workers call, and a certificate for them from an authority that only the Workers trust.
@@ -120,6 +122,7 @@ sed -i "s/$new_address/candidateRouteId: '00000000-0000-4000-8000-000000000000',
 node "$HERE/configs.mjs" > "$WORK/configs"
 app_config="$(sed -n 1p "$WORK/configs")"
 workspace_config="$(sed -n 2p "$WORK/configs")"
+scheduler_config="$(sed -n 3p "$WORK/configs")"
 sudo modprobe fuse || true
 ls -l /dev/fuse
 
@@ -129,7 +132,7 @@ cp -L /etc/resolv.conf "$WORK/resolv.conf"
 run=(env -i "PATH=$PATH" "HOME=$HOME" CI=true
   "NODE_EXTRA_CA_CERTS=$WORK/ca.pem" "WRANGLER_DOCKER_BIN=$HERE/docker" "REAL_DOCKER=$(command -v docker)"
   WRANGLER_SEND_METRICS=false CLOUDFLARE_CF_FETCH_ENABLED=false WRANGLER_LOG_SANITIZE=true "WRANGLER_LOG_PATH=$WORK/logs/wrangler"
-  "$PWD/apps/web/node_modules/.bin/wrangler" dev --config "$app_config" --config "$workspace_config"
+  "$PWD/apps/web/node_modules/.bin/wrangler" dev --config "$app_config" --config "$workspace_config" --config "$scheduler_config"
   --ip 127.0.0.1 --port 3100 --persist-to "$WORK/state" --show-interactive-dev-session=false)
 # shellcheck disable=SC2016 # the inner shell expands them
 nohup sudo unshare --mount bash -c '

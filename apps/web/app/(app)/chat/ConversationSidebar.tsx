@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, type DragEvent, type ReactNode } from 'react';
+import { useRef, useState, type DragEvent, type ReactNode } from 'react';
 import {
   ErrorCircle,
   CalendarDays,
@@ -9,6 +9,7 @@ import {
   Clock,
   Folder,
   FolderOpen,
+  MessagesSquare,
   MoreHorizontal,
   Pencil,
   Pin,
@@ -24,6 +25,7 @@ import { FolderInput, FolderOutput, FolderPlus, MailOpen, MessageCircleQuestion 
 import ConfirmDialog from '@/components/ui/confirm-dialog';
 import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
+import { DrawerBody, DrawerShell } from '@/components/ui/drawer-shell';
 import { ResizeHandle, type ResizableWidth } from '@/components/ui/resize-handle';
 import { SectionHeader } from '@/components/ui/section-header';
 import { Spinner } from '@/components/ui/spinner';
@@ -43,8 +45,11 @@ import { formatDateTime } from '@madison/core/madison/format';
 import { browserTimeZone, type RoutineDraft } from './chat-api';
 import { chatState, STATE_LABELS } from './chat-state';
 import { strongestAttention, type Attention } from './conversation-attention';
+import { writeConversationId } from './conversation-url';
 import { DeletedChatsDialog } from './DeletedChatsDialog';
 import { DeletedRoutinesDialog } from './DeletedRoutinesDialog';
+import { useBackCloses } from './use-back-closes';
+import { useCloseAtWidth } from './use-close-at-width';
 import { useRoutineRuns, type Conversation } from './use-conversations';
 import { useFolders, type ChatFolder, type FoldersApi } from './use-folders';
 import { usePins, type PinsApi } from './use-pins';
@@ -53,14 +58,18 @@ import { RoutineDialog } from './RoutineDialog';
 import { RunWithDatesDialog } from './RunWithDatesDialog';
 import { revealMotion } from '@/components/ui/motion';
 
-const ROW = 'group flex h-8 items-center gap-1 rounded-sm pl-1.5 pr-0.5';
+/** Below `md` the lists are in a drawer, for a finger: higher rows, and actions that show without a mouse over them. */
+const ROW = 'group flex h-8 items-center gap-1 rounded-sm pl-1.5 pr-0.5 max-md:h-11';
 const ACTIVE_ROW = 'bg-muted-foreground/10 text-foreground';
 const IDLE_ROW = 'text-muted-foreground hover:bg-accent hover:text-foreground';
-const ROW_ACTION = 'text-muted-foreground hover:text-foreground';
+const HEADER_ACTION = 'text-muted-foreground hover:text-foreground';
+const ROW_ACTION = `${HEADER_ACTION} max-md:size-11 look-v2:max-md:size-11`;
 /** Hidden until the row is hovered or focused, so they take no width from the name meanwhile. */
-const ROW_ACTIONS = 'hidden shrink-0 group-focus-within:flex group-hover:flex has-data-[state=open]:flex';
+const ROW_ACTIONS = 'hidden shrink-0 group-focus-within:flex group-hover:flex has-data-[state=open]:flex max-md:flex';
 const NESTED = 'ml-3 space-y-px border-l border-border py-px pl-1.5';
 const DROP_TARGET = 'bg-accent ring-1 ring-ring';
+/** Tailwind's `md`, from which the lists stand beside the chat. */
+const BESIDE_CHAT = '(min-width: 48rem)';
 const DRAG_TYPE = 'application/x-madison-conversations';
 
 const draggedIds = (event: DragEvent): string[] => {
@@ -130,7 +139,7 @@ function RenameInput({
         if (event.key === 'Escape') onCancel();
       }}
       onBlur={() => onCommit(value)}
-      className="min-w-0 flex-1 rounded-md border border-border bg-background px-1.5 py-1 text-sm text-foreground outline-hidden focus-visible:ring-1 focus-visible:ring-ring"
+      className="min-w-0 flex-1 rounded-md border border-border bg-background px-1.5 py-1 text-sm text-foreground outline-hidden selection:bg-foreground selection:text-background focus-visible:ring-1 focus-visible:ring-ring"
     />
   );
 }
@@ -189,7 +198,7 @@ function SelectionHeader({
         <Button variant="ghost" size="sm" className="font-sans normal-case" onClick={onDelete}>
           <Trash2 /> Delete
         </Button>
-        <Button variant="ghost" size="icon-xs" aria-label="Clear selection" className={ROW_ACTION} onClick={onClear}>
+        <Button variant="ghost" size="icon-xs" aria-label="Clear selection" className={HEADER_ACTION} onClick={onClear}>
           <X />
         </Button>
       </div>
@@ -241,6 +250,7 @@ function RowActions({
   onEdit: () => void;
   onDelete: () => void;
 }) {
+  const renames = useRef(false);
   return (
     <div className={ROW_ACTIONS}>
       {children}
@@ -251,9 +261,20 @@ function RowActions({
           </Button>
         </DropdownMenuTrigger>
         {/* Rename opens a field in the row; the menu must not take the focus back from it as it closes. */}
-        <DropdownMenuContent align="end" onCloseAutoFocus={(event) => event.preventDefault()}>
+        <DropdownMenuContent
+          align="end"
+          onCloseAutoFocus={(event) => {
+            if (renames.current) event.preventDefault();
+            renames.current = false;
+          }}
+        >
           {menu}
-          <DropdownMenuItem onSelect={onEdit}>
+          <DropdownMenuItem
+            onSelect={() => {
+              renames.current = true;
+              onEdit();
+            }}
+          >
             <Pencil />
             Rename
           </DropdownMenuItem>
@@ -323,6 +344,8 @@ interface RowProps {
   /** The folder whose New chat opened the draft; null when it came from the main New chat. */
   draftFolder: string | null;
   onCreateIn: (folderId: string) => void;
+  /** Goes to the empty chat that is open: in a drawer, the list is over it. */
+  onOpenDraft: () => void;
   renaming: string | null;
   setRenaming: (key: string | null) => void;
   onPick: (id: string, on: boolean) => void;
@@ -364,7 +387,7 @@ function ConversationRow({ conversation, row }: { conversation: Listed; row: Row
       ) : (
         <>
           <span
-            className={`${row.picked.size > 0 ? 'flex' : 'hidden group-focus-within:flex group-hover:flex'} w-5 shrink-0 items-center justify-center`}
+            className={`${row.picked.size > 0 ? 'flex' : 'hidden md:group-focus-within:flex md:group-hover:flex'} w-5 shrink-0 items-center justify-center`}
           >
             <Checkbox
               aria-label={`Select ${conversation.title}`}
@@ -379,7 +402,7 @@ function ConversationRow({ conversation, row }: { conversation: Listed; row: Row
             />
           ) : null}
           {pinned ? (
-            <Pin aria-hidden className="h-3 w-3 shrink-0 text-muted-foreground group-focus-within:hidden group-hover:hidden" />
+            <Pin aria-hidden className="h-3 w-3 shrink-0 text-muted-foreground md:group-focus-within:hidden md:group-hover:hidden" />
           ) : null}
           <button
             type="button"
@@ -396,6 +419,10 @@ function ConversationRow({ conversation, row }: { conversation: Listed; row: Row
             onDelete={() => row.onDelete(conversation)}
             menu={
               <>
+                <DropdownMenuItem className="md:hidden" onSelect={() => row.pins.toggle(conversation.id)}>
+                  <PinIcon />
+                  {pinned ? 'Unpin' : 'Pin to top'}
+                </DropdownMenuItem>
                 {conversation.unread ? (
                   <DropdownMenuItem onSelect={() => row.onMarkRead(conversation.id)}>
                     <MailOpen />
@@ -430,7 +457,7 @@ function ConversationRow({ conversation, row }: { conversation: Listed; row: Row
               size="icon-xs"
               aria-label={`${pinned ? 'Unpin' : 'Pin'} ${conversation.title}`}
               title={pinned ? 'Unpin' : 'Pin to top'}
-              className={ROW_ACTION}
+              className={`${ROW_ACTION} max-md:hidden`}
               onClick={() => row.pins.toggle(conversation.id)}
             >
               <PinIcon />
@@ -494,7 +521,7 @@ function FolderRow({
       </div>
       {folder.open && (drafting || conversations.length > 0) ? (
         <ul aria-label={`Conversations in ${folder.name}`} className={`${NESTED} ${revealMotion}`}>
-          {drafting ? <DraftRow /> : null}
+          {drafting ? <DraftRow onOpen={row.onOpenDraft} /> : null}
           {conversations.map((conversation) => (
             <ConversationRow key={conversation.id} conversation={conversation} row={row} />
           ))}
@@ -505,10 +532,10 @@ function FolderRow({
 }
 
 /** The empty chat New chat opened; its first message creates it. */
-function DraftRow() {
+function DraftRow({ onOpen }: { onOpen: () => void }) {
   return (
     <li className={`${ROW} ${ACTIVE_ROW}`}>
-      <button type="button" aria-current="true" className="min-w-0 flex-1 self-stretch truncate text-left text-sm">
+      <button type="button" aria-current="true" onClick={onOpen} className="min-w-0 flex-1 self-stretch truncate text-left text-sm">
         New chat
       </button>
     </li>
@@ -529,7 +556,7 @@ function ConversationList({ conversations, drafting, ...row }: RowProps & { conv
   const draftInFolder = drafting && folders.some((folder) => folder.id === row.draftFolder);
   return (
     <ul {...unfile.handlers} className="min-h-0 flex-1 space-y-px overflow-y-auto p-1.5">
-      {drafting && !draftInFolder ? <DraftRow /> : null}
+      {drafting && !draftInFolder ? <DraftRow onOpen={row.onOpenDraft} /> : null}
       {pinned.length > 0 ? (
         <li>
           <ul
@@ -736,6 +763,9 @@ function RoutineList({
   );
 }
 
+const pressEscape = () =>
+  (document.activeElement ?? document.body).dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+
 export function ConversationSidebar({
   userId,
   conversations,
@@ -796,6 +826,20 @@ export function ConversationSidebar({
   const folders = useFolders(userId);
   const pins = usePins(userId);
   const [renaming, setRenaming] = useState<string | null>(null);
+  const [drawerOpen, setDrawerOpen] = useState(false);
+  const closeDrawer = () => setDrawerOpen(false);
+  /** A form, a question or another list over the drawer, or the field of a name in it. */
+  const stepOpen =
+    renaming !== null || deleting !== null || editing !== null || redating !== null || calendarOpen || trashOpen || routineTrashOpen;
+  // Not under an open step: a phone that is turned would lose what the person types there.
+  useCloseAtWidth({ open: drawerOpen && !stepOpen, query: BESIDE_CHAT, close: closeDrawer });
+  useBackCloses({
+    levels: !drawerOpen ? 0 : stepOpen ? 2 : 1,
+    // A step closes as with Escape: a list that is open in a form closes first, and a form that saves stays.
+    close: () => (stepOpen ? pressEscape() : closeDrawer()),
+    path: '/chat',
+    writeAddress: () => writeConversationId(activeId),
+  });
   const createFolder = () => setRenaming(`folder:${folders.create('New folder')}`);
   /** Putting a chat in a folder unpins it and opens the folder, so it shows where it went. */
   const file = (ids: string[], folderId: string | null) => {
@@ -813,7 +857,22 @@ export function ConversationSidebar({
   const createIn = (folderId: string) => {
     setDraftFolder({ folderId, known: new Set(conversations.map((conversation) => conversation.id)) });
     folders.expand(folderId);
+    closeDrawer();
     onCreate();
+  };
+  const create = () => {
+    setDraftFolder(null);
+    closeDrawer();
+    onCreate();
+  };
+  const select = (id: string) => {
+    closeDrawer();
+    onSelect(id);
+  };
+  /** The run opens its chat. One that did not start keeps the form of its dates open, with the reason. */
+  const runWithDates = async (routine: ChatRoutine, dates?: ChatRoutineDates) => {
+    await onRunRoutine(routine, dates);
+    closeDrawer();
   };
 
   const confirmDelete = () => {
@@ -826,13 +885,28 @@ export function ConversationSidebar({
     setDeleting(null);
   };
 
-  return (
-    <aside
-      aria-label="Conversations"
-      style={{ width: width.width }}
-      className="relative hidden shrink-0 flex-col border-r border-border bg-card md:flex"
-    >
-      <ResizeHandle edge="right" label="Resize conversations" panel={width} />
+  /** The other chats, as a closed folder shows its own. */
+  const attention = strongestAttention(conversations.filter((conversation) => conversation.id !== activeId));
+  const tools = (
+    <>
+      <Button
+        variant="ghost"
+        size="icon-xs"
+        aria-label="Deleted conversations"
+        title="Deleted"
+        className={HEADER_ACTION}
+        onClick={() => setTrashOpen(true)}
+      >
+        <Trash2 />
+      </Button>
+      <Button variant="ghost" size="icon-xs" aria-label="New folder" title="New folder" className={HEADER_ACTION} onClick={createFolder}>
+        <FolderPlus />
+      </Button>
+    </>
+  );
+  /** `inDrawer`: the drawer has the name and the tools in its own header. */
+  const lists = ({ inDrawer }: { inDrawer: boolean }) => (
+    <>
       {picked.size > 0 ? (
         <SelectionHeader
           count={picked.size}
@@ -844,38 +918,17 @@ export function ConversationSidebar({
           onDelete={() => setDeleting({ kind: 'conversations', ids: [...picked] })}
           onClear={() => setPickedIds(new Set())}
         />
-      ) : (
-        <PanelHeader title="Conversations">
-          <Button
-            variant="ghost"
-            size="icon-xs"
-            aria-label="Deleted conversations"
-            title="Deleted"
-            className={ROW_ACTION}
-            onClick={() => setTrashOpen(true)}
-          >
-            <Trash2 />
-          </Button>
-          <Button variant="ghost" size="icon-xs" aria-label="New folder" title="New folder" className={ROW_ACTION} onClick={createFolder}>
-            <FolderPlus />
-          </Button>
-        </PanelHeader>
+      ) : inDrawer ? null : (
+        <PanelHeader title="Conversations">{tools}</PanelHeader>
       )}
-      {picked.size === 0 ? (
-        <NewRow
-          label="New chat"
-          onClick={() => {
-            setDraftFolder(null);
-            onCreate();
-          }}
-        />
-      ) : null}
+      {picked.size === 0 ? <NewRow label="New chat" onClick={create} /> : null}
       <ConversationList
         folders={folders}
         pins={pins}
         file={file}
         draftFolder={draftFolder?.folderId ?? null}
         onCreateIn={createIn}
+        onOpenDraft={closeDrawer}
         renaming={renaming}
         setRenaming={setRenaming}
         picked={picked}
@@ -884,7 +937,7 @@ export function ConversationSidebar({
         activeId={activeId}
         drafting={drafting}
         routines={routines}
-        onSelect={onSelect}
+        onSelect={select}
         onRename={onRename}
         onMarkUnread={onMarkUnread}
         onMarkRead={onMarkRead}
@@ -897,7 +950,7 @@ export function ConversationSidebar({
             size="icon-xs"
             aria-label="Routine calendar"
             title="Calendar"
-            className={ROW_ACTION}
+            className={HEADER_ACTION}
             onClick={() => setCalendarOpen(true)}
           >
             <CalendarDays />
@@ -907,7 +960,7 @@ export function ConversationSidebar({
             size="icon-xs"
             aria-label="Deleted routines"
             title="Deleted"
-            className={ROW_ACTION}
+            className={HEADER_ACTION}
             onClick={() => setRoutineTrashOpen(true)}
           >
             <Trash2 />
@@ -920,9 +973,13 @@ export function ConversationSidebar({
           attentionOf={(run) =>
             conversations.find((conversation) => conversation.id === run.id) ?? { state: chatState(run), unread: false }
           }
-          onSelect={onSelect}
+          onSelect={select}
           actions={{
-            onRun: (routine) => void onRunRoutine(routine).catch(() => {}),
+            // Not once it has started: the person can have opened a form by then. The chat says why a run did not start.
+            onRun: (routine) => {
+              closeDrawer();
+              void onRunRoutine(routine).catch(() => {});
+            },
             onRunWithDates: setRedating,
             onEdit: (routine) => setEditing({ routine }),
             onDelete: (item) => setDeleting({ kind: 'routine', item }),
@@ -930,6 +987,48 @@ export function ConversationSidebar({
           }}
         />
       </section>
+    </>
+  );
+  return (
+    <>
+      <aside
+        aria-label="Conversations"
+        style={{ width: width.width }}
+        className="relative hidden shrink-0 flex-col border-r border-border bg-card md:flex"
+      >
+        <ResizeHandle edge="right" label="Resize conversations" panel={width} />
+        {drawerOpen ? null : lists({ inDrawer: false })}
+      </aside>
+      {/* On a phone the lists have no room beside the chat: this line stands above it, and opens them in a drawer. */}
+      <div className="flex shrink-0 items-center justify-between border-b border-border px-(--size-page-gutter) md:hidden">
+        <Button
+          variant="ghost"
+          aria-haspopup="dialog"
+          aria-expanded={drawerOpen}
+          className="-ml-3 h-11 look-v2:h-11"
+          onClick={() => setDrawerOpen(true)}
+        >
+          <MessagesSquare aria-hidden /> Conversations
+          <AttentionMark {...attention} />
+        </Button>
+        <Button variant="ghost" className="-mr-3 h-11 look-v2:h-11" onClick={create}>
+          <Plus aria-hidden /> New chat
+        </Button>
+      </div>
+      <DrawerShell
+        open={drawerOpen}
+        onOpenChange={setDrawerOpen}
+        title="Conversations"
+        tools={tools}
+        // Escape in the field of a name leaves the field, and not the drawer.
+        onEscapeKeyDown={(event) => {
+          if (renaming !== null) event.preventDefault();
+        }}
+      >
+        <DrawerBody layout="fill" className="p-0">
+          {lists({ inDrawer: true })}
+        </DrawerBody>
+      </DrawerShell>
       {editing ? (
         <RoutineDialog
           key={editing.routine?.id ?? 'new'}
@@ -951,7 +1050,7 @@ export function ConversationSidebar({
       {trashOpen ? <DeletedChatsDialog onClose={() => setTrashOpen(false)} /> : null}
       {routineTrashOpen ? <DeletedRoutinesDialog onClose={() => setRoutineTrashOpen(false)} /> : null}
       {redating ? (
-        <RunWithDatesDialog routine={redating} onRun={(dates) => onRunRoutine(redating, dates)} onClose={() => setRedating(null)} />
+        <RunWithDatesDialog routine={redating} onRun={(dates) => runWithDates(redating, dates)} onClose={() => setRedating(null)} />
       ) : null}
       <ConfirmDialog
         open={deleting !== null}
@@ -977,6 +1076,6 @@ export function ConversationSidebar({
         confirmLabel="Delete"
         onConfirm={confirmDelete}
       />
-    </aside>
+    </>
   );
 }

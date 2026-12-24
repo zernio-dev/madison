@@ -170,3 +170,30 @@ test('the login page on a phone has no sideways scroll', async ({ page }) => {
   expect(overflow).toBeLessThanOrEqual(1);
   await expect(open(page)).toBeVisible();
 });
+
+// The seconds after an update: a script of the new page is not there yet. The same on the app of the cloud: cloud-chat/missing-file.spec.ts.
+test('a page with a script that is missing once repairs itself, for each script of the page', async ({ page, request }) => {
+  const html = await (await request.get('/')).text();
+  // Not the script for old browsers (`noModule`): this one never asks for it.
+  const tags = [...html.matchAll(/<script[^>]* src="(\/_next\/static\/[^"?]+)[^>]*>/g)].filter(([tag]) => !/ nomodule\b/i.test(tag));
+  const scripts = [...new Set(tags.map(([, path]) => path!))];
+  expect(scripts.length).toBeGreaterThan(0);
+  for (const script of scripts) {
+    await test.step(script, async () => {
+      let missing = true;
+      await page.route(
+        (url) => url.pathname === script,
+        (route) => (missing ? ((missing = false), route.fulfill({ status: 404, body: 'Not Found' })) : route.continue()),
+      );
+      await page.goto('/');
+      // React has taken the page over: its buttons work. It can do so before the repair, or without this script: the step then proves only
+      // that the page lives.
+      const alive = () => page.evaluate(() => Object.keys(document.querySelector('button') ?? {}).some((key) => key.startsWith('__react')));
+      await expect.poll(() => alive().catch(() => false), { timeout: 15_000 }).toBe(true);
+      expect(missing).toBe(false);
+      await page.unrouteAll({ behavior: 'ignoreErrors' });
+      // Three loads are for one tab: each script starts from zero.
+      await page.evaluate(() => sessionStorage.clear());
+    });
+  }
+});

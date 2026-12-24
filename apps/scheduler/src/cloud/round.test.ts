@@ -99,7 +99,7 @@ const workspaces = (lastOf: (customerId: string) => Date | null = () => new Date
   const of = (id: string, accounts: number[]): CloudWorkspace => ({
     id,
     schedules: { timeZone: 'UTC', hourly: '7 * * * *', daily: null, weekly: null },
-    accounts: accounts.map(account).map((customerId) => ({ customerId, enabled: true, lastCheckAt: lastOf(customerId) })),
+    accounts: accounts.map(account).map((customerId) => ({ customerId, enabled: true, timeZone: 'UTC', lastCheckAt: lastOf(customerId) })),
   });
   return [
     ...Array.from({ length: 490 }, (_, index) => of(`w${index}`, [index])),
@@ -242,7 +242,7 @@ describe('the hourly round of 500 ad accounts', () => {
     const all = Array.from({ length: 900 }, (_, index): CloudWorkspace => ({
       id: `w${index}`,
       schedules: { timeZone: 'UTC', hourly: '7 * * * *', daily: '20 10 * * *', weekly: null },
-      accounts: [{ customerId: `a${index}`, enabled: true, lastCheckAt: null }],
+      accounts: [{ customerId: `a${index}`, enabled: true, timeZone: 'UTC', lastCheckAt: null }],
     }));
     await cron(all);
     const hourly = world.waiting.filter(({ body }) => body.kinds[0] === 'hourly');
@@ -263,7 +263,7 @@ describe('the hourly round of 500 ad accounts', () => {
         Array.from({ length: 900 }, (_, index) => ({
           id: `w${index}`,
           schedules: { timeZone: 'UTC', hourly: '7 * * * *', daily: null, weekly: null },
-          accounts: [{ customerId: account(index), enabled: true, lastCheckAt: last(account(index)) }],
+          accounts: [{ customerId: account(index), enabled: true, timeZone: 'UTC', lastCheckAt: last(account(index)) }],
         })),
       );
       await vi.advanceTimersByTimeAsync(HOUR);
@@ -284,7 +284,7 @@ describe('the hourly round of 500 ad accounts', () => {
     const all = Array.from({ length: 200 }, (_, index): CloudWorkspace => ({
       id: `w${index}`,
       schedules: { timeZone: 'UTC', hourly: '7 * * * *', daily: '20 10 * * *', weekly: null },
-      accounts: [{ customerId: account(index), enabled: true, lastCheckAt: new Date(START - HOUR + index) }],
+      accounts: [{ customerId: account(index), enabled: true, timeZone: 'UTC', lastCheckAt: new Date(START - HOUR + index) }],
     }));
     const dailyOf = (id: string) => world.runs.filter((run) => run.kind === 'daily' && run.account === id);
     await cron(all);
@@ -316,7 +316,7 @@ describe('the hourly round of 500 ad accounts', () => {
       const all = Array.from({ length: count }, (_, index): CloudWorkspace => ({
         id: `w${index}`,
         schedules: { timeZone: 'UTC', hourly: '7 * * * *', daily: '20 10 * * *', weekly: null },
-        accounts: [{ customerId: account(index), enabled: true, lastCheckAt: null }],
+        accounts: [{ customerId: account(index), enabled: true, timeZone: 'UTC', lastCheckAt: null }],
       }));
       const waits: number[] = [];
       for (let hour = 0; hour < HOURS; hour += 1) {

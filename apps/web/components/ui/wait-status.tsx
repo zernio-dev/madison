@@ -85,12 +85,14 @@ export function ContactSupport({ problem = '', leave }: { problem?: string; leav
 export function WaitProblem({
   children,
   onRetry,
+  retryText = 'Try again',
   way,
   leave,
   tone = 'danger',
 }: {
   children: string;
   onRetry?: () => void;
+  retryText?: string;
   way?: { text: string; href: string };
   leave?: () => void;
   tone?: 'danger' | 'info';
@@ -113,7 +115,7 @@ export function WaitProblem({
           ) : null}
           {onRetry && !leaves ? (
             <Button type="button" size="sm" variant="outline" onClick={onRetry}>
-              Try again
+              {retryText}
             </Button>
           ) : null}
           {way ? null : <ContactSupport problem={children} leave={leave} />}

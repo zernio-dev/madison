@@ -17,25 +17,31 @@ import {
   type SavedAdAccount,
 } from '../services/agent-client';
 import { tryLeftOutRulesAgain } from '../repositories/rules-setup.repository';
-import { requestSweep } from '../services/request-sweep';
-import { queueFirstCheck } from '../services/sweep-queue';
 import { noteOwnAlerts } from '../services/update-own-alerts';
 import { requireActiveWorkspace } from '../workspace-active';
 import type { ZernioSource } from '../workspace-chat-rpc';
 import { workspaceContext } from '../workspace-context';
 import { changeWorkspaceSettings, withoutSettingsAdAccount, withSettingsAdAccount } from '../workspace-settings-write';
-import { isReadyToChoose, isUsable, type AdAccountChoice, type MissingAdAccounts, LISTS_ARE_BUSY } from './connect-contract';
+import {
+  isReadyToChoose,
+  isUsable,
+  type AdAccountChoice,
+  type MissingAdAccounts,
+  LISTS_ARE_BUSY,
+  ZERNIO_CHANGED,
+} from './connect-contract';
 import type { AdsConnection } from './contract';
 import { readZernioSource } from '../zernio-login/known-workspace';
 import { type LockingDb, takeLoginLock } from '../zernio-login/lock';
 import { sameSource } from '../zernio-login/zernio-source';
 import { adAccountsOf, PAGE, pagination, pages, rememberAdAccountName } from './ad-account-list';
-import { lookForAlertsBehind, withRulesTimes } from './check-settings';
+import { withRulesTimes } from './check-settings';
 import { withNotedSpend } from './follow-spend';
 import { LET_OTHERS_MS, takeListSlot, waitForListSlot } from './list-slots';
-import { adoptRulesAfterChoice, readRulesStatus, startRulesAfterChoice } from './setup-rules';
+import { noteLastLogin } from './login-rules';
+import { followUpRules } from './rules-order';
+import { readRulesStatus, startRulesAfterChoice } from './setup-rules';
 import { chosenAccounts } from './setup-access';
-import { wasSetupDone } from './setup-done';
 import { ask } from './zernio-ask';
 
 /**
@@ -129,14 +135,24 @@ export async function readAdAccountList(platform: MadisonPlatform): Promise<{ ad
     await Promise.all([lane(), ...Array.from({ length: Math.min(MORE_LANES, connections.length - 1) }, more)]);
     const found = lists.flat();
     if (failure && found.length === 0) throw failure;
+    const now = chosenAccounts();
+    const isInUse = ({ customerId, connectionId }: AdAccountChoice) =>
+      now.some((account) => account.platform === platform && account.customerId === customerId && account.socialAccountId === connectionId);
     return {
-      adAccounts: found.filter(({ customerId }, index) => found.findIndex((other) => other.customerId === customerId) === index),
+      // Of two connections that work, the one of now: to pick the same ad account again changes nothing.
+      adAccounts: found
+        .filter(({ customerId }, index) => found.findIndex((other) => other.customerId === customerId) === index)
+        .map((first) => {
+          const same = found.find((other) => other.customerId === first.customerId && isInUse(other) && !other.loginEnded);
+          const account = same ?? first;
+          return isInUse(account) ? { ...account, inUse: true as const } : account;
+        }),
       missing,
     };
   };
   // The wait comes first, so that it takes nothing from the time of the list.
   const free = await waitForListSlot(SLOT_WAIT_MS);
-  return ask(read, { allMs: LIST_MS }).finally(free);
+  return ask(read, { allMs: LIST_MS, late: 'Zernio did not send your ad accounts in time.' }).finally(free);
 }
 
 /** The same list, for a caller that takes what is there. */
@@ -189,7 +205,8 @@ const zernioChanged = () =>
   new ApiError({
     code: ErrorCodes.INVALID_RESOURCE_STATE,
     status: 409,
-    message: 'Your Zernio login changed, so the ad account is not saved. Reload the page and choose it again',
+    message: 'Your Zernio login changed, so the ad account is not saved. Choose it again.',
+    details: { reason: ZERNIO_CHANGED },
   });
 
 /** Self-hosted: the login or key on file. Null without one, and with a key in the settings, which stays while Madison runs. */
@@ -258,10 +275,12 @@ export async function chooseAdAccount({
   platform,
   connectionId,
   customerId,
+  usual = false,
 }: {
   platform: MadisonPlatform;
   connectionId: string;
   customerId: string;
+  usual?: boolean;
 }): Promise<SavedAdAccount> {
   // A choice makes Madison's own rules in Zernio (below).
   await requireActiveWorkspace();
@@ -295,15 +314,17 @@ export async function chooseAdAccount({
     });
   }
   rememberAdAccountName(platform, connectionId, customerId, chosen.name);
-  const isNew = cloudMode() && !chosenAccounts().some((account) => account.customerId === customerId);
+  const isNew =
+    cloudMode() && !chosenAccounts().some((account) => account.customerId === customerId && account.socialAccountId === connectionId);
+  const before = chosenAccounts().find((account) => account.platform === platform && account.customerId === customerId);
+  await noteLastLogin(getDb(), { workspaceId: activeWorkspaceId(), customerId }, before?.socialAccountId);
   const saved = await saveAdAccount(platform, { customerId, socialAccountId: connectionId, profileId, currency, timeZone }, readWith);
-  // Madison knows its own rules from now on, and the page does not wait for the next hourly run. It never undoes the choice.
-  await adoptRulesAfterChoice({ platform, customerId });
-  // An ad account with none of Madison's rules gets them after the answer, in this process; the scheduler tries again on a failure.
-  const started = await startRulesAfterChoice({ platform, customerId });
+  // After the answer: Madison takes the rules of the ad account that are its own, and makes them when there are none. The scheduler tries
+  // again on a failure. It never undoes the choice. Its alerts can be there from before, with other settings than it starts with now.
+  const started = await startRulesAfterChoice({ platform, customerId, picked: true, usual, isNew });
   if (started) keepAfterAnswer(started.done);
-  // Its alerts can be there from before, with other settings than it starts with now.
-  if (isNew) keepAfterAnswer((started?.done ?? Promise.resolve()).then(() => lookForAlertsBehind(customerId)));
+  if (isNew && !started?.ordered)
+    keepAfterAnswer((started?.done ?? Promise.resolve()).then(() => followUpRules({ platform, customerId }, { isNew })));
   return saved;
 }
 
@@ -331,23 +352,8 @@ export async function tryFailedRulesAgain(): Promise<void> {
   for (const { platform, customerId, state } of await readRulesStatus()) {
     if (state === 'ready') await tryLeftOutRulesAgain(getDb(), { workspaceId: activeWorkspaceId(), customerId, now: new Date() });
     if (state !== 'failed') continue;
-    const started = await startRulesAfterChoice({ platform, customerId });
-    if (started) keepAfterAnswer(started.done.then(() => checkNewRules({ platform, customerId })));
-  }
-}
-
-/**
- * Asks for one hourly check of an ad account whose rules were just made. Before the end of the set-up it asks for none: the last press
- * starts one that sees them (`startFirstChecks`). In the cloud a check that ended in this hour did not see them, and one more runs. Never throws.
- */
-async function checkNewRules({ platform, customerId }: { platform: MadisonPlatform; customerId: string }): Promise<void> {
-  try {
-    const made = (await readRulesStatus()).some((rules) => rules.customerId === customerId && rules.state === 'ready');
-    if (!made || !(await wasSetupDone())) return;
-    if (cloudMode()) await queueFirstCheck({ platform, customerId });
-    else await requestSweep({ kind: 'hourly', platform });
-  } catch (error) {
-    logger.warn('[setup] no check started for the new rules: the next hour runs it', { platform, error: String(error) });
+    const started = await startRulesAfterChoice({ platform, customerId, check: true });
+    if (started && !started.ordered) keepAfterAnswer(started.done.then(() => followUpRules({ platform, customerId }, { check: true })));
   }
 }
 

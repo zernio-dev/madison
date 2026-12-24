@@ -11,6 +11,12 @@ export const GEMINI_DEFAULT_MODEL = 'gemini-3.8-flash'
  */
 export const GEMINI_SECOND_MODEL = 'gemini-3.5-flash-lite'
 
+/** The two, as Google writes them. A key has a limit of a day for each: when one is used up, the hosted chat offers the other. */
+export const GEMINI_MODEL_NAMES: Readonly<Record<string, string>> = {
+  [GEMINI_DEFAULT_MODEL]: 'Gemini 3.8 Flash',
+  [GEMINI_SECOND_MODEL]: 'Gemini 3.5 Flash-Lite',
+}
+
 export const GEMINI_BASE_SETTINGS = {
   security: {
     auth: { selectedType: 'gemini-api-key' },

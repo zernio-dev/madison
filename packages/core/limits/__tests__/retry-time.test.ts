@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { localMoment, momentText, withLocalMoments } from '../retry-time';
+import { localMoment, momentText, namedMoment, withLocalMoments } from '../retry-time';
 
 // 14:20 UTC on a Monday: 15:20 in Madrid, 06:20 in Los Angeles, and 03:20 of Tuesday in Auckland.
 const NOW = new Date('2026-12-21T14:20:00Z');
@@ -9,6 +9,12 @@ const MIDNIGHT = new Date('2026-12-22T00:00:00Z');
 describe('the moment of a limit', () => {
   it('is exact, with its zone, in the text of the server', () => {
     expect(momentText(MIDNIGHT)).toBe('2026-12-22 00:00 UTC');
+  });
+
+  it('is read from a text of the server, and from no other text', () => {
+    expect(namedMoment(`It starts again at ${momentText(MIDNIGHT)}. Your key is fine.`)).toEqual(MIDNIGHT);
+    for (const none of ['Google is busy now.', 'It starts again tomorrow at 01:00.', 'It starts again at 2026-99-99 00:00 UTC.', ''])
+      expect(namedMoment(none)).toBeNull();
   });
 
   it("reads in the person's own time, with the day when it is not today", () => {

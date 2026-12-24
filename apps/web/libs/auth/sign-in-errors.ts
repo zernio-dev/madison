@@ -1,4 +1,4 @@
-import { ZERNIO_BOTH_WRITE, ZERNIO_KEEPS_ALL } from '@madison/core/madison/setup/cloud-keys-contract';
+import { ZERNIO_KEEPS_ALL, ZERNIO_NEEDS_WRITE } from '@madison/core/madison/setup/cloud-keys-contract';
 
 // Codes the sign-in can end with (`/?error=<code>`), and what the login page says for each.
 export const NOT_STAFF = 'not_staff';
@@ -136,7 +136,7 @@ const MESSAGES: Record<string, string> = {
   [OWNER_NOT_KNOWN]: `Madison has data, and cannot tell who owns it. Set ZERNIO_API_KEY in .env, and ${READ_ENV}.`,
   [STORED_KEY_REFUSED]: `Zernio no longer accepts this Madison’s API key. Log in with that key once more, then connect Zernio in Settings. If you do not have it any more, put a new one in .env as ZERNIO_API_KEY, and ${READ_ENV}.`,
   [LOGIN_TIMED_OUT]: 'This login was not finished in time. Try again.',
-  [LOGIN_KEPT]: `Zernio gave read only access, so nothing changed. Try again, and on Zernio’s page ${ZERNIO_BOTH_WRITE}.`,
+  [LOGIN_KEPT]: `Zernio gave read only access, so nothing changed. Try again: ${ZERNIO_NEEDS_WRITE}.`,
   [LOGIN_NO_ADS]: `Zernio gave no access to your ads, so nothing changed. Try again, and on Zernio’s page ${ZERNIO_KEEPS_ALL}.`,
   [LOGIN_NOT_STORED]: `Madison cannot store a login: set MADISON_SECRET_KEY in .env (64 characters, 0-9 and a-f), and ${READ_ENV}.`,
   [ZERNIO_KEY_IN_SETTINGS]: 'Madison uses the Zernio key in .env. Log in with that key.',

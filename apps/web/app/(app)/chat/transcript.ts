@@ -1,4 +1,4 @@
-import { withLocalMoments } from '@madison/core/limits/retry-time';
+import { namedMoment, withLocalMoments } from '@madison/core/limits/retry-time';
 import { CLOUD_PROVIDERS, type CloudProvider } from '@madison/core/madison/setup/cloud-keys-contract';
 import { modelErrorFix } from '@madison/errors';
 import type { ChatContentBlock, ChatEvent, ChatRequest, ChatSession } from '@madison/core/madison';
@@ -82,7 +82,8 @@ export type TranscriptItem =
       /** A failed turn of a hosted chat that made no call. */
       didNothing?: true;
     }
-  | { kind: 'error'; seq: number; message: string; fix?: ModelFix }
+  /** `opensAt`: a limit ended the turn, and the message says that it starts again at this moment. */
+  | { kind: 'error'; seq: number; message: string; fix?: ModelFix; opensAt?: number }
   /** A plain line of Madison's, for example that little agent time is left: nothing failed, and the turn goes on. */
   | { kind: 'info'; seq: number; message: string }
   /** The turn failed because the agent has no Claude login that works; shown as the sign-in card. */
@@ -226,10 +227,25 @@ export function loginFailure({
 }
 
 /** What an owner can change so that the provider takes the next message. `provider`: the one of the chat. */
-export type ModelFix = { what: 'add-key' | 'login' | 'key' | 'model'; provider: CloudProvider | null };
-function fixOf({ kind, provider }: Record<string, unknown>): { fix?: ModelFix } {
+export type ModelFix = {
+  what: 'add-key' | 'login' | 'key' | 'model';
+  provider: CloudProvider | null;
+  /** The key has used up the chat's model for today, and not this one of the same provider. `model`: null for the default. `name`: for a person. */
+  otherModel?: { model: string | null; name: string };
+};
+function fixOf({ kind, provider, otherModel }: Record<string, unknown>): { fix?: ModelFix } {
   const what = kind === 'no-key' ? 'add-key' : kind === 'login' ? 'login' : modelErrorFix(kind);
-  return what ? { fix: { what, provider: CLOUD_PROVIDERS.find((id) => id === provider) ?? null } } : {};
+  if (!what) return {};
+  const { model, name, isDefault } = (otherModel ?? {}) as Record<string, unknown>;
+  return {
+    fix: {
+      what,
+      provider: CLOUD_PROVIDERS.find((id) => id === provider) ?? null,
+      ...(what === 'model' && text(model) && text(name)
+        ? { otherModel: { model: isDefault === true ? null : text(model), name: text(name) } }
+        : {}),
+    },
+  };
 }
 /** The failure at the end of the chat that an owner can repair, and its entry; null when there is none. */
 export function openFix({ items }: Pick<Transcript, 'items'>): { seq: number; fix: ModelFix } | null {
@@ -240,8 +256,8 @@ export function openFix({ items }: Pick<Transcript, 'items'>): { seq: number; fi
 /** The entries that say why a turn failed: the last one before its end. */
 export const isReason = (item: TranscriptItem | undefined): boolean => item?.kind === 'login' || item?.kind === 'error';
 
-/** An error that a new try in this chat only meets again. */
-const MEETS_IT_AGAIN = /\bStart a new chat\b|\brefused Madison's request\b/;
+/** An error that a new try in this chat only meets again. A limit of 0 (packages/core/limits/enforce.ts) names no moment that ends it. */
+const MEETS_IT_AGAIN = /\bStart a new chat\b|\brefused Madison's request\b|^This workspace has a limit of \$?0 /;
 
 /** Whether the chat has no call and no card after this message: only words, and why the turn ended. */
 export function didNothingAfter(items: TranscriptItem[], message: TranscriptItem): boolean {
@@ -251,15 +267,20 @@ export function didNothingAfter(items: TranscriptItem[], message: TranscriptItem
   });
 }
 
+/** Whether Madison wrote nothing after this message, not even a word. */
+export const saidNothingAfter = (items: TranscriptItem[], message: TranscriptItem): boolean =>
+  !items.slice(items.indexOf(message) + 1).some(({ kind }) => kind === 'assistant');
+
 /**
  * The message whose turn failed before Madison did anything, and the entry that says so, while nothing came after it; null otherwise. The
  * chat can go back to before such a message and send it once more. After a tool call it cannot: what the call did would be done twice. A
  * failure of the login has its own card. `hosted`: there a call is an entry of the chat only once its result came, so the end of the turn
- * must say that nothing was done.
+ * must say that nothing was done. A limit takes no new try before the moment that it starts again. `now`: the server's time, as far as
+ * the page knows it.
  */
 export function failedMessage(
   { items }: Pick<Transcript, 'items'>,
-  { hosted = false } = {},
+  { hosted = false, now = Date.now() } = {},
 ): { seq: number; message: Extract<TranscriptItem, { kind: 'user' }> } | null {
   const at = items.findLastIndex((item) => item.kind === 'user');
   const message = items[at];
@@ -269,7 +290,7 @@ export function failedMessage(
   const after = items.slice(at + 1);
   if (!didNothingAfter(items, message) || after.some((item) => item.kind === 'login' || (item.kind === 'turn' && item !== end)))
     return null;
-  if (after.some((item) => item.kind === 'error' && MEETS_IT_AGAIN.test(item.message))) return null;
+  if (after.some((item) => item.kind === 'error' && (MEETS_IT_AGAIN.test(item.message) || (item.opensAt ?? 0) > now))) return null;
   const reason = items.at(-2);
   return { seq: reason && isReason(reason) ? reason.seq : end.seq, message };
 }
@@ -428,14 +449,14 @@ function applyStored(
         ? {}
         : { items: transcript.items.filter((item) => item.seq < cut), streaming: {}, subagents: null, lastTurn: null };
     }
-    case 'error':
+    case 'error': {
       if (payload.code === LOGIN_NEEDED) return push({ kind: 'login', seq, login: loginOf(payload.login) });
-      return push({
-        kind: payload.info === true ? 'info' : 'error',
-        seq,
-        message: withLocalMoments(turnErrorText({ code: payload.code, message: text(payload.message) })),
-        ...fixOf(payload),
-      });
+      const said = turnErrorText({ code: payload.code, message: text(payload.message) });
+      const message = withLocalMoments(said);
+      if (payload.info === true) return push({ kind: 'info', seq, message });
+      const opensAt = namedMoment(said)?.getTime();
+      return push({ kind: 'error', seq, message, ...fixOf(payload), ...(opensAt === undefined ? {} : { opensAt }) });
+    }
     default:
       return {};
   }

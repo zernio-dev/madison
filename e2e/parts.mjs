@@ -9,50 +9,50 @@ import { readdirSync } from 'node:fs';
  * @type {Record<string, string[]>}
  */
 export const PARTS = {
-  // The sign-in, the ad accounts, the session, and the volumes of an older version.
+  // The sign-in, the session, the volumes of an older version, and a hosted owner whose account was there before.
   'sign-in': [
     '01-sign-in.spec.ts',
     '02-happy-path.spec.ts',
-    '03-edge-accounts.spec.ts',
     '04-edge-session.spec.ts',
-    '04-plain-addresses.spec.ts',
     '05-looks.spec.ts',
-    '05-update-notice.spec.ts',
     '06-old-volumes.spec.ts',
+    '18-cloud-adopted-owner.spec.ts',
   ],
-  // The connections, and the set-up in the browser and in the terminal.
+  connections: ['07-connect-ads.spec.ts', '07-connections-ui.spec.ts'],
+  // The set-up in the browser and in the terminal. This part builds the images itself (e2e.yml), because 08-install-in-browser.spec.ts
+  // builds them again in a second folder, and that is fast only after a build on the same computer. So it has less to test.
   'set-up': [
-    '07-connect-ads.spec.ts',
-    '07-connections-ui.spec.ts',
-    '08-chat-images.spec.ts',
-    '08-claude-subscription.spec.ts',
+    '04-plain-addresses.spec.ts',
     '08-company-name.spec.ts',
     '08-install-in-browser.spec.ts',
     '08-web-onboarding.spec.ts',
     // The last file of its part: it ends with the stack down and its volumes gone.
     '09-setup-side.spec.ts',
   ],
-  // The walk through the screens (the artifact `screens`), the rules and the brain.
+  // The walk through the screens (the artifact `screens`).
   screens: [
+    '08-chat-images.spec.ts',
+    '08-chats-on-a-phone.spec.ts',
     '08-screens.spec.ts',
-    '10-rules-edit.spec.ts',
     '11-brain-transfer.spec.ts',
-    '11-rules-on-server.spec.ts',
     '12-starter-rules.spec.ts',
+  ],
+  // The ad accounts, the rules, and the login with a Claude subscription.
+  rules: [
+    '03-edge-accounts.spec.ts',
+    '08-claude-subscription.spec.ts',
+    '10-rules-edit.spec.ts',
+    '11-rules-on-server.spec.ts',
     '13-ask-madison.spec.ts',
     '13-rule-from-words.spec.ts',
   ],
+  // The Zernio login of a self-hosted install, the onboarding for each model provider, the notice of an update, and the walk through
+  // the errors.
+  login: ['05-update-notice.spec.ts', '09-zernio-login.spec.ts', '14-onboarding-fresh.spec.ts', '14-onboarding-providers.spec.ts'],
+  onboarding: ['14-onboarding-earlier.spec.ts', '19-errors.spec.ts'],
   // The hosted Madison (`web-cloud` of e2e/compose.yaml).
-  cloud: [
-    '15-cloud-sign-in.spec.ts',
-    '16-cloud-new-person.spec.ts',
-    '17-cloud-zernio-user.spec.ts',
-    '18-cloud-adopted-owner.spec.ts',
-    '19-cloud-zernio-login.spec.ts',
-    '20-cloud-zernio-billing.spec.ts',
-  ],
-  // The Zernio login of a self-hosted install, the whole onboarding for each model provider, and the walk through the errors.
-  providers: ['09-zernio-login.spec.ts', '14-onboarding-providers.spec.ts', '19-errors.spec.ts'],
+  cloud: ['15-cloud-sign-in.spec.ts', '16-cloud-new-person.spec.ts', '17-cloud-zernio-user.spec.ts'],
+  'cloud-login': ['19-cloud-zernio-login.spec.ts', '20-cloud-zernio-billing.spec.ts'],
 };
 
 /**
@@ -61,16 +61,14 @@ export const PARTS = {
  */
 export const CHAT_PARTS = {
   chats: [
-    'addresses.spec.ts',
     'after-setup.spec.ts',
-    'brain-step.spec.ts',
     'cloud-chat.spec.ts',
-    'first-check.spec.ts',
-    'long-chat.spec.ts',
-    'model-need.spec.ts',
+    'missing-file.spec.ts',
     'paste.spec.ts',
+    'used-up-model.spec.ts',
     'zernio-login.spec.ts',
   ],
+  brain: ['addresses.spec.ts', 'brain-step.spec.ts', 'first-check.spec.ts', 'long-chat.spec.ts', 'model-need.spec.ts'],
   // The turns that work for minutes, or next to each other. They look for the containers of the whole computer: one part.
   turns: ['turns.spec.ts'],
 };

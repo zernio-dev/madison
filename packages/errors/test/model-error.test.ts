@@ -27,6 +27,13 @@ describe('modelErrorKind', () => {
     // A budget of the account, not a plan.
     ['You have reached your specified API usage limits.', 'limit'],
     ['API Error: 429 {"error":{"type":"insufficient_quota","code":"credit_balance_exhausted"}}', 'credit'],
+    // Google's words for a key whose prepaid credit is used up: it names the billing page too.
+    [
+      '402 {"error":{"code":402,"message":"Your prepayment credits are depleted. Please go to AI Studio to manage your project and billing."}}',
+      'credit',
+    ],
+    ['429 {"error":{"message":"Your prepayment credits are depleted.","status":"RESOURCE_EXHAUSTED"}}', 'credit'],
+    ['402 {"error":{"message":"Please check your billing."}}', 'limit'],
     ['unexpected status 429', 'limit'],
     ['403 {"error":{"code":"unsupported_country_region_territory","message":"Country, region, or territory not supported"}}', 'place'],
     ['400 {"error":{"status":"FAILED_PRECONDITION","message":"User location is not supported for the API use."}}', 'place'],

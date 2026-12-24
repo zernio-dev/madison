@@ -18,6 +18,8 @@ on:
       - ".env.example"
       - "Dockerfile"
       - "infra/docker/**"
+      - "defaults/**"
+      - ".claude/settings.json"
       - "examples/company/**"
       - "infra/README.md"
       - "infra/worker/**"
@@ -73,6 +75,8 @@ jobs:
     outputs:
       parts: ${{ steps.parts.outputs.parts }}
       chats: ${{ steps.parts.outputs.chats }}
+      images: ${{ steps.parts.outputs.images }}
+      sha: ${{ steps.parts.outputs.sha }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -96,13 +100,49 @@ jobs:
           # The cloud chats: a commit from before their parts runs them in one job.
           if [ -f e2e/cloud-chat/turns.spec.ts ]; then chats="$(node e2e/parts.mjs --chats)"; else chats='["all"]'; fi
           echo "chats=$chats" | tee -a "$GITHUB_OUTPUT"
+          # One build for all parts but `set-up`. One part alone builds for itself, and so does a commit whose start.sh cannot load images.
+          if [ "$(jq length <<< "$parts")" -gt 1 ] && grep -q -- '--load' e2e/start.sh; then images=true; else images=false; fi
+          echo "images=$images" | tee -a "$GITHUB_OUTPUT"
+          # The other jobs test this commit, also when `ref` is a branch that moves meanwhile.
+          echo "sha=$(git rev-parse HEAD)" | tee -a "$GITHUB_OUTPUT"
+
+  # Both images, built once as start.sh builds them. The parts take them from this run only.
+  images:
+    needs: parts
+    if: ${{ !inputs.cloud_chat_only && needs.parts.outputs.images == 'true' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      FAKE_ZERNIO_KEY: fake-zernio-api-key
+      COMPOSE_FILE: compose.yaml:compose.build.yaml:.github/compose-check/compose.yaml:e2e/compose.yaml
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ needs.parts.outputs.sha }}
+          persist-credentials: false
+      # Next to the build: to remove the toolsets takes one or two minutes.
+      - name: Build both images, with room on the disk
+        run: |
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/lib/android /opt/hostedtoolcache/CodeQL &
+          room=$!
+          e2e/start.sh --save "$RUNNER_TEMP/images.tar.zst"
+          wait "$room"
+          df -h /
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: images
+          path: ${{ runner.temp }}/images.tar.zst
+          if-no-files-found: error
+          retention-days: 3
+          compression-level: 0
 
   e2e:
-    needs: parts
-    if: ${{ !inputs.cloud_chat_only }}
+    needs: [parts, images]
+    # Without the job `images` a part builds for itself. When that job failed, no part starts, and the run is red.
+    if: ${{ !cancelled() && !inputs.cloud_chat_only && needs.parts.result == 'success' && (needs.images.result == 'success' || (needs.images.result == 'skipped' && needs.parts.outputs.images == 'false')) }}
     # Not ubuntu-latest: Playwright supports Chromium on 24.04 and not on every newer image.
     runs-on: ubuntu-24.04
-    timeout-minutes: 75
+    timeout-minutes: 60
     # Each part of e2e/parts.mjs on its own runner and stack.
     strategy:
       fail-fast: false
@@ -116,14 +156,13 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
-          ref: ${{ inputs.ref || github.sha }}
-      # Both images are built here, next to Chromium. The commands of .github/actions/free-disk, written out: the checkout can be an
-      # older commit (`ref`) that does not have that action.
-      - name: Free disk space
+          ref: ${{ needs.parts.outputs.sha }}
+      # The images and the new installs of `set-up` need it. It takes one or two minutes, so it goes on beside the next steps, and
+      # `Set up and start` waits for its end.
+      - name: Start to make room on the disk
         run: |
           df -h /
-          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/lib/android /opt/hostedtoolcache/CodeQL
-          df -h /
+          { sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/lib/android /opt/hostedtoolcache/CodeQL; touch "$RUNNER_TEMP/room"; } > /dev/null 2>&1 &
       - uses: ./.github/actions/setup
         with:
           install-args: --frozen-lockfile --filter @madison/e2e
@@ -132,9 +171,21 @@ jobs:
         working-directory: e2e
         run: timeout -k 10 120 pnpm exec playwright install chromium || timeout -k 10 120 pnpm exec playwright install chromium
 
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: needs.parts.outputs.images == 'true' && matrix.part != 'set-up'
+        with:
+          name: images
+          path: ${{ runner.temp }}
       - name: Set up and start Madison, as a new person does
+        env:
+          # `set-up` installs Madison again in a second folder, and that needs the layers of a build here (e2e/parts.mjs).
+          SHARED: ${{ needs.parts.outputs.images == 'true' && matrix.part != 'set-up' }}
         run: |
-          e2e/start.sh
+          if [ "$SHARED" = true ]; then
+            e2e/start.sh --load "$RUNNER_TEMP/images.tar.zst"
+            rm "$RUNNER_TEMP/images.tar.zst"
+          else e2e/start.sh; fi
+          timeout 300 bash -c 'until [ -e "$RUNNER_TEMP/room" ]; do sleep 1; done'
           df -h /
 
       - name: The suite
@@ -182,7 +233,9 @@ jobs:
 
       - name: Stop the services
         if: always()
-        run: docker compose down -v
+        run: |
+          df -h /
+          docker compose down -v
 
   # Chats of the hosted Madison, on the Workers as the cloud runs them (e2e/cloud-chat): the app Worker, the workspace's Durable Object and
   # its sandbox container, under `wrangler dev`. Only fakes: the job has no secret, and the Workers can look up no real name. An older
@@ -203,7 +256,7 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
-          ref: ${{ inputs.ref || github.sha }}
+          ref: ${{ needs.parts.outputs.sha }}
           persist-credentials: false
       - name: Look for the suite in this commit
         env:
@@ -246,7 +299,7 @@ jobs:
         if: always() && env.SUITE == 'true'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: screens-cloud-chat${{ matrix.part == 'turns' && '-turns' || '' }}
+          name: ${{ contains(fromJSON('["all", "chats"]'), matrix.part) && 'screens-cloud-chat' || format('screens-cloud-chat-{0}', matrix.part) }}
           path: e2e/screens
           if-no-files-found: warn
           retention-days: 30
@@ -259,7 +312,7 @@ jobs:
         if: failure() || cancelled()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: playwright-report-cloud-chat${{ matrix.part == 'turns' && '-turns' || '' }}
+          name: playwright-report-cloud-chat-${{ matrix.part }}
           path: |
             e2e/playwright-report
             e2e/test-results

@@ -9,8 +9,15 @@
  * gives back the JSON object of the answer. The Workflow checks it against the full schema and stores it.
  */
 export interface WorkspaceJobRpc {
-  runJob: (workspaceId: string, jobId: string, prompt: string, resultSchema: JobResultSchema) => Promise<JobRunAnswer>;
+  /**
+   * `again`: the second and last try of the job, with the model that its first run named (`JobRunAnswer`). It has an answer of its own, so it
+   * runs once too. With another model chosen meanwhile it is `not-started`.
+   */
+  runJob: (workspaceId: string, jobId: string, prompt: string, resultSchema: JobResultSchema, again?: JobModel) => Promise<JobRunAnswer>;
 }
+
+/** The model of a run; `model` null: nobody chose one, and the provider's default ran. */
+export type JobModel = { provider: 'claude' | 'codex' | 'gemini'; model: string | null };
 
 /** A plain JSON schema of an object (the kind's result schema, as `forModel` gives it to the model). */
 export type JobResultSchema = Record<string, unknown>;
@@ -24,6 +31,11 @@ export type JobResultSchema = Record<string, unknown>;
  *   failed before the CLI started. Nothing is kept: the same job id may run when asked again.
  * - `busy`: another run of the workspace (a chat, or this job) holds its sandbox: ask again later.
  *
+ * `busyModel`, with `failed`: the provider was too busy with this model and answered nothing that can be used, so nothing was done or paid. The
+ * same job may run once more later.
+ *
  * `plain`: `error` is Madison's own sentence for the person (a limit, or the time of the job): it is shown as it is.
  */
-export type JobRunAnswer = { status: 'done'; result: unknown } | { status: 'failed' | 'not-started' | 'busy'; error: string; plain?: true };
+export type JobRunAnswer =
+  | { status: 'done'; result: unknown }
+  | { status: 'failed' | 'not-started' | 'busy'; error: string; plain?: true; busyModel?: JobModel };

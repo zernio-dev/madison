@@ -68,6 +68,47 @@ test('reads a letter that JSON writes as an escape, and looks at file names', ()
   );
 });
 
+test('a line that is there again counts each time, in the same file and in another one, next to lines with nothing in them', () => {
+  const lines = ['{', 'Robin Vale', '{', 'Robin%20Vale', 'Robin Vale', '{', 'Robin+Vale'].join('\n');
+  const findings = findPrivateData({ folder: folderWith({ 'a.txt': lines, 'b.txt': lines }), words: own });
+  assert.deepEqual(
+    findings.map(({ path, place }) => `${path} ${place}`),
+    ['a.txt 2:1', 'a.txt 4:1', 'a.txt 5:1', 'a.txt 7:1', 'b.txt 2:1', 'b.txt 4:1', 'b.txt 5:1', 'b.txt 7:1'],
+  );
+});
+
+test('a line that may pass in one file counts in every other file, before and after it', () => {
+  const line = 'Ask Robin Vale.\n';
+  const allowed = parseAllowed('b.txt | [staff] | a made-up name', 'allow');
+  const folder = folderWith({ 'a.txt': line, 'b.txt': `${line}{\n${line}`, 'c.txt': line });
+  const findings = findPrivateData({ folder, words: own, allowed });
+  assert.deepEqual(
+    findings.map(({ path, place }) => `${path} ${place}`),
+    ['a.txt 1:5', 'c.txt 1:5'],
+  );
+  assert.equal(allowed[0].used, true);
+});
+
+test('a word at the start and at the end of a line counts, also in a very long line and next to odd characters', () => {
+  const long = `Robin Vale ${'word '.repeat(100_000)}Robin Vale`;
+  const folder = folderWith({
+    'a.txt': ['Robin Vale is here', 'here is Robin Vale', long, '\u200bRobin Vale\u{1F600}', 'Robin Vale\r'].join('\n'),
+  });
+  assert.deepEqual(
+    findPrivateData({ folder, words: own }).map(({ place }) => place),
+    ['1:1', '2:9', '3:1', `3:${long.length - 9}`, '4:2', '5:1'],
+  );
+});
+
+test('two Latin-1 lines that look the same as UTF-8 are read each on its own', () => {
+  // Both first letters are not good UTF-8 and read as the same mark. Only the second line has the name.
+  const folder = folderWith({ 'a.txt': Buffer.from('\u00ffna Roca\n\u00d2na Roca\n', 'latin1') });
+  assert.deepEqual(
+    findPrivateData({ folder, words: own }).map(({ place }) => place),
+    ['2:1'],
+  );
+});
+
 test('a data file that is not text is a finding, an image is not', () => {
   const folder = folderWith({ 'dump.sqlite': Buffer.from([1, 0, 2]), 'logo.png': Buffer.from([1, 0, 2]) });
 

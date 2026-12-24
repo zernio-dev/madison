@@ -7,7 +7,7 @@ import { ErrorMark } from '@/components/ui/marks';
 import { useStop, useStopsRules, WhatIsLeft } from '../rules/StopAutomatic';
 import { useRulesOn } from './cloud-keys-api';
 
-const GO_ON = 'Rules that are on go on in Zernio.';
+const GO_ON = 'Alerts and rules that are on stay on in Zernio.';
 
 /**
  * In the question before Zernio is disconnected, or its key is removed: how many rules go on in Zernio, and the way to stop the ones that change ads without
@@ -37,11 +37,13 @@ export function RulesStayOn({ ended }: { ended: boolean }) {
       ) : null}
       {data && !error && data.on > 0 ? (
         <p className="text-foreground">
-          {`${data.on === 1 ? '1 rule stays' : `${data.on} rules stay`} on in Zernio.`}
-          {data.automatic > 0 ? ` ${data.on === 1 ? 'It' : `${data.automatic} of them`} can change your ads without asking.` : null}
+          {`${data.on === 1 ? '1 alert or rule stays' : `${data.on} alerts and rules stay`} on in Zernio.`}
+          {data.automatic > 0
+            ? ` ${data.on === 1 ? 'It changes your ads by itself' : data.automatic === 1 ? '1 of them changes your ads by itself' : `${data.automatic} of them change your ads by themselves`}.`
+            : null}
         </p>
       ) : null}
-      <p className="text-foreground">Automations that boost posts stay on.</p>
+      <p className="text-foreground">Automatic post boosts in Zernio stay on.</p>
       {left ? (
         <p className="text-foreground">
           <ErrorMark />

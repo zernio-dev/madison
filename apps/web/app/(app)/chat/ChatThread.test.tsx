@@ -363,6 +363,34 @@ describe('ChatThread with a failed turn', () => {
     // It is not the reason of a turn that failed.
     expect(screen.getByText(/stopped before the answer/)).toBeTruthy();
   });
+  it('has a button that changes the model, and works while the change runs', async () => {
+    let end = () => {};
+    const onPress = vi.fn(() => new Promise<void>((resolve) => (end = resolve)));
+    const message =
+      "Your Google key has used all its calls to this model for today. Wait until Google's limit starts again, or the owner can choose another model in Settings.";
+    showEvents([stored(1, 'error', { code: 'cloud_notice', kind: 'day', provider: 'gemini', message }), ended(2)], {
+      owner: true,
+      cloud: true,
+      fix: { label: 'Switch to Gemini 3.5 Flash-Lite', onPress },
+    });
+    const button = screen.getByRole<HTMLButtonElement>('button', { name: 'Switch to Gemini 3.5 Flash-Lite' });
+    // Under the text, in its column: beside it, the name of the model leaves the text no room on a phone.
+    const text = screen.getByText(/^Your Google key has used all its calls/);
+    expect([...screen.getByRole('alert').children].some((column) => column.contains(text) && column.contains(button))).toBe(true);
+    fireEvent.click(button);
+    fireEvent.click(button);
+    expect(onPress).toHaveBeenCalledOnce();
+    expect(button.disabled).toBe(true);
+    await act(async () => end());
+    expect(button.disabled).toBe(false);
+  });
+  it('puts the line of a press after the entry where it was, and before what came later', () => {
+    const message = 'All chats now use Gemini 3.5 Flash-Lite. Change it in Settings.';
+    const asked = (seq: number, text: string) => stored(seq, 'user.message', { messageId: `u${seq}`, text, images: [], userEmail: null });
+    const { container } = showEvents([asked(1, 'Before'), asked(12, 'After')], { note: { after: 9, message } });
+    expect(container.textContent).toMatch(/Before.*All chats now use Gemini 3\.5 Flash-Lite\. Change it in Settings\..*After/);
+    expect(screen.getByText(message).closest('[role="alert"]')).toBeNull();
+  });
   it('says what to do when the turn failed with no line of its own', () => {
     const { container } = showEvents([ended(1)]);
     expect(screen.getByRole('alert').textContent).toBe('FailedMadison stopped before the answer was complete. Send your message again.');

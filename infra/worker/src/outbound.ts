@@ -352,7 +352,9 @@ async function model(
    * way is gone while the provider is asked, and the body itself when the provider answers.
    */
   // `cut`: how many bytes at its end hold the field that an organization can refuse (below).
-  const readBody = async (): Promise<Response | { body: Uint8Array<ArrayBuffer>; cut: number; most: ReturnType<typeof reserveFor> }> => {
+  const readBody = async (): Promise<
+    Response | { body: Uint8Array<ArrayBuffer>; cut: number; most: ReturnType<typeof reserveFor>; model: string }
+  > => {
     const read = await reader.read(request, MAX_MODEL_BODY);
     if ('problem' in read) {
       if (read.problem === 'too large') return refuse('body too large', 'The request is too large.');
@@ -398,17 +400,22 @@ async function model(
     const cut = provider === 'anthropic' && isObject(parsed) ? putLast(parsed, CONTEXT_MANAGEMENT) : 0;
     const body = new TextEncoder().encode(JSON.stringify(parsed));
     reader.written(body.byteLength);
-    return { body, cut, most: reserveFor(provider, parsed, body.byteLength) };
+    const model = isObject(parsed) && typeof parsed.model === 'string' ? parsed.model : '';
+    return { body, cut, most: reserveFor(provider, parsed, body.byteLength), model };
   };
-  const sent = request.method === 'POST' ? await readBody() : { body: undefined, cut: 0, most: reserveFor(provider, undefined, 0) };
+  const sent =
+    request.method === 'POST' ? await readBody() : { body: undefined, cut: 0, most: reserveFor(provider, undefined, 0), model: '' };
   if (sent instanceof Response) return sent;
   /** The most that the call can use (model-usage.ts). */
-  const { most } = sent;
+  // Not `sent` itself in a function below: it would hold the body until the answer ends.
+  const { most, cut } = sent;
   // The check counts the call's most at once (its reservation: model-usage.ts `reserveFor`), so a call cut off before its
   // answer, or calls at the same time, still count; the answer's end puts its real tokens in its place.
   let reserved: Reservation | undefined;
   /** The run goes on with this model in place of Gemini's first one. */
   let other: string | null = null;
+  /** The call goes without the field that the organization refused before in this run. */
+  let leftOut = false;
   if (makesTokens) {
     let verdict: ModelVerdict;
     try {
@@ -423,11 +430,12 @@ async function model(
       release(0);
       if (!verdict.unchecked) return refuse('model tokens', verdict.message, verdict.message);
       return verdict.wait
-        ? notNow('model check: other calls open', 'Other model calls of this workspace are still running.', verdict.message)
+        ? notNow('model check: other calls open', 'Madison still works on other answers of this workspace.', verdict.message)
         : notNow('model check: limits not read', LIMITS_NOT_CHECKED, verdict.message);
     }
     reserved = verdict.reserved;
     other = verdict.model ?? null;
+    leftOut = cut > 0 && verdict.leaveOut === true;
   }
   const settle = (tokens: number) => {
     const work = deps.host
@@ -443,19 +451,26 @@ async function model(
   let started = Date.now();
   const ask = async (body: Uint8Array<ArrayBuffer> | undefined) =>
     readGatewayError(await pass(deps, target(), { method: request.method, headers, body }, MODEL_RESPONSE_HEADERS, `${provider}${path}`));
-  let answered = await ask(sent.body);
+  /** The call without that field, and without the beta that belongs to it. */
+  const askWithout = (body: Uint8Array<ArrayBuffer>) => {
+    const kept = (headers.get('anthropic-beta') ?? '').split(',').filter((beta) => beta && !beta.startsWith('context-management-'));
+    if (kept.length > 0) headers.set('anthropic-beta', kept.join(','));
+    else headers.delete('anthropic-beta');
+    return ask(withoutLast(body, cut));
+  };
+  let answered = await (leftOut && sent.body ? askWithout(sent.body) : ask(sent.body));
   // An organization can have this feature off, and then refuses each call of Claude Code, which adds it by itself. The same call goes
-  // once more without it. The refused one made no tokens, so what is held for the call is for the second one.
-  const refused = sent.cut > 0 && answered.response.status === 400 && refusesOnlyContextManagement(answered.text);
+  // once more without it, and the later calls of the run go without it at once. The refused one made no tokens, so what is held for the
+  // call is for the second one.
+  const refused = !leftOut && cut > 0 && answered.response.status === 400 && refusesOnlyContextManagement(answered.text);
   // Not for a run that ended meanwhile, or when nobody can say whether it did: it gets the refusal, and what is held goes back below.
   if (refused && sent.body && (!deps.host.scopeAgain || (await deps.host.scopeAgain(token).catch(() => null)))) {
     deps.log?.(`outbound ai: ${CONTEXT_MANAGEMENT} was refused, sent again without it`);
     await answered.response.body?.cancel().catch(() => {});
-    const kept = (headers.get('anthropic-beta') ?? '').split(',').filter((beta) => beta && !beta.startsWith('context-management-'));
-    if (kept.length > 0) headers.set('anthropic-beta', kept.join(','));
-    else headers.delete('anthropic-beta');
+    // Not noted: the next call is refused once too, as this one.
+    await deps.host.noteRefusedField?.(token).catch(() => {});
     started = Date.now();
-    answered = await ask(withoutLast(sent.body, sent.cut));
+    answered = await askWithout(sent.body);
   }
   // Google itself is busy with the model, and made no tokens: what is held for the call is for the next one. A web page is no answer of
   // Google: it comes from the network in between.
@@ -472,6 +487,22 @@ async function model(
     }
   }
   const { response: res, gatewayCode } = answered;
+  // Only a job runs once more later. Not for a call that the CLI gave up meanwhile: that one had no answer.
+  if (scope.kind === 'job' && makesTokens && !request.signal.aborted) {
+    const asked = provider === 'google-ai-studio' ? (/\/models\/([^/:]+):/.exec(path)?.[1] ?? '') : sent.model;
+    const busyStatus = provider === 'anthropic' ? 529 : 503;
+    const answer =
+      gatewayCode !== null || isPage
+        ? 'failed'
+        : res.status < 300
+          ? 'good'
+          : res.status === busyStatus
+            ? 'busy'
+            : res.status < 500
+              ? 'refused'
+              : 'failed';
+    await deps.host.noteJobAnswer?.(token, asked, answer).catch(() => {});
+  }
   if (gatewayCode !== null) {
     // Busy or down passes by itself; any other refusal is of Madison's own token or settings.
     const passes = res.status === 429 || res.status >= 500;

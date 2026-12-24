@@ -29,7 +29,7 @@ export function requireCloudKeys(): void {
 export async function cloudKeysAnswer(): Promise<CloudKeys> {
   const { workspaceId, userId } = await requireStaffApi();
   const [{ zernioLogin, ...keys }, role] = await Promise.all([
-    readCloudKeys(getDb),
+    readCloudKeys(getDb, process.env, userId),
     withWorkspace(workspaceId, (db) => roleOf(db as unknown as MembersDb, workspaceId, userId)),
   ]);
   const shown = zernioLogin.state !== 'none' || offersZernioLogin();

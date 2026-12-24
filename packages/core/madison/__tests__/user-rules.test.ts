@@ -441,6 +441,48 @@ describe('listUserRules', () => {
     expect(unchecked.find(({ platform }) => platform === 'google')?.state).toBe(state);
   });
 
+  describe('after the last try to make the rules of Madison', () => {
+    const minutes = (count: number) => new Date(Date.now() + count * 60_000);
+    const said = async () => {
+      zernio({ 'GET /automations': list(automation()) });
+      return (await listUserRules({ workspaceId: google.workspaceId })).unchecked.find(({ platform }) => platform === 'google');
+    };
+    const FAILED = { state: 'failed', lockedUntil: null, updatedAt: minutes(-5), problem: 'Zernio is busy.' };
+    const STOPPED = { state: 'making', lockedUntil: minutes(-1), updatedAt: minutes(-11), problem: null };
+
+    it.each([
+      ['it failed, and no check looked yet', FAILED, null, { state: 'finding', rules: 1, failed: { problem: 'Zernio is busy.' } }],
+      ['it failed, and a check found none', FAILED, {}, { state: 'none', rules: 0, failed: { problem: 'Zernio is busy.' } }],
+      ['it stopped with its process', STOPPED, null, { state: 'finding', rules: 1, failed: { problem: null } }],
+    ])('says that nothing watches the ad account, and why: %s', async (_name, row, ids, expected) => {
+      h.findRulesSetup.mockResolvedValue(row);
+      h.findOwnRuleIds.mockResolvedValue(ids);
+      expect(await said()).toEqual({ platform: 'google', asks: false, ...expected });
+    });
+
+    it.each([
+      ['a try runs', { ...STOPPED, lockedUntil: minutes(5) }, null],
+      // An order on the queue has a hold that was over from the start.
+      ['an order waits for its turn', { ...STOPPED, lockedUntil: minutes(-6), updatedAt: minutes(-5) }, null],
+      ['there was no try yet', null, null],
+      ['the set is made, with no rule left', { ...FAILED, state: 'ready', problem: null }, {}],
+    ])('says nothing of a failure while %s', async (_name, row, ids) => {
+      h.findRulesSetup.mockResolvedValue(row);
+      h.findOwnRuleIds.mockResolvedValue(ids);
+      const account = await said();
+      expect(account?.state).toBe(ids ? 'none' : 'finding');
+      expect(account).not.toHaveProperty('failed');
+    });
+
+    it.each(['ready', 'failed'])(
+      'says nothing where a person deleted all alerts of Madison (%s): their ids are still stored',
+      async (state) => {
+        h.findRulesSetup.mockResolvedValue({ ...FAILED, state });
+        expect(await said()).toBeUndefined();
+      },
+    );
+  });
+
   describe('with the Zernio key', () => {
     const READ_ONLY = 'This Zernio key can only read. Use a read-write key to make rules here.';
     const LIMITED = 'This Zernio key may not change ad rules. Use a read-write key with access to Accounts and Ads to make rules here.';

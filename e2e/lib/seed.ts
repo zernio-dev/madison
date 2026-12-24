@@ -4,7 +4,7 @@ import { resolve } from 'node:path';
 import { CUSTOMER, id, json, META_CUSTOMER, newId, quote, seedMonitoringRows, type SeedTarget } from './seed-rows';
 import { ROOT, sql } from './stack';
 
-export { META_CUSTOMER, type SeedTarget } from './seed-rows';
+export { CUSTOMER, META_CUSTOMER, type SeedTarget } from './seed-rows';
 
 /** The id of the company in `company/madison.yaml` (`workspace.id`): the rows of the database carry it. */
 function workspaceId(): string {
@@ -20,6 +20,14 @@ const selfHosted = (): SeedTarget => ({ run: sql, workspace: workspaceId() });
 export function seedSetupDone({ run, workspace }: SeedTarget = selfHosted()): void {
   run(
     `INSERT INTO madison_state (customer_id, created_at, updated_at, workspace_id) VALUES ('install:setup-done', now(), now(), ${quote(workspace)}) ON CONFLICT DO NOTHING`,
+  );
+}
+
+/** Two hourly checks found no alert of Madison on this login of the Google ad account. For an account whose last look has ended. */
+export function seedNoAlertsHere(login: string, { run, workspace }: SeedTarget = selfHosted()): void {
+  const note = { state: 'asks', login, before: null, at: new Date().toISOString(), usual: true, byCheck: 'unknown' };
+  run(
+    `UPDATE madison_state SET pending_findings = pending_findings || ${json({ [CUSTOMER]: JSON.stringify(note) })} WHERE customer_id = 'install:login-rules' AND workspace_id = ${quote(workspace)}`,
   );
 }
 
@@ -158,6 +166,32 @@ export function seedReport(session: string): string {
 export function seedOwnChecks(checks: Record<string, string>, customer = CUSTOMER, { run, workspace }: SeedTarget = selfHosted()): void {
   run(`INSERT INTO madison_own_rules (customer_id, rule_checks, created_at, updated_at, workspace_id) VALUES (${quote(customer)}, ${json(checks)}, now(), now(), ${quote(workspace)})
     ON CONFLICT (workspace_id, customer_id) DO UPDATE SET rule_checks = madison_own_rules.rule_checks || EXCLUDED.rule_checks, updated_at = now()`);
+}
+
+/**
+ * The last checks of an ad account, as just now: every one ran, or the hourly ones failed. They are the newest runs until
+ * `clearSeededChecks` takes them away.
+ */
+export function seedChecks(end: 'ran' | 'failed', customer: string, { run, workspace }: SeedTarget = selfHosted()): void {
+  const checks = Object.fromEntries(
+    [
+      ...['spend-pace', 'zero-delivery', 'status-flip', 'cpc-blowout', 'cpc-drift', 'conversion-health', 'budget-limited', 'frequency'],
+      ...['search-term-waste', 'keyword-waste', 'negative-conflict', 'off-brand', 'term-cpc-outlier', 'user-rule'],
+    ].map((check) => [check, 'ran']),
+  );
+  const summary = json({ checks, sources: {}, counts: { opened: 0, escalated: 0, resolved: 0, refreshed: 0 } });
+  for (const kind of end === 'ran' ? ['hourly', 'daily', 'weekly'] : ['hourly'])
+    run(
+      `INSERT INTO madison_sweeps (id, kind, trigger, customer_id, started_at, finished_at, status, summary, error, created_at, updated_at, workspace_id) VALUES (${id(`seeded-check-${end}-${kind}-${customer}`)}, ${quote(kind)}, 'cron', ${quote(customer)}, now(), now(), ${end === 'ran' ? `'ok', ${summary}, NULL` : `'failed', NULL, 'The check did not run.'`}, now(), now(), ${quote(workspace)})`,
+    );
+}
+
+/** Takes the runs of `seedChecks` away. */
+export function clearSeededChecks({ run }: SeedTarget = selfHosted()): void {
+  const ids = [CUSTOMER, META_CUSTOMER].flatMap((customer) =>
+    ['ran-hourly', 'ran-daily', 'ran-weekly', 'failed-hourly'].map((name) => id(`seeded-check-${name}-${customer}`)),
+  );
+  run(`DELETE FROM madison_sweeps WHERE id IN (${ids.join(', ')})`);
 }
 
 /**

@@ -49,9 +49,11 @@ export function useRoutines() {
     if (context?.before) queryClient.setQueryData(ROUTINES_KEY, context.before);
   };
 
-  const create = useMutation({ mutationFn: createRoutine, onSettled: refresh });
+  // Also with no network: the form waits for the answer, so it gets the error at once, and not a wait with no end.
+  const create = useMutation({ mutationFn: createRoutine, networkMode: 'always', onSettled: refresh });
   const update = useMutation({
     mutationFn: updateRoutine,
+    networkMode: 'always',
     onMutate: ({ routineId, draft }) => edit((items) => items.map((one) => (one.id === routineId ? { ...one, ...draft } : one))),
     onError: restore,
     onSettled: refresh,

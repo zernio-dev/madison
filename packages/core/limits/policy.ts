@@ -20,8 +20,10 @@ type CapSpec = {
   default: number;
   integer: boolean;
   scope: CapScope;
-  /** For the admin page and the messages, with `{n}` for the value. */
+  /** For the admin page, with `{n}` for the value. */
   label: string;
+  /** The same for the people of a workspace (`capWords`), in words that they know: for a value of 1, and for any other. */
+  words?: readonly [string, string];
   /** For the admin page only: how the cap counts, when that is not plain. */
   note?: string;
 };
@@ -33,6 +35,7 @@ export const CAP_SPECS = {
     integer: false,
     scope: 'workspace',
     label: '${n} of use per month',
+    words: ['${n} of use a month', '${n} of use a month'],
   },
   sandboxHoursPerDay: {
     env: 'MADISON_CAP_SANDBOX_HOURS_PER_DAY',
@@ -40,24 +43,68 @@ export const CAP_SPECS = {
     integer: false,
     scope: 'workspace',
     label: '{n} hours of agent time per day',
+    words: ['{n} hour of agent time a day', '{n} hours of agent time a day'],
   },
   /** Three chats and one job at once: chats leave one place for a job (infra/worker/src/workspace.ts). */
-  sandboxes: { env: 'MADISON_CAP_SANDBOXES', default: 4, integer: true, scope: 'workspace', label: '{n} chats and jobs at a time' },
+  sandboxes: {
+    env: 'MADISON_CAP_SANDBOXES',
+    default: 4,
+    integer: true,
+    scope: 'workspace',
+    label: '{n} chats and jobs at a time',
+    words: ['{n} chat or job at a time', '{n} chats and jobs at a time'],
+  },
   turnMinutes: { env: 'MADISON_CAP_TURN_MINUTES', default: 10, integer: false, scope: 'workspace', label: '{n} minutes per chat turn' },
   jobMinutes: { env: 'MADISON_CAP_JOB_MINUTES', default: 15, integer: false, scope: 'workspace', label: '{n} minutes per job' },
-  turnsPerHour: { env: 'MADISON_CAP_TURNS_PER_HOUR', default: 60, integer: true, scope: 'workspace', label: '{n} chat turns per hour' },
-  turnsPerDay: { env: 'MADISON_CAP_TURNS_PER_DAY', default: 300, integer: true, scope: 'workspace', label: '{n} chat turns per day' },
-  sweepsPerHour: { env: 'MADISON_CAP_SWEEPS_PER_HOUR', default: 1, integer: true, scope: 'workspace', label: '{n} sweep per hour' },
-  jobRunsPerDay: { env: 'MADISON_CAP_JOB_RUNS_PER_DAY', default: 20, integer: true, scope: 'workspace', label: '{n} job runs per day' },
+  turnsPerHour: {
+    env: 'MADISON_CAP_TURNS_PER_HOUR',
+    default: 60,
+    integer: true,
+    scope: 'workspace',
+    label: '{n} chat turns per hour',
+    words: ['{n} message an hour', '{n} messages an hour'],
+  },
+  turnsPerDay: {
+    env: 'MADISON_CAP_TURNS_PER_DAY',
+    default: 300,
+    integer: true,
+    scope: 'workspace',
+    label: '{n} chat turns per day',
+    words: ['{n} message a day', '{n} messages a day'],
+  },
+  sweepsPerHour: {
+    env: 'MADISON_CAP_SWEEPS_PER_HOUR',
+    default: 1,
+    integer: true,
+    scope: 'workspace',
+    label: '{n} sweep per hour',
+    words: ['{n} check an hour', '{n} checks an hour'],
+  },
+  jobRunsPerDay: {
+    env: 'MADISON_CAP_JOB_RUNS_PER_DAY',
+    default: 20,
+    integer: true,
+    scope: 'workspace',
+    label: '{n} job runs per day',
+    words: ['{n} job a day', '{n} jobs a day'],
+  },
   storageMb: { env: 'MADISON_CAP_STORAGE_MB', default: 500, integer: false, scope: 'workspace', label: '{n} MB of brain and images' },
   fileMb: { env: 'MADISON_CAP_FILE_MB', default: 25, integer: false, scope: 'workspace', label: '{n} MB per file' },
-  emailsPerDay: { env: 'MADISON_CAP_EMAILS_PER_DAY', default: 20, integer: true, scope: 'workspace', label: '{n} emails per day' },
+  emailsPerDay: {
+    env: 'MADISON_CAP_EMAILS_PER_DAY',
+    default: 20,
+    integer: true,
+    scope: 'workspace',
+    label: '{n} emails per day',
+    words: ['{n} email a day', '{n} emails a day'],
+  },
   webFetchesPerDay: {
     env: 'MADISON_CAP_WEB_FETCHES_PER_DAY',
     default: 200,
     integer: true,
     scope: 'workspace',
     label: '{n} web fetches per day',
+    words: ['{n} web page a day', '{n} web pages a day'],
   },
   webSearchesPerTurn: {
     env: 'MADISON_CAP_WEB_SEARCHES_PER_TURN',
@@ -72,6 +119,8 @@ export const CAP_SPECS = {
     integer: true,
     scope: 'user',
     label: '{n} model tokens per day',
+    // Only a limit of 0 is said with its number.
+    words: ['{n} of AI use a day', '{n} of AI use a day'],
     // infra/worker/src/model-usage.ts: the CLIs send the whole context again on each step, mostly from the cache.
     note: 'A cached input token counts as 0.1 token (its price is about a tenth).',
   },
@@ -189,7 +238,13 @@ export function capNote(name: CapName): string | null {
   return (CAP_SPECS[name] as CapSpec).note ?? null;
 }
 
-/** `label` of a cap with its value, for a message: "60 chat turns per hour". */
+/** `label` of a cap with its value, for staff: "60 chat turns per hour". */
 export function capLabel(name: CapName, value: number): string {
   return CAP_SPECS[name].label.replace('{n}', value.toLocaleString('en-US'));
+}
+
+/** A cap with its value, for the people of a workspace: "60 messages an hour". */
+export function capWords(name: CapName, value: number): string {
+  const { words, label } = CAP_SPECS[name] as CapSpec;
+  return (words ? words[value === 1 ? 0 : 1] : label).replace('{n}', value.toLocaleString('en-US'));
 }

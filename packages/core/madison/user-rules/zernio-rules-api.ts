@@ -16,7 +16,7 @@ import {
   zernioV2Url,
 } from '../../zernio-api/client';
 import { cloudMode } from '../install-mode';
-import { ZERNIO_BOTH_WRITE } from '../setup/cloud-keys-contract';
+import { ZERNIO_NEEDS_WRITE } from '../setup/cloud-keys-contract';
 import { requireActiveWorkspace } from '../workspace-active';
 import { workspaceContext } from '../workspace-context';
 import { refuseDeleted } from '../workspace-exit/refuse-deleted';
@@ -227,13 +227,13 @@ const READ_ONLY = {
   login:
     'Madison can only read in Zernio. To make rules here, an owner presses “Allow changes” beside Zernio, in Settings or in the set-up.',
   key: 'This Zernio key can only read. Use a read-write key to make rules here.',
-  own: `Madison can only read in Zernio. To make rules here, use a read-write key, or connect Zernio again in Settings and ${ZERNIO_BOTH_WRITE} there.`,
+  own: `Madison can only read in Zernio. To make rules here, use a read-write key, or connect Zernio again in Settings: ${ZERNIO_NEEDS_WRITE}.`,
 };
 const LIMITED = {
   login:
     'Madison may not change ad rules in Zernio. To make rules here, an owner presses “Allow changes” beside Zernio, in Settings or in the set-up.',
   key: 'This Zernio key may not change ad rules. Use a read-write key with access to Accounts and Ads to make rules here.',
-  own: `Madison may not change ad rules in Zernio. Use a read-write key with access to Accounts and Ads, or connect Zernio again in Settings and ${ZERNIO_BOTH_WRITE} there.`,
+  own: `Madison may not change ad rules in Zernio. Use a read-write key with access to Accounts and Ads, or connect Zernio again in Settings: ${ZERNIO_NEEDS_WRITE}.`,
 };
 /** The resource groups Zernio holds a change of an ad rule to: the automation operations and the rules themselves. */
 const RULES_GROUPS = ['accounts', 'ads'];

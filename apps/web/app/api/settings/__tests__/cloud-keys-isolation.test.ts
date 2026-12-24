@@ -106,7 +106,7 @@ describe('the keys of a hosted workspace, held by row-level security', () => {
         gemini: { state: 'set', last4: 'GEM1' },
       },
       canStore: true,
-      zernioLogin: { state: 'none', workspaceName: null, mayWrite: false, connectedBy: null },
+      zernioLogin: { state: 'none', workspaceName: null, mayWrite: false, readOnlyChosen: false, barClosed: false, connectedBy: null },
     });
     const stored = await rows();
     expect(stored.map((row) => `${row.workspace_id}/${row.name}`)).toEqual([

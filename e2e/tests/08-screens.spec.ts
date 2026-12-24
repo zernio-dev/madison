@@ -7,10 +7,13 @@ import {
   BRAIN_CHAT,
   CHAT_TITLE,
   clearProblems,
+  clearSeededChecks,
+  CUSTOMER,
   META_CUSTOMER,
   seedChangeAndHistory,
   seedChat,
   seedChatEvents,
+  seedChecks,
   seedManyProblems,
   seedMonitoring,
   seedOwnChecks,
@@ -117,7 +120,7 @@ test('Monitoring of a new workspace, with no problem found so far', async () => 
   await expect(
     page.getByRole('heading', {
       level: 1,
-      name: /^(No open problems|Madison has not checked your ads yet|Your first check did not finish)$/,
+      name: /^(No open problems( so far)?|Madison has not checked your ads yet|Your first check did not finish)$/,
     }),
   ).toBeVisible({ timeout: 120_000 });
   await page.waitForLoadState('networkidle');
@@ -330,16 +333,81 @@ test('Monitoring with one problem, and with none', async () => {
 
   clearProblems();
   await page.goto('/');
-  await expect(page.getByRole('heading', { level: 1, name: /^(No open problems|Madison has not checked your ads yet)$/ })).toBeVisible({
+  await expect(
+    page.getByRole('heading', { level: 1, name: /^(No open problems( so far)?|Madison has not checked your ads yet)$/ }),
+  ).toBeVisible({
     timeout: 60_000,
   });
   await expect(page.getByRole('button', { name: SEVERITY_BUTTON })).toHaveCount(0);
   await page.waitForLoadState('networkidle');
   await shot(page, 'monitoring-no-problem');
   await page.getByRole('tab', { name: 'Signals' }).click();
-  await expect(page.getByText('No open problems', { exact: true }).last()).toBeVisible({ timeout: 60_000 });
+  await expect(page.getByText(/^No open problems( so far\.)?$/).last()).toBeVisible({ timeout: 60_000 });
   await expect(chart).toHaveCount(0);
   await shot(page, 'monitoring-signals-none', { whole: true });
+});
+
+test('Monitoring, when the checks of one ad account did not run, and of both', async () => {
+  const button = page.getByRole('button', { name: /checks? did not run/ });
+  const platforms = page.getByRole('group', { name: 'Ad platform' });
+  /** The button and Refresh beside it are whole on a narrow phone, where the words need the room of the logos, and at the first width with the logos. */
+  const fitsOnNarrowPhone = async () => {
+    const before = page.viewportSize()!;
+    for (const width of [360, 390]) {
+      await page.setViewportSize({ width, height: 780 });
+      for (const one of [button, page.getByRole('button', { name: 'Refresh' })]) {
+        const box = (await one.boundingBox())!;
+        expect(box.x).toBeGreaterThanOrEqual(0);
+        expect(box.x + box.width).toBeLessThanOrEqual(width);
+      }
+    }
+    await page.setViewportSize(before);
+  };
+  /** The name of the platform is whole in the header of the card, beside the list and on a phone. */
+  const titleIsWhole = async (title: Locator) => {
+    const before = page.viewportSize()!;
+    for (const width of [before.width, 1280, 1024, 390, 360]) {
+      await page.setViewportSize({ ...before, width });
+      await expect(title).toBeVisible();
+      const { shown, needed } = await title.evaluate((element) => ({ shown: element.clientWidth, needed: element.scrollWidth }));
+      expect(needed, `the title at ${width} pixels`).toBeLessThanOrEqual(shown);
+    }
+    await page.setViewportSize(before);
+    await title.scrollIntoViewIfNeeded();
+  };
+  try {
+    seedChecks('ran', CUSTOMER);
+    seedChecks('failed', META_CUSTOMER);
+    await page.goto('/');
+    await expect(button).toHaveAccessibleName(/^\d+ checks did not run on Meta Ads$/, { timeout: 60_000 });
+    await fitsOnNarrowPhone();
+    await page.waitForLoadState('networkidle');
+    await shot(page, 'monitoring-checks-of-one-failed');
+    await button.click();
+    await expect(platforms.getByRole('button', { name: 'Meta Ads' })).toHaveAttribute('aria-pressed', 'true');
+    const one = page.getByRole('heading', { name: 'Checks of Meta Ads' });
+    await expect(one).toBeInViewport({ timeout: 60_000 });
+    await expect(one).toHaveText('Meta Ads');
+    await shot(page, 'monitoring-checks-of-one-opened');
+    await titleIsWhole(one);
+
+    clearSeededChecks();
+    seedChecks('failed', CUSTOMER);
+    seedChecks('failed', META_CUSTOMER);
+    await page.goto('/');
+    await expect(button).toHaveAccessibleName(/^\d+ checks did not run on Google Ads and Meta Ads$/, { timeout: 60_000 });
+    await fitsOnNarrowPhone();
+    await page.waitForLoadState('networkidle');
+    await shot(page, 'monitoring-checks-of-both-failed');
+    await button.click();
+    const both = page.getByRole('heading', { name: 'Checks of Google Ads' });
+    await expect(both).toBeInViewport({ timeout: 60_000 });
+    await expect(both).toHaveText('Google Ads');
+    await shot(page, 'monitoring-checks-of-both-opened');
+    await titleIsWhole(both);
+  } finally {
+    clearSeededChecks();
+  }
 });
 
 test('the empty chat', async () => {

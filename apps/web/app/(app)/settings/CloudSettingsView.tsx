@@ -17,18 +17,16 @@ import { MembersPanel } from './MembersPanel';
 import { SettingsPanel } from './SettingsPanel';
 import { WorkspaceExitPanel } from './WorkspaceExitPanel';
 import { useWorkspacePeople } from './workspace-people';
-import { ZernioConnectNotice } from './ZernioLoginField';
 
 /**
  * Settings of a hosted workspace: the state of its connections, its checks, its members, its keys, and for an owner the way back to the set-up
  * steps, the export and the delete (`exit`, which the server gives to an owner only). A member first reads who the owner is (MemberNote):
- * the keys show their state only. What came of the way to Zernio stands over all: the person comes back to the top of the page.
+ * the keys show their state only. What came of the way to Zernio stands over all (AccessBar): the person comes back to the top of the page.
  */
 export function CloudSettingsView({ exit }: { exit: WorkspaceExit | null }) {
   const { data: people } = useWorkspacePeople();
   return (
     <div className="space-y-3">
-      <ZernioConnectNotice />
       <MemberNote />
       <CloudKeysNotice />
       <CloudConnectionsPanel />

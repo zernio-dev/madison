@@ -90,9 +90,13 @@ describe('runEndOf', () => {
     expect(words('This answer was stopped after 30 minutes. Ask for less in one message.')).toBe(
       'The build was stopped after 30 minutes. Try again.',
     );
-    expect(words('The turn read or wrote too much at once and was stopped. Ask for less in one message.')).toBe(
-      'The build read or wrote too much at once and was stopped. Try again.',
-    );
+    // `The turn`: the words of an older Madison, in the chats that are stored.
+    for (const run of ['This answer', 'The turn']) {
+      expect(words(`${run} read or wrote too much at once and was stopped. Ask for less in one message.`)).toBe(
+        'The build read or wrote too much at once and was stopped. Try again.',
+      );
+      expect(words(`${run} took longer than 10 minutes and was stopped.`)).toBe('The build took longer than 10 minutes and was stopped.');
+    }
     expect(words("Nobody answered Madison's question in time, so the turn stopped. Write in the chat to go on.")).toBe(
       "Nobody answered Madison's question in time, so the build stopped. Try again.",
     );
@@ -102,7 +106,11 @@ describe('runEndOf', () => {
     expect(words('Claude Code has no working login. Log in to Claude, then try again (docs/user/claude-login.md).')).toBe(
       'Claude Code has no working login. Log in to Claude, then try again.',
     );
-    expect(words('Stopped: limit reached (5 sandbox hours per day), try again at 24 December 2026, 00:00 UTC.')).toMatch(/^Stopped: limit/);
+    for (const limit of [
+      'Stopped: this workspace reached its limit of 5 hours of agent time a day. It starts again at 2026-12-24 00:00 UTC.',
+      'Stopped: limit reached (5 hours of agent time per day), try again at 2026-12-24 00:00 UTC.',
+    ])
+      expect(words(limit)).toBe(limit);
     expect(words('The model did not answer. (Error ID: ABCD2345) Try again.')).toBe('The model did not answer. Try again.');
   });
 

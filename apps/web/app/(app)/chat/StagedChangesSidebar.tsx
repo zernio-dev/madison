@@ -22,6 +22,7 @@ import type { StagedConflict } from '@madison/core/madison/brain/store/chat-stag
 import type { ReportEvent } from '@madison/core/madison/chart-spec';
 import type { StagedAdChange } from './ad-change-tree';
 import { ChangedFiles, StagedFileRow } from './StagedFiles';
+import { useCloseAtWidth } from './use-close-at-width';
 import { PublishedFilesList, PushedChangesPanel, pushedWords, usePushedChanges } from './PushedChanges';
 import type { PublishedFiles, StagedDecision, StagedFile } from './transcript';
 
@@ -420,24 +421,6 @@ const FILES_COME_MS = 3000;
 
 /** The width from which the panel sits beside the chat (`xl`). */
 const WIDE_ENOUGH = '(min-width: 80rem)';
-
-/** A drawer opened on a narrow window closes once the window is wide enough to show the panel in place. */
-function useCloseAtWidth({ open, query, close }: { open: boolean; query: string; close: () => void }) {
-  const closeRef = useRef(close);
-  useEffect(() => {
-    closeRef.current = close;
-  });
-  useEffect(() => {
-    if (!open) return;
-    const wide = window.matchMedia(query);
-    const check = () => {
-      if (wide.matches) closeRef.current();
-    };
-    check();
-    wide.addEventListener('change', check);
-    return () => wide.removeEventListener('change', check);
-  }, [open, query]);
-}
 
 const changeWords = ({ ads, files }: { ads: number; files: number }) =>
   [

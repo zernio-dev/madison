@@ -19,10 +19,10 @@ import { SUGGESTIONS_QUERY } from '../rules/rules-api';
 import { RuleSuggestions } from '../rules/RuleSuggestions';
 import { modelNeedOf } from '../rules/RuleWords';
 import { useCloudKeys } from '../settings/cloud-keys-api';
-import { AllowChanges, CHANGES_WAIT } from '../settings/ZernioLoginField';
+import { AllowChanges, CHANGES_WAIT, STILL_VIEWS, TO_ALLOW, useResult, VIEWS_ONLY } from '../settings/ZernioLoginField';
 import type { BuildState } from './brain-run';
 import { BrainStep, useBrain } from './BrainStep';
-import { AdAccountToChoose, finishSetup, saveStory } from './connect-api';
+import { AdAccountToChoose, finishSetup, NotConnected, saveStory } from './connect-api';
 import { Connections } from './Connections';
 import { StoryStep } from './StoryStep';
 import type { ConnectReturnState } from './use-connect-return';
@@ -44,7 +44,8 @@ const when = (iso: string) =>
   );
 
 /**
- * What comes now, and when. The last button starts the check of a first set-up (`first`); the other times are the scheduler's own.
+ * What comes now, and when. The last button starts the check of a first set-up that had none yet (`first`); the other times are the
+ * scheduler's own.
  * The daily and the weekly check end in Madison's review, so without a model (`noModel`) only the check is on the list.
  */
 function NextRunsList({ nextRuns, first, noModel }: { nextRuns: NextRuns | null; first: boolean; noModel: boolean }) {
@@ -104,6 +105,7 @@ const storyOfSetup = (setup: SetupAnswer): SetupStoryState =>
 export function SetupStory({
   setup,
   unread = false,
+  rests = false,
   held,
   onHeld,
   onDone,
@@ -113,6 +115,8 @@ export function SetupStory({
   setup: SetupAnswer;
   /** The last look at the set-up failed, so `setup` is an older one. */
   unread?: boolean;
+  /** The page does not look often any more (useSetupLooks). */
+  rests?: boolean;
   held: boolean;
   onHeld: (held: boolean) => void;
   onDone: () => void;
@@ -194,10 +198,10 @@ export function SetupStory({
   const done = useMutation({
     mutationFn: finishSetup,
     onSuccess: onDone,
-    // Refused: Zernio does not work any more. The page reads it, and goes back to that step. Or a person who went on
+    // Refused: Zernio does not work any more. The page opens that step, which says what is wrong. Or a person who went on
     // without an ad account has one to choose now: only the server knows it, and the first step has it.
     onError: (problem) => {
-      if (problem instanceof AdAccountToChoose) setViewing('connect');
+      if (problem instanceof AdAccountToChoose || problem instanceof NotConnected) setViewing('connect');
       void queryClient.invalidateQueries({ queryKey: SETUP_KEY });
     },
   });
@@ -207,7 +211,7 @@ export function SetupStory({
   const busy = save.isPending || opening;
   // "Choose an ad account first." is over once one is chosen.
   const chosenSince = done.error instanceof AdAccountToChoose && hasWorkingAdAccount(setup.ads);
-  const error = save.error ?? (chosenSince ? null : done.error);
+  const error = save.error ?? (chosenSince || done.error instanceof NotConnected ? null : done.error);
 
   const { mutate: keep } = save;
 
@@ -246,6 +250,8 @@ export function SetupStory({
   const hasNoAlerts = readsOnly && !alerts.data?.some(({ state }) => state === 'ready');
   // What the last step waits for before it says that all is ready, or that the alerts are missing.
   const waitsFor = !cloud || !hasWorkingAdAccount(setup.ads) ? null : !keys ? rights : readsOnly && !alerts.data ? alerts : null;
+  // The person was at Zernio for the right, and came back without it.
+  const still = useResult() === 'still-read-only';
   const addZernio = asksKey ? 'Add your Zernio key first.' : 'Connect Zernio first.';
 
   const connect = (
@@ -271,7 +277,7 @@ export function SetupStory({
       body = (
         <StoryStep
           {...frame}
-          text={asksRight ? CHANGES_WAIT : text}
+          text={asksRight ? (still ? `${STILL_VIEWS} ${TO_ALLOW}` : CHANGES_WAIT) : text}
           busy={busy || pressed}
           onContinue={next}
           canContinue={(step.ready || returns || checking) && !held}
@@ -294,7 +300,16 @@ export function SetupStory({
               ? { onSkip: next, skipLabel: 'Continue without alerts' }
               : {})}
         >
-          <Connections setup={setup} unread={unread} onHeld={onHeld} guided part="connect" login={login} asksRight={asksRight} />
+          <Connections
+            setup={setup}
+            unread={unread}
+            rests={rests}
+            onHeld={onHeld}
+            guided
+            part="connect"
+            login={login}
+            asksRight={asksRight}
+          />
           {asksRight ? <AllowChanges from="setup" size="lg" disabled={busy || pressed} /> : null}
         </StoryStep>
       );
@@ -355,7 +370,7 @@ export function SetupStory({
           <StoryStep
             {...frame}
             title="Your alerts are missing"
-            text="Madison has no alerts yet, because it may only read in Zernio."
+            text={VIEWS_ONLY}
             busy={busy || held}
             onSkip={() => done.mutate()}
             skipLabel={opening ? 'Opening…' : 'Open Madison'}
@@ -375,7 +390,7 @@ export function SetupStory({
           waitFor="Wait for the save to finish."
         >
           {hasWorkingAdAccount(setup.ads) ? (
-            <NextRunsList nextRuns={setup.nextRuns} first={firstRun} noModel={setup.modelNone === true} />
+            <NextRunsList nextRuns={setup.nextRuns} first={firstRun && !setup.checked} noModel={setup.modelNone === true} />
           ) : (
             // Nothing runs yet. An ad account is the one thing that can be missing here: with no Zernio, the story shows that step.
             <Rows rows={[{ label: 'Ad account', at: connect }]} />

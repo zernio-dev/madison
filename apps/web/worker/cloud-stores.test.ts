@@ -9,9 +9,38 @@ import { workspaceBrainStore, workspaceStores } from '@madison/core/madison/work
 const h = vi.hoisted(() => ({ loadWorkspaceLimits: vi.fn() }));
 vi.mock('@madison/core/limits/pg', () => ({ loadWorkspaceLimits: h.loadWorkspaceLimits }));
 
+import { setCloudSweepQueue } from '@madison/core/madison/services/sweep-queue';
+import { hasRulesQueue, orderRules, setCloudRulesQueue } from '@madison/core/madison/setup/rules-queue';
 import { registerCloudStores, workspaceStorageCaps } from './cloud-stores';
 
-afterEach(() => setCloudBrainStore(null));
+afterEach(() => {
+  setCloudBrainStore(null);
+  setCloudSweepQueue(null);
+  setCloudRulesQueue(null);
+});
+
+describe('the queue of the checks', () => {
+  it('also takes an order for alerts, as one JSON message with nothing added', async () => {
+    registerCloudStores({});
+    expect(hasRulesQueue()).toBe(false);
+    const sendBatch = vi.fn(async () => {});
+    registerCloudStores({ SWEEPS: { sendBatch } });
+    const at = '2026-12-24T09:00:00.000Z';
+    const order = {
+      v: 1,
+      make: 'rules',
+      workspaceId: 'w1',
+      customerId: '123',
+      at,
+      picked: true,
+      usualOn: null,
+      isNew: false,
+      check: false,
+    } as const;
+    expect(await orderRules(order)).toBe(true);
+    expect(sendBatch.mock.calls).toEqual([[[{ body: order, contentType: 'json' }]]]);
+  });
+});
 
 describe('registerCloudStores', () => {
   it('registers no brain store without a BRAIN binding', () => {

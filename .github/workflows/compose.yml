@@ -16,13 +16,12 @@ on:
       - "Dockerfile"
       - ".dockerignore"
       - "infra/docker/**"
+      - "defaults/**"
+      - ".claude/settings.json"
       - "apps/server/**"
       - "apps/web/**"
       - "apps/scheduler/**"
-      - "packages/core/**"
-      - "packages/errors/**"
-      - "packages/jobs/**"
-      - "packages/chat-tools/**"
+      - "packages/**"
       - "examples/company/**"
       - "scripts/setup"
       - "scripts/backup*"
@@ -49,18 +48,19 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  compose:
+  # The first way. It builds no image, so it needs no more room on the disk.
+  pnpm-start:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 15
     env:
       DATABASE_URL: postgres://madison:madison@127.0.0.1:5432/madison
       ZERNIO_URL: http://127.0.0.1:4010
-      # What the fake takes. Madison itself gets it in the first part only; in the second one a person types it.
+      # What the fake takes. Madison itself gets it here; in the job `compose` a person types it.
       FAKE_ZERNIO_KEY: fake-zernio-api-key
+      # compose.yaml stops without a finished setup. This job has no .env, as `pnpm start` on a computer has none, so it says the password.
+      MADISON_POSTGRES_PASSWORD: madison
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-      # The whole workspace on the runner and both images built here: more than the runner has free without this.
-      - uses: ./.github/actions/free-disk
       - uses: ./.github/actions/setup
 
       - name: Company folder
@@ -71,16 +71,12 @@ jobs:
           node .github/fake-zernio/server.mjs > fake-zernio.log 2>&1 &
           curl -fsS --retry 20 --retry-delay 1 --retry-connrefused "$ZERNIO_URL/health"
 
-      # compose.yaml stops without a finished setup. This part has no .env, as `pnpm start` on a computer has none, so it says the password.
       - name: Start Postgres
-        env:
-          MADISON_POSTGRES_PASSWORD: madison
         run: docker compose up -d --wait --wait-timeout 180 postgres
 
       - name: Start Madison with pnpm and wait for a sweep of each account
         env:
           ZERNIO_API_KEY: ${{ env.FAKE_ZERNIO_KEY }}
-          MADISON_POSTGRES_PASSWORD: madison
         run: |
           pnpm start > madison.log 2>&1 &
           madison=$!
@@ -90,7 +86,30 @@ jobs:
           grep -q '^200 ' fake-zernio.log
           kill "$madison"
           wait "$madison"
-          docker compose down -v
+
+      - name: Logs
+        if: failure() || cancelled()
+        run: |
+          docker compose ps --all || true
+          docker compose logs || true
+          tail -n 200 madison.log fake-zernio.log || true
+
+  # The second way.
+  compose:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      FAKE_ZERNIO_KEY: fake-zernio-api-key
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      # Both images are built here: more than the runner has free without this.
+      - uses: ./.github/actions/free-disk
+      # Node for the scripts of the check; they need no package.
+      - uses: ./.github/actions/setup
+        with:
+          install: "false"
+      - name: Company folder
+        run: .github/compose-check/company.sh
 
       # As docs/user/self-hosting.md says, with the images built from this checkout.
       - name: Start all of Madison and have a chat
@@ -146,7 +165,6 @@ jobs:
         run: |
           docker compose ps --all || true
           docker compose logs || true
-          tail -n 200 madison.log fake-zernio.log || true
 
       - name: Stop the services
         if: always()

@@ -110,6 +110,7 @@ const CLOSED = [
   'settings/checks',
   'settings/checks/preview',
   'settings/checks/spend',
+  'settings/zernio-login/bar',
   'stream/[id]/feedback',
   'stream/dismiss',
   'sweep',

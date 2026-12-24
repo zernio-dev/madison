@@ -36,13 +36,13 @@ export function cloudZernioText(keys: CloudKeys, setup: SetupAnswer | undefined,
     return state !== 'unreadable' && seen ? (live(false) ?? KEY_TEXT[state]) : KEY_TEXT[state];
   }
   if (login.state === 'none') return { label: 'Not connected', variant: 'warning', help: null };
-  if (login.state === 'reconnect') return { label: 'Login ended', variant: 'danger', help: 'Chats and checks cannot read your ads.' };
+  if (login.state === 'reconnect') return { label: 'Connection ended', variant: 'danger', help: 'Chats and checks cannot read your ads.' };
   // A login that is there with no token now: Zernio gave no answer to its renewal. An ended one is `reconnect`.
   if (login.state === 'unavailable' || setup?.zernio === 'no_key')
     return { label: 'No answer', variant: 'neutral', help: 'Madison cannot use the connection right now. It tries again by itself.' };
   // "Connected" is Zernio's to say, not the stored login's.
   const text = live(true) ?? { label: reading ? 'Checking' : 'Not known', variant: 'neutral', help: null };
   return text.variant === 'success' && !login.mayWrite
-    ? { label: 'Can only read', variant: 'neutral', help: 'Madison can read your ads, and cannot change them.' }
+    ? { label: 'View only', variant: 'neutral', help: 'Madison can see your ads, but can’t create alerts or change anything.' }
     : text;
 }

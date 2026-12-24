@@ -38,6 +38,7 @@ vi.mock('../setup/check-settings', async (actual) => ({
   lookForAlertsBehind: h.look,
 }));
 vi.mock('../setup/setup-rules', () => ({ adoptRulesAfterChoice: vi.fn(), startRulesAfterChoice: vi.fn() }));
+vi.mock('../setup/login-rules', () => ({ noteLastLogin: vi.fn() }));
 
 import { chooseAdAccount, forgetAdAccount } from '../setup/connect-ads';
 import { changeCompanyName, readCompanyStatus, shownCompanyName } from '../setup/company-name';

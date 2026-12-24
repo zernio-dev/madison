@@ -2,7 +2,13 @@
 
 import { useQuery } from '@tanstack/react-query';
 
-import type { CloudKeyName, CloudKeys, CloudModel, ZernioConnectFrom } from '@madison/core/madison/setup/cloud-keys-contract';
+import type {
+  CloudKeyName,
+  CloudKeys,
+  CloudModel,
+  ZernioConnectFrom,
+  ZernioConnectWish,
+} from '@madison/core/madison/setup/cloud-keys-contract';
 import type { RulesOn } from '@madison/core/madison/user-rules/contract';
 
 import { leaveWhenSignedOut } from '@/libs/auth/signed-out';
@@ -72,16 +78,24 @@ export async function saveCloudModel(choice: CloudModel): Promise<CloudKeys> {
 
 const ZERNIO_LOGIN_API = '/api/settings/zernio-login';
 
-/** The address of Zernio's page where the owner connects the workspace. */
-export async function startZernioConnect(from: ZernioConnectFrom): Promise<{ url: string }> {
+/** The address of Zernio's page where the owner connects the workspace. `wish`: which button the person pressed. */
+export async function startZernioConnect(from: ZernioConnectFrom, wish: ZernioConnectWish = 'connect'): Promise<{ url: string }> {
   const response = await timedFetch(ZERNIO_LOGIN_API, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ from }),
+    body: JSON.stringify({ from, wish }),
   });
   leaveWhenSignedOut(response);
   if (!response.ok) throw new Error(await readError(response, 'Madison could not open Zernio. Try again.'));
   return (await response.json()) as { url: string };
+}
+
+/** This person does not want to see the bar about the missing right any more, for the login of now. */
+export async function closeRightBar(): Promise<CloudKeys> {
+  const response = await timedFetch(`${ZERNIO_LOGIN_API}/bar`, { method: 'DELETE' });
+  leaveWhenSignedOut(response);
+  if (!response.ok) throw new Error(await readError(response, 'The bar is not closed. Try again.'));
+  return (await response.json()) as CloudKeys;
 }
 
 /** The rules that go on in Zernio after a disconnect. Read for each question anew: a person can have stopped some. */

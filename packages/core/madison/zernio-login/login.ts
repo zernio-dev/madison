@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { readReadOnlyChoice, removeReadOnlyChoice } from '../repositories/read-only-choice.repository';
 import { deleteSecret, findSecret, putSecret } from '../repositories/secrets.repository';
 import { seal, sealKeys, SealError, type SealKeys, unseal } from '../secrets/seal';
 import type { MadisonDb } from '../types';
@@ -60,6 +61,14 @@ const grants = (scopes: string[], { scope }: Pick<ZernioLogin, 'scope'>) => {
 export const mayRead = (login: Pick<ZernioLogin, 'scope'>): boolean => grants(READ_SCOPES, login);
 export const mayWrite = (login: Pick<ZernioLogin, 'scope'>): boolean => grants(WRITE_SCOPES, login);
 
+/**
+ * When an owner chose "Read only" in Settings, or null. The choice is of the workspace, and not of the person: each later login that only
+ * reads keeps it, whoever gives it (connect.ts). Beside a login that may write there is no such choice.
+ */
+export async function readOnlySince(db: MadisonDb, workspaceId: string, login: ZernioLogin | null): Promise<string | null> {
+  return login && !mayWrite(login) ? readReadOnlyChoice(db, workspaceId, login.zernioWorkspaceId) : null;
+}
+
 /** `unreadable`: a row is there and does not open (another MADISON_SECRET_KEY, or a changed text). */
 export type StoredZernioLogin = { state: 'none' | 'unreadable' } | { state: 'connected' | 'reconnect'; login: ZernioLogin };
 
@@ -107,16 +116,24 @@ export async function storeZernioLogin(db: LockingDb, workspaceId: string, login
 
 /**
  * Takes the row away, under the lock, so a renewal that is on its way cannot bring it back. The login still lives at Zernio:
- * `disconnectZernioLogin` (connect.ts) does both.
+ * `disconnectZernioLogin` (connect.ts) does both. The choice of "Read only" goes with it.
  */
 export async function removeZernioLogin(db: LockingDb, workspaceId: string): Promise<void> {
   await takeLoginLock(db, workspaceId);
   await deleteSecret(db, rowOf(workspaceId));
+  await removeReadOnlyChoice(db, workspaceId);
 }
 
 /** What a page may show of the login: never a token. */
 export interface ZernioLoginStatus {
   state: StoredZernioLogin['state'];
+  /**
+   * What a person closed the bar about the right for (access-bar.repository.ts): this login, or the choice of "Read only", which stays the
+   * same through later logins.
+   */
+  rightMark: string | null;
+  /** An owner chose "Read only" in Settings (`readOnlySince`). */
+  readOnlyChosen: boolean;
   zernioWorkspaceId: string | null;
   zernioWorkspaceName: string | null;
   connectedBy: string | null;
@@ -132,8 +149,11 @@ export interface ZernioLoginStatus {
 export async function readZernioLoginStatus(db: MadisonDb, workspaceId: string, settings: Settings): Promise<ZernioLoginStatus> {
   const stored = await readZernioLogin(db, workspaceId, settings);
   const login = 'login' in stored ? stored.login : null;
+  const since = await readOnlySince(db, workspaceId, login);
   return {
     state: stored.state,
+    rightMark: since ?? login?.consent ?? null,
+    readOnlyChosen: since !== null,
     zernioWorkspaceId: login?.zernioWorkspaceId ?? null,
     zernioWorkspaceName: login?.zernioWorkspaceName ?? null,
     connectedBy: login?.connectedBy ?? null,

@@ -7,12 +7,15 @@ import { useEffect, useRef, useState } from 'react';
 import { Play, TriangleAlert } from '@/components/ui/icons';
 import { LoaderCircle } from '@/components/shell/madison-icons';
 import type { CheckStatus, FeedResponse, SweepKind, SweepReviewJob } from '@madison/core/madison';
+import type { MadisonPlatform } from '@madison/core/madison/config';
 import { formatClock, formatDate } from '@madison/core/madison/format';
 import { Tooltip } from '@/components/ui/tooltip';
 import { Button } from '@/components/ui/button';
 import { Callout } from '@/components/ui/callout';
 import { SubNav, type SubNavItem } from '@/components/ui/sub-nav';
+import { PlatformTile } from '@/libs/platform-icons';
 import { DID_NOT_DELIVER, JOB_STATUS, JobError } from './job-status';
+import { MADISON_PLATFORM_ICONS, MADISON_PLATFORM_LABELS } from './platform';
 import { sortRules } from './rules/rule-order';
 import { Widget } from './Widget';
 
@@ -282,11 +285,14 @@ const HEALTH_VIEWS: SubNavItem<HealthView>[] = [
 ];
 
 export function HealthCard({
+  platform,
   status,
   generatedAt,
   forcing,
   onForce,
 }: {
+  /** Whose checks these are, where Madison watches more than one ad account. */
+  platform?: MadisonPlatform;
   status: Status;
   generatedAt: string;
   /** The sweep this tab asked for and is still waiting on. */
@@ -307,7 +313,9 @@ export function HealthCard({
   return (
     <div className="h-full">
       <Widget
-        title="Checks"
+        title={platform ? `Checks of ${MADISON_PLATFORM_LABELS[platform]}` : 'Checks'}
+        shortTitle={platform && MADISON_PLATFORM_LABELS[platform]}
+        logo={platform && <PlatformTile platform={MADISON_PLATFORM_ICONS[platform]} size="sm" />}
         info="Schedule shows each check as a dot (grey ran, black did not run, an empty ring is not set up, light grey is waiting for its first run, or not used or not available on this ad account), then Madison's review of that run after the bar (an empty ring while it runs), and lets you start a run now. Status sums up the last runs; hover the checks figure for what did not run and why."
         aside={<SubNav size="sm" items={HEALTH_VIEWS} value={view} onChange={setView} />}
       >

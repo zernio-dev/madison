@@ -5,6 +5,7 @@ import { useQueryClient } from '@tanstack/react-query';
 
 import type { AdsConnection, SetupAnswer } from '@madison/core/madison';
 import type { MadisonPlatform } from '@madison/core/madison/config';
+import { accountsNeedAttention } from '@madison/core/madison/setup/contract';
 
 import { ClaudeLogo } from '@/components/shell/AgentLogo';
 import { Card } from '@/components/ui/card';
@@ -81,11 +82,13 @@ function ClaudeCodeRow({ claudeCode }: { claudeCode: SetupAnswer['claudeCode'] }
  * (the model provider, the sign-in, and Claude Code). `onHeld` says whether a
  * save runs or has a result that the person did not read yet. In the cloud (`setup.cloud`) the key and the model are the workspace's,
  * with the fields of Settings; its rows connect an ad platform through Zernio's login too. A platform connected in Zernio itself shows by
- * itself, because the page reads the set-up again (useSetup); only when that fails (`unread`, or no answer of Zernio, also for one platform) there is Check again.
+ * itself, because the page reads the set-up again (useSetup). There is Check again when that fails (`unread`, or no answer of Zernio, also for
+ * one platform), and when a step is still missing after the page stopped to look often (`rests`).
  */
 export function Connections({
   setup,
   unread = false,
+  rests = false,
   onHeld,
   guided = false,
   part,
@@ -95,6 +98,8 @@ export function Connections({
   setup: SetupAnswer;
   /** The last look at the set-up failed, so `setup` is an older one. */
   unread?: boolean;
+  /** The page does not look often any more (useSetupLooks). */
+  rests?: boolean;
   onHeld?: (held: boolean) => void;
   guided?: boolean;
   part?: 'connect' | 'claude';
@@ -116,6 +121,7 @@ export function Connections({
   const zernioKey =
     setup.zernioKey?.source === 'login' && zernio === 'wrong_key' ? { ...setup.zernioKey, source: 'reconnect' as const } : setup.zernioKey;
 
+  const cloud = setup.cloud === true;
   const keyWorks = zernio !== 'no_key' && zernio !== 'wrong_key';
   const cloudKeys = useCloudKeys({ enabled: setup.cloud === true });
   const zernioLogin = cloudKeys.data?.zernioLogin;
@@ -126,6 +132,11 @@ export function Connections({
       ? ZERNIO_CHECKING
       : zernioText(zernio, zernioKey, agentHasKey, { cloud: setup.cloud === true, login: connects });
   const canChoose = zernio === 'connected' || held;
+  const lookFailed = cloud && !checking && (unread || zernio === 'unknown' || ads.some(({ state }) => state === 'unknown'));
+  const checkAgain =
+    lookFailed || (rests && !checking && (!keyWorks || accountsNeedAttention(setup))) ? (
+      <CheckAgain failed={lookFailed} onCheck={() => queryClient.refetchQueries({ queryKey: SETUP_KEY }, { throwOnError: true })} />
+    ) : null;
   const rulePlatforms = chosenPlatforms(ads);
   // The server makes Madison's rules on an ad account that has none when it is chosen, and the scheduler tries again: the page only shows how it goes.
   const { data: rulesStatus } = useRulesStatus(guided && rulePlatforms.length > 0);
@@ -177,7 +188,6 @@ export function Connections({
   const plainSignIn = setup.cloud !== true && !otherRuns && known?.state === 'needed' && showsSignIn;
   const showsConnect = part === 'connect';
   const showsClaude = part === 'claude';
-  const cloud = setup.cloud === true;
   const zernioTitle = cloud && !connects ? 'Zernio key' : 'Zernio';
   // Zernio does not work yet, and nothing is wrong: its buttons are the one thing to do on the step.
   const zernioAlone = !keyWorks && !keyText.help;
@@ -279,8 +289,8 @@ export function Connections({
                   <ConnectAds
                     key={connection.platform}
                     connection={connection}
-                    // The other platform is a choice once one is set.
-                    optional={connection.customerId === null && rulePlatforms.length > 0}
+                    // The other platform is a choice once one is set. Before that, "Allow changes" is the main button when it shows.
+                    optional={connection.customerId === null && (rulePlatforms.length > 0 || (mayPick && picksZernio?.mayWrite === false))}
                     // A look that Zernio does not answer must not take the row away in the middle of a save.
                     canChoose={canChoose}
                     canRemove={ads.filter(({ customerId }) => customerId !== null).length > 1}
@@ -297,12 +307,12 @@ export function Connections({
                     }
                   />
                 ))}
-                {cloud && !checking && (unread || zernio === 'unknown' || ads.some(({ state }) => state === 'unknown')) ? (
-                  <CheckAgain onCheck={() => queryClient.refetchQueries({ queryKey: SETUP_KEY }, { throwOnError: true })} />
-                ) : null}
+                {checkAgain}
               </Card>
             </div>
-          ) : null}
+          ) : (
+            checkAgain
+          )}
         </>
       ) : null}
     </div>

@@ -3,11 +3,15 @@ import { logger } from '../../logger';
 import { ZernioApiError } from '../../zernio-api/client';
 import { type MadisonConfig, type MadisonPlatform, refreshAccounts } from '../config';
 import { cloudMode } from '../install-mode';
+import { isCheckSaveHeld } from '../repositories/check-save.repository';
+import { type LoginEnd, type LoginNote, readLoginNote, replaceLoginNote } from '../repositories/login-rules.repository';
 import { findOwnRuleIds, insertOwnRuleIds, isMissingTable, type RuleIds } from '../repositories/own-rules.repository';
 import {
   claimRulesSetup,
   findRulesSetup,
   finishRulesSetup,
+  letRulesSetupGo,
+  holdsRules,
   MAKING_RULES,
   markMakingRules,
   type RulesLease,
@@ -18,8 +22,11 @@ import { syncAccountRules } from '../services/sync-rules';
 import { noteOwnAlerts } from '../services/update-own-alerts';
 import type { MadisonDb } from '../types';
 import { ownRulesApis } from '../user-rules/zernio-rules-api';
-import type { RulesStatus } from './rules-contract';
-import { chosenAccounts, problemOf, readOnlyReason, seeConnection, textOf } from './setup-access';
+import { readWorkspaceSettingsAgain } from '../workspace-settings-write';
+import { isOfAnother, isOpen, lookAtLogin, lookEnded, makeOnLogin, neverMade, startLook } from './login-rules';
+import { type RulesStatus, TRIES_AGAIN } from './rules-contract';
+import { hasRulesQueue, orderRules, type RulesFollowUp } from './rules-queue';
+import { chosenAccounts, isChosenNow, problemOf, readOnlyReason, seeConnection, textOf } from './setup-access';
 
 /**
  * Madison's own alert rules on the ad account that a person chose: knowing which rules are its own from the moment of the choice, and
@@ -49,7 +56,7 @@ async function adopt({ config, log }: { config: MadisonConfig; log: (message: st
   log(`${found} rules of Madison were taken as its own, from now on known by id`);
 }
 
-/** The save of the choice is the answer that counts: a slow read of Zernio does not hold it back. */
+/** A slow read of Zernio does not hold back the rules that Madison makes after it. */
 const ADOPT_WAIT_MS = 20_000;
 
 /**
@@ -105,15 +112,29 @@ export async function ownIdsOf({
 function whyNotMade(error: unknown): string {
   // The sync reads the table before it writes anything.
   if (isMissingTable(error)) return problemOf(error);
-  if (error instanceof UnconfirmedRuleError) return `Madison could not make its rules. ${error.message}.`;
-  if (error instanceof ZernioApiError && error.reason === 'rate-limited') return 'Zernio was busy, so some alerts can be missing.';
-  if (error instanceof ZernioApiError && (error.details.status === 401 || error.details.status === 403))
-    return `Madison could not make its rules. ${problemOf(error)}`;
-  return `Madison could not make all its rules, and some may be made already.${cloudMode() ? ' Madison tries again later.' : ''}`;
+  if (error instanceof UnconfirmedRuleError) return `${error.message}.`;
+  if (isBusy(error)) return BUSY;
+  if (error instanceof ZernioApiError && error.details.status === 401) return `${NOT_FINISHED} ${problemOf(error)}`;
+  if (error instanceof ZernioApiError && error.details.status === 403)
+    return `${NOT_FINISHED} Zernio does not let Madison make alerts on this ad account.`;
+  return NOT_FINISHED;
 }
+
+/** The same for a stop before the first write. */
+const whyNotRead = (error: unknown): string => (isBusy(error) ? BUSY : problemOf(error, NOT_READ));
+
+const isBusy = (error: unknown) => error instanceof ZernioApiError && error.reason === 'rate-limited';
+
+const BUSY = 'Zernio was busy, so Madison could not finish the alerts.';
+const NOT_FINISHED = 'Madison could not finish the alerts.';
+const NOT_READ = 'Madison could not read the rules of this ad account in Zernio.';
+/** A later try can end well with nothing done by a person. The others need a person first. */
+const CAN_PASS = [BUSY, NOT_FINISHED, NOT_READ];
 
 /** Self-hosted, a person makes the rest of a set that a try left part made: no next try does. */
 const REST_BY_HAND = "The self-hosting guide has the command that makes the rest: see Madison's rules.";
+/** The same after a first set that a try of Madison's own began: the choice of the ad account ends it (`finishesSet`). */
+const REST_BY_CHOICE = 'Choose the ad account again to make the rest.';
 
 /** A try that failed: `problem` is for a person, `reason` (Zernio's own message) for the log. `final`: a new try would do the same, so a person must act. */
 class RulesNotMade extends Error {
@@ -121,8 +142,9 @@ class RulesNotMade extends Error {
     readonly problem: string,
     readonly reason: string,
     readonly final = false,
+    cause?: unknown,
   ) {
-    super(reason);
+    super(reason, { cause });
   }
 }
 
@@ -140,6 +162,10 @@ const unknownRule = (name: string) =>
     true,
   );
 
+/** The person chose another login while a try worked on the one before, and nobody has looked at the new one yet. */
+const NOT_LOOKED = 'Madison looks for them on this login within the hour.';
+const choseAgain = () => new RulesNotMade(NOT_LOOKED, 'the person chose another login meanwhile');
+
 const reasonOf = (error: unknown): string =>
   error instanceof Error && error.cause ? `${textOf(error)} (${textOf(error.cause)})` : textOf(error);
 
@@ -148,8 +174,18 @@ async function step<T>(work: () => Promise<T>, problem: (error: unknown) => stri
   try {
     return await work();
   } catch (error) {
-    throw error instanceof RulesNotMade ? error : new RulesNotMade(problem(error), reasonOf(error));
+    throw error instanceof RulesNotMade || error instanceof LostRow
+      ? error
+      : new RulesNotMade(problem(error), reasonOf(error), false, error);
   }
+}
+
+/** What a person ordered with the choice of the ad account. */
+interface Order {
+  /** They chose it now, so Madison looks where its alerts are. */
+  picked?: boolean;
+  /** They pressed the button for the usual alerts. */
+  usual?: boolean;
 }
 
 /** Where a try writes its one line. The web app gives its logger, the scheduler its own. */
@@ -163,10 +199,11 @@ export interface RulesLog {
  * rules, it sees the connection, and no rule of Madison is there, by id or by name. Returns how many rules of Madison the ad account
  * has after it made them, and 0 when Madison knows its rules there already (stored, or taken by the next hourly run): then it changes
  * nothing. A rule with one of its names that it cannot take as its own (`unknownRule`) stops it too, and a person must look.
- * `finish` (the cloud, after a try of its own that did not end): with some rules of Madison known already, it makes the missing ones
+ * `finish` (after a try of its own that did not end): with some rules of Madison known already, it makes the missing ones
  * and nothing else. A rule of Madison that differs from its definition stays as it is: in the cloud a person may have changed it on
  * the Rules page. A rule with one of its names that it does not know by id stops it, as on an account with none: a create that
  * Zernio did not confirm may have made it, and a second copy would alert twice.
+ * After a person chose the login of the ad account, it first looks where the rules that it knows are (login-rules.ts).
  */
 async function makeRules({
   db,
@@ -174,7 +211,10 @@ async function makeRules({
   log,
   finish = false,
   mark,
+  holds,
   hourly = false,
+  picked = false,
+  usual = false,
 }: {
   db: MadisonDb;
   config: MadisonConfig;
@@ -182,45 +222,85 @@ async function makeRules({
   finish?: boolean;
   /** Says on the row that this try makes rules now, just before the first. False: the try holds the row no more. */
   mark: () => Promise<boolean>;
+  /** The same question, with nothing said on the row: alerts of another login are no set that stopped here. */
+  holds: () => Promise<boolean>;
   /** The cloud's hourly try, not a choice: a person who chooses sees a key or a connection that does not work. */
   hourly?: boolean;
-}): Promise<number> {
+} & Order): Promise<number> {
+  let seen = await step(() => readLoginNote(db, config), whyNotRead);
+  const store = async (next: LoginNote) => {
+    if (!(await step(() => replaceLoginNote(db, config, { seen, next }), whyNotRead))) throw choseAgain();
+    seen = next;
+  };
+  // First of all: from here on, the row of this try and the note are about the same login.
+  if (isOfAnother(seen, config) || (picked && !isOpen(seen))) await store(startLook(seen, config, usual));
+  const note = seen;
   // The cloud's hourly try on an ad account whose rules Madison knows, and that it does not finish: nothing to make, and no call
   // to Zernio, so that a busy Zernio never turns rules that are there into a problem on the page.
-  if (hourly && cloudMode() && !finish) {
-    const known = await step(() => findOwnRuleIds(db, config), problemOf);
+  if (hourly && cloudMode() && !finish && !isOpen(note) && note?.state !== 'asks') {
+    const known = await step(() => findOwnRuleIds(db, config), whyNotRead);
     if (Object.keys(known ?? {}).length > 0) return 0;
   }
   const why = await readOnlyReason();
   if (why) throw new RulesNotMade(why, why);
-  const { api, v2 } = await step(async () => ownRulesApis(), problemOf);
+  const { api, v2 } = await step(async () => ownRulesApis(), whyNotRead);
   // Before any write: a key that cannot see the connection stops here, so an empty list of rules is never taken for "no rules".
-  await step(() => seeConnection({ config, v2 }), problemOf);
+  await step(() => seeConnection({ config, v2 }), whyNotRead);
   // An empty stored row counts as none.
-  const own = await step(() => ownIdsOf({ db, config, api }), problemOf);
+  const own = await step(() => ownIdsOf({ db, config, api }), whyNotRead);
   const sync = async (rest: { confirmRewrite?: () => Promise<boolean>; onlyNew?: boolean } = {}) => {
     // Another run took the row (this one held it past its time): that run makes the rules.
-    if (!(await step(mark, problemOf))) throw new LostRow();
+    if (!(await step(mark, whyNotRead))) throw new LostRow();
     return step(
       () => syncAccountRules({ config, db, api, dryRun: false, log: (line) => log.info(`[setup] ${line}`), ...rest }),
       whyNotMade,
     );
   };
   if (Object.keys(own).length > 0) {
-    if (!finish) return 0;
-    const unknown = await step(() => ruleWithMadisonName({ config, client: api, known: new Set(Object.keys(own)) }), problemOf);
+    const look = note && note.state !== 'done' ? await step(() => lookAtLogin({ db, config, api, own, note, finish }), whyNotRead) : null;
+    if (look?.do === 'ask') {
+      await store({ state: 'asks', login: config.socialAccountId, before: beforeOf(note), at: new Date(), usual: look.usual });
+      throw new RulesNotMade(look.problem, 'a person must say which alerts this login gets', true);
+    }
+    if (look?.do === 'nothing') await store(lookEnded(config, look.told));
+    if (look?.do !== 'make' && !finish) return 0;
+    const strange = look?.do === 'make' ? look.make.find(({ name }) => look.strangers.has(name))?.name : undefined;
+    const unknown =
+      strange ?? (await step(() => ruleWithMadisonName({ config, client: api, known: new Set(Object.keys(own)) }), whyNotRead));
     if (unknown !== null) throw unknownRule(unknown);
+    if (look?.do === 'make') {
+      // Before the first one: a try that stops goes on from here.
+      if (look.from !== null && note?.state !== 'copies')
+        await store({ state: 'copies', login: config.socialAccountId, before: beforeOf(note), at: new Date(), from: look.from });
+      const mayGoOn = async () => {
+        if (!(await step(holds, whyNotRead))) throw new LostRow();
+        if (!(await step(() => isChosenNow(db, config), whyNotRead))) throw choseAgain();
+      };
+      const told = await step(
+        () => makeOnLogin({ db, config, api, look, own, mayGoOn, log: (line) => log.info(`[setup] ${line}`) }),
+        whyNotMade,
+      );
+      await store(lookEnded(config, told));
+      return Object.keys((await findOwnRuleIds(db, config).catch(() => null)) ?? {}).length;
+    }
     // Every update, rename or disable of a rule it knows is declined, and one that a person deleted stays deleted.
     await sync({ confirmRewrite: async () => false, onlyNew: true });
     const known = await findOwnRuleIds(db, { workspaceId: config.workspaceId, customerId: config.customerId }).catch(() => null);
+    // An own server has no check that adds a rule later: the page names each one that Zernio had no place for.
+    if (!cloudMode() && known && look?.do === 'nothing')
+      await store(lookEnded(config, { ...look.told, absent: [...look.told.absent, ...neverMade(config, known)] }));
     return Object.keys(known ?? {}).length;
   }
-  const unknown = await step(() => ruleWithMadisonName({ config, client: api }), problemOf);
+  const unknown = await step(() => ruleWithMadisonName({ config, client: api }), whyNotRead);
   if (unknown !== null) throw unknownRule(unknown);
+  // Madison knows no rule on any login. Before the first one: after a stop, a look would take a part of the set for all of it.
+  if (note?.state !== 'done') await store(lookEnded(config));
   await sync();
   const made = await findOwnRuleIds(db, { workspaceId: config.workspaceId, customerId: config.customerId }).catch(() => null);
   return Object.keys(made ?? {}).length;
 }
+
+const beforeOf = (note: LoginNote | null) => (note && note.state !== 'done' ? note.before : null);
 
 const setupLog: RulesLog = {
   info: (message, context) => logger.info(message, context),
@@ -228,14 +308,19 @@ const setupLog: RulesLog = {
 };
 
 /**
- * Whether a try finishes a set left part made: only in the cloud, which has no sync-rules, and only when a try of Madison's own began
- * to make rules there and did not end (`made` is `MAKING_RULES` on a `making` or `failed` row) while some of its rules are stored.
+ * Whether a try finishes a set left part made: in the cloud, and self-hosted only when a person chose the ad account now (`picked`),
+ * because they may use sync-rules there. Only when a try of Madison's own began to make rules there and did not end (`made` is
+ * `MAKING_RULES` on a `making` or `failed` row) while some of its rules are stored.
  * Rules that Madison adopted by name, or a set that was made (a person may have deleted a rule since), stay as they are.
  */
-async function finishesSet(db: MadisonDb, config: MadisonConfig): Promise<boolean> {
-  if (!cloudMode()) return false;
-  const own = await findOwnRuleIds(db, config);
-  if (!own || Object.keys(own).length === 0) return false;
+const finishesSet = async (db: MadisonDb, config: MadisonConfig, picked = false): Promise<boolean> =>
+  (await knowsRules(db, config)) && (await stoppedInSet(db, config, picked));
+
+const knowsRules = async (db: MadisonDb, config: MadisonConfig): Promise<boolean> =>
+  Object.keys((await findOwnRuleIds(db, config)) ?? {}).length > 0;
+
+async function stoppedInSet(db: MadisonDb, config: MadisonConfig, picked = false): Promise<boolean> {
+  if (!cloudMode() && !picked) return false;
   const row = await findRulesSetup(db, config);
   return row !== null && (row.state === 'making' || row.state === 'failed') && (row.made === MAKING_RULES || row.made === null);
 }
@@ -267,41 +352,61 @@ async function runTry({
   log,
   finish,
   hourly = false,
+  ...order
 }: {
   db: MadisonDb;
   config: MadisonConfig;
   lease: RulesLease;
   log: RulesLog;
-  /** The cloud, after a try of its own that did not end: `makeRules` finishes the set. */
+  /** After a try of its own that did not end (`finishesSet`): `makeRules` finishes the set. */
   finish: boolean;
   hourly?: boolean;
-}): Promise<void> {
+} & Order): Promise<void> {
   const { platform, customerId } = config;
   const name = `Madison's rules for ${platform} account ${customerId}`;
   let outcome: { made: number } | { problem: string; nextTryAt: Date | null };
   const cloud = cloudMode();
   try {
-    const made = await makeRules({ db, config, log, finish, hourly, mark: () => markMakingRules(db, lease) });
+    const made = await makeRules({
+      db,
+      config,
+      log,
+      finish,
+      hourly,
+      ...order,
+      mark: () => markMakingRules(db, lease),
+      holds: () => holdsRules(db, lease),
+    });
     outcome = { made };
     log.info(`${name}: made ${made === 0 ? '0 (they were there already)' : made}`, { platform, customerId });
   } catch (error) {
     if (error instanceof LostRow) {
-      log.warn(`${name}: stopped before the first rule: another run holds the ad account now`, { platform, customerId });
+      log.warn(`${name}: stopped: another run holds the ad account now`, { platform, customerId });
       return;
     }
-    const failed = error instanceof RulesNotMade ? error : new RulesNotMade(whyNotMade(error), reasonOf(error));
-    // With a rule of Madison on the ad account, a new try would make nothing: `sync-rules --apply` does the rest, and the problem says so.
+    const failed = error instanceof RulesNotMade ? error : new RulesNotMade(whyNotMade(error), reasonOf(error), false, error);
+    // With a rule of Madison on the ad account, no try does the rest by itself: a new choice does, or `sync-rules --apply`, and the problem says so.
     // The cloud has no sync-rules: there the next try finishes the set.
     const stored = await findOwnRuleIds(db, { workspaceId: config.workspaceId, customerId }).catch(() => null);
-    const partMade = !cloud && Object.keys(stored ?? {}).length > 0;
+    const note = await readLoginNote(db, config).catch(() => null);
+    // What a look began, the next try ends, self-hosted too.
+    const partMade = !cloud && !isOpen(note) && Object.keys(stored ?? {}).length > 0;
     const nextTryAt = failed.final || partMade ? null : nextTryAfter(lease.failures + 1, new Date());
-    outcome = { problem: partMade && !failed.final ? `${failed.problem} ${REST_BY_HAND}` : failed.problem, nextTryAt };
-    const next = nextTryAt
+    const byChoice = partMade && (await finishesSet(db, config, true).catch(() => false));
+    // The next try, and a new choice, look for a rule that Zernio did not confirm. The command does not: it would make a second one.
+    const unconfirmed = failed.cause instanceof UnconfirmedRuleError;
+    const first = unconfirmed && 'If a new one is there, turn it off in Zernio first.';
+    // One that is turned off keeps its name, so a new choice would stop at it.
+    const rest = byChoice ? [REST_BY_CHOICE] : [first, REST_BY_HAND];
+    const next = [unconfirmed && 'Madison checks this by itself.', nextTryAt && CAN_PASS.includes(failed.problem) && TRIES_AGAIN];
+    const words = partMade && !failed.final ? rest : next;
+    outcome = { problem: [failed.problem, ...words].filter(Boolean).join(' '), nextTryAt };
+    const after = nextTryAt
       ? `next try at ${nextTryAt.toISOString()}`
       : failed.final
         ? 'no next try: a person must look'
-        : 'no next try: some of them are made, and sync-rules does the rest';
-    log.warn(`${name}: failed: ${failed.reason}; ${next}`, { platform, customerId });
+        : ['no next try: some of them are made, and sync-rules does the rest', first].filter(Boolean).join('. ');
+    log.warn(`${name}: failed: ${failed.reason}; ${after}`, { platform, customerId });
   }
   // Also after a failure: some can be made, from the settings of now.
   if (cloud) await noteOwnAlerts(db, config);
@@ -311,39 +416,109 @@ async function runTry({
   );
 }
 
+/** The row says `making` and nobody holds it: over already, also by a clock that is a little behind. */
+const HELD_BY_NOBODY_MS = -60_000;
+
 /**
- * A person chose this ad account: Madison makes its rules on it when it has none. The ad account is taken before the answer, so that the
- * page shows at once that the rules are being made, and the rules are made after it, in this process: a closed page does not stop them.
- * The scheduler tries again when the try fails or its process stops. Never throws: the choice is saved already. `done` ends with the
- * try; null when no try started, for example because another one holds the ad account.
+ * The cloud: the ad account as the settings are now, for a try that holds it. Null while a save of the settings runs, or when the ad
+ * account is gone: then the try lets it go. A save holds the workspace before it looks if a try holds the ad account
+ * (check-settings.ts), and a try looks for a save after it took its hold: so one of the two always sees the other, and no alert is made
+ * from settings that a save just replaced.
+ */
+async function settingsOfTry(db: MadisonDb, config: MadisonConfig, lease: RulesLease): Promise<MadisonConfig | null> {
+  if (!cloudMode()) return config;
+  const { workspaceId, platform, customerId } = config;
+  let current: MadisonConfig | undefined;
+  try {
+    if (!(await isCheckSaveHeld(db, workspaceId))) {
+      await readWorkspaceSettingsAgain();
+      current = chosenAccounts().find((account) => account.platform === platform && account.customerId === customerId);
+    }
+  } finally {
+    if (!current) await letRulesSetupGo(db, lease, new Date(Date.now() + HELD_BY_NOBODY_MS));
+  }
+  return current ?? null;
+}
+
+/**
+ * Takes the ad account for one try of a person's press, and gives the try; null while another one, or a save of the settings, holds it.
+ * The try never throws. `picked`: it first takes the rules that are there as Madison's own, which reads all rules of the ad account at Zernio.
+ * `usualOn`: the login where the person pressed the button for the usual alerts. A save since then can have brought another one.
+ */
+export async function takeRulesTry({
+  db,
+  config,
+  picked,
+  usualOn,
+  log,
+}: {
+  db: MadisonDb;
+  config: MadisonConfig;
+  picked: boolean;
+  usualOn: string | null;
+  log: RulesLog;
+}): Promise<(() => Promise<void>) | null> {
+  const { platform, customerId } = config;
+  // Read before the claim, which marks the row `making`.
+  const stopped = await stoppedInSet(db, config, picked);
+  const lease = await claimRulesSetup(db, { ...config, trigger: 'choice', now: new Date(), holdMs: HOLD_MS });
+  if (!lease) return null;
+  const current = await settingsOfTry(db, config, lease);
+  if (!current) return null;
+  return async () => {
+    if (picked) await adoptRulesAfterChoice({ platform, customerId });
+    // Not known counts as yes: with no rule there, the try makes the whole set all the same.
+    const finish = stopped && (await knowsRules(db, config).catch(() => true));
+    await runTry({ db, config: current, lease, log, finish, picked, usual: usualOn === current.socialAccountId });
+  };
+}
+
+/**
+ * A person chose this ad account, or gave Madison the right to make rules: Madison makes its rules on it when it has none. The row says so
+ * before the answer, so that the page shows at once that the rules are being made. A closed page does not stop them. In the cloud an order
+ * on the queue makes them (rules-order.ts); elsewhere, or when the order does not get there, this process does, after the answer. The
+ * scheduler tries again when the try fails or its process stops, and takes the row of an order that is lost. Never throws: the choice is
+ * saved already. `done` ends with the try of this process, and never fails; null when nothing goes on after the answer, for example
+ * because another try holds the ad account. `ordered`: the order also does what follows.
  */
 export async function startRulesAfterChoice({
   platform,
   customerId,
+  picked = false,
+  usual = false,
+  isNew = false,
+  check = false,
 }: {
   platform: MadisonPlatform;
   customerId: string;
-}): Promise<{ done: Promise<void> } | null> {
+} & Order &
+  RulesFollowUp): Promise<{ done: Promise<void>; ordered?: true } | null> {
+  const adoptOnly = () => (picked ? { done: adoptRulesAfterChoice({ platform, customerId }) } : null);
   try {
-    // adoptRulesAfterChoice read madison.yaml again just before.
+    // madison-agentd wrote madison.yaml: this process reads it again to see the account.
+    if (picked) refreshAccounts();
     const config = chosenAccounts().find((account) => account.platform === platform && account.customerId === customerId);
     if (!config) throw new Error('the web app does not see the ad account in madison.yaml yet');
     const db = getDb();
-    // Read before the claim, which marks the row `making`.
-    const finish = await finishesSet(db, config);
-    const lease = await claimRulesSetup(db, { ...config, trigger: 'choice', now: new Date(), holdMs: HOLD_MS });
-    if (!lease) {
-      logger.info('[setup] Madison is making the rules of this ad account already', { customerId });
-      return null;
+    const { workspaceId, socialAccountId } = config;
+    const usualOn = usual ? socialAccountId : null;
+    if (hasRulesQueue()) {
+      const now = new Date();
+      // Null while another try holds the ad account: the order waits for its end.
+      await claimRulesSetup(db, { ...config, trigger: 'choice', now, holdMs: HELD_BY_NOBODY_MS });
+      if (await orderRules({ v: 1, make: 'rules', workspaceId, customerId, at: now.toISOString(), picked, usualOn, isNew, check }))
+        return { done: Promise.resolve(), ordered: true };
     }
-    return { done: runTry({ db, config, lease, log: setupLog, finish }) };
+    const run = await takeRulesTry({ db, config, picked, usualOn, log: setupLog });
+    if (run) return { done: run() };
+    logger.info('[setup] Madison is making the rules of this ad account already', { customerId });
   } catch (error) {
     logger.warn('[setup] Madison did not start to make the rules of the chosen ad account; the scheduler tries again', {
       customerId,
       error: textOf(error),
     });
-    return null;
   }
+  return adoptOnly();
 }
 
 /**
@@ -382,19 +557,33 @@ export async function retryMissingRules({
       // A self-hosted Madison leaves an ad account whose rules it knows: sync-rules does the rest there. In the cloud the claim
       // decides: it takes a try that stopped, or one that failed and waited. Such a try finishes a set left part made
       // (`finishesSet`); with no part-made set it finds the rules there, and the ad account is ready.
-      const own = cloudMode() ? null : await findOwnRuleIds(db, config);
-      if (own && Object.keys(own).length > 0) continue;
-      const finish = await finishesSet(db, config);
-      if (cloudMode() && (await hasNothingToTry(db, config, finish))) continue;
+      // A look at a login that did not end is ended in both.
+      const note = await readLoginNote(db, config);
+      // No try began on this login: the one after the choice stopped before it, or another run held the ad account.
+      const isUnseen = isOfAnother(note, config);
+      if (isUnseen && !(await isChosenNow(db, config))) continue;
+      // A question at rest has no next try. One whose try was busy, or stopped, is asked again.
+      const looks = isUnseen || isOpen(note) || note?.state === 'asks';
+      const own = cloudMode() || looks ? null : await findOwnRuleIds(db, config);
+      if (own && Object.keys(own).length > 0) {
+        // Only a try that stopped after its look and before its end goes on: with `made` 0 it began no set, so none is left part made.
+        const row = await findRulesSetup(db, config);
+        if (row?.state !== 'making' || row.made !== 0) continue;
+      }
+      // A look that is open comes from a person's choice, so an own server ends the set too.
+      const finish = await finishesSet(db, config, looks);
+      if (cloudMode() && !isUnseen && (await hasNothingToTry(db, config, finish || looks))) continue;
       // The time of this claim, not of the start of the run: a try before it may have taken minutes.
       const lease = await claimRulesSetup(db, {
         ...config,
-        trigger: 'retry',
+        trigger: isUnseen ? 'choice' : 'retry',
         now: clock(),
         holdMs: HOLD_MS,
         takesOlderTries: cloudMode(),
       });
-      if (lease) await runTry({ db, config, lease, log, finish, hourly: true });
+      if (!lease) continue;
+      const current = await settingsOfTry(db, config, lease);
+      if (current) await runTry({ db, config: current, lease, log, finish, hourly: true });
     } catch (error) {
       if (!isMissingTable(error)) throw error;
       if (!saidNoTable)
@@ -405,27 +594,46 @@ export async function retryMissingRules({
   }
 }
 
+/** What two checks found. Without a login that was seen before, nobody knows whether it changed or a person deleted them: true for both. */
+const NONE_HERE = {
+  changed: 'Madison has no alerts on this login yet.',
+  unknown: 'This login has no alerts from Madison.',
+};
+
+/** The page tells for some days what is not on: the person acts on it at Zernio, and Madison does not hear when. */
+const TELLS_MS = 7 * 24 * 3_600_000;
+
+function toldOf({ state: _state, login: _login, at, ...told }: LoginEnd): Pick<RulesStatus, 'told'> {
+  const tells = told.elsewhere || Object.values(told).some((names) => Array.isArray(names) && names.length > 0);
+  return tells && Date.now() - at.getTime() < TELLS_MS ? { told } : {};
+}
+
 /** What the page shows for each chosen ad account. An ad account with no row yet is left out. */
 export async function readRulesStatus(): Promise<RulesStatus[]> {
   const db = getDb();
-  const rows = await Promise.all(chosenAccounts().map(async (config) => ({ config, row: await findRulesSetup(db, config) }))).catch(
-    (error: unknown) => {
-      if (isMissingTable(error)) return [];
-      throw error;
-    },
-  );
-  return rows.flatMap(({ config, row }) =>
-    row
-      ? [
-          {
-            platform: config.platform,
-            customerId: config.customerId,
-            state: row.state,
-            // A time that is over says nothing: the next try is in the next hourly check, or after a change of Madison's right.
-            nextTryAt: row.state === 'failed' && row.nextTryAt && row.nextTryAt > new Date() ? row.nextTryAt.toISOString() : null,
-            problem: row.state === 'failed' ? row.problem : null,
-          },
-        ]
-      : [],
-  );
+  const rows = await Promise.all(
+    chosenAccounts().map(async (config) => ({ config, row: await findRulesSetup(db, config), note: await readLoginNote(db, config) })),
+  ).catch((error: unknown) => {
+    if (isMissingTable(error)) return [];
+    throw error;
+  });
+  return rows.flatMap(({ config, row, note }): RulesStatus[] => {
+    if (!row) return [];
+    const account = { platform: config.platform, customerId: config.customerId };
+    if (isOfAnother(note, config) && row.state !== 'making') return [{ ...account, state: 'failed', nextTryAt: null, problem: NOT_LOOKED }];
+    // Not `failed`: no try is asked for, so nothing makes them before the person says so.
+    if (row.state === 'ready' && note?.state === 'asks' && note.byCheck)
+      return [{ ...account, state: 'ready', nextTryAt: null, problem: NONE_HERE[note.byCheck], asks: { usual: note.login } }];
+    return [
+      {
+        ...account,
+        state: row.state,
+        // A time that is over says nothing: the next try is in the next hourly check, or after a change of Madison's right.
+        nextTryAt: row.state === 'failed' && row.nextTryAt && row.nextTryAt > new Date() ? row.nextTryAt.toISOString() : null,
+        problem: row.state === 'failed' ? row.problem : null,
+        ...(row.state === 'failed' && note?.state === 'asks' ? { asks: { usual: note.usual ? note.login : null } } : {}),
+        ...(row.state === 'ready' && note?.state === 'done' ? toldOf(note) : {}),
+      },
+    ];
+  });
 }

@@ -21,6 +21,8 @@ export interface ZernioOAuthClient {
  * No `resource` is asked for: a token bound to one address would not open the API and the MCP server both.
  */
 export const ZERNIO_LOGIN_SCOPES = 'accounts:read accounts:write ads:read ads:write email';
+/** For an owner who chose "Read only" in Settings: Zernio's page then offers no more, so nothing rises by itself. */
+export const ZERNIO_READ_SCOPES = 'accounts:read ads:read email';
 /** For a person who only signs in: Madison learns who they are, and gets no access to ads. */
 export const ZERNIO_IDENTITY_SCOPES = 'accounts:read email';
 
@@ -37,7 +39,7 @@ export interface ZernioTokens {
  * hosted Madison one wrong setting would otherwise end the login of every workspace.
  * `unavailable`: no answer, or one that says nothing (a time-out, a 5xx, a rate limit, a text that is not the expected JSON).
  */
-export type ZernioRefusal = { ok: false; why: 'refused' | 'client' | 'unavailable' };
+export type ZernioRefusal = { ok: false; why: 'refused'; kind: RefusalKind } | { ok: false; why: 'client' | 'unavailable' };
 export type ZernioTokensAnswer = { ok: true; tokens: ZernioTokens } | ZernioRefusal;
 
 export interface OAuthDeps {
@@ -57,6 +59,26 @@ const tokensSchema = z.object({
   scope: z.string(),
 });
 const errorSchema = z.object({ error: z.string() });
+
+/** What Zernio says first in `error_description` when it refuses a refresh token, and its kind for the log. Its own text is never kept. */
+const REFUSAL_KINDS = {
+  'Invalid refresh token': 'unknown token',
+  'client_id mismatch': 'other client',
+  'Refresh token expired': 'expired',
+  'Refresh token reused': 'reused',
+  'Refresh token revoked': 'revoked',
+  'Authorization revoked': 'authorization revoked',
+  'Refresh token is no longer valid': 'no longer valid',
+} as const;
+export type RefusalKind = (typeof REFUSAL_KINDS)[keyof typeof REFUSAL_KINDS] | 'other';
+
+/** One of the kinds above, else `other`: a new text of Zernio could hold anything. */
+function refusalKindOf(body: unknown): RefusalKind {
+  const said = z.object({ error_description: z.string() }).safeParse(body);
+  if (!said.success) return 'other';
+  const found = Object.entries(REFUSAL_KINDS).find(([text]) => said.data.error_description.split('. ', 1)[0] === text);
+  return found?.[1] ?? 'other';
+}
 
 type Answer = { status: number; body: unknown } | null;
 
@@ -94,7 +116,7 @@ async function tokensOf(client: ZernioOAuthClient, fields: Record<string, string
   if (answer.status !== 200) {
     const error = errorSchema.safeParse(answer.body);
     const final = answer.status < 500 && answer.status !== 429 && error.success ? FINAL[error.data.error] : undefined;
-    return { ok: false, why: final ?? 'unavailable' };
+    return final === 'refused' ? { ok: false, why: final, kind: refusalKindOf(answer.body) } : { ok: false, why: final ?? 'unavailable' };
   }
   const parsed = tokensSchema.safeParse(answer.body);
   if (!parsed.success) return { ok: false, why: 'unavailable' };

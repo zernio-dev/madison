@@ -15,6 +15,7 @@ import { ProblemDrawer } from './ProblemDrawer';
 import { sortRules } from './rules/rule-order';
 import { SEVERITY_TAG } from './severity-tag';
 import { Dot, Tag } from './tone';
+import type { Empty } from './unwatched';
 import { useMoment } from './use-moment';
 import { useOpenedProblem } from './use-opened-problem';
 
@@ -194,7 +195,7 @@ interface ProblemsListProps {
   /** The list holds only cleared signals. */
   showingCleared?: boolean;
   /** What an empty list says. */
-  empty: { checked: boolean; only: string | null };
+  empty: Empty;
   checks: CheckStatus[];
   /** When the page was read, for how long a problem has been going on. */
   now: string;
@@ -230,8 +231,9 @@ function ProblemsList({
     );
   }
   if (problems.length === 0) {
-    if (empty.checked) return <EmptyState title={<AllClear>No open problems</AllClear>} />;
-    return <EmptyState>{empty.only ? `No open problems on ${empty.only}.` : 'No results yet.'}</EmptyState>;
+    if (empty.checked && !empty.soFar) return <EmptyState title={<AllClear>No open problems</AllClear>} />;
+    if (!empty.checked && !empty.only) return <EmptyState>No results yet.</EmptyState>;
+    return <EmptyState>{`No open problems${empty.only ? ` on ${empty.only}` : ''}${empty.soFar ? ' so far' : ''}.`}</EmptyState>;
   }
   const labels = new Map(checks.map((check) => [check.key, check.label]));
   const firstNumber = (pager.page - 1) * pager.limit + 1;

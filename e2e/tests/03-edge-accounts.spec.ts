@@ -1,8 +1,8 @@
 import { expect, test, type Page } from '@playwright/test';
 
 import { adAccounts, fake, GOOGLE_CONNECTION, META_CONNECTION, usual, type Scenario } from '../lib/fake';
-import { ACCOUNTS_PAGE, adsRow, openPicker, step } from '../lib/flow';
-import { seedSetupDone } from '../lib/seed';
+import { ACCOUNTS_PAGE, adsRow, chooseAdAccount, openPicker, step, toastWith } from '../lib/flow';
+import { seedNoAlertsHere, seedSetupDone } from '../lib/seed';
 import { freshMadison } from '../lib/stack';
 import { expectNoSideScroll, shot, signedIn } from '../lib/ui';
 
@@ -54,9 +54,136 @@ test('a connection that the ad platform ended asks to connect again', async ({ p
   });
   seedSetupDone();
   await page.goto(ACCOUNTS_PAGE);
-  await expect(adsRow(page, 'Google Ads')).toContainText('Login ended', { timeout: 60_000 });
+  await expect(adsRow(page, 'Google Ads')).toContainText('Connection ended', { timeout: 60_000 });
   await expect(adsRow(page, 'Google Ads').getByRole('button', { name: 'Reconnect Google Ads' })).toBeVisible();
   await shot(page, 'ad-accounts-reconnect');
+});
+
+test('a login that ended, connected again: the page says how it went, on a phone without scrolling', async ({ page }) => {
+  await start(page, {});
+  await chooseAdAccount(page, 'Google Ads', /Example Shop/);
+  await expect(adsRow(page, 'Google Ads')).toContainText('1234567890', { timeout: 60_000 });
+  await chooseAdAccount(page, 'Meta Ads', /Example Meta Shop/);
+  await expect(adsRow(page, 'Meta Ads')).toContainText('act_5550001', { timeout: 60_000 });
+  const [google, meta] = usual().connections!;
+  seedSetupDone();
+  await page.setViewportSize({ width: 390, height: 844 });
+
+  // The second row is the one that a phone can have below the screen.
+  await fake.scenario({ connections: [google!, { ...meta!, needsReconnect: true }], connectLogin: 'denied' });
+  await page.goto(ACCOUNTS_PAGE);
+  await adsRow(page, 'Meta Ads').getByRole('button', { name: 'Reconnect Meta Ads' }).click({ timeout: 60_000 });
+  const told = adsRow(page, 'Meta Ads').getByRole('alert');
+  await expect(told).toContainText('The new Meta Ads login is not connected, because access was not allowed.', { timeout: 60_000 });
+  await expect(told).toBeInViewport({ ratio: 1 });
+  await expectNoSideScroll(page);
+  await shot(page, 'ad-accounts-again-denied', { show: told });
+
+  await fake.scenario({
+    connections: [{ ...google!, needsReconnect: true }, meta!],
+    connectLogin: { code: 'google_ads_no_ad_accounts', message: 'google_ads_no_ad_accounts' },
+  });
+  await page.goto(ACCOUNTS_PAGE);
+  const row = adsRow(page, 'Google Ads');
+  await row.getByRole('button', { name: 'Reconnect Google Ads' }).click({ timeout: 60_000 });
+  await expect(row.getByRole('alert')).toContainText('This Google login has no Google Ads account that Madison can use.', {
+    timeout: 60_000,
+  });
+  await expect(row.getByRole('alert')).toBeInViewport({ ratio: 1 });
+  await shot(page, 'ad-accounts-again-refused');
+
+  await fake.scenario({ connectLogin: 'connected' });
+  await row.getByRole('button', { name: 'Try again: connect Google Ads' }).click();
+  await expect(row.getByRole('alert')).toContainText(
+    'The new login is connected, but ad account 1234567890 still uses the one that ended. Try again with the login of this ad account.',
+    { timeout: 60_000 },
+  );
+  await expect(row).toContainText('Connection ended');
+  await expect(row.getByRole('alert')).toBeInViewport({ ratio: 1 });
+  await expectNoSideScroll(page);
+  await shot(page, 'ad-accounts-again-another-login');
+
+  await fake.scenario({ connectLogin: 'same' });
+  await row.getByRole('button', { name: 'Try again: connect Google Ads' }).click();
+  const back = toastWith(page, 'Google Ads is connected again.');
+  await expect(back).toBeInViewport({ timeout: 60_000 });
+  await expect(row).toContainText('Connected');
+  await expect(row).not.toContainText('Connection ended');
+  // It is on the screen for some seconds only, so each picture is made after a login of its own.
+  await shot(page, 'ad-accounts-again-connected', { only: 'mobile' });
+  await fake.scenario({ connections: [{ ...google!, needsReconnect: true }, meta!] });
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto(ACCOUNTS_PAGE);
+  await row.getByRole('button', { name: 'Reconnect Google Ads' }).click({ timeout: 60_000 });
+  await expect(back).toBeVisible({ timeout: 60_000 });
+  await shot(page, 'ad-accounts-again-connected', { only: 'desktop' });
+});
+
+test('the same login connected again on another profile: the row offers its connection, and the alerts come along', async ({ page }) => {
+  await start(page, { keep: true });
+  const made = async () => (await fake.log()).filter((line) => line.startsWith('201 POST /api/v1/ads/rules')).length;
+  const dialog = await openPicker(page);
+  await dialog.getByRole('option', { name: /Example Shop/ }).click();
+  await expect(step(page, 2)).toContainText('Alert rules ready.', { timeout: 120_000 });
+  const before = await made();
+  expect(before).toBeGreaterThan(0);
+
+  const again = '0000000000000000000000a2';
+  const { connections, adAccounts: known } = usual();
+  await fake.scenario({
+    connections: [
+      { id: GOOGLE_CONNECTION, platform: 'googleads', displayName: 'Example Google login', needsReconnect: true },
+      { id: again, platform: 'googleads', displayName: 'Example Google login' },
+      connections![1],
+    ],
+    adAccounts: { ...known, [again]: known![GOOGLE_CONNECTION] },
+  });
+  seedSetupDone();
+  await page.goto(ACCOUNTS_PAGE);
+  const row = adsRow(page, 'Google Ads');
+  await expect(row).toContainText('Old connection', { timeout: 60_000 });
+  await expect(row).toContainText('Another one in Zernio reaches this ad account.');
+  await expectNoSideScroll(page);
+  await shot(page, 'ad-accounts-old-connection');
+
+  await row.getByRole('button', { name: 'Switch connection of Google Ads' }).click();
+  // The fake Zernio has no hourly numbers, so the page names the alerts that need them.
+  await expect(row).toContainText('Alert rules ready. Not on this login: “1 - (Google) No impressions', { timeout: 120_000 });
+  await expect(row).toContainText('Some of Madison’s alerts are also on at another login in Zernio.');
+  await expect(row).not.toContainText('Old connection');
+  expect(await made()).toBe(2 * before);
+  await expectNoSideScroll(page);
+  await shot(page, 'ad-accounts-switched');
+
+  // A third connection, while alerts are on at the two others: Madison asks before it makes more.
+  const third = '0000000000000000000000a3';
+  await fake.scenario({
+    connections: [
+      { id: again, platform: 'googleads', displayName: 'Example Google login', needsReconnect: true },
+      { id: third, platform: 'googleads', displayName: 'Example Google login' },
+      connections![1],
+    ],
+    adAccounts: { ...known, [again]: known![GOOGLE_CONNECTION], [third]: known![GOOGLE_CONNECTION] },
+  });
+  await page.goto(ACCOUNTS_PAGE);
+  await row.getByRole('button', { name: 'Switch connection of Google Ads' }).click({ timeout: 60_000 });
+  await expect(row).toContainText('Madison has no alerts on this login yet. The alerts on your other login stay as they are.', {
+    timeout: 120_000,
+  });
+  expect(await made()).toBe(2 * before);
+  await expectNoSideScroll(page);
+  await shot(page, 'ad-accounts-no-alerts-here');
+  await row.getByRole('button', { name: 'Make the usual alerts' }).click();
+  await expect(row).toContainText('Alert rules ready.', { timeout: 120_000 });
+  expect(await made()).toBe(3 * before);
+
+  // The hourly checks find no alert of Madison, and no choice says why.
+  seedNoAlertsHere(third);
+  await page.goto(ACCOUNTS_PAGE);
+  await expect(row).toContainText('This login has no alerts from Madison.', { timeout: 60_000 });
+  await expect(row.getByRole('button', { name: 'Make the usual alerts' })).toBeVisible();
+  await expectNoSideScroll(page);
+  await shot(page, 'ad-accounts-no-alerts-found');
 });
 
 test('500 and more ad accounts: the picker lists them, and the search finds one', async ({ page }) => {

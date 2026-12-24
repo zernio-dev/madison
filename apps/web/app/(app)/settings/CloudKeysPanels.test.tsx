@@ -208,7 +208,7 @@ describe('the keys in Settings', () => {
     expect(field('Zernio API key')).toBeTruthy();
     await press('Cancel');
     await press('Remove: Zernio API key');
-    expect(zernio.getByText('Automations that boost posts stay on.')).toBeTruthy();
+    expect(zernio.getByText('Automatic post boosts in Zernio stay on.')).toBeTruthy();
     expect(calls.some((call) => call.method === 'DELETE')).toBe(false);
     await press('Remove');
     await waitFor(() => expect(calls.some((call) => call.method === 'DELETE' && call.url === '/api/settings/keys/zernio')).toBe(true));
@@ -228,7 +228,7 @@ describe('the keys in Settings', () => {
     show(<CloudKeysPanels />);
     const zernio = await row('Zernio API key');
     await press('Remove: Zernio API key');
-    expect(await zernio.findByText('3 rules stay on in Zernio. 2 of them can change your ads without asking.')).toBeTruthy();
+    expect(await zernio.findByText('3 alerts and rules stay on in Zernio. 2 of them change your ads by themselves.')).toBeTruthy();
     const remove = () => zernio.getByRole<HTMLButtonElement>('button', { name: 'Remove' });
     expect(remove().disabled).toBe(false);
     expect(document.body.innerHTML).not.toMatch(RED_OR_ORANGE);
@@ -465,16 +465,14 @@ describe('CloudKeysNotice', () => {
     };
     serve(state({ zernio: NONE, anthropic: UNREADABLE }, false));
     show(<CloudKeysNotice />);
-    expect(await screen.findByText(/Nina Example \(nina@example\.org\), the owner of the workspace, adds them in Settings\./)).toBeTruthy();
+    expect(await screen.findByText(/Ask Nina Example \(nina@example\.org\), the owner of the workspace, to add them\./)).toBeTruthy();
     expect(screen.queryByRole('link')).toBeNull();
   });
 
   it('names both keys when none of the two works, and tells a member that an owner adds them', async () => {
     serve(state({ zernio: NONE, anthropic: UNREADABLE }, false));
     show(<CloudKeysNotice />);
-    expect(
-      await screen.findByText(notice(/your Zernio and Anthropic API keys .* An owner of the workspace adds them in Settings/)),
-    ).toBeTruthy();
+    expect(await screen.findByText(notice(/your Zernio and Anthropic API keys .* Ask an owner of the workspace to add them/))).toBeTruthy();
     expect(screen.queryByRole('link')).toBeNull();
   });
 
@@ -565,7 +563,7 @@ describe('CloudKeysNotice', () => {
       </QueryClientProvider>,
     );
     const zernio = await row('Zernio connection');
-    expect(await zernio.findByText('Login ended')).toBeTruthy();
+    expect(await zernio.findByText('Connection ended')).toBeTruthy();
     others.setup = { zernio: 'connected', zernioKey: KEY_STATUS, agentHasKey: true };
     serve({ ...state({ zernio: NONE }), zernioLogin: LOGIN } as never);
     await act(() => client.invalidateQueries({ queryKey: SETUP_KEY }));
@@ -610,7 +608,7 @@ describe('CloudKeysNotice', () => {
   });
 
   it.each([
-    ['connected', 'Can only read', 'Allow changes'],
+    ['connected', 'Connected', 'Allow changes'],
     // More rights do not repair a login that Zernio does not take, or that nobody could ask about.
     ['wrong_key', 'Not working', 'Connect again'],
     ['unknown', 'No answer', 'Connect again'],
@@ -633,10 +631,11 @@ describe('CloudKeysNotice', () => {
       </QueryClientProvider>,
     );
     const zernio = await row('Zernio connection');
-    expect(await zernio.findByText('Can only read')).toBeTruthy();
+    expect(await zernio.findByText('View only')).toBeTruthy();
     serve({ ...state({ zernio: NONE }), zernioLogin: LOGIN } as never);
     await act(() => client.invalidateQueries({ queryKey: SETUP_KEY }));
-    expect(await zernio.findByText('Connected')).toBeTruthy();
+    expect(await zernio.findByText('View and change')).toBeTruthy();
+    expect(zernio.queryByText('View only')).toBeNull();
   });
 
   it('goes on with the login that works after the removal of a Zernio key that nothing uses', async () => {

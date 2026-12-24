@@ -29,3 +29,18 @@ export async function startFirstChecks(): Promise<void> {
     }
   }
 }
+
+/** Whether each ad account had an hourly check that ended, well or not: then the set-up announces no first one. Not known is no. */
+export async function hadFirstChecks(): Promise<boolean> {
+  const accounts = (activeCompanyConfig().accounts ?? []).filter(({ enabled }) => enabled !== false);
+  if (accounts.length === 0) return false;
+  try {
+    const db = getDb();
+    const workspaceId = activeWorkspaceId();
+    const sweeps = await Promise.all(accounts.map(({ customerId }) => findLatestSweepsPerKind(db, { workspaceId, customerId })));
+    return sweeps.every(({ finished }) => finished.hourly !== undefined);
+  } catch (error) {
+    logger.warn('[setup] not read whether the first check ran', { error: String(error) });
+    return false;
+  }
+}

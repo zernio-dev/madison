@@ -3,9 +3,17 @@ import { z } from 'zod';
 
 import { ErrorCodes } from '@madison/core/api/error-codes';
 import { ApiError } from '@madison/core/api/errors';
+import { withWorkspace } from '@madison/core/db/client';
 import { countRulesOn } from '@madison/core/madison';
+import {
+  ZERNIO_CONNECT_PATHS,
+  ZERNIO_CONNECT_WISHES,
+  type ZernioConnectFrom,
+  type ZernioConnectWish,
+} from '@madison/core/madison/setup/cloud-keys-contract';
 import { withMadisonRequest } from '@madison/core/madison/workspaces';
 import { disconnectHostedLogin } from '@madison/core/madison/zernio-login/hosted-login';
+import { readZernioLoginStatus } from '@madison/core/madison/zernio-login/login';
 
 import { requireStaffApi } from '@/libs/auth';
 import { NO_STORE, readJsonBody, withoutWorkspace, zodToApiError } from '@/libs/api/route';
@@ -16,7 +24,16 @@ import { startZernioConnect } from '@/libs/setup/zernio-connect';
 
 export const maxDuration = 60;
 
-const startSchema = z.strictObject({ from: z.enum(['setup', 'settings', 'monitoring', 'rules']) });
+const startSchema = z.strictObject({
+  from: z.enum(Object.keys(ZERNIO_CONNECT_PATHS) as [ZernioConnectFrom, ...ZernioConnectFrom[]]),
+  wish: z.enum(ZERNIO_CONNECT_WISHES).default('connect'),
+});
+
+/** Nothing rises by itself: while "Read only" is chosen, any button but "Allow changes" asks Zernio only for reading. */
+async function readsOnly(workspaceId: string, wish: ZernioConnectWish): Promise<boolean> {
+  if (wish !== 'connect') return wish === 'read-only';
+  return (await withWorkspace(workspaceId, (db) => readZernioLoginStatus(db, workspaceId, process.env))).readOnlyChosen;
+}
 
 /**
  * The address of Zernio's page where the owner connects this workspace, or connects it again. Only an owner, from a page of this app.
@@ -30,7 +47,8 @@ export const POST = withoutWorkspace('settings/zernio-login', async (request: Re
   if (!parsed.success) throw zodToApiError(parsed.error, { input });
   const config = await zernioConnectOf(workspaceId);
   if (!config) throw new ApiError({ code: ErrorCodes.RESOURCE_NOT_FOUND, status: 404, message: 'This Madison has no login with Zernio' });
-  const { url, cookie } = startZernioConnect(config, { workspaceId, userId, from: parsed.data.from });
+  const { from, wish } = parsed.data;
+  const { url, cookie } = startZernioConnect(config, { workspaceId, userId, from, wish, readsOnly: await readsOnly(workspaceId, wish) });
   return NextResponse.json({ url }, { headers: { ...NO_STORE, 'Set-Cookie': cookie } });
 });
 

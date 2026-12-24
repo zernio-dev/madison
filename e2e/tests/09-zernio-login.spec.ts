@@ -146,14 +146,15 @@ test('the switch in Settings goes to the key and back, and Zernio stays connecte
 });
 
 test('a token that ends is renewed by itself, and the person sees nothing', async () => {
-  await fake.scenario({ login: { person: PERSON, accessSeconds: 90 } });
+  await fake.scenario({ login: { person: PERSON, accessSeconds: 20 } });
   await zernio().getByRole('button', { name: 'Use an API key' }).click();
   await zernio().getByLabel('Zernio API key').fill(KEY);
   await zernio().getByRole('button', { name: 'Add API key' }).click();
   await zernio().getByRole('button', { name: 'Use your Zernio login' }).click({ timeout: 60_000 });
   await expect(zernio()).toContainText('Your Zernio login', { timeout: 60_000 });
   const before = await calls('POST /api/oauth/token');
-  await page.waitForTimeout(95_000);
+  // Longer than the token lives: it has ended for real.
+  await page.waitForTimeout(22_000);
   await page.reload();
   await expect(zernio()).toContainText('Connected', { timeout: 60_000 });
   expect(await calls('POST /api/oauth/token')).toBeGreaterThan(before);
@@ -184,7 +185,6 @@ test('after a restart the install is the same one: the owner is known, and a cli
   await inTheApp(page);
   await page.goto('/settings');
   await zernio().getByRole('button', { name: 'Reconnect Zernio' }).click({ timeout: 60_000 });
-  // "Your Zernio login" also stands there before the click, in "Your Zernio login has ended".
   await expect(zernio()).toContainText('Connected', { timeout: 60_000 });
   await expect(zernio()).toContainText('Your Zernio login');
 });

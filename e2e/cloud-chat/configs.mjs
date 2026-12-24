@@ -1,7 +1,8 @@
 /**
- * Writes the two Worker configs that `wrangler dev` runs in this suite, next to the real ones, from the real ones: the built app Worker
- * (apps/web/dist) and the workspace Worker (infra/worker/wrangler.jsonc). What the deploy sets (.github/workflows/cloud-deploy.yml) is set
- * here with made-up values: the database behind each Hyperdrive binding, the vars and the secrets. The rest is as in the cloud.
+ * Writes the three Worker configs that `wrangler dev` runs in this suite, next to the real ones, from the real ones: the built app Worker
+ * (apps/web/dist), the workspace Worker (infra/worker/wrangler.jsonc) and the scheduler Worker (apps/scheduler/wrangler.jsonc). What the
+ * deploy sets (.github/workflows/cloud-deploy.yml) is set here with made-up values: the database behind each Hyperdrive binding, the vars
+ * and the secrets. The rest is as in the cloud.
  *
  *   node e2e/cloud-chat/configs.mjs    # prints the path of each config, the app's first; its values come from the environment
  */
@@ -25,11 +26,11 @@ const { compatibilityDate: newest } = createRequire(createRequire(wrangler).reso
 
 const DATABASES = { HYPERDRIVE: 'WEB_DATABASE_URL', HYPERDRIVE_STAFF: 'STAFF_DATABASE_URL' };
 
-function local(config, vars) {
+function local(config, vars, databases = DATABASES) {
   return {
     ...config,
     compatibility_date: config.compatibility_date > newest ? newest : config.compatibility_date,
-    hyperdrive: config.hyperdrive.map((entry) => ({ ...entry, localConnectionString: env(DATABASES[entry.binding]) })),
+    hyperdrive: config.hyperdrive.map((entry) => ({ ...entry, localConnectionString: env(databases[entry.binding]) })),
     // The key of the local S3 API of the bucket: the sandbox's mount reads through it what the app writes through its binding.
     r2_buckets: config.r2_buckets.map((bucket) => ({
       ...bucket,
@@ -45,8 +46,8 @@ const built = globSync('apps/web/dist/**/wrangler.json', { cwd: ROOT });
 if (built.length !== 1) throw new Error(`apps/web/dist has ${built.length} wrangler.json, not 1: run the cloud build first`);
 const app = join(ROOT, dirname(built[0]), 'wrangler.e2e.json');
 const appConfig = JSON.parse(readFileSync(join(ROOT, built[0]), 'utf8'));
-// In front of the app, in this suite only: `POST /__e2e/run-job` runs a job in a workspace by the same call as the scheduler's Workflow
-// (its Worker does not run here).
+// In front of the app, in this suite only: `POST /__e2e/run-job` runs a job in a workspace by the same call as the scheduler's Workflow,
+// which no check starts here.
 const appMain = `./${appConfig.main.replace(/^\.\//, '')}`;
 writeFileSync(
   join(dirname(app), 'e2e-entry.js'),
@@ -100,4 +101,34 @@ writeFileSync(
     2,
   ),
 );
-console.log(`${app}\n${workspace}`);
+
+// The scheduler makes Madison's alerts of an ad account that a person chose: the app only puts the order on the queue. Here its Worker does
+// that, and no check: no cron fires in `wrangler dev`, and first-check.spec.ts writes the runs of the checks itself.
+const scheduler = join(ROOT, 'apps/scheduler/wrangler.e2e.json');
+writeFileSync(
+  join(ROOT, 'apps/scheduler/worker/e2e-entry.ts'),
+  `import scheduler, { AgentJobWorkflow } from './index';
+export { AgentJobWorkflow };
+export default {
+  async queue(...call: Parameters<typeof scheduler.queue>): Promise<void> {
+    const [batch] = call;
+    const orders = batch.messages.filter(({ body }) => typeof body === 'object' && body !== null && 'make' in body);
+    for (const message of batch.messages) if (!orders.includes(message)) message.ack();
+    if (orders.length > 0) await scheduler.queue({ queue: batch.queue, messages: orders }, call[1], call[2]);
+  },
+};
+`,
+);
+writeFileSync(
+  scheduler,
+  JSON.stringify(
+    local(
+      { ...parseJsonc(readFileSync(join(ROOT, 'apps/scheduler/wrangler.jsonc'), 'utf8')), main: './worker/e2e-entry.ts' },
+      pick('MADISON_SECRET_KEY', 'ZERNIO_LOGIN_CLIENT_ID', 'ZERNIO_LOGIN_CLIENT_SECRET'),
+      { ...DATABASES, HYPERDRIVE: 'SCHEDULER_DATABASE_URL' },
+    ),
+    null,
+    2,
+  ),
+);
+console.log(`${app}\n${workspace}\n${scheduler}`);

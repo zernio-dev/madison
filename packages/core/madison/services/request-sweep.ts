@@ -113,7 +113,7 @@ async function askForSweep({ kind, platform }: Asked): Promise<SweepRequestResul
   }
   if (!response.ok) {
     const reason = await response.json().then(
-      (body: { error?: string }) => body.error,
+      (body: unknown) => (body as { error?: string }).error,
       () => undefined,
     );
     throw new ApiError({

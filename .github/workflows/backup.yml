@@ -17,6 +17,8 @@ on:
       - "Dockerfile"
       - ".dockerignore"
       - "infra/docker/**"
+      - "defaults/**"
+      - ".claude/settings.json"
       - "apps/server/**"
       - "packages/core/db/**"
       - "packages/core/drizzle/**"

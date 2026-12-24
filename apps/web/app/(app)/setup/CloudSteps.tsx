@@ -104,12 +104,12 @@ export function CloudZernioKey({ refused }: { refused: boolean }) {
   );
 }
 
-/** Under the ad accounts in the cloud, only while the page could not read them: it reads them again by itself, and this does it now. */
-export function CheckAgain({ onCheck }: { onCheck: () => Promise<unknown> }) {
+/** Under the ad accounts: the page could not read them (`failed`), or it does not look often any more. It looks seldom by itself, and this does it now. */
+export function CheckAgain({ onCheck, failed = true }: { onCheck: () => Promise<unknown>; failed?: boolean }) {
   const { waiting, problem, run } = useWait();
   return (
-    <div className="flex flex-wrap items-center gap-2 px-4 py-3">
-      <p className="min-w-0 flex-1 basis-56 text-sm text-muted-foreground">Madison could not check your ad accounts.</p>
+    <div className="flex flex-wrap items-center justify-end gap-2 px-4 py-3">
+      {failed ? <p className="min-w-0 flex-1 basis-56 text-sm text-muted-foreground">Madison could not check your ad accounts.</p> : null}
       <Button
         type="button"
         size="sm"

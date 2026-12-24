@@ -54,7 +54,7 @@ const RULE_SKIP_REASONS: Record<RuleSkipReason, string> = {
   'not-available': 'Zernio does not keep hourly numbers for this ad account yet.',
   'not-made': 'Madison does not make this alert now.',
   'rule-comes': 'Madison adds this alert by itself.',
-  'rule-waits': 'Madison may only read in Zernio. An owner can allow changes in Settings, then Madison adds this alert.',
+  'rule-waits': 'Madison can only view your ads. An owner can allow changes in Settings, then Madison adds this alert.',
   'first-run': 'This alert is new. Its first run is still to come.',
   'run-failed': "Its ad rule's last run failed.",
   'run-stale': 'Its ad rule has not run when it was due.',
@@ -76,11 +76,13 @@ function gapOf({ check, sweep }: { check: CheckKey; sweep: SweepRow }): Pick<Che
   return state ? { state, reason: RULE_SKIP_REASONS[reason] } : null;
 }
 
-function skipReason({ check, sweep }: { check: CheckKey; sweep: SweepRow }): string {
+function skipReason({ check, sweep, triesAgain }: { check: CheckKey; sweep: SweepRow; triesAgain: boolean }): string {
   if (sweep.status === 'failed') return `The last ${sweep.kind} run failed${sweep.error ? `: ${checkErrorText(sweep.error)}` : '.'}`;
   if (sweep.status === 'parked') {
     const outOfTime = Object.values(sweep.summary?.sources ?? {}).some(({ error }) => error === OUT_OF_TIME);
-    return outOfTime ? `The last ${sweep.kind} check did not finish in time.` : `The last ${sweep.kind} run could not read any data.`;
+    if (outOfTime) return `The last ${sweep.kind} check did not finish in time.`;
+    if (triesAgain && sweep.summary?.second) return `The last ${sweep.kind} check could not read any data. Madison tries once more today.`;
+    return `The last ${sweep.kind} run could not read any data.`;
   }
   const failed = CHECK_SOURCES[check].find((source) => sweep.summary?.sources[source] !== undefined && !wasRead({ source, sweep }));
   if (failed) return unreadReason({ source: failed, sweep });
@@ -88,7 +90,17 @@ function skipReason({ check, sweep }: { check: CheckKey; sweep: SweepRow }): str
   return ruleReason ? RULE_SKIP_REASONS[ruleReason] : 'Skipped on the last run.';
 }
 
-function statusOf({ check, kind, sweep }: { check: CheckKey; kind: SweepKind; sweep: SweepRow | undefined }): CheckStatus {
+function statusOf({
+  check,
+  kind,
+  sweep,
+  triesAgain,
+}: {
+  check: CheckKey;
+  kind: SweepKind;
+  sweep: SweepRow | undefined;
+  triesAgain: boolean;
+}): CheckStatus {
   const base = { key: check, label: CHECK_LABELS[check], kind };
   if (!sweep) {
     return { ...base, state: 'not-run', reason: `Waiting for the first ${kind} run.`, lastRunAt: null };
@@ -97,7 +109,7 @@ function statusOf({ check, kind, sweep }: { check: CheckKey; kind: SweepKind; sw
   if (sweep.summary?.checks[check] === 'ran') return { ...base, state: 'ok', reason: null, lastRunAt };
   const gap = gapOf({ check, sweep });
   if (gap) return { ...base, ...gap, lastRunAt };
-  return { ...base, state: 'skipped', reason: skipReason({ check, sweep }), lastRunAt };
+  return { ...base, state: 'skipped', reason: skipReason({ check, sweep, triesAgain }), lastRunAt };
 }
 
 /**
@@ -107,14 +119,17 @@ function statusOf({ check, kind, sweep }: { check: CheckKey; kind: SweepKind; sw
 export function describeChecks({
   latestFinished,
   config,
+  triesAgain = false,
 }: {
   latestFinished: Partial<Record<SweepKind, SweepRow>>;
   config: Pick<MadisonConfig, 'ruleChecks' | 'enabledChecks'>;
+  /** The second try that the last daily check noted still comes (second-check.ts). */
+  triesAgain?: boolean;
 }): CheckStatus[] {
   return (Object.keys(CHECKS_BY_KIND) as SweepKind[]).flatMap((kind) =>
     CHECKS_BY_KIND[kind].map((check): CheckStatus =>
       usesCheck({ check, config })
-        ? statusOf({ check, kind, sweep: latestFinished[kind] })
+        ? statusOf({ check, kind, sweep: latestFinished[kind], triesAgain })
         : { key: check, label: CHECK_LABELS[check], kind, state: 'not-used', reason: 'Not used on this ad account.', lastRunAt: null },
     ),
   );

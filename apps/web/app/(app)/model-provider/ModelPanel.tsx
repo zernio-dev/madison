@@ -14,7 +14,7 @@ import { WaitProblem } from '@/components/ui/wait-status';
 import { useWait } from '@/hooks/use-wait';
 
 import { useCloudKeys } from '../settings/cloud-keys-api';
-import { WhoDoes } from '../settings/CloudKeysNotice';
+import { AskOwner } from '../settings/CloudKeysNotice';
 import { Connections } from '../setup/Connections';
 import { SETUP_KEY, useSetup } from '../setup/use-setup';
 import { ModelKeyFields, takeModelKey, useModelKey } from './ModelKeyFields';
@@ -70,7 +70,7 @@ function HostedPanel({ only, onSaved }: { only: CloudProvider | null; onSaved: (
   return (
     <DrawerBody>
       <p className="type-body">
-        <WhoDoes what="adds the model" />
+        <AskOwner to="add the model" />
       </p>
     </DrawerBody>
   );

@@ -12,7 +12,7 @@ import {
 
 import { ProviderLogo } from '@/components/shell/AgentLogo';
 import { Button } from '@/components/ui/button';
-import { Plug } from '@/components/ui/icons';
+import { ZernioMark } from '@/components/shell/ZernioLogo';
 import { Input } from '@/components/ui/input';
 import { WaitStatus } from '@/components/ui/wait-status';
 import { PlatformTile } from '@/libs/platform-icons';
@@ -135,7 +135,7 @@ export function CloudKeyRow({
   return (
     <div id={`key-${name}`} className="scroll-mt-4">
       <ConnectionRow
-        icon={provider ? <ProviderTile provider={provider} /> : <PlatformTile platform="zernio" glyph={Plug} />}
+        icon={provider ? <ProviderTile provider={provider} /> : <PlatformTile platform="zernio" glyph={ZernioMark} />}
         title={label}
         tight={!canChange || typing || asks}
         text={canChange ? said : { ...said, help: null }}

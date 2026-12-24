@@ -74,7 +74,8 @@ export interface AgentBackend {
   /** One rule from a person's words, as a draft in propose_rule's shape, or why there is none. Saves nothing. */
   draftRule(words: Parameters<typeof writeAgentRuleDraft>[0]): ReturnType<typeof writeAgentRuleDraft>;
   /** Takes the chat back to just before one of its messages, to send it again edited. */
-  rewind(message: { sessionId: string; messageId: string }): Promise<{ seq: number }>;
+  /** `ifNothingDone`: refused when Madison did something for the message. Only the cloud looks at it. */
+  rewind(message: { sessionId: string; messageId: string; ifNothingDone?: boolean }): Promise<{ seq: number }>;
   /** Staff's answer to a card of the chat. */
   resolveRequest(input: {
     sessionId: string;
@@ -190,7 +191,7 @@ const selfHostedBackend: AgentBackend = {
   },
   sendMessage: (message) => sendAgentMessage(message),
   openImage: (image) => openAgentChatImage(image),
-  rewind: (message) => rewindAgentSession(message),
+  rewind: ({ sessionId, messageId }) => rewindAgentSession({ sessionId, messageId }),
   setMode: async (chat) => (await setAgentMode(chat)).permissionMode,
   writeTitle: (message) => writeAgentTitle(message),
   draftRule: (words) => writeAgentRuleDraft(words),
@@ -487,8 +488,12 @@ function cloudBackend(object: WorkspaceChatObject, workspaceId: string): AgentBa
           after: 'Try again, or fill in the form.',
         }),
       ).draft,
-    rewind: async ({ sessionId, messageId }) => {
-      const { seq } = taken(await inTime('editing the message', () => object.rewindChat(workspaceId, { chatId: sessionId, messageId })));
+    rewind: async ({ sessionId, messageId, ifNothingDone }) => {
+      const { seq } = taken(
+        await inTime('editing the message', () =>
+          object.rewindChat(workspaceId, { chatId: sessionId, messageId, ...(ifNothingDone && { ifNothingDone }) }),
+        ),
+      );
       return { seq };
     },
     sendMessage: async ({ sessionId, messageId, text, images, userEmail }) => {

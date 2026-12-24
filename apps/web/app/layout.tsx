@@ -2,7 +2,9 @@ import type { Metadata, Viewport } from 'next';
 import { headers } from 'next/headers';
 import type { ReactNode } from 'react';
 
+import { PageOpened } from '@/components/shell/PageOpened';
 import { ThemeProvider } from '@/components/shell/ThemeProvider';
+import { LOAD_AGAIN_SCRIPT } from '@/libs/missing-file';
 
 import { FONT_CLASS_NAME } from './fonts';
 import './globals.css';
@@ -37,9 +39,13 @@ export const viewport: Viewport = { width: 'device-width', initialScale: 1 };
 export default function RootLayout({ children }: { children: ReactNode }) {
   return (
     <html lang="en" data-look="v2" className={`font-sans ${FONT_CLASS_NAME}`} suppressHydrationWarning>
+      <head>
+        <script dangerouslySetInnerHTML={{ __html: LOAD_AGAIN_SCRIPT }} />
+      </head>
       {/* Masks the text of every page in Crisp's live view, if that is ever on (libs/support-chat/crisp.ts, `noLiveView`). */}
       <body data-browsing-ignore className="bg-background text-foreground antialiased">
         <ThemeProvider>{children}</ThemeProvider>
+        <PageOpened />
       </body>
     </html>
   );

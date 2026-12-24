@@ -3,6 +3,7 @@ import { z } from 'zod';
 
 import { logger } from '@madison/core/logger';
 import { fakeProviderError, leaksIn } from '@madison/errors/leaks';
+import * as activeWorkspace from '../active-workspace';
 import { readAdsLogin, startAdsLogin } from '../setup/connect-login';
 import { ask } from '../setup/zernio-ask';
 import * as context from '../workspace-context';
@@ -174,7 +175,7 @@ describe('the login of an ad platform in Zernio', () => {
     vi.stubEnv('MADISON_MODE', 'cloud');
     vi.spyOn(context, 'workspaceContext').mockReturnValue({ workspaceId: 'w', zernioKey: 'k', zernioLogin: 'connected' } as never);
     await expect(startAdsLogin('google', RETURN)).rejects.toMatchObject({
-      message: 'Madison’s connection with Zernio does not work any more. Connect Zernio again.',
+      message: 'Your Zernio connection has ended. Connect again: your settings stay.',
       details: { zernioPage: 'connection' },
     });
     routes['POST /connections'] = () => failure(403, 'insufficient_permissions', 'You may not connect accounts');
@@ -183,7 +184,7 @@ describe('the login of an ad platform in Zernio', () => {
   });
   it.each([
     ['unavailable', 'Madison cannot use its connection with Zernio right now. Try again in a minute.', undefined],
-    ['reconnect', 'Madison’s connection with Zernio does not work any more. Connect Zernio again.', { zernioPage: 'connection' }],
+    ['reconnect', 'Your Zernio connection has ended. Connect again: your settings stay.', { zernioPage: 'connection' }],
     [null, 'Madison is not connected to Zernio yet. Connect Zernio first.', { zernioPage: 'connection' }],
   ] as const)(
     'with no key and the login "%s" a hosted Madison says what is so, and asks Zernio nothing',
@@ -373,6 +374,48 @@ describe('the login of an ad platform in Zernio', () => {
     expect(await textAfter('GET', () => Response.json({}))).toBe("Madison did not understand Zernio's answer. Try again.");
     expect(await textAfter('POST', dropped)).toBe('Madison did not reach Zernio. Try again.');
   });
+  it('says that nothing is changed only when no earlier call of the same run can have changed something', async () => {
+    const log = vi.spyOn(logger, 'error').mockImplementation(() => {});
+    routes['POST /last'] = () => failure(400, 'x', 'No');
+    routes['GET /read'] = () => 'ok';
+    const first = async (method: 'GET' | 'POST', path: string) => {
+      const call = ask(async (zernio) => {
+        await (method === 'GET' ? zernio.get(path, {}, z.string()) : zernio.post(path, {}, z.string())).catch(() => {});
+        await zernio.post('/last', {}, z.string());
+      });
+      return call.catch((error: Error) => error.message.replace(/ \(Error ID.*/, ''));
+    };
+    const [unchanged, unsaid] = [
+      'Zernio did not take this, and Madison does not know why. Nothing is changed.',
+      'Zernio did not take this, and Madison does not know why.',
+    ];
+    expect(await first('GET', '/read')).toBe(unchanged);
+    const answers: [unknown, string][] = [
+      [() => 'ok', unsaid],
+      [() => failure(400, 'x', 'No'), unchanged],
+      [() => failure(503, 'x', 'No'), unsaid],
+      [
+        () => {
+          throw new TypeError('fetch failed');
+        },
+        unsaid,
+      ],
+    ];
+    for (const [answer, text] of answers) {
+      routes['POST /write'] = answer as Handler;
+      expect(await first('POST', '/write')).toBe(text);
+    }
+    routes['POST /last'] = () => failure(408, 'x', 'Too slow');
+    expect(await first('GET', '/read')).toBe(unsaid);
+    log.mockRestore();
+  });
+  it('does not say that nothing is changed when it cannot read how a login ended: that login can have connected', async () => {
+    const log = vi.spyOn(logger, 'error').mockImplementation(() => {});
+    routes['GET /connections/c-new'] = () => failure(400, 'x', 'No');
+    const refused = await readAdsLogin('google', 'c-new').catch((error: Error) => error.message);
+    expect(refused).toMatch(/^Zernio did not take this, and Madison does not know why\. \(Error ID: /);
+    log.mockRestore();
+  });
   it('answers 503 and asks Zernio nothing with no key', async () => {
     vi.stubEnv('ZERNIO_API_KEY', '');
     vi.stubEnv('ZERNIO_STAFF_API_KEY', '');
@@ -383,7 +426,7 @@ describe('the login of an ad platform in Zernio', () => {
     const log = vi.spyOn(logger, 'error').mockImplementation(() => {});
     routes['POST /connections'] = () => failure(400, 'x', fakeProviderError());
     const refused = await startAdsLogin('google', RETURN).catch((error: Error) => error.message);
-    expect(refused).toMatch(/^Zernio did not accept this\. Reload the page and try again\. \(Error ID: /);
+    expect(refused).toMatch(/^Zernio did not take this, and Madison does not know why\. Nothing is changed\. \(Error ID: /);
     routes[`GET /connections/${id('d')}`] = () => connection({ status: 'failed', error: { code: 'x', message: fakeProviderError() } });
     const { message } = await readAdsLogin('google', id('d'));
     expect(message).toMatch(/^Google or Zernio did not finish the login\. Try again\. \(Error ID: /);
@@ -453,6 +496,21 @@ describe('the login of an ad platform in Zernio', () => {
   ])('reads how a login ended from Zernio: %j', async (zernio, outcome) => {
     routes[`GET /connections/${id('d')}`] = () => connection(zernio);
     expect(await readAdsLogin('google', id('d'))).toEqual(outcome);
+  });
+  it.each([
+    ['the one of the chosen ad account', [id('a')], { ofChosen: true }],
+    ['one of several', [id('b'), id('a')], { ofChosen: true }],
+    ['another one', [id('b')], { ofChosen: false }],
+    ['not named', [], {}],
+    ['not in the answer', undefined, {}],
+  ])('says whether a login that worked is the one of the chosen ad account: %s', async (_name, accountIds, says) => {
+    const accounts = [{ platform: 'google', socialAccountId: id('a') }];
+    vi.spyOn(activeWorkspace, 'activeCompanyConfig').mockReturnValue({ accounts } as never);
+    routes[`GET /connections/${id('d')}`] = () => connection({ status: 'connected', accountIds });
+    expect(await readAdsLogin('google', id('d'))).toEqual({ status: 'connected', message: null, ...says });
+    // No ad account of this platform is chosen: there is nothing to say.
+    expect(await readAdsLogin('meta', id('d'))).toEqual({ status: 'connected', message: null });
+    vi.mocked(activeWorkspace.activeCompanyConfig).mockRestore();
   });
   it('takes the reason of the way back only for a login that Zernio refused for its billing', async () => {
     const words = { reason: 'free_tier_exceeded', canAddCard: true } as const;

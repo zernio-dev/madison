@@ -111,23 +111,52 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - uses: ./.github/actions/setup
+        with:
+          area: core
       - name: Type check
         run: pnpm --filter @madison/core typecheck
       - name: Test
-        run: pnpm --filter @madison/core test
+        run: node .github/ci/count-tests.mjs core pnpm --filter @madison/core test
 
+  # The tests of the web app, in parts at the same time: they were the longest job. `check` proves that the parts ran each file once.
   web:
     needs: changes
     if: needs.changes.outputs.web == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        # As many as TEST_PARTS in .github/ci/test-parts.mjs says.
+        part: [1, 2, 3]
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 15
+    outputs:
+      part-1: ${{ steps.test.outputs.part-1 }}
+      part-2: ${{ steps.test.outputs.part-2 }}
+      part-3: ${{ steps.test.outputs.part-3 }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - uses: ./.github/actions/setup
+        with:
+          area: web
+      - name: Test
+        id: test
+        env:
+          PART: ${{ matrix.part }}
+        run: node .github/ci/test-parts.mjs web "$PART" pnpm --filter @madison/web test
+
+  # The type check and the build of the web app.
+  web-build:
+    needs: changes
+    if: needs.changes.outputs.web == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: ./.github/actions/setup
+        with:
+          area: web
       - name: Type check
         run: pnpm --filter @madison/web typecheck
-      - name: Test
-        run: pnpm --filter @madison/web test
       # The browser suites run the image. Settings that hold for the build only, as in the Dockerfile.
       - name: Build
         run: pnpm --filter @madison/web build
@@ -148,10 +177,12 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - uses: ./.github/actions/setup
+        with:
+          area: landing
       - name: Type check
         run: pnpm --filter @madison/landing typecheck
       - name: Tests
-        run: pnpm --filter @madison/landing test
+        run: node .github/ci/count-tests.mjs landing pnpm --filter @madison/landing test
       - name: Build
         run: pnpm --filter @madison/landing build
 
@@ -163,6 +194,8 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - uses: ./.github/actions/setup
+        with:
+          area: server
       - name: Type check
         run: pnpm typecheck
         working-directory: apps/server
@@ -179,7 +212,7 @@ jobs:
           MADISON_TEST_CODEX_BIN="$RUNNER_TEMP/codex/codex" \
           MADISON_TEST_GEMINI_BIN="$RUNNER_TEMP/gemini-cli/bundle/gemini.js" \
           MADISON_TEST_CLAUDE_BIN="$RUNNER_TEMP/claude-code/claude" \
-            pnpm test
+            node "$GITHUB_WORKSPACE/.github/ci/count-tests.mjs" server pnpm test
         working-directory: apps/server
 
   scheduler:
@@ -203,10 +236,12 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - uses: ./.github/actions/setup
+        with:
+          area: scheduler
       - name: Type check
         run: pnpm --filter @madison/scheduler typecheck
       - name: Test
-        run: pnpm --filter @madison/scheduler test
+        run: node .github/ci/count-tests.mjs scheduler pnpm --filter @madison/scheduler test
         env:
           MADISON_TEST_DATABASE_URL: postgres://postgres:postgres@127.0.0.1:5432/postgres
 
@@ -220,6 +255,8 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - uses: ./.github/actions/setup
+        with:
+          area: cloud
       - name: Type check
         run: pnpm --filter @madison/cloud-worker typecheck
       # The three real agent CLIs, at the versions of the sandbox image: test/real-cli.test.ts runs chats and jobs on each, and checks that
@@ -236,7 +273,7 @@ jobs:
           MADISON_TEST_CODEX_BIN="$RUNNER_TEMP/codex/codex" \
           MADISON_TEST_GEMINI_BIN="$RUNNER_TEMP/gemini-cli/bundle/gemini.js" \
           MADISON_TEST_CLAUDE_BIN="$RUNNER_TEMP/claude-code/claude" \
-            pnpm --filter @madison/cloud-worker test
+            node .github/ci/count-tests.mjs cloud pnpm --filter @madison/cloud-worker test
 
   # Type checks packages/config and runs its tests: the schema is valid for varlock, every setting that the code reads is in it,
   # and .env.example is what it makes.
@@ -248,10 +285,12 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - uses: ./.github/actions/setup
+        with:
+          area: config
       - name: Type check
         run: pnpm --filter @madison/config typecheck
       - name: Test
-        run: pnpm --filter @madison/config test
+        run: node .github/ci/count-tests.mjs config pnpm --filter @madison/config test
 
   # Type checks packages/jobs and runs its tests: each kind's prompt is the same, byte for byte, as the agent service built it.
   jobs:
@@ -262,10 +301,12 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - uses: ./.github/actions/setup
+        with:
+          area: jobs
       - name: Type check
         run: pnpm --filter @madison/jobs typecheck
       - name: Test
-        run: pnpm --filter @madison/jobs test
+        run: node .github/ci/count-tests.mjs jobs pnpm --filter @madison/jobs test
 
   # Type checks packages/chat-tools and runs its tests: what each of Madison's own chat tools takes and refuses.
   chat-tools:
@@ -276,10 +317,12 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - uses: ./.github/actions/setup
+        with:
+          area: chat-tools
       - name: Type check
         run: pnpm --filter @madison/chat-tools typecheck
       - name: Test
-        run: pnpm --filter @madison/chat-tools test
+        run: node .github/ci/count-tests.mjs chat-tools pnpm --filter @madison/chat-tools test
 
   # Type checks packages/errors and runs its tests: the error id, the plain texts, and what the log line and the leak list catch.
   errors:
@@ -290,10 +333,12 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - uses: ./.github/actions/setup
+        with:
+          area: errors
       - name: Type check
         run: pnpm --filter @madison/errors typecheck
       - name: Test
-        run: pnpm --filter @madison/errors test
+        run: node .github/ci/count-tests.mjs errors pnpm --filter @madison/errors test
 
   # Tests the launcher of apps/cli (npx @zernio/madison), also on a Mac: its tar and its bash are older or different there.
   cli:
@@ -310,6 +355,7 @@ jobs:
       - uses: ./.github/actions/setup
         with:
           install: "false"
+          area: cli
       - name: The Mac has its own bash
         if: runner.os == 'macOS'
         # The install runs scripts/setup with the bash that the person has: the old one of the system.
@@ -319,7 +365,7 @@ jobs:
           echo "$RUNNER_TEMP/own-bash" >> "$GITHUB_PATH"
       - name: Test
         working-directory: apps/cli
-        run: npm test
+        run: node "$GITHUB_WORKSPACE/.github/ci/count-tests.mjs" cli npm test
 
   # The install the way an agent does it: a fresh folder, the packed CLI (npx) with a key file and a token file, the fake Zernio API and the
   # fake model. It checks status, the owner, the company name, and that no secret is in the output, in `ps`, in the logs or in .env
@@ -377,6 +423,7 @@ jobs:
         lint,
         core,
         web,
+        web-build,
         landing,
         server,
         scheduler,
@@ -403,3 +450,10 @@ jobs:
               *) echo "::error::A job ended as '$result', not as success or skipped."; exit 1 ;;
             esac
           done
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        if: needs.changes.outputs.web == 'true'
+      - name: The parts of the web tests ran each test file once
+        if: needs.changes.outputs.web == 'true'
+        env:
+          PARTS: ${{ toJSON(needs.web.outputs) }}
+        run: node .github/ci/test-parts.mjs --sum web

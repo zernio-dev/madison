@@ -113,7 +113,7 @@ describe('the Members panel', () => {
     await new Promise((done) => setTimeout(done, 30));
     await userEvent.click(screen.getByRole('button', { name: 'Remove max@a.example' }));
     expect(await screen.findByText(/They lose access to this workspace at once/)).toBeTruthy();
-    const warning = screen.queryByText(/Madison uses Max Member.s Zernio login\. Connect yours, or checks stop/);
+    const warning = screen.queryByText(/Madison uses Max Member.s Zernio connection\. Connect yours, or checks stop/);
     expect(warning !== null).toBe(warns);
     if (!warns) return;
     await userEvent.click(screen.getByRole('button', { name: 'Connect my Zernio' }));

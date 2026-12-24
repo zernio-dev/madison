@@ -46,7 +46,10 @@ export interface WorkspaceChatRpc {
   /** Plan mode on or off, also before the chat's first message. */
   setChatMode: (workspaceId: string, chat: { chatId: string; permissionMode: 'default' | 'plan' }) => Promise<ChatAnswer>;
   /** Back to just before one of the chat's messages; the seq is that of the `session.rewound` event. */
-  rewindChat: (workspaceId: string, chat: { chatId: string; messageId: string }) => Promise<ChatAnswer<{ seq: number }>>;
+  rewindChat: (
+    workspaceId: string,
+    chat: { chatId: string; messageId: string; ifNothingDone?: boolean },
+  ) => Promise<ChatAnswer<{ seq: number }>>;
   /** A title for a new chat from its first message: one short model call with the workspace's key. */
   writeTitle: (workspaceId: string, message: { text: string }) => Promise<ChatAnswer<{ title: string }>>;
   /** One rule from a person's words, as a draft: `rule` in propose_rule's shape, or `problem` says why there is none. */

@@ -252,23 +252,61 @@ describe('the Brain step of the set-up', () => {
     const before = reads();
     fireEvent.click(publish);
     expect(await screen.findByText(/The files can still be published: look again in a minute\./)).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Publish again' })).toBeNull();
     await vi.waitFor(() => expect(reads()).toBeGreaterThan(before));
   });
 
-  it('says why a publish failed, and keeps the files', async () => {
+  it('does not offer to publish again when the server had no answer in time: the publish can still be done', async () => {
+    const error = 'Madison did not answer. Check that she runs, and try again.';
+    runStatus = 'idle';
+    staged = [{ path: 'knowledge/a.md', status: 'added', additions: 1, deletions: 0, diff: '' }];
+    open(withRun());
+    const publish = await screen.findByRole('button', { name: 'Publish to the brain' });
+    const usual = fetchMock.getMockImplementation()!;
+    fetchMock.mockImplementation(async (input, init) =>
+      String(input).endsWith('/staged') ? Response.json({ error }, { status: 502 }) : usual(input, init),
+    );
+    fireEvent.click(publish);
+    expect(await screen.findByText(error)).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Publish to the brain' })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Publish again' })).toBeNull();
+    expect(onPublished).not.toHaveBeenCalled();
+    // It was done by now: the set-up goes on, with no error.
+    starter = false;
+    fireEvent.click(screen.getByRole('button', { name: 'Publish to the brain' }));
+    await vi.waitFor(() => expect(onPublished).toHaveBeenCalledOnce());
+    expect(screen.queryByText(error)).toBeNull();
+  });
+
+  it('says why a publish failed, keeps the files, and offers to publish them again', async () => {
+    let refusal: object = { error: 'A brain file changed since Madison read it. Ask Madison to build it again.' };
     runStatus = 'idle';
     staged = [{ path: 'knowledge/a.md', status: 'added', additions: 1, deletions: 0, diff: '' }];
     fetchMock.mockImplementation(async (input) => {
       const url = String(input);
       if (url === '/api/brain') return Response.json({ starter: true, nodes: [], edges: [] });
       if (url === `/api/setup/brain/${SESSION}`) return Response.json({ status: 'idle', staged });
-      return Response.json({ error: 'A brain file changed since Madison read it. Ask Madison to build it again.' }, { status: 409 });
+      return Response.json(refusal, { status: 409 });
     });
     open(withRun());
     fireEvent.click(await screen.findByRole('button', { name: 'Publish to the brain' }));
     expect(await screen.findByText('A brain file changed since Madison read it. Ask Madison to build it again.')).toBeTruthy();
-    expect(screen.getByRole('button', { name: 'Publish to the brain' })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Publish to the brain' })).toBeNull();
+    expect(screen.getByText('knowledge/a.md')).toBeTruthy();
+    refusal = { error: 'Only an owner can publish.' };
+    fireEvent.click(screen.getByRole('button', { name: 'Publish again' }));
+    expect(await screen.findByText('Only an owner can publish.')).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Publish again' })).toBeTruthy();
     expect(onPublished).not.toHaveBeenCalled();
+  });
+
+  it('says that it cannot see the build while the server does not answer for it', async () => {
+    const usual = fetchMock.getMockImplementation()!;
+    fetchMock.mockImplementation(async (input, init) =>
+      String(input) === `/api/setup/brain/${SESSION}` ? Response.json({ error: 'No' }, { status: 502 }) : usual(input, init),
+    );
+    open(withRun());
+    expect(await screen.findByText('Madison cannot see the build now. This page looks again by itself.')).toBeTruthy();
   });
 
   it('shows the run that the server keeps, says when it wrote nothing, and forgets a chat that is gone', async () => {

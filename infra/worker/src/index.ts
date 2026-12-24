@@ -16,7 +16,7 @@ import { getStaffDb, loadWorkspaceLimits, PgSpendLedger, pgUsageSink } from '../
 import { readCaps } from '../../../packages/core/limits/policy.ts';
 import { stoppedByDeploy } from '../../../packages/core/limits/service-stop.ts';
 import type { WorkspaceLimitRpc } from '../../../packages/core/limits/workspace-rpc.ts';
-import type { JobResultSchema, JobRunAnswer, WorkspaceJobRpc } from '../../../packages/core/madison/workspace-job-rpc.ts';
+import type { JobModel, JobResultSchema, JobRunAnswer, WorkspaceJobRpc } from '../../../packages/core/madison/workspace-job-rpc.ts';
 import type { WorkspaceChatHeaders, WorkspaceChatRpc, ZernioSource } from '../../../packages/core/madison/workspace-chat-rpc.ts';
 import {
   brainBase,
@@ -48,6 +48,7 @@ import {
   type ActionCall,
   type ActionVerdict,
   type BackupsLike,
+  type ModelAnswer,
   type ModelVerdict,
   type Provider,
   type ReportVerdict,
@@ -554,10 +555,10 @@ export class WorkspaceObject extends DurableObject<Env> implements WorkspaceLimi
   }
 
   // RPC for the app and the jobs' Workflow (apps/scheduler). Each call names the workspace, checked against the bound one.
-  async runJob(workspaceId: string, jobId: string, prompt: string, resultSchema: JobResultSchema): Promise<JobRunAnswer> {
+  async runJob(workspaceId: string, jobId: string, prompt: string, resultSchema: JobResultSchema, again?: JobModel): Promise<JobRunAnswer> {
     if (this.deleted) return { status: 'not-started', error: DELETED, plain: true };
     this.bind(workspaceId);
-    return this.core.runJob(jobId, prompt, resultSchema);
+    return this.core.runJob(jobId, prompt, resultSchema, again);
   }
   async configure(workspaceId: string, settings: { provider?: Provider; model?: string | null }): Promise<void> {
     this.bind(workspaceId);
@@ -753,6 +754,9 @@ export class WorkspaceObject extends DurableObject<Env> implements WorkspaceLimi
   async noteStagedChange(token: string, changeId: string, source: ZernioSource | null = null): Promise<boolean> {
     return this.core.noteStagedChange(token, changeId, source);
   }
+  async noteRefusedField(token: string): Promise<void> {
+    return this.core.noteRefusedField(token);
+  }
   /** RPC of the storage gateway (S3Gateway). */
   async takeBrainReads(units: number, sandbox: BrainReader): Promise<number> {
     return this.core.takeBrainReads(units, sandbox);
@@ -762,6 +766,9 @@ export class WorkspaceObject extends DurableObject<Env> implements WorkspaceLimi
   }
   async busyModel(token: string): Promise<string | null> {
     return this.core.busyModel(token);
+  }
+  async noteJobAnswer(token: string, model: string, answer: ModelAnswer): Promise<void> {
+    return this.core.noteJobAnswer(token, model, answer);
   }
 }
 
@@ -800,6 +807,7 @@ export class OutboundHook extends WorkerEntrypoint<Env, HookProps> {
         scopeOf: (token) => host.scopeOf(token),
         scopeAgain: (token) => host.scopeAgain(token),
         noteCall: (token) => host.noteCall(token),
+        noteRefusedField: (token) => host.noteRefusedField(token),
         holdBody: (token, bytes) => host.holdBody(token, bytes),
         releaseBody: (token, id, kept) => host.releaseBody(token, id, kept),
         useApproval: (token, toolName, input) => host.useApproval(token, toolName, input),
@@ -818,6 +826,7 @@ export class OutboundHook extends WorkerEntrypoint<Env, HookProps> {
         noteStagedChange: (token, changeId) => host.noteStagedChange(token, changeId, staging),
         noteModelRefusal: (token, message) => host.noteModelRefusal(token, message),
         busyModel: (token) => host.busyModel(token),
+        noteJobAnswer: (token, model, answer) => host.noteJobAnswer(token, model, answer),
       },
       // The tokens of an answer (and its web searches) are counted when its body ends, after this request's response started.
       waitUntil: (promise) => this.ctx.waitUntil(promise),

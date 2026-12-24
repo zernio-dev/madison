@@ -217,7 +217,7 @@ test('the images of a message count for what the chats of a workspace may store 
   h.container.programs = [answers];
   assert.equal((await h.workspace.sendMessage(message('m1', [png(MB)]))).ok, true);
   await h.settle();
-  assert.match((await h.send('chat-2', 'More'))!, /Go on after 00:00 UTC/);
+  assert.match((await h.send('chat-2', 'More'))!, /It starts again at 2027-01-16 00:00 UTC\.$/);
 });
 
 test('a save that fails counts too: what it wrote before may stay', async () => {
@@ -228,7 +228,7 @@ test('a save that fails counts too: what it wrote before may stay', async () => 
   h.container.programs = [answers];
   const failed = await h.workspace.sendMessage(message('m1', [png(MB)]));
   assert.ok(!failed.ok && failed.status === 503);
-  assert.match((await h.send('chat-2', 'More'))!, /Go on after 00:00 UTC/);
+  assert.match((await h.send('chat-2', 'More'))!, /It starts again at 2027-01-16 00:00 UTC\.$/);
 });
 
 const prompt = ({ stdin }: { stdin: string }) => {

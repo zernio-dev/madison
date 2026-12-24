@@ -102,9 +102,10 @@ function headline({
   }
   // Its own words say why, and what to do.
   if (unwatched) return { title: unwatched.title, text: unwatched.text ?? (unwatched.state === 'made' ? next : null) };
-  const { only } = emptyOf(data);
-  if (only) return { title: `No open problems on ${only}`, text: notCheckedText({ accounts: data.accounts, next }) };
-  return { title: 'No open problems', text: next ?? 'Your ads look fine.' };
+  const { only, soFar } = emptyOf(data);
+  const title = `No open problems${only ? ` on ${only}` : ''}${soFar ? ' so far' : ''}`;
+  if (only) return { title, text: notCheckedText({ accounts: data.accounts, next }) };
+  return { title, text: soFar ? 'Not every daily check has run yet.' : (next ?? 'Your ads look fine.') };
 }
 
 /** The top of Monitoring: what is wrong, how serious it is, and what to do first. */

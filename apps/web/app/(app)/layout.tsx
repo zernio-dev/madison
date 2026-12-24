@@ -18,6 +18,7 @@ import { shownCompanyName } from '@madison/core/madison/setup/company-name';
 
 import { ModelNeedProvider } from './model-provider/model-need';
 import { AccountsProvider, AdsDashboardProvider } from './platform';
+import { AccessBar } from './settings/AccessBar';
 import { AccountsBadge, SetupBadge } from './setup/SetupNotice';
 import { UpdateButton, UpdateNotice } from './updates/UpdateNotice';
 import { watchedAccounts } from './watched-accounts';
@@ -60,7 +61,7 @@ export default async function AppLayout({ children }: { children: ReactNode }) {
                   companyName={shownCompanyName()}
                   updateButton={updates ? <UpdateButton /> : null}
                 >
-                  <ModelNeedProvider>{children}</ModelNeedProvider>
+                  <ModelNeedProvider>{isCloudMode() ? <AccessBar>{children}</AccessBar> : children}</ModelNeedProvider>
                 </AppShell>
               </UpdateNotice>
             </SupportChatProvider>

@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { ApiError } from '@madison/core/api/errors';
 import { ErrorCodes } from '@madison/core/api/error-codes';
 import { logger } from '@madison/core/logger';
+import { activeCompanyConfig } from '../active-workspace';
 import type { MadisonPlatform } from '../config';
 import { type ZernioApi, ZernioApiError } from '../../zernio-api';
 import { pagination } from './ad-account-list';
@@ -37,6 +38,7 @@ const connectionSchema = z.object({
   status: z.enum(['awaiting_authorization', 'awaiting_selection', 'connected', 'failed', 'expired']),
   authUrl: z.string().nullish(),
   error: z.object({ code: z.string().nullish(), message: z.string() }).nullish(),
+  accountIds: z.array(z.string()).nullish(),
 });
 const profilesSchema = z.object({
   data: z.array(z.object({ id: z.string(), isDefault: z.boolean().nullish() })),
@@ -135,29 +137,35 @@ export function startAdsLogin(platform: MadisonPlatform, returnUrl: string): Pro
  * that the address brings, which counts only beside the code of Zernio that it belongs to.
  */
 export function readAdsLogin(platform: MadisonPlatform, connectionId: string, words: RefusalWords = {}): Promise<ConnectOutcome> {
-  return ask(async (zernio) => {
-    const connection = await zernio.get(`/connections/${connectionId}`, {}, connectionSchema);
-    switch (connection.status) {
-      case 'connected':
-        return { status: 'connected', message: null };
-      case 'failed': {
-        const code = connection.error?.code ?? undefined;
-        if (!NOT_BY_THE_PERSON.has(code ?? '') && DENIED.test(`${code} ${connection.error?.message}`)) {
-          logger.warn('[madison/setup] a person did not allow access to an ad platform', { connectionId });
-          return { status: 'failed', message: 'Access was not allowed.', denied: true };
+  return ask(
+    async (zernio) => {
+      const connection = await zernio.get(`/connections/${connectionId}`, {}, connectionSchema);
+      switch (connection.status) {
+        case 'connected': {
+          const chosen = activeCompanyConfig().accounts?.find((account) => account.platform === platform)?.socialAccountId;
+          const known = chosen && connection.accountIds?.length ? { ofChosen: connection.accountIds.includes(chosen) } : {};
+          return { status: 'connected', message: null, ...known };
         }
-        logRefusal({ route: 'GET /connections/{id}', code, reason: words.reason ?? words.loginReason });
-        const known = needsAfterLogin(code, words) ?? loginRefusal(code, words);
-        return {
-          status: 'failed',
-          message: known?.text ?? notKnown('ad platform login', code, LOGIN_NOT_FINISHED[platform]),
-          ...(known?.page ? { zernioPage: known.page } : {}),
-        };
+        case 'failed': {
+          const code = connection.error?.code ?? undefined;
+          if (!NOT_BY_THE_PERSON.has(code ?? '') && DENIED.test(`${code} ${connection.error?.message}`)) {
+            logger.warn('[madison/setup] a person did not allow access to an ad platform', { connectionId });
+            return { status: 'failed', message: 'Access was not allowed.', denied: true };
+          }
+          logRefusal({ route: 'GET /connections/{id}', code, reason: words.reason ?? words.loginReason });
+          const known = needsAfterLogin(code, words) ?? loginRefusal(code, words);
+          return {
+            status: 'failed',
+            message: known?.text ?? notKnown('ad platform login', code, LOGIN_NOT_FINISHED[platform]),
+            ...(known?.page ? { zernioPage: known.page } : {}),
+          };
+        }
+        case 'expired':
+          return { status: 'failed', message: 'The login took too long. Try again.' };
+        default:
+          return { status: 'pending', message: null };
       }
-      case 'expired':
-        return { status: 'failed', message: 'The login took too long. Try again.' };
-      default:
-        return { status: 'pending', message: null };
-    }
-  });
+    },
+    { mayHaveChanged: true },
+  );
 }

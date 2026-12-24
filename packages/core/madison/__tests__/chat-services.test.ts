@@ -260,7 +260,12 @@ describe('createChatSession', () => {
       h.readLimits.mockResolvedValue({ overrides: { turnsPerDay: 1000 } });
       await expect(start()).rejects.toThrow('it goes on');
       h.countNewChatSessions.mockResolvedValue(1000);
-      await expect(start()).rejects.toMatchObject({ status: 429, message: expect.stringContaining('1000 chats') });
+      await expect(start()).rejects.toMatchObject({ status: 429, message: expect.any(String) });
+      // The count is of the UTC day, so it starts again at its end.
+      const tomorrow = new Date(Date.now() + 86_400_000).toISOString().slice(0, 10);
+      await expect(start()).rejects.toThrow(
+        `This workspace reached its limit of 1,000 new chats a day. It starts again at ${tomorrow} 00:00 UTC.`,
+      );
       h.readLimits.mockResolvedValue(null);
       // The day of the messages: from 00:00 UTC.
       const { since } = h.countNewChatSessions.mock.lastCall![1] as { since: Date };

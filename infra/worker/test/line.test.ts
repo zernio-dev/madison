@@ -419,9 +419,9 @@ test('a cap that is reached refuses a message and an edit at once, also while al
   await fill('turns', 1000);
   const { messageId } = h.socket.of('user.message')[0]!.payload as { messageId: string };
   const edit = await h.workspace.rewindChat({ chatId: 'a', messageId });
-  assert.ok(!edit.ok && edit.status === 429 && /chat turns per hour/.test(edit.message), JSON.stringify(edit));
+  assert.ok(!edit.ok && edit.status === 429 && / messages? an hour/.test(edit.message), JSON.stringify(edit));
   assert.deepEqual(h.socket.of('session.rewound'), []);
-  assert.match((await h.send('a', 'ask-new')) ?? '', /chat turns per hour/);
+  assert.match((await h.send('a', 'ask-new')) ?? '', / messages? an hour/);
 });
 
 test('a chat whose waiting message was cancelled or refused keeps its session over a restart', async () => {
@@ -631,7 +631,7 @@ test('tokens that the model calls of now only reserve make a message wait, and e
   // Used up for real: said at once, also while a call reserves more.
   assert.ok((await limiter.canCallModel(WS, 1000)).ok);
   await fill('tokens', 90_000);
-  assert.match((await h.send('e', 'ask-e')) ?? '', /^You reached Madison's daily limit \([\d,]+ model tokens\)/);
+  assert.match((await h.send('e', 'ask-e')) ?? '', /^This workspace reached the most AI use that Madison allows in a day/);
 });
 
 test('with too little time left beside the others, a cap that is reached still refuses an edit before the cut (the real limits)', async () => {
@@ -647,7 +647,7 @@ test('with too little time left beside the others, a cap that is reached still r
   const { messageId } = h.socket.of('user.message')[0]!.payload as { messageId: string };
   await fill('turns', 1000);
   const edit = await h.workspace.rewindChat({ chatId: 'a', messageId });
-  assert.ok(!edit.ok && /chat turns per hour/.test(edit.message), JSON.stringify(edit));
+  assert.ok(!edit.ok && / messages? an hour/.test(edit.message), JSON.stringify(edit));
   assert.deepEqual(h.socket.of('session.rewound'), []);
 });
 

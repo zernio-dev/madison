@@ -9,6 +9,12 @@ inputs:
   install-args:
     description: Arguments of `pnpm install`.
     default: --frozen-lockfile
+  cache:
+    description: Load and save pnpm's store in the cache of GitHub. "false" gets every package from the registry again.
+    default: "true"
+  area:
+    description: The area of .github/ci/areas.mjs that the job tests. After the install the job keeps only the files of this area.
+    default: ""
 
 runs:
   using: composite
@@ -18,7 +24,7 @@ runs:
       with:
         node-version: 24
         # Only with an install: without one the store folder does not exist, and the cache step would fail.
-        cache: ${{ inputs.install == 'true' && 'pnpm' || '' }}
+        cache: ${{ inputs.install == 'true' && inputs.cache == 'true' && 'pnpm' || '' }}
     - name: Install
       if: inputs.install == 'true'
       shell: bash
@@ -26,3 +32,9 @@ runs:
         INSTALL_ARGS: ${{ inputs.install-args }}
       # The arguments come from the workflow file, not from a person; word splitting is what is wanted here.
       run: pnpm install $INSTALL_ARGS
+    - name: Only the files of the area
+      if: inputs.area != ''
+      shell: bash
+      env:
+        AREA: ${{ inputs.area }}
+      run: node .github/ci/areas.mjs --only "$AREA"

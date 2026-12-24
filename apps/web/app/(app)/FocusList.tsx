@@ -13,6 +13,7 @@ import { PlatformLogo } from './platform';
 import type { Severity } from './severities';
 import { SEVERITY_TAG } from './severity-tag';
 import { Tag } from './tone';
+import type { Empty } from './unwatched';
 import { useMoment } from './use-moment';
 import { Widget } from './Widget';
 
@@ -112,7 +113,7 @@ export function FocusList({
   total: number;
   now: string;
   /** What it means that there are no rows. */
-  empty: { checked: boolean; only: string | null };
+  empty: Empty;
   onOpenProblem: (problem: Problem) => void;
   onOpenReport: (item: FeedItem) => void;
   onClearSeverity: () => void;
@@ -152,8 +153,10 @@ export function FocusList({
         <FocusSkeleton />
       ) : shown.length === 0 ? (
         <div className="flex flex-1 flex-col items-center justify-center gap-2 border-t border-border p-8 text-center text-sm text-muted-foreground">
-          {empty.checked ? <CheckCircle2 className="size-6 text-foreground" aria-hidden /> : null}
-          {empty.checked ? 'Nothing to fix right now.' : empty.only ? `Nothing to fix on ${empty.only} right now.` : 'No results yet.'}
+          {empty.checked && !empty.soFar ? <CheckCircle2 className="size-6 text-foreground" aria-hidden /> : null}
+          {empty.checked || empty.only
+            ? `Nothing to fix${empty.only ? ` on ${empty.only}` : ''} ${empty.soFar ? 'so far' : 'right now'}.`
+            : 'No results yet.'}
         </div>
       ) : (
         <ul className="divide-y divide-border border-t border-border">

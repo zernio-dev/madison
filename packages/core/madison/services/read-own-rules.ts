@@ -48,17 +48,17 @@ const readAutomations = ({ config, client }: ReadZernio) =>
     client.get('/api/v1/automations', { accountId: config.socialAccountId, limit: '100', ...(cursor && { cursor }) }, automationsSchema),
   );
 
+/** Each list can have many pages: a person who waits, waits for the slower one only. */
+const readBoth = (from: ReadZernio) => Promise.all([readRules(from), readAutomations(from)]);
+
 /**
  * Madison's rules on the account by their names. It only reads; `readOwnRuleIds` stores the answer. When several rules match one
  * check, one of them can be a person's and nothing tells which: none is adopted, and the log names them.
  */
 export async function findRulesToAdopt({ config, client, logger }: Omit<ReadOwnRules, 'db'>): Promise<RuleIds> {
   const ruleIds: RuleIds = {};
-  const { matches, others } = matchRulesByName({
-    config,
-    rules: await readRules({ config, client }),
-    automations: await readAutomations({ config, client }),
-  });
+  const [rules, automations] = await readBoth({ config, client });
+  const { matches, others } = matchRulesByName({ config, rules, automations });
   // Zernio also answers an empty list to a key that cannot see the account's profile.
   if (matches.size === 0 && others.length === 0)
     logger.warn(
@@ -87,8 +87,7 @@ export async function findRulesToAdopt({ config, client, logger }: Omit<ReadOwnR
  * not "no rule". `known`: the ids Madison knows as its own, which do not count.
  */
 export async function ruleWithMadisonName({ config, client, known }: ReadZernio & { known?: ReadonlySet<string> }): Promise<string | null> {
-  const rules = await readRules({ config, client });
-  const automations = await readAutomations({ config, client });
+  const [rules, automations] = await readBoth({ config, client });
   const { matches, others } = matchRulesByName({ config, rules, automations });
   const id = [...[...matches.values()].flat(), ...others.map((other) => other.id)].find((one) => !known?.has(one));
   return id === undefined ? null : ([...rules, ...automations].find((rule) => rule.id === id)?.name ?? null);

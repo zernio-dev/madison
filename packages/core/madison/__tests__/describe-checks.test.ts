@@ -50,6 +50,24 @@ describe('describeChecks', () => {
     });
     expect(checks.find((c) => c.key === 'budget-limited')).toMatchObject({ state: 'not-run', reason: 'Waiting for the first daily run.' });
   });
+  it('says that a daily check that read nothing is tried once more, only while that try still comes', () => {
+    const summary = { ...sweep({}).summary!, checks: {}, sources: { 'campaign-economics': { status: 'failed' as const } } };
+    const second = { hour: '2026-10-08T20:00:00.000Z', of: '2026-10-08T17:00:00.000Z', why: 'answer 503' };
+    const reason = (withNote: boolean, triesAgain: boolean) =>
+      describeChecks({
+        latestFinished: { daily: sweep({ kind: 'daily', status: 'parked', summary: { ...summary, ...(withNote && { second }) } }) },
+        config: madisonAccount(),
+        triesAgain,
+      }).find(({ key }) => key === 'cpc-drift')?.reason;
+    expect(reason(true, true)).toBe('The last daily check could not read any data. Madison tries once more today.');
+    // Its day is over, the account or the daily checks are off, or the second try failed too: that check noted nothing.
+    for (const [withNote, triesAgain] of [
+      [true, false],
+      [false, true],
+      [false, false],
+    ] as const)
+      expect(reason(withNote, triesAgain)).toBe('The last daily run could not read any data.');
+  });
   it('names a rate limit and explains failed or parked runs', () => {
     const limited = sweep({
       summary: {

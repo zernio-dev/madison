@@ -350,7 +350,7 @@ test('a site whose name points to a private address: Madison says so, and the st
 
 const NOT_FINISHED = 'Madison could not finish your brain.';
 const NO_CREDIT = /Your Anthropic account has no credit left\./;
-const DAILY_LIMIT = /You reached Madison's daily limit/;
+const DAILY_LIMIT = /This workspace reached the most AI use that Madison allows in a day/;
 const NO_FEATURE = /Your Anthropic organization does not allow a feature that Madison needs\./;
 const REFUSED_KEY = /Anthropic refused your key\./;
 /** The gateway of the model reads the caps of a workspace again after this time (ROW_FRESH_MS, infra/worker/src/run-limits.ts). */

@@ -4,6 +4,7 @@ import userEvent from '@testing-library/user-event';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AdsConnection } from '@madison/core/madison';
+import type { RulesStatus } from '@madison/core/madison/setup/rules-contract';
 
 const h = vi.hoisted(() => ({
   path: '/ad-accounts',
@@ -61,7 +62,7 @@ beforeEach(() => {
   h.path = '/ad-accounts';
   calls = [];
   answers = {
-    'GET /ad-accounts': () => ({ adAccounts: [account(), account({ customerId: '456', name: 'New', currency: null })] }),
+    'GET /ad-accounts': () => ({ adAccounts: [account({ inUse: true }), account({ customerId: '456', name: 'New', currency: null })] }),
     'PUT /ad-accounts': () => ({ ok: true, agentKnows: true }),
   };
   vi.stubGlobal(
@@ -124,7 +125,7 @@ describe('connect ads: one state for each row, never two equal buttons', () => {
       'Reconnect',
       'More for Google Ads',
     ]);
-    expect(screen.queryByText('Login ended')).toBeNull();
+    expect(screen.queryByText('Connection ended')).toBeNull();
     cleanup();
     // Its menu can change the account (the picker lists the logins that work first) and, next to another ad account, remove it.
     open({ state: 'reconnect', customerId: '123' }, true);
@@ -134,6 +135,104 @@ describe('connect ads: one state for each row, never two equal buttons', () => {
     open({ state: 'not_found', customerId: '123' }, true);
     expect(screen.getByRole('button', { name: 'Choose ad account' })).toBeTruthy();
     expect(await menuItems()).toEqual(['Connect another account', 'Remove']);
+  });
+  it.each(['reconnect', 'not_found'] as const)(
+    '%s, and another connection reaches the ad account: one press switches to it',
+    async (state) => {
+      answers['GET /ad-accounts'] = () => ({ adAccounts: [account({ connectionId: id('b') })] });
+      open({ state, customerId: '123' }, false, 'accounts');
+      expect(await screen.findByRole('button', { name: 'Switch connection of Google Ads' })).toBeTruthy();
+      expect(screen.getByText('Old connection')).toBeTruthy();
+      expect(screen.queryByRole('button', { name: /^Reconnect|^Choose ad account/ })).toBeNull();
+      expect(await menuItems()).toEqual(['Change ad account', state === 'reconnect' ? 'Reconnect' : 'Connect another account']);
+      await userEvent.keyboard('{Escape}');
+      await press('Switch connection of Google Ads');
+      await vi.waitFor(() => expect(h.refresh).toHaveBeenCalledOnce());
+      expect(calls.at(-1)).toMatchObject({ method: 'PUT', body: { platform: 'google', connectionId: id('b'), customerId: '123' } });
+    },
+  );
+  it.each([
+    ['another ad account', account({ customerId: '456' })],
+    ['the connection of now, that is back', account({ inUse: true })],
+    ['a connection that ended too', account({ connectionId: id('b'), loginEnded: true })],
+  ])('offers no switch to %s', async (_what, found) => {
+    answers['GET /ad-accounts'] = () => ({ adAccounts: [found] });
+    open({ state: 'reconnect', customerId: '123' });
+    await vi.waitFor(() => expect(calls).toHaveLength(1));
+    await act(async () => {});
+    expect(screen.getByRole('button', { name: 'Reconnect Google Ads' })).toBeTruthy();
+    expect(screen.queryByText('Old connection')).toBeNull();
+  });
+  it('does not look for another connection for a person who may not choose, or while the connection is fine', async () => {
+    render(
+      <QueryClientProvider client={new QueryClient()}>
+        <ConnectAds connection={ads({ state: 'reconnect', customerId: '123' })} canRemove={false} canChoose={false} from="accounts" />
+        <ConnectAds connection={ads({ state: 'connected', customerId: '123' })} canRemove={false} canChoose from="accounts" />
+      </QueryClientProvider>,
+    );
+    await act(async () => {});
+    expect(calls).toEqual([]);
+  });
+  describe('the alerts of a login that a person chose', () => {
+    const none = { elsewhere: false, off: [], absent: [], notMade: [], notAll: [], onlyTell: [] };
+    const show = (rules: Partial<RulesStatus>, canChoose = true) => {
+      cleanup();
+      render(
+        <QueryClientProvider client={new QueryClient()}>
+          <ConnectAds
+            connection={ads({ state: 'connected', customerId: '123' })}
+            canRemove={false}
+            canChoose={canChoose}
+            from="accounts"
+            rules={{ platform: 'google', customerId: '123', state: 'ready', nextTryAt: null, problem: null, ...rules }}
+          />
+        </QueryClientProvider>,
+      );
+      return screen.queryByRole('status', { name: 'Alert rules of Google Ads' })?.textContent;
+    };
+
+    it.each([
+      [{ off: ['One', 'Two'] }, 'Off in Zernio: “One”, “Two”. Turn them on there to get them again.'],
+      [{ absent: ['One'] }, 'Not on this login: “One”.'],
+      [{ notMade: ['One'] }, 'Not made here, because they are off or deleted on the old login: “One”.'],
+      [{ onlyTell: ['One'] }, 'Madison’s alerts only tell you. What else the old ones did stays on them: “One”.'],
+      [{ notAll: ['One'] }, 'Not everything came along for “One”. The rest stays only on the old one.'],
+      [
+        { elsewhere: true },
+        'Some of Madison’s alerts are also on at another login in Zernio. You can get the same alert twice: turn those off there.',
+      ],
+    ])('names what is not on here, also on the Ad accounts page: %j', (told, words) => {
+      expect(show({ told: { ...none, ...told } })).toBe(`Alert rules ready. ${words}`);
+    });
+
+    it('says nothing on the Ad accounts page when all are on', () => {
+      expect(show({})).toBeUndefined();
+    });
+
+    const problem = 'Madison has no alerts on this login yet. The alerts on your other login stay as they are.';
+    it('makes the usual alerts on this login with one press', async () => {
+      expect(show({ state: 'failed', problem, asks: { usual: id('b') } })).toBe(problem);
+      await press('Make the usual alerts');
+      await vi.waitFor(() => expect(h.refresh).toHaveBeenCalledOnce());
+      const body = { platform: 'google', connectionId: id('b'), customerId: '123', usual: true };
+      expect(calls.at(-1)).toMatchObject({ method: 'PUT', body });
+    });
+
+    it('asks also where two checks found no alert of Madison', () => {
+      const words = 'This login has no alerts from Madison.';
+      expect(show({ state: 'ready', problem: words, asks: { usual: id('b') } })).toBe(words);
+      expect(screen.getByRole('button', { name: 'Make the usual alerts' })).toBeTruthy();
+    });
+
+    it('tells a member who can do it, and offers no button', () => {
+      expect(show({ state: 'failed', problem, asks: { usual: id('b') } }, false)).toBe(`${problem} An owner can make them.`);
+      expect(screen.queryByRole('button', { name: 'Make the usual alerts' })).toBeNull();
+    });
+
+    it('offers no button when the alerts are only off', () => {
+      show({ state: 'failed', problem: 'Off.', asks: { usual: null } });
+      expect(screen.queryByRole('button', { name: 'Make the usual alerts' })).toBeNull();
+    });
   });
   it('the other platform is a quiet choice once one is set', () => {
     render(
@@ -166,8 +265,9 @@ describe('connect ads: one state for each row, never two equal buttons', () => {
     rerender(row('google'));
     expect(screen.queryByRole('status', { name: 'Alert rules of Google Ads' })).toBeNull();
   });
-  it('says "Checking…" after a login that worked, until Zernio answers', () => {
-    const login = { ...NO_LOGIN, returned: { platform: 'google' as const, kind: 'connected' as const, again: false } };
+  it('says "Checking…" after a login that worked, until Zernio answers, and that Zernio is slow', async () => {
+    vi.useFakeTimers();
+    const login = { ...NO_LOGIN, returned: { platform: 'google' as const, kind: 'connected' as const } };
     const row = (connection: Partial<AdsConnection>, canChoose: boolean) => (
       <QueryClientProvider client={new QueryClient()}>
         <ConnectAds connection={ads(connection)} canRemove={false} canChoose={canChoose} from="setup" login={login} />
@@ -175,6 +275,8 @@ describe('connect ads: one state for each row, never two equal buttons', () => {
     );
     const { rerender } = render(row({ state: 'unknown', checking: true }, false));
     expect(screen.getByText('Checking…')).toBeTruthy();
+    await act(() => vi.advanceTimersByTimeAsync(9000));
+    expect(screen.getByText('Zernio takes longer than usual to answer.')).toBeTruthy();
     rerender(row({ state: 'not_chosen' }, true));
     expect(screen.queryByText('Checking…')).toBeNull();
   });
@@ -185,10 +287,10 @@ describe('connect ads: one state for each row, never two equal buttons', () => {
       </QueryClientProvider>
     );
     const { rerender } = render(row());
-    expect(screen.getByText('Your Google Ads login has ended.')).toBeTruthy();
+    expect(screen.getByText('Your Google Ads connection has ended.')).toBeTruthy();
     rerender(row({ ...NO_LOGIN, returned: { platform: 'google', kind: 'checking', text: 'Connecting your account…' } }));
     expect(screen.getByText('Connecting your account…')).toBeTruthy();
-    expect(screen.queryByText('Your Google Ads login has ended.')).toBeNull();
+    expect(screen.queryByText('Your Google Ads connection has ended.')).toBeNull();
   });
   it('has no buttons while the Zernio key does not work', () => {
     render(
@@ -462,6 +564,19 @@ describe('connect ads: the steps', () => {
     await vi.waitFor(() => expect(h.refresh).toHaveBeenCalledOnce());
     expect(calls.map(({ method }) => method)).toEqual(['DELETE']);
     expect(h.toast.success).toHaveBeenCalledWith('Google Ads: the ad account is removed.', expect.anything());
+  });
+  it('loads the list again, and saves nothing, when the ad account was chosen from the list of another Zernio login', async () => {
+    const error = 'Your Zernio login changed, so the ad account is not saved. Choose it again.';
+    answers['PUT /ad-accounts'] = () => Response.json({ error, details: { reason: 'zernio_changed' } }, { status: 409 });
+    open({ state: 'not_chosen' });
+    await press('Choose ad account');
+    fireEvent.click(await screen.findByRole('option', { name: /Acme/ }));
+    const problem = within(await screen.findByRole('alert'));
+    expect(problem.getByText(error)).toBeTruthy();
+    expect(problem.queryByRole('button', { name: 'Try again' })).toBeNull();
+    fireEvent.click(problem.getByRole('button', { name: 'Load again' }));
+    expect(await screen.findByRole('dialog', { name: 'Choose a Google Ads account' })).toBeTruthy();
+    expect(calls.map(({ method }) => method)).toEqual(['GET', 'PUT', 'GET']);
   });
   it('shows a refusal on the row, and offers Remove only next to another ad account', async () => {
     answers['DELETE /ad-accounts'] = () => Response.json({ error: 'The settings have changes that are not saved' }, { status: 409 });

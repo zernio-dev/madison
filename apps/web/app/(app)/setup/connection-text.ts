@@ -61,7 +61,7 @@ export function zernioText(
   if (!key?.canStore || key.source === 'env') return ZERNIO_TEXT[state];
   if (key.source === 'reconnect' && key.noLogin)
     return {
-      label: 'Login ended',
+      label: 'Connection ended',
       variant: 'danger',
       help: 'Use an API key, or take ZERNIO_RULES_API_KEY out of .env and restart Madison (docker compose up -d in its folder) to connect again.',
     };
@@ -69,7 +69,7 @@ export function zernioText(
     return {
       label: 'Reconnect',
       variant: 'danger',
-      help: `Your Zernio login has ended: connect it again. ${ZERNIO_FOR_ALERTS}`,
+      help: `Your Zernio connection has ended. Connect again: your settings stay. ${ZERNIO_FOR_ALERTS}`,
     };
   // The login is there, and Zernio gives no token for it now.
   if (key.source === 'login' && state === 'no_key') return ZERNIO_TEXT.unknown;
@@ -93,6 +93,13 @@ export function describeKey(key: ZernioKeyStatus | null): string | null {
   return key?.source === 'stored' ? 'API key' : null;
 }
 
+/** The chosen ad account has another connection in Zernio, and Madison is still on the one that ended. */
+export const OLD_CONNECTION: StateText = {
+  label: 'Old connection',
+  variant: 'warning',
+  help: 'Madison still uses a connection that has ended. Another one in Zernio reaches this ad account.',
+};
+
 export function adsText({ platform, state, issues }: Pick<AdsConnection, 'platform' | 'state' | 'issues'>): StateText {
   switch (state) {
     case 'connected':
@@ -100,7 +107,7 @@ export function adsText({ platform, state, issues }: Pick<AdsConnection, 'platfo
         ? { label: 'Needs attention', variant: 'warning', help: issues.join(' ') }
         : { label: 'Connected', variant: 'success', help: null };
     case 'reconnect':
-      return { label: 'Login ended', variant: 'danger', help: `Your ${MADISON_PLATFORM_LABELS[platform]} login has ended.` };
+      return { label: 'Connection ended', variant: 'danger', help: `Your ${MADISON_PLATFORM_LABELS[platform]} connection has ended.` };
     case 'not_found':
       return { label: 'Choose again', variant: 'warning', help: 'Madison no longer reaches this ad account in Zernio.' };
     case 'not_chosen':
@@ -113,6 +120,9 @@ export function adsText({ platform, state, issues }: Pick<AdsConnection, 'platfo
       return { label: 'Not known', variant: 'neutral', help: null };
   }
 }
+
+/** The platform has no login that works: its main button opens one. */
+export const needsLogin = (state: AdsConnection['state']): boolean => state === 'missing' || state === 'reconnect';
 
 /** The Codex sign-in of a Codex install, for its row. `line`: what to do when it does not work; the badge says the rest. */
 export function codexText(model: Extract<NonNullable<SetupStatus['model']>, { runtime: 'codex' }>): StateText & { line: string | null } {

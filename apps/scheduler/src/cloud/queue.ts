@@ -18,11 +18,14 @@ export interface SweepMessage {
   after?: string;
 }
 
+const workspaceId = z.string().regex(/^[a-z0-9][a-z0-9_-]{0,63}$/);
+const customerId = z.string().min(1).max(64);
+
 /** The check of a message's body on receipt: a body that does not pass is dropped, never retried. */
 export const sweepMessageSchema = z.strictObject({
   v: z.literal(1),
-  workspaceId: z.string().regex(/^[a-z0-9][a-z0-9_-]{0,63}$/),
-  customerId: z.string().min(1).max(64),
+  workspaceId,
+  customerId,
   hour: z.iso.datetime().refine((hour) => new Date(hour).getTime() % 3_600_000 === 0, { error: 'must be the start of an hour' }),
   kinds: z
     .array(z.enum(SWEEP_KINDS_IN_ORDER))
@@ -30,6 +33,23 @@ export const sweepMessageSchema = z.strictObject({
     .refine((kinds) => new Set(kinds).size === kinds.length, { error: 'names a kind twice' }),
   after: z.iso.datetime().optional(),
 });
+
+/**
+ * The order to make Madison's alerts on one ad account now, after a person's press in the web app (core's setup/rules-queue.ts ›
+ * RulesOrder). It counts as no check.
+ */
+export const rulesMessageSchema = z.strictObject({
+  v: z.literal(1),
+  make: z.literal('rules'),
+  workspaceId,
+  customerId,
+  at: z.iso.datetime(),
+  picked: z.boolean(),
+  usualOn: z.string().min(1).max(64).nullable(),
+  isNew: z.boolean(),
+  check: z.boolean(),
+});
+export type RulesMessage = z.output<typeof rulesMessageSchema>;
 
 /** A message, and how long the queue keeps it back before a consumer gets it. */
 export interface PlannedMessage {

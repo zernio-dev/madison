@@ -1,7 +1,5 @@
 import { withStaffWorkspace } from '@/libs/auth';
-import { isCloudMode } from '@/libs/auth/cloud-staff';
 
-import { ZernioConnectNotice } from '../settings/ZernioLoginField';
 import { RulesView } from './RulesView';
 
 export const metadata = { title: 'Rules' };
@@ -10,10 +8,5 @@ export const metadata = { title: 'Rules' };
 export default async function RulesPage() {
   // Every page checks, not only the layout: a client-side move between app pages re-renders the page, not the layout. In a
   // hosted Madison its workspace is open in the callback (withStaffWorkspace).
-  return withStaffWorkspace(async () => (
-    <>
-      {isCloudMode() ? <ZernioConnectNotice /> : null}
-      <RulesView />
-    </>
-  ));
+  return withStaffWorkspace(async () => <RulesView />);
 }

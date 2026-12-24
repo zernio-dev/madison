@@ -14,7 +14,7 @@ import { EarlierData } from './EarlierData';
 import { LoginReturnStatus } from './LoginReturnStatus';
 import { SetupStory } from './SetupStory';
 import { useConnectReturn } from './use-connect-return';
-import { useSetup } from './use-setup';
+import { useSetupLooks } from './use-setup';
 
 /**
  * A full load: the server draws the frame of the app, with its menu. A move of the router keeps the frame of the set-up, and the router of
@@ -33,7 +33,8 @@ export function SetupPage({ firstRun, asked = null }: { firstRun: boolean; asked
   const [held, setHeld] = useState(false);
   const login = useConnectReturn();
   // Back from a login: Zernio can have the new connection only later, also where another ad account is chosen already.
-  const { data: setup, isPending, isError, refetch } = useSetup({ showsSteps: true, follows: login.returned !== null, opens: true });
+  const { setup: look, rests } = useSetupLooks({ showsSteps: true, follows: login.returned !== null, opens: true });
+  const { data: setup, isPending, isError, refetch } = look;
   const skip = () => {
     skipSetupForNow();
     leaveFor('/');
@@ -79,6 +80,7 @@ export function SetupPage({ firstRun, asked = null }: { firstRun: boolean; asked
       <SetupStory
         setup={setup}
         unread={isError}
+        rests={rests}
         held={held}
         onHeld={setHeld}
         login={login}

@@ -1,7 +1,7 @@
 import { type MadisonConfig, readAccounts, RULE_CHECK_KIND } from '../config';
 import { cloudMode } from '../install-mode';
 import { endAskedRule, findAskedRule, noteAskedRule } from '../repositories/check-save.repository';
-import { addOwnRuleId, findOwnRuleIds, type RuleIds } from '../repositories/own-rules.repository';
+import { addOwnRuleId, findOwnRuleIds, isMissingTable, type RuleIds } from '../repositories/own-rules.repository';
 import { claimLeftOutRules, findRulesSetup, finishLeftOutRules, tryLeftOutRulesAgain } from '../repositories/rules-setup.repository';
 import { hadNoHourlyNumbers } from '../repositories/sweeps.repository';
 import { checkOf, checkOfRuleName, madisonRules, type MadisonRuleDefinition, makesNow, readsHourlyWindow } from '../rules/definitions';
@@ -15,6 +15,7 @@ import { workspaceContext } from '../workspace-context';
 import { refuseDeleted } from '../workspace-exit/refuse-deleted';
 import { previewWorkspaceSettings } from '../workspace-settings-write';
 import { readZernioSource } from '../zernio-login/known-workspace';
+import { hadNoAlerts, hasAlertsOf } from './login-rules';
 import { seeConnection, textOf } from './setup-access';
 import { HOLD_MS, nextTryAfter, retryWaits, type RulesLog } from './setup-rules';
 
@@ -55,6 +56,7 @@ function neverMade(config: MadisonConfig, own: RuleIds): MadisonRuleDefinition[]
 /**
  * The rules that were left out on an ad account whose rules are made. Rules that Madison took as its own by name say nothing about one
  * that a person deleted before: there a check of the ad account must also have said that Zernio kept no hourly numbers.
+ * Nothing is left out on a login without the other alerts: a person decides about the whole set there (login-rules.ts).
  */
 async function findLeftOut(db: MadisonDb, config: MadisonConfig) {
   if (!cloudMode()) return null;
@@ -65,6 +67,7 @@ async function findLeftOut(db: MadisonDb, config: MadisonConfig) {
   const row = await findRulesSetup(db, config);
   if (row?.state !== 'ready') return null;
   if (!((row.made ?? 0) > 0) && !(await hadNoHourlyNumbers(db, config))) return null;
+  if (await hadNoAlerts(db, config)) return null;
   return { rules, row };
 }
 
@@ -93,17 +96,27 @@ export async function withReasonsOfNow(db: MadisonDb, config: MadisonConfig, swe
   const toAdd = hourly.filter((check) => reasons[check] === 'rule-comes' || reasons[check] === 'rule-waits');
   const missing = hourly.filter((check) => reasons[check] === 'rule-missing');
   if (!sweep.summary || toAdd.length + missing.length === 0) return sweep;
-  const [{ comes, waits }, own] = await Promise.all([checksToAdd(db, config), findOwnRuleIds(db, config)]);
+  // A self-hosted Madison whose update did not finish has no table for these yet: the words of the check stay.
+  const known = await Promise.all([checksToAdd(db, config), findOwnRuleIds(db, config)]).catch((error: unknown) => {
+    if (isMissingTable(error)) return null;
+    throw error;
+  });
+  if (!known) return sweep;
+  const [{ comes, waits }, own] = known;
   const rulesOf = (check: CheckKey) => madisonRules(config).filter((rule) => rule.checkKey === check);
   const now: Partial<Record<CheckKey, 'not-made' | 'rule-comes' | 'rule-waits'>> = {};
   // A rule that was made since then has no run yet: it comes.
   for (const check of toAdd) now[check] = rulesOf(check).some((rule) => waits.has(checkOf(rule))) ? 'rule-waits' : 'rule-comes';
   const made = new Set(Object.values(own ?? {}));
+  // This check knew which rules Madison adds: it said so of one. Then where it still said "missing", a rule that was made is gone, also
+  // while others of the same alert come. "Not made" proves nothing: a check says it too after the last try to add them.
+  const looked = toAdd.length > 0;
   for (const check of missing) {
     // A rule with an id was made: what happened to it, only a check can see.
-    const never = rulesOf(check).filter((rule) => !made.has(checkOf(rule)));
+    const rules = rulesOf(check);
+    const never = rules.filter((rule) => !made.has(checkOf(rule)));
     const allIn = (checks: ReadonlySet<string>) => never.every((rule) => checks.has(checkOf(rule)));
-    if (never.length === 0) continue;
+    if (never.length === 0 || (looked && never.length < rules.length)) continue;
     if (!makesNow(check)) now[check] = 'not-made';
     else if (allIn(comes)) now[check] = 'rule-comes';
     else if (allIn(waits)) now[check] = 'rule-waits';
@@ -112,7 +125,8 @@ export async function withReasonsOfNow(db: MadisonDb, config: MadisonConfig, swe
 }
 
 /**
- * Makes the rules one after the other. `no-place`: Zernio took another ad account first, or stopped to keep the numbers.
+ * Makes the rules one after the other. `no-place`: Zernio took another ad account first, or stopped to keep the numbers. `none-here`: the
+ * other alerts are not on this login.
  * A rule with the name of one of them that Madison does not know stops only that one: a second one would tell everything twice. It is
  * Madison's own only when Madison asked Zernio for it and got no clear answer, and the one rule there is exactly that one, made at that time.
  */
@@ -126,13 +140,15 @@ async function addRules({
   config: MadisonConfig;
   log: RulesLog;
   clock: () => Date;
-}): Promise<'added' | 'no-place'> {
+}): Promise<'added' | 'no-place' | 'none-here'> {
   const { api, v2 } = ownRulesApis();
   // A login that cannot see the connection gets an empty list of rules.
   await seeConnection({ config, v2 });
   const own = (await findOwnRuleIds(db, config)) ?? {};
   const rules = neverMade(config, own);
-  const unknown = (await readStoredRules({ config, api })).filter(({ id }) => !Object.hasOwn(own, id));
+  const stored = await readStoredRules({ config, api });
+  if (!hasAlertsOf(config, { rules: stored, own })) return 'none-here';
+  const unknown = stored.filter(({ id }) => !Object.hasOwn(own, id));
   const inTheWay: string[] = [];
   const { workspaceId, customerId } = config;
   for (const rule of rules) {

@@ -1242,7 +1242,7 @@ test('a run that prints too much is stopped with a plain text; a very long line 
   await h.settle();
   assert.equal(ended, true);
   assert.equal(h.socket.turns().at(-1), 'error');
-  assert.equal(h.socket.texts().at(-1), 'notice: The turn read or wrote too much at once and was stopped. Ask for less in one message.');
+  assert.equal(h.socket.texts().at(-1), 'notice: This answer read or wrote too much at once and was stopped. Ask for less in one message.');
 
   const long = harness();
   long.container.programs = [
@@ -1272,9 +1272,12 @@ test('the chats of a workspace store only so much in one day: a turn stops, no n
   ];
   await h.send('chat-1', 'Write');
   await h.settle();
-  assert.match(h.socket.texts().at(-1)!, /^notice: The chats of this workspace wrote 100 MB today/);
+  assert.match(
+    h.socket.texts().at(-1)!,
+    /^notice: This workspace reached its limit of 100 MB of chats a day\. It starts again at \d{4}-\d\d-\d\d 00:00 UTC\./,
+  );
   const starts = h.container.starts.length;
-  assert.match((await h.send('chat-2', 'More'))!, /Go on after 00:00 UTC/);
+  assert.match((await h.send('chat-2', 'More'))!, /It starts again at 2027-01-16 00:00 UTC\.$/);
   assert.equal(h.container.starts.length, starts);
   h.clock.now += 24 * 60 * 60 * 1000;
   assert.equal(await h.send('chat-2', 'More'), null);
@@ -1323,7 +1326,7 @@ test('a run reads only so much from the brain mount, and all runs of a day too; 
   await h.settle();
   assert.equal(h.container.starts.length, starts);
   assert.equal(begun, 2, 'nothing of the day is held for a run that does not start');
-  assert.match(h.socket.texts().at(-1)!, /as many files of the brain today as one day allows/);
+  assert.match(h.socket.texts().at(-1)!, /as many files of the brain as she can in a day\. It starts again at 2027-01-16 00:00 UTC\.$/);
   h.clock.now += 24 * 60 * 60 * 1000;
   h.container.programs = [async () => 0];
   await h.send('chat-1', 'Tomorrow');

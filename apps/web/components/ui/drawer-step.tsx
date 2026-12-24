@@ -2,7 +2,7 @@
 
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
-import { topOpenDrawerHost, useNearestDrawerHost, type DrawerStepHost } from '@/components/ui/drawer-step-host';
+import { DrawerCoveredContext, topOpenDrawerHost, useNearestDrawerHost, type DrawerStepHost } from '@/components/ui/drawer-step-host';
 import { SheetBackButton } from '@/components/ui/sheet-back-button';
 import { DismissLockProvider, useDismissLockRegistry } from '@/components/ui/dismiss-lock';
 import { cn } from '@/libs/design-system';
@@ -72,7 +72,7 @@ export function DrawerStepPortal({ host, onBack, onClose, confirmClose, onEscape
   if (!layer) return null;
   return createPortal(
     <div ref={panel} role="region" aria-label={label} className={cn('absolute inset-0 flex min-w-0 flex-col overflow-x-hidden bg-background look-v2:bg-popover animate-in fade-in-0 duration-enter ease-enter', className)}>
-      <DismissLockProvider lock={lock}>{children}</DismissLockProvider>
+      <DrawerCoveredContext.Provider value={false}><DismissLockProvider lock={lock}>{children}</DismissLockProvider></DrawerCoveredContext.Provider>
     </div>,
     layer,
   );

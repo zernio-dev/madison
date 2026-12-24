@@ -192,6 +192,26 @@ export async function hadNoHourlyNumbers(
   return row !== undefined;
 }
 
+/** Whether a daily check of the ad account, among those still kept, judged one of its alerts. */
+export async function hasJudgedDaily(
+  db: MadisonDb,
+  { workspaceId, customerId }: { workspaceId: string; customerId: string },
+): Promise<boolean> {
+  const [row] = await db
+    .select({ id: madisonSweeps.id })
+    .from(madisonSweeps)
+    .where(
+      and(
+        eq(madisonSweeps.workspaceId, workspaceId),
+        eq(madisonSweeps.customerId, customerId),
+        eq(madisonSweeps.kind, 'daily'),
+        sql`jsonb_path_exists(${madisonSweeps.summary}, '$.checks.* ? (@ == "ran")')`,
+      ),
+    )
+    .limit(1);
+  return row !== undefined;
+}
+
 /** Per kind, the newest sweep (it may still be running) and the newest one that finished. */
 export async function findLatestSweepsPerKind(
   db: MadisonDb,

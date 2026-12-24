@@ -256,6 +256,8 @@ describe('the chat backend', () => {
     fake.object.rewindChat.mockResolvedValue({ ok: true, seq: 9 });
     expect(await rewind()).toEqual({ seq: 9 });
     expect(fake.object.rewindChat).toHaveBeenCalledWith('w1', { chatId: SESSION, messageId: 'm1' });
+    await inW1(() => agentBackend().rewind({ sessionId: SESSION, messageId: 'm1', ifNothingDone: true }));
+    expect(fake.object.rewindChat).toHaveBeenLastCalledWith('w1', { chatId: SESSION, messageId: 'm1', ifNothingDone: true });
     fake.object.rewindChat.mockResolvedValue({ ok: false, status: 404, message: 'This message is not in the chat any more.' });
     await expect(rewind()).rejects.toMatchObject({ status: 404 });
   });

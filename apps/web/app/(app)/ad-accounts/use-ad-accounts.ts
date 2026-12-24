@@ -3,10 +3,11 @@
 import { useQuery } from '@tanstack/react-query';
 
 import type { AdsConnection, ZernioState } from '@madison/core/madison';
+import { accountsNeedAttention } from '@madison/core/madison/setup/contract';
 import type { AccountDetails } from '@madison/core/madison/setup/account-details-contract';
 
 import { getJson } from '../paged-list';
-import { useSetup } from '../setup/use-setup';
+import { useSetupLooks } from '../setup/use-setup';
 
 /** Under it, a save of an ad account reads the details again (ConnectAds). */
 export const ACCOUNT_DETAILS_KEY = ['madison-ad-accounts'];
@@ -25,7 +26,7 @@ export interface AdAccounts {
  * `follows`: as of useSetup, while the person is back from a login of an ad platform.
  */
 export function useAdAccounts({ follows = false }: { follows?: boolean } = {}) {
-  const setup = useSetup({ showsSteps: true, follows });
+  const { setup, rests } = useSetupLooks({ showsSteps: true, follows });
   const details = useQuery({
     queryKey: ACCOUNT_DETAILS_KEY,
     queryFn: async () => (await getJson<{ accounts: AccountDetails[] }>('/api/ad-accounts')).accounts,
@@ -41,6 +42,8 @@ export function useAdAccounts({ follows = false }: { follows?: boolean } = {}) {
     loading: accounts === null && setup.isFetching,
     error: setup.error?.message ?? null,
     refetch: () => setup.refetch(),
+    /** Something is still missing, and the page does not look often any more. */
+    rests: rests && setup.data !== undefined && accountsNeedAttention(setup.data),
     details,
   };
 }

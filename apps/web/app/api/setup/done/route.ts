@@ -3,7 +3,7 @@ import { NextResponse } from 'next/server';
 import { ErrorCodes } from '@madison/core/api/error-codes';
 import { ApiError } from '@madison/core/api/errors';
 import { logger } from '@madison/core/logger';
-import { CHOOSE_AD_ACCOUNT } from '@madison/core/madison/setup/connect-contract';
+import { CHOOSE_AD_ACCOUNT, NOT_CONNECTED } from '@madison/core/madison/setup/connect-contract';
 import {
   hasAdAccountToChoose,
   hasWorkingAdAccount,
@@ -35,6 +35,7 @@ export const POST = withApiErrors('setup/done', async (request: Request) => {
       code: ErrorCodes.INVALID_RESOURCE_STATE,
       status: 409,
       message: 'The set-up is not finished: connect Zernio and choose an ad account first.',
+      details: { reason: NOT_CONNECTED },
     });
   // One came after the step that went on without: the page opens that step again.
   if (!works && (await hasAdAccountToChoose(live.ads)))

@@ -17,7 +17,7 @@ vi.mock('@madison/core/madison/repositories/agent-jobs.repository', () => ({
 }));
 
 const { jobErrorText } = await import('@madison/core/madison/stored-errors');
-const { agentJobOf, closeJobRow, jobRunAnswerOf, MAX_BUSY_WAITS, MAX_CAP_STALLS, runAgentJobWorkflow, spreadMs, workflowJobHandOff } =
+const { agentJobOf, busyWaitMs, closeJobRow, jobRunAnswerOf, MAX_CAP_STALLS, runAgentJobWorkflow, spreadMs, workflowJobHandOff } =
   await import('./jobs');
 type Ports = Parameters<typeof runAgentJobWorkflow>[0]['ports'];
 
@@ -29,7 +29,8 @@ const STORED = { applied: true as const, kind: 'hourly-triage' as const, stored:
 
 /**
  * A Workflow step that runs each callback once, sends its result through JSON as the platform stores it, and refuses a
- * name used twice (it would replay the first step's result). `sleepUntil` moves the clock to the wake time.
+ * name used twice (it would replay the first step's result). `sleepUntil` moves the clock to the wake time, and
+ * throws for a time in the past, as the platform.
  */
 function fakeStep() {
   const names: string[] = [];
@@ -48,7 +49,8 @@ function fakeStep() {
       if (names.includes(name)) throw new Error(`step name used twice: ${name}`);
       names.push(name);
       wakes.push(at);
-      if (at.getTime() > Date.now()) vi.setSystemTime(at);
+      if (at.getTime() <= Date.now()) throw new Error('the sleep ends in the past');
+      vi.setSystemTime(at);
     },
   };
   return { step, names, configs, wakes };
@@ -60,6 +62,7 @@ function fakePorts(over: Partial<Ports> = {}) {
     limiter: { check: vi.fn(async () => ({ allowed: true as const })) },
     runner: { runJob: vi.fn(async () => ({ status: 'done' as const, result: TRIAGE })) },
     prepare: vi.fn(async () => ({ prompt: 'the prompt', input: { findings: [] } })),
+    mayRunAgain: vi.fn(async () => true),
     store: vi.fn(async () => STORED),
     close: vi.fn(async () => undefined),
     logger: { info: vi.fn(), warn: vi.fn() },
@@ -98,6 +101,135 @@ describe('runAgentJobWorkflow', () => {
     expect(configs['run the job 0']).toEqual({ retries: { limit: 2, delay: 60_000 }, timeout: '30 minutes' });
     expect(ports.logger.info).toHaveBeenCalledWith('Agent job stored', expect.objectContaining({ jobId: job.jobId, applied: true }));
     expect(ports.close).not.toHaveBeenCalled();
+  });
+
+  describe('a run that found its model busy', () => {
+    const model = { provider: 'gemini' as const, model: null };
+    const busy = { status: 'failed' as const, error: 'Google is busy with this model. (Error ID: ABCD2345)', busyModel: model };
+    const done = { status: 'done' as const, result: TRIAGE };
+    const answers = (...list: object[]) => ({ runJob: vi.fn(async () => (list.length > 1 ? list.shift()! : list[0]!) as never) });
+    const closedWithFirst = { status: 'closed', close: { status: 'failed', error: busy.error } };
+    const lineOf = (ports: Ports) => vi.mocked(ports.logger.info).mock.calls.filter(([text]) => text === 'Second try of a report');
+
+    it('runs once more after half an hour, with a new input and the same model, and stores one result', async () => {
+      const inputs = [{ findings: ['old'] }, { findings: [] }];
+      const ports = fakePorts({
+        runner: answers(busy, done),
+        prepare: vi.fn(async () => ({ prompt: 'the prompt', input: inputs.shift() })),
+      });
+      const { step, names, wakes } = fakeStep();
+      expect(await runAgentJobWorkflow({ job, step, ports })).toEqual({ status: 'stored', outcome: STORED });
+      expect(wakes).toEqual([new Date(START.getTime() + HOUR / 2 + spreadMs(job.jobId))]);
+      const schema = forModel(JOB_KINDS['hourly-triage']!.result);
+      expect(vi.mocked(ports.runner.runJob).mock.calls).toEqual([
+        ['acme', job.jobId, 'the prompt', schema],
+        ['acme', job.jobId, 'the prompt', schema, model],
+      ]);
+      expect(ports.mayRunAgain).toHaveBeenCalledTimes(2);
+      expect(ports.mayRunAgain).toHaveBeenLastCalledWith(job, model);
+      expect(ports.store).toHaveBeenCalledOnce();
+      expect(ports.close).not.toHaveBeenCalled();
+      expect(names.slice(3)).toEqual([
+        'run the job 0',
+        'wait for the busy model',
+        'build the prompt again',
+        'check the caps before run again 0',
+        'look at the job before run again 0',
+        'run the job again 0',
+        'log the second run',
+        'store the result',
+      ]);
+      expect(lineOf(ports)).toEqual([
+        [
+          'Second try of a report',
+          { workspaceId: 'acme', jobId: job.jobId, kind: 'hourly-triage', reason: 'gemini was busy', result: 'done' },
+        ],
+      ]);
+    });
+
+    it('never runs a third time: busy again, the job ends', async () => {
+      const ports = fakePorts({ runner: answers(busy) });
+      expect(await runAgentJobWorkflow({ job, step: fakeStep().step, ports })).toEqual(closedWithFirst);
+      expect(ports.runner.runJob).toHaveBeenCalledTimes(2);
+      expect(ports.close).toHaveBeenCalledOnce();
+      expect(lineOf(ports)[0]![1]).toMatchObject({ result: 'failed' });
+    });
+
+    it('is looked at again after each wait for the place: a newer report meanwhile stops it', async () => {
+      const taken = { status: 'busy' as const, error: 'Another run of this workspace is going.' };
+      const mayRunAgain = vi.fn().mockResolvedValueOnce(true).mockResolvedValueOnce(true).mockResolvedValue(false);
+      const ports = fakePorts({ runner: answers(busy, taken, done), mayRunAgain });
+      expect(await runAgentJobWorkflow({ job, step: fakeStep().step, ports })).toMatchObject({
+        status: 'closed',
+        close: { status: 'failed' },
+      });
+      expect(ports.runner.runJob).toHaveBeenCalledTimes(2);
+      expect(ports.store).not.toHaveBeenCalled();
+    });
+
+    it('does not run again after any other failure', async () => {
+      const ports = fakePorts({ runner: answers({ status: 'failed', error: busy.error }) });
+      expect(await runAgentJobWorkflow({ job, step: fakeStep().step, ports })).toEqual(closedWithFirst);
+      expect(ports.runner.runJob).toHaveBeenCalledOnce();
+      expect(ports.mayRunAgain).not.toHaveBeenCalled();
+    });
+
+    it('ends with the text of the first run when the job is not wanted any more, or its sweep is gone', async () => {
+      const off = fakePorts({ runner: answers(busy, done), mayRunAgain: vi.fn(async () => false) });
+      expect(await runAgentJobWorkflow({ job, step: fakeStep().step, ports: off })).toEqual(closedWithFirst);
+      const prepared = [{ prompt: 'the prompt', input: {} }, null];
+      const gone = fakePorts({ runner: answers(busy, done), prepare: vi.fn(async () => prepared.shift()!) });
+      expect(await runAgentJobWorkflow({ job, step: fakeStep().step, ports: gone })).toEqual(closedWithFirst);
+      for (const ports of [off, gone]) {
+        expect(ports.runner.runJob).toHaveBeenCalledOnce();
+        expect(lineOf(ports)[0]![1]).toMatchObject({ result: 'not wanted any more' });
+      }
+    });
+
+    it('asks the caps again, waits for one that opens soon, and gives up on one that opens tomorrow', async () => {
+      const cap = (inMs: number) => ({ allowed: false as const, reason: 'full', retryAt: new Date(Date.now() + inMs) });
+      const limits = (...later: Array<() => object>) => {
+        let asked = 0;
+        return { check: vi.fn(async () => (asked++ < 2 ? { allowed: true } : (later.shift()?.() ?? { allowed: true })) as never) };
+      };
+      const soon = fakePorts({ runner: answers(busy, done), limiter: limits(() => cap(10 * 60_000)) });
+      expect(await runAgentJobWorkflow({ job, step: fakeStep().step, ports: soon })).toMatchObject({ status: 'stored' });
+      const tomorrow = fakePorts({ runner: answers(busy, done), limiter: limits(() => cap(14 * HOUR)) });
+      expect(await runAgentJobWorkflow({ job, step: fakeStep().step, ports: tomorrow })).toEqual(closedWithFirst);
+      expect(tomorrow.runner.runJob).toHaveBeenCalledOnce();
+    });
+
+    it('ends with the text of the first run when the second one never starts: another model, a limit, or a sandbox that stays busy', async () => {
+      const other = fakePorts({ runner: answers(busy, { status: 'not-started', error: 'Another model is chosen now.' }) });
+      expect(await runAgentJobWorkflow({ job, step: fakeStep().step, ports: other })).toEqual(closedWithFirst);
+      const held = fakePorts({ runner: answers(busy, { status: 'busy', error: 'Another run.' }) });
+      expect(await runAgentJobWorkflow({ job, step: fakeStep().step, ports: held })).toEqual(closedWithFirst);
+      // The two jobs one after the other, each at most 80 minutes after its first run: within the time that the page says "waiting".
+      expect(Date.now() - START.getTime()).toBeLessThan(2 * 80 * 60_000 + HOUR / 2);
+    });
+
+    it('goes on from its stored steps after a new version of the Worker', async () => {
+      const stored = new Map<string, string>();
+      const steps = (stopAt: string | null) => ({
+        do: async (name: string, ...rest: unknown[]) => {
+          if (!stored.has(name)) stored.set(name, JSON.stringify({ value: await (rest.at(-1) as () => Promise<unknown>)() }));
+          return JSON.parse(stored.get(name)!).value;
+        },
+        sleepUntil: async (name: string, to: Date) => {
+          if (name === stopAt) throw new Error('the Worker was replaced');
+          if (to.getTime() <= Date.now()) throw new Error('the sleep ends in the past');
+          vi.setSystemTime(to);
+        },
+      });
+      const ports = fakePorts({ runner: answers(busy, done) });
+      const cut = steps('wait for the busy model');
+      // The platform stops the instance at its sleep; nothing of it is stored.
+      await expect(runAgentJobWorkflow({ job, step: cut as never, ports })).rejects.toThrow('replaced');
+      stored.delete('close the job after an error');
+      expect(await runAgentJobWorkflow({ job, step: steps(null) as never, ports })).toMatchObject({ status: 'stored' });
+      expect(ports.runner.runJob).toHaveBeenCalledTimes(2);
+      expect(ports.store).toHaveBeenCalledOnce();
+    });
   });
 
   it('stores the answer to an input with nothing to judge without a run', async () => {
@@ -153,8 +285,12 @@ describe('runAgentJobWorkflow', () => {
       const end = await runAgentJobWorkflow({ job, step: fakeStep().step, ports });
       return end.status === 'closed' ? jobErrorText(end.close.error) : end.status;
     };
-    const limit = 'Limit reached (30 job runs per day), try again tomorrow.';
-    expect(await closeOf({ status: 'not-started', error: limit, plain: true })).toBe(limit);
+    for (const limit of [
+      'This workspace reached its limit of 20 jobs a day. It starts again at 2026-12-22 00:00 UTC.',
+      // The words of an older Madison, in the reports that are stored.
+      "You reached Madison's limit (20 job runs per day). It starts again at 2026-12-22 00:00 UTC.",
+    ])
+      expect(await closeOf({ status: 'not-started', error: limit, plain: true })).toBe(limit);
     expect(await closeOf({ status: 'failed', error: 'The job took longer than 15 minutes and was stopped.', plain: true })).toBe(
       'The job took longer than 15 minutes and was stopped.',
     );
@@ -197,13 +333,70 @@ describe('runAgentJobWorkflow', () => {
       'run the job 2',
       'store the result',
     ]);
-    expect(wakes[0]!.getTime()).toBe(START.getTime() + 10 * 60 * 1000 + spreadMs(job.jobId));
+    // It asks again soon: a long wait would leave the place empty after a short run.
+    const wait = busyWaitMs(job.jobId);
+    expect([wait >= 60_000, wait <= 90_000]).toEqual([true, true]);
+    expect(wakes.map((wake) => wake.getTime())).toEqual([START.getTime() + wait, START.getTime() + 2 * wait]);
 
     const always = fakePorts({ runner: { runJob: vi.fn(async () => busy) } });
-    expect(await runAgentJobWorkflow({ job, step: fakeStep().step, ports: always })).toMatchObject({
+    const long = fakeStep();
+    const from = Date.now();
+    expect(await runAgentJobWorkflow({ job, step: long.step, ports: always })).toMatchObject({
       close: { status: 'not-accepted', error: `the workspace's sandbox stayed busy: ${busy.error}` },
     });
-    expect(always.runner.runJob).toHaveBeenCalledTimes(MAX_BUSY_WAITS);
+    // Two hours in all, with far fewer steps than a Workflow can have.
+    expect(Date.now() - from).toBeGreaterThan(2 * HOUR - 2 * wait);
+    expect(Date.now() - from).toBeLessThanOrEqual(2 * HOUR);
+    expect(long.names.length).toBeLessThan(400);
+  });
+
+  it('five reports asked in one minute run one after the other, and the place is never empty for longer than a wait', async () => {
+    const RUN_MS = 60_000;
+    // The object of a workspace: one run at a time, and each job once.
+    const place = { until: 0, runs: [] as Array<{ from: number; id: string }> };
+    // Each Workflow has its own time; the one whose time is next goes on.
+    const clock = new Map<string, { at: number; go: () => void }>();
+    const ids = [1, 2, 3, 4, 5].map((n) => `job00000000000000000000${n}`);
+    const next = () => {
+      const [first] = [...clock].sort(([, a], [, b]) => a.at - b.at);
+      if (!first) return;
+      clock.delete(first[0]);
+      vi.setSystemTime(Math.max(Date.now(), first[1].at));
+      first[1].go();
+    };
+    const work = ids.map(async (jobId, index) => {
+      const sleep = (at: number) => new Promise<void>((go) => clock.set(jobId, { at, go }));
+      await sleep(START.getTime() + index * 10_000);
+      const { step } = fakeStep();
+      const ports = fakePorts({
+        runner: {
+          runJob: vi.fn(async (_workspaceId: string, id: string) => {
+            if (Date.now() < place.until) return { status: 'busy' as const, error: 'Another run of this workspace is going.' };
+            place.runs.push({ from: Date.now(), id });
+            place.until = Date.now() + RUN_MS;
+            await sleep(place.until);
+            return { status: 'done' as const, result: TRIAGE };
+          }),
+        },
+      });
+      return runAgentJobWorkflow({
+        job: { ...job, jobId },
+        step: { ...step, sleepUntil: async (_name: string, at: Date) => sleep(at.getTime()) },
+        ports,
+      });
+    });
+    let open = true;
+    const all = Promise.all(work).finally(() => (open = false));
+    while (open) {
+      // All that can go on without time has gone on.
+      await new Promise((resolve) => setImmediate(resolve));
+      next();
+    }
+    expect((await all).map(({ status }) => status)).toEqual(Array(5).fill('stored'));
+    expect(place.runs.map(({ id }) => id).sort()).toEqual(ids);
+    const empty = place.runs.slice(1).map(({ from }, index) => from - place.runs[index]!.from - RUN_MS);
+    expect(Math.min(...empty)).toBeGreaterThanOrEqual(0);
+    expect(Math.max(...empty)).toBeLessThanOrEqual(90_000);
   });
 
   it('closes the row as failed when the store leaves it open, and leaves a row the store closed', async () => {
@@ -305,6 +498,22 @@ describe('the caps of a job', () => {
     });
     expect(ports.runner.runJob).not.toHaveBeenCalled();
     expect(names).toEqual(['check the caps 0', 'build the prompt', 'check the caps before run 0', 'close the job']);
+  });
+
+  it('goes on when a restart took longer than the wait for the sandbox: a sleep in the past would end the job', async () => {
+    const taken = { status: 'busy' as const, error: 'Another run of this workspace is going.' };
+    const runJob = vi.fn().mockResolvedValueOnce(taken).mockResolvedValue({ status: 'done', result: TRIAGE });
+    const { step } = fakeStep();
+    const slow = {
+      ...step,
+      do: async <T>(name: string, ...rest: [() => Promise<T>] | [unknown, () => Promise<T>]) => {
+        const value = await step.do(name, ...(rest as [() => Promise<T>]));
+        if (name === 'run the job 0') vi.setSystemTime(Date.now() + HOUR);
+        return value;
+      },
+    };
+    expect(await runAgentJobWorkflow({ job, step: slow, ports: fakePorts({ runner: { runJob } }) })).toMatchObject({ status: 'stored' });
+    expect(runJob).toHaveBeenCalledTimes(2);
   });
 
   it('asks the caps just before every runJob, also after a wait for the sandbox', async () => {

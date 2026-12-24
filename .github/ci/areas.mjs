@@ -1,6 +1,11 @@
 // Maps the files of a push to the areas that ci.yml tests (the `changes` job). A path ending in / is a folder, any other
 // path is one file.
 //
+// A list that misses a file is found: after the install, a job keeps only the files of its area (`node .github/ci/areas.mjs --only
+// <area>`, the input `area` of .github/actions/setup). A test that reads another file fails there, in every run, and its file must
+// come into the list. The limit: a test that only lists a folder passes there with a part of the files. Such a test, when its
+// folder is outside its area, belongs in a job that has the whole repository, as e2e/parts.test.mjs has.
+//
 // Usage in ci.yml: `node .github/ci/areas.mjs`, with EVENT (the event name), BEFORE and SHA (the push range) in the
 // environment. It writes `<area>=true|false` lines to $GITHUB_OUTPUT. Everything runs when the range is not known:
 // a start by hand, a new branch, a commit that the clone does not have, or a diff that fails.
@@ -16,9 +21,25 @@ const ROOT_FILES = ['package.json', 'pnpm-lock.yaml', 'pnpm-workspace.yaml'];
 export const AREAS = {
   // The web app and the code that it imports.
   // The SQL of scripts/new-owner runs on the real tables in local-zernio-login.test.ts.
-  web: ['apps/web/', 'packages/', 'scripts/new-owner.sql', 'apps/server/src/agent-paths.ts'],
-  // packages/core, plus the server file that its tests compare with (asset-files.test.ts) and the one that its Brain map imports.
-  core: ['packages/', 'apps/server/src/asset-file.ts', 'apps/server/src/agent-paths.ts'],
+  // stored-text.test.ts sends what the store of the agent service sends: its callback, with the types. tool-names.test.ts reads the
+  // lists of Zernio's tools, support-chat-colour.test.ts the colours of the landing page, and cloud-staff.test.ts the deploy.
+  web: [
+    'apps/web/',
+    'packages/',
+    'scripts/new-owner.sql',
+    'apps/server/src/agent-paths.ts',
+    'apps/server/src/callback.ts',
+    'apps/server/src/store.ts',
+    'apps/server/src/types.ts',
+    'apps/server/src/zernio-stageable-tools.ts',
+    'apps/server/src/zernio-v1-tools.ts',
+    'apps/server/src/zernio-v2-operations.ts',
+    'apps/landing/app/globals.css',
+    '.github/workflows/cloud-deploy.yml',
+  ],
+  // packages/core, plus the server file that its tests compare with (asset-files.test.ts), the one that its Brain map imports, and the
+  // example company and compose.yaml, which its tests read.
+  core: ['packages/', 'apps/server/src/asset-file.ts', 'apps/server/src/agent-paths.ts', 'examples/company/', 'compose.yaml'],
   // The type check and the tests of the agent service, with the files outside apps/server that its tests read: the shipped
   // defaults and the example company, the fake of Codex and the pin it takes its version from, the pins of the three CLIs and what gets them, the
   // Claude settings, the brain check, and the docs and web texts that docs-claims.test.ts holds to the code. (That test also
@@ -34,6 +55,7 @@ export const AREAS = {
     'infra/docker/codex.json',
     'infra/docker/gemini-cli.json',
     'infra/docker/claude-code.json',
+    'infra/docker/claude-login-browser',
     'infra/docker/get-codex.mjs',
     'infra/docker/get-gemini-cli.mjs',
     'infra/sandbox/get-claude-code.mjs',
@@ -48,7 +70,8 @@ export const AREAS = {
     'apps/web/app/',
     'apps/web/components/',
   ],
-  scheduler: ['apps/scheduler/', 'packages/'],
+  // With the server file that the Brain map of packages/core imports.
+  scheduler: ['apps/scheduler/', 'packages/', 'apps/server/src/agent-paths.ts'],
   // The landing page: a static site that imports nothing from the other workspaces.
   landing: ['apps/landing/'],
   // The cloud Worker (MADISON_MODE=cloud), with what it bundles (infra/worker/test/imports.test.ts): the core's limits, brain
@@ -70,6 +93,7 @@ export const AREAS = {
     'defaults/',
     'examples/company/',
     'packages/',
+    'apps/server/package.json',
     'apps/server/src/ad-changes-v2.ts',
     'apps/server/src/ad-changes.ts',
     'apps/server/src/agent-paths.ts',
@@ -97,6 +121,7 @@ export const AREAS = {
     'apps/',
     'packages/core/',
     'scripts/setup',
+    'scripts/install.sh',
     'compose.yaml',
     '.env.example',
     '.gitignore',
@@ -145,6 +170,12 @@ export function areasFor(files) {
   );
 }
 
+/** What a job of this area has in its checkout: its list, and what runs every area. Patterns of git's sparse-checkout. */
+export const filesOf = (area) => {
+  if (!(area in AREAS)) throw new Error(`no area ${area}: ${Object.keys(AREAS).join(', ')}`);
+  return [...CI_FILES, ...ROOT_FILES, ...AREAS[area]].map((pattern) => `/${pattern}`);
+};
+
 export const allAreas = () => Object.fromEntries(Object.keys(AREAS).map((area) => [area, true]));
 
 /** The changed files of a push, or null when they cannot be known. */
@@ -159,7 +190,13 @@ export function changedFiles({ event, before, sha }) {
   }
 }
 
-if (process.argv[1] === fileURLToPath(import.meta.url)) {
+if (process.argv[1] === fileURLToPath(import.meta.url) && process.argv[2] === '--only') {
+  // Not `rm`: git knows that the other files are left out, so `git status` stays empty. What the install made stays too.
+  execFileSync('git', ['sparse-checkout', 'set', '--no-cone', '--stdin'], { input: `${filesOf(process.argv[3]).join('\n')}\n` });
+  console.log(
+    `From here this job has only the files of the area ${process.argv[3]} (.github/ci/areas.mjs). A test that misses one needs it in the list.`,
+  );
+} else if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const files = changedFiles({ event: process.env.EVENT, before: process.env.BEFORE, sha: process.env.SHA });
   const areas = files === null ? allAreas() : areasFor(files);
   console.log(files === null ? 'Range not known: every area runs.' : `${files.length} changed files.`);

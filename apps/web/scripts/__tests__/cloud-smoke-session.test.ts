@@ -1,5 +1,6 @@
 import type { PGlite } from '@electric-sql/pglite';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { drizzle } from 'drizzle-orm/pglite';
+import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { Database } from '@madison/core/db';
 import { readCaps } from '@madison/core/limits/policy';
@@ -52,12 +53,17 @@ const config: CloudAuthConfig = {
   caps: readCaps({}),
 };
 
+let migrated: PGlite;
 let db: Database;
 let query: Query;
 
+beforeAll(async () => {
+  migrated = ((await createTestDatabase()) as unknown as { $client: PGlite }).$client;
+});
+// Each test has a database of its own: a copy of the migrated one, which nothing writes to. A copy takes 0.2 seconds, the migrations a whole one.
 beforeEach(async () => {
-  db = await createTestDatabase();
-  const client = (db as unknown as { $client: PGlite }).$client;
+  const client = (await migrated.clone()) as PGlite;
+  db = drizzle(client, { casing: 'snake_case' }) as unknown as Database;
   query = async (text, values) => ({ rows: (await client.query<Record<string, unknown>>(text, values)).rows });
 });
 

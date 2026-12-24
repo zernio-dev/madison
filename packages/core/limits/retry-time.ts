@@ -10,6 +10,12 @@ export const momentText = (at: Date): string => `${at.toISOString().slice(0, 16)
 
 const MOMENT = /\b(at|until) (\d{4}-\d{2}-\d{2}) (\d{2}:\d{2}) UTC(?![\w+-])/g;
 
+/** The latest moment that a text of the server names (`momentText`): a limit starts again then. Null when it names none. */
+export function namedMoment(text: string): Date | null {
+  const times = [...text.matchAll(MOMENT)].map(([, , day, time]) => Date.parse(`${day}T${time}:00Z`)).filter(Number.isFinite);
+  return times.length > 0 ? new Date(Math.max(...times)) : null;
+}
+
 /** The calendar day of `at` in the zone, as `2026-12-22`. */
 const dayOf = (at: Date, timeZone: string | undefined) => {
   const parts = new Intl.DateTimeFormat('en-US', { timeZone, year: 'numeric', month: '2-digit', day: '2-digit' }).formatToParts(at);

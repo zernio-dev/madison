@@ -377,6 +377,12 @@ describe('chat turn', () => {
     expect(await response.json()).toEqual({ seq: 12 });
     expect(h.rewindChatSession).toHaveBeenCalledWith({ workspaceId: WORKSPACE, sessionId: SESSION_ID, messageId: MESSAGE_ID });
     expect((await rewind(json(`/sessions/${SESSION_ID}/rewind`, { messageId: 'nope' }), segment())).status).toBe(400);
+    const onceMore = (ifNothingDone: unknown) =>
+      rewind(json(`/sessions/${SESSION_ID}/rewind`, { messageId: MESSAGE_ID, ifNothingDone }), segment());
+    expect((await onceMore('yes')).status).toBe(400);
+    expect((await onceMore(true)).status).toBe(200);
+    const message = { workspaceId: WORKSPACE, sessionId: SESSION_ID, messageId: MESSAGE_ID };
+    expect(h.rewindChatSession).toHaveBeenLastCalledWith({ ...message, ifNothingDone: true });
     const old = 'Madison cannot go back to this message: it has no record of where the conversation stood before it.';
     h.rewindChatSession.mockRejectedValue(new ApiError({ code: ErrorCodes.INVALID_RESOURCE_STATE, status: 409, message: old }));
     const refused = await rewind(json(`/sessions/${SESSION_ID}/rewind`, { messageId: MESSAGE_ID }), segment());

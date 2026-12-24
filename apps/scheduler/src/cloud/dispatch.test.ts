@@ -59,8 +59,8 @@ const workspace = (id: string, overrides: Partial<CloudWorkspace> = {}): CloudWo
   id,
   schedules: DEFAULTS,
   accounts: [
-    { customerId: '111', enabled: true, lastCheckAt: null },
-    { customerId: 'act_222', enabled: true, lastCheckAt: at('2026-12-21T04:07:00Z') },
+    { customerId: '111', enabled: true, lastCheckAt: null, timeZone: 'UTC' },
+    { customerId: 'act_222', enabled: true, lastCheckAt: at('2026-12-21T04:07:00Z'), timeZone: 'UTC' },
   ],
   ...overrides,
 });
@@ -70,7 +70,7 @@ describe('sweepMessages', () => {
     const messages = sweepMessages(
       [
         workspace('acme'),
-        workspace('bikes', { accounts: [{ customerId: '333', enabled: false, lastCheckAt: null }] }),
+        workspace('bikes', { accounts: [{ customerId: '333', enabled: false, lastCheckAt: null, timeZone: 'UTC' }] }),
         workspace('quiet', { schedules: { ...DEFAULTS, hourly: null, daily: null, weekly: null } }),
       ],
       at('2026-12-21T06:00:00Z'),
@@ -82,6 +82,84 @@ describe('sweepMessages', () => {
     ];
     expect(messages).toEqual([...both('111', null), ...both('act_222', at('2026-12-21T04:07:00Z'))]);
     for (const { message } of messages) expect(sweepMessageSchema.parse(message)).toEqual(message);
+  });
+
+  describe('the second try of a daily check', () => {
+    const second = { hour: '2026-12-21T09:00:00.000Z', of: '2026-12-21T06:00:00.000Z', why: 'answer 503' };
+    const daily = (hour: string, account: object = {}, schedules: object = {}) =>
+      sweepMessages(
+        [
+          workspace('acme', {
+            schedules: { ...DEFAULTS, ...schedules },
+            accounts: [{ customerId: '111', enabled: true, lastCheckAt: null, timeZone: 'UTC', second, ...account }],
+          }),
+        ],
+        at(hour),
+      )
+        .map(({ message }) => message)
+        .filter(({ kinds }) => kinds.includes('daily'));
+
+    it('is a message of its hour that names the hour of the first one', () => {
+      const [message, ...more] = daily('2026-12-21T09:00:00Z');
+      expect(message).toEqual({
+        v: 1,
+        workspaceId: 'acme',
+        customerId: '111',
+        hour: '2026-12-21T09:00:00.000Z',
+        kinds: ['daily'],
+        after: second.of,
+      });
+      expect(sweepMessageSchema.parse(message)).toEqual(message);
+      expect([more, daily('2026-12-21T08:00:00Z')]).toEqual([[], []]);
+    });
+
+    it('comes in a later hour when the cron missed its own one, until the day of the ad account is over', () => {
+      expect(daily('2026-12-21T10:00:00Z')).toHaveLength(1);
+      expect(daily('2026-12-21T23:00:00Z')).toHaveLength(1);
+      expect(daily('2026-12-21T23:00:00Z', { timeZone: 'Europe/Madrid' })).toEqual([]);
+      expect(daily('2026-12-22T00:00:00Z')).toEqual([]);
+    });
+
+    it('does not come beside the daily check of a new day, on an account that is off, or with the daily checks off', () => {
+      const [planned, ...more] = daily('2026-12-22T06:00:00Z');
+      expect([planned?.after, more]).toEqual([undefined, []]);
+      // The hour of the daily check moved on the same day.
+      expect(daily('2026-12-21T09:00:00Z', {}, { daily: '20 9 * * *' }).map(({ after }) => after)).toEqual([undefined]);
+      expect(daily('2026-12-21T09:00:00Z', { enabled: false })).toEqual([]);
+      expect(daily('2026-12-21T09:00:00Z', {}, { daily: null })).toEqual([]);
+    });
+
+    it('takes the first places again when it still waits from an hour before: the new daily checks come after it', () => {
+      const hour = at('2026-12-21T10:00:00Z');
+      const waits = (id: string) =>
+        workspace(id, {
+          accounts: [{ customerId: '111', enabled: true, lastCheckAt: at('2026-12-21T09:30:00Z'), timeZone: 'UTC', second }],
+        });
+      const fresh = (id: string) =>
+        workspace(id, {
+          schedules: { ...DEFAULTS, daily: '20 10 * * *' },
+          accounts: [{ customerId: '111', enabled: true, lastCheckAt: null, timeZone: 'UTC' }],
+        });
+      const { messages } = planRound(sweepMessages([fresh('n1'), waits('w1'), fresh('n2'), waits('w2')], hour), { hour, now: hour });
+      const daily = messages.filter(({ message }) => message.kinds.includes('daily')).sort((a, b) => a.delaySeconds - b.delaySeconds);
+      expect(daily.map(({ message }) => message.workspaceId)).toEqual(['w1', 'w2', 'n1', 'n2']);
+    });
+
+    it('is planned after the hourly checks of the hour, as each daily one', () => {
+      const hour = at('2026-12-21T09:00:00Z');
+      const all = sweepMessages(
+        Array.from({ length: 6 }, (_, index) =>
+          workspace(`w${index}`, { accounts: [{ customerId: '111', enabled: true, lastCheckAt: null, timeZone: 'UTC', second }] }),
+        ),
+        hour,
+      );
+      const { messages, fits } = planRound(all, { hour, now: hour });
+      const delays = (kind: string) =>
+        messages.filter(({ message }) => message.kinds.some((one) => one === kind)).map((one) => one.delaySeconds);
+      expect(Math.min(...delays('daily'))).toBeGreaterThan(Math.max(...delays('hourly')));
+      expect(delays('daily').map((delay, index, list) => (index ? delay - list[index - 1]! : 35))).toEqual(Array(6).fill(35));
+      expect(fits).toBe(true);
+    });
   });
 });
 

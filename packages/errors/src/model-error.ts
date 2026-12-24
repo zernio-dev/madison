@@ -42,7 +42,7 @@ const REFUSED_REQUEST = /invalid_json_schema|invalid_function_parameters|invalid
 const BY_WORDS: readonly (readonly [ModelErrorKind, RegExp])[] = [
   // A login on Claude or ChatGPT has a plan with limits of its own; a key has none.
   ['plan', /hit your [\w -]{0,20}limit|(?:claude|chatgpt)[\w -]{0,20} usage limit|out of extra usage|hit your team's shared budget/i],
-  ['credit', /credit balance|credit_balance_exhausted/i],
+  ['credit', /credit balance|credit_balance_exhausted|prepayment credits? (?:are|is) depleted/i],
   // OpenAI names the billing page also when the calls only came too fast, and says it of the limit of a day in the same words.
   ['day', /rate limit reached.{0,300}(?:per day|\b[RT]PD\b)/is],
   ['busy', /rate limit reached/i],

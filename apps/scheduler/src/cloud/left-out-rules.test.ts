@@ -434,6 +434,27 @@ describe('a page that shows an hourly check of an ad account whose hourly rules 
     const said = { 'spend-pace': 'not-available', 'zero-delivery': 'rule-missing', 'cpc-blowout': 'not-made' };
     expect(await shown(said)).toEqual(said);
   });
+
+  it('never says that an alert comes when a person deleted one of its rules, also while the others still come', async () => {
+    await finished(google);
+    const pace = madisonRules(google).filter(({ checkKey }) => checkKey === 'spend-pace');
+    const made = Object.values(await idsOf());
+    const { comes } = await checksToAdd(db, google);
+    // One is made and gone at Zernio, and Madison adds the others.
+    expect(pace.filter((rule) => made.includes(checkOf(rule)))).toHaveLength(1);
+    expect(pace.filter((rule) => comes.has(checkOf(rule))).length).toBe(pace.length - 1);
+    for (const others of [{ 'zero-delivery': 'rule-comes' }, { 'zero-delivery': 'rule-waits' }])
+      expect(await shown({ 'spend-pace': 'rule-missing', ...others })).toMatchObject({ 'spend-pace': 'rule-missing' });
+  });
+
+  it('says that they come once a person repaired the right, after a check that found the last try used up', async () => {
+    await finished(google);
+    const said = { 'spend-pace': 'rule-missing', 'cpc-blowout': 'not-made' };
+    await db.update(madisonRulesSetup).set({ failures: 99 });
+    expect(await shown(said)).toEqual(said);
+    await tryLeftOutRulesAgain(db, { ...google, now: at(1) });
+    expect(await shown(said)).toEqual({ 'spend-pace': 'rule-comes', 'cpc-blowout': 'not-made' });
+  });
 });
 
 describe('a page that shows an hourly check from before Madison added these rules by itself', () => {
@@ -477,7 +498,7 @@ describe('a page that shows an hourly check from before Madison added these rule
     await finished(google);
     h.readOnly = 'Madison may only read.';
     await run();
-    const waits = ['not-run', 'Madison may only read in Zernio. An owner can allow changes in Settings, then Madison adds this alert.'];
+    const waits = ['not-run', 'Madison can only view your ads. An owner can allow changes in Settings, then Madison adds this alert.'];
     expect(await shown(google)).toEqual({ 'spend-pace': waits, 'zero-delivery': waits, 'cpc-blowout': NOT_MADE });
     await tryLeftOutRulesAgain(db, { ...google, now: at(1) });
     expect((await shown(google))['zero-delivery']).toEqual(COMES);

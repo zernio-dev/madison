@@ -53,8 +53,11 @@ export interface Scenario {
   connections?: { id: string; platform: 'googleads' | 'metaads'; displayName?: string; needsReconnect?: boolean }[] | null;
   adAccounts?: Record<string, FakeAdAccount[]> | null;
   keep?: boolean;
-  /** How the fake's login page ends a login that Madison started: `denied`, or a code of Zernio, sends the person back with an error. Not set: connected. */
-  connectLogin?: 'connected' | 'denied' | { code: string; message: string };
+  /**
+   * How the fake's login page ends a login that Madison started: `denied`, or a code of Zernio, sends the person back with an error. `same`:
+   * the login of a connection that ended, which works again. Not set: connected, as a new connection.
+   */
+  connectLogin?: 'connected' | 'same' | 'denied' | { code: string; message: string };
   /** The next answers of `POST /v2/connections`, each used once: a refusal (`status`), or a wait before the login opens. */
   nextConnects?: { delayMs?: number; status?: number; code?: string; message?: string; details?: Record<string, unknown> }[];
   /** A Zernio account that has no profile yet. `refused`: and Zernio does not let Madison make one. */

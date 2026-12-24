@@ -164,6 +164,7 @@ jobs:
         if: ${{ !cancelled() }}
         with:
           install: "false"
+          cache: "false"
       - name: Fail when the gateway does not accept the token
         if: ${{ !cancelled() }}
         env:

@@ -62,7 +62,7 @@ test('a login that ended says so in Settings, and one press connects it again', 
   await fake.endLogins();
   await page.goto('/settings');
   const card = page.getByRole('group', { name: 'Zernio connection' });
-  await expect(card).toContainText('Login ended', { timeout: 60_000 });
+  await expect(card).toContainText('Connection ended', { timeout: 60_000 });
   await card.getByRole('button', { name: 'Connect again' }).click();
   await expect(card).toContainText('Connected', { timeout: 60_000 });
 });

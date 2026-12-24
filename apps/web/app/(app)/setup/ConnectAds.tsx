@@ -23,17 +23,18 @@ import { PlatformTile } from '@/libs/platform-icons';
 
 import { ACCOUNT_DETAILS_KEY } from '../ad-accounts/use-ad-accounts';
 import { MADISON_PLATFORM_ICONS, MADISON_PLATFORM_LABELS } from '../platform';
+import { useAccessNeed } from '../settings/access-need';
 import { AdAccountPicker } from './AdAccountPicker';
-import { adsText } from './connection-text';
+import { adsText, needsLogin, OLD_CONNECTION } from './connection-text';
 import { ConnectionRow } from './ConnectionRow';
 import { LoginReturnStatus } from './LoginReturnStatus';
 import { useConnectAds, type HoldPage } from './use-connect-ads';
 import { type ConnectReturnState, NO_LOGIN } from './use-connect-return';
+import { useOtherConnection } from './use-other-connection';
 import { RULES_KEY, rulesLine } from './use-rules-status';
 import { SETUP_KEY } from './use-setup';
+import { useShowProblem } from './use-show-problem';
 import { useZernioWay } from './zernio-way';
-
-const needsLogin = (state: AdsConnection['state']) => state === 'missing' || state === 'reconnect';
 
 /**
  * One ad platform, in one state at a time (never two equal buttons):
@@ -41,6 +42,7 @@ const needsLogin = (state: AdsConnection['state']) => state === 'missing' || sta
  * - a login, and no ad account chosen: one main button, "Choose ad account", and a small link to connect another login;
  * - an ad account chosen: it is shown (name, id, its state) and a small menu has Change, Connect another account and Remove.
  * A login that ended has "Reconnect" as its one main button, and a chosen account that the key no longer reaches has "Choose ad account".
+ * When another connection in Zernio reaches the chosen account, "Switch connection" takes the place of both.
  * `from` is the page that Zernio sends the person back to. `canChoose` is false while the Zernio key does not work: the row then has no buttons.
  * Every wait and every failure of the row stays on the row: the login that opens, how it ended (`login`), a save.
  * While Zernio has not answered yet (`checking`), the row says so and has no buttons.
@@ -91,13 +93,19 @@ export function ConnectAds({
   };
   const label = MADISON_PLATFORM_LABELS[platform];
   const ads = useConnectAds({ platform, from, onSaveEnd, holdPage });
-  const { step, problem, endProblem, cancel, choose, askChange, askRemove, forget } = ads;
+  const { step, problem, endProblem, cancel, choose, makeUsual, askChange, askRemove, forget } = ads;
   const refused = useZernioWay(problem, zernioAgain);
+  const other = useOtherConnection(connection, canChoose);
+  const saysRight = useAccessNeed()?.kind === 'right';
   // A login with no result is told where the platform is not connected: with a login of it, or an ad account, the person goes on there.
   const tells = needsLogin(state) || (state === 'unknown' && !checking && customerId === null);
   const told = login.returned ?? login.unfinished ?? null;
-  const returned = told?.platform !== platform || (told.kind === 'problem' && told.open && !tells) ? null : told;
+  const ofRow = told?.platform !== platform || (told.kind === 'problem' && told.open && !tells) ? null : told;
+  // The new login can reach the ad account all the same: then "Switch connection" is the way on, and not one more login.
+  const returned = other && ofRow?.kind === 'problem' && ofRow.stillEnded ? null : ofRow;
   const clearReturned = login.clear;
+  const row = useRef<HTMLDivElement>(null);
+  useShowProblem(row, returned?.kind === 'problem' && returned === login.returned);
 
   const chosen = customerId !== null;
   const opening = step.kind === 'opening';
@@ -120,17 +128,15 @@ export function ConnectAds({
   /** Try again is the same login: a Reconnect stays one, while its account is still chosen. The row's state tells it only where this browser did not start the login. */
   const retryLogin = () => connect(chosen && ((returned?.kind === 'problem' ? returned.again : undefined) ?? state === 'reconnect'));
 
-  // The login worked: the choice of the ad account opens by itself. Not after a new sign-in for an account that is chosen already.
-  const connected = returned?.kind === 'connected' && (returned.again || canChoose) ? returned : null;
+  // The login worked: the choice of the ad account opens by itself. A new sign-in for an account that is chosen already does not come here.
+  const connected = returned?.kind === 'connected' && canChoose ? returned : null;
   const openAccounts = useRef(showAccounts);
   useEffect(() => {
     openAccounts.current = showAccounts;
   });
   useEffect(() => {
-    if (!connected) return;
-    if (connected.again) clearReturned();
-    else openAccounts.current();
-  }, [connected, clearReturned]);
+    if (connected) openAccounts.current();
+  }, [connected]);
 
   // A failure on the row is over when the platform's state shows it: the login was finished in another tab, or a save with no answer
   // was done. "Not known" says nothing about it.
@@ -146,13 +152,20 @@ export function ConnectAds({
       if (failed) clearReturned();
     }
   }, [state, customerId, failed, endProblem, clearReturned]);
-  const stateText = adsText(connection);
-  // "Your login has ended" beside "Connecting your account…" would say the opposite.
-  // On the Ad accounts page the pill "Login ended" says it already.
-  const text = waits || returned?.kind === 'connected' || (onPage && state === 'reconnect') ? { ...stateText, help: null } : stateText;
-  // "Not connected", "Not monitored" and "Login ended" say only what the main button beside them says: no pill then. The Ad accounts
+  const stateText = other ? OLD_CONNECTION : adsText(connection);
+  // "Your connection has ended" beside "Connecting your account…" would say the opposite.
+  // On the Ad accounts page the pill "Connection ended" says it already.
+  const text =
+    waits || returned?.kind === 'connected' || (onPage && state === 'reconnect' && !other) ? { ...stateText, help: null } : stateText;
+  // "Not connected", "Not monitored" and "Connection ended" say only what the main button beside them says: no pill then. The Ad accounts
   // page is read for the states, so there only a platform with no login has none.
-  const pill = checking ? false : onPage ? state !== 'missing' : !(state === 'reconnect' || state === 'missing' || state === 'not_chosen');
+  const pill = checking
+    ? false
+    : other
+      ? true
+      : onPage
+        ? state !== 'missing'
+        : !(state === 'reconnect' || state === 'missing' || state === 'not_chosen');
   const name = connection.adAccountName ?? connection.name;
   const detail = connection.adAccountName
     ? [customerId, connection.name === connection.adAccountName ? null : connection.name].filter(Boolean).join(' · ')
@@ -160,9 +173,10 @@ export function ConnectAds({
 
   // The one main button of the row, if it has one.
   // `label`: the full name for a screen reader, where the text leaves out what the row shows beside it.
-  const opensLogin = needsLogin(state);
+  const opensLogin = needsLogin(state) && !other;
   let main: { text: string; label?: string; icon: ReactNode; run: () => void } | null = null;
-  if (state === 'missing') main = { text: 'Connect', label: `Connect ${label}`, icon: <Plug />, run: () => connect() };
+  if (other) main = { text: 'Switch connection', label: `Switch connection of ${label}`, icon: <Repeat />, run: () => void choose(other) };
+  else if (state === 'missing') main = { text: 'Connect', label: `Connect ${label}`, icon: <Plug />, run: () => connect() };
   else if (state === 'reconnect')
     main = { text: 'Reconnect', label: `Reconnect ${label}`, icon: <RefreshCw />, run: () => connect(chosen) };
   else if (!chosen || state === 'not_found') main = { text: 'Choose ad account', icon: <Search />, run: showAccounts };
@@ -180,10 +194,11 @@ export function ConnectAds({
 
   // What the small menu holds: the other things that a person can do with this row.
   const menu: { text: string; icon: ReactNode; run: () => void }[] = [];
-  const change = chosen && state !== 'not_found' ? { text: 'Change ad account', icon: <Repeat />, run: showAccounts } : null;
+  const change = chosen && (state !== 'not_found' || other) ? { text: 'Change ad account', icon: <Repeat />, run: showAccounts } : null;
   // Beside Reconnect it stays in the menu: a row has one button that leads on.
   const changeButton = onPage && !main ? change : null;
   if (change && !changeButton) menu.push(change);
+  if (other && state === 'reconnect') menu.push({ text: 'Reconnect', icon: <RefreshCw />, run: () => connect(true) });
   const linked = state === 'not_chosen' || (state === 'unknown' && !chosen);
   if (state === 'connected' || state === 'no_access' || state === 'unknown' || state === 'not_found' || (onPage && linked))
     menu.push({ text: 'Connect another account', icon: <Plus />, run: () => connect() });
@@ -252,11 +267,13 @@ export function ConnectAds({
       </div>
     ) : null;
 
+  const usualOn = rules?.customerId === customerId ? rules?.asks?.usual : null;
   const picking = step.kind === 'accounts' ? step : null;
   const currentName = connection.adAccountName ?? customerId;
   return (
     <>
       <ConnectionRow
+        ref={row}
         icon={<PlatformTile platform={MADISON_PLATFORM_ICONS[platform]} />}
         title={label}
         nameFirst={onPage}
@@ -272,10 +289,10 @@ export function ConnectAds({
         {step.kind === 'saving' ? <WaitStatus text="Saving…" /> : null}
         {/* Back from a login that worked, the row has no words of its own until Zernio answers. */}
         {checking && step.kind === 'idle' && !problem && (!returned || (returned.kind === 'connected' && !canChoose)) ? (
-          <WaitStatus text="Checking…" />
+          <WaitStatus text="Checking…" slowText="Zernio takes longer than usual to answer." />
         ) : null}
         {step.kind === 'idle' && problem ? (
-          <WaitProblem onRetry={canChoose && !retry ? problem.retry : undefined} way={refused.way}>
+          <WaitProblem onRetry={canChoose && !retry ? problem.retry : undefined} retryText={problem.retryText} way={refused.way}>
             {refused.text}
           </WaitProblem>
         ) : null}
@@ -291,10 +308,22 @@ export function ConnectAds({
         ) : null}
         {facts}
         {/* The Ad accounts page is for the accounts: it tells of the rules only while they are not ready. */}
-        {!waits && chosen && rules?.customerId === customerId && !(onPage && rules.state === 'ready') ? (
+        {!waits && chosen && rules?.customerId === customerId && !(onPage && rules.state === 'ready' && !rules.told && !rules.asks) ? (
           <p role="status" aria-label={`Alert rules of ${label}`} className="text-sm text-muted-foreground">
-            {rulesLine(rules)}
+            {rulesLine(rules, { saysRight })}
+            {rules.asks?.usual && !canChoose ? ' An owner can make them.' : null}
           </p>
+        ) : null}
+        {!waits && canChoose && customerId !== null && usualOn ? (
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            disabled={busy}
+            onClick={() => (takeOver(), void makeUsual({ connectionId: usualOn, customerId }))}
+          >
+            Make the usual alerts
+          </Button>
         ) : null}
       </ConnectionRow>
       {picking ? (

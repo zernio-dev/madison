@@ -24,13 +24,31 @@ export async function toLastStep(page: Page): Promise<Locator> {
     await expect(shown).toBeVisible({ timeout: 60_000 });
     const name = (await shown.getAttribute('aria-label')) ?? '';
     const at = Number(/^Step (\d) of/.exec(name)?.[1]);
-    const done = shown.getByRole('button', { name: 'Open Madison' });
+    // Only the buttons of this step. It can be on its way out, after a press of a moment ago: then the next one has other buttons.
+    const step = storyStep(page, at);
+    const done = step.getByRole('button', { name: 'Open Madison' });
+    const skip = step.getByRole('button', { name: 'Skip', exact: true });
+    const on = step.getByRole('button', { name: CONTINUE });
+    const gone = async () => (await step.count()) === 0;
+    await expect
+      .poll(
+        async () =>
+          (await gone()) ||
+          (await done.isVisible()) ||
+          (await skip
+            .or(on)
+            .first()
+            .isEnabled({ timeout: 1_000 })
+            .catch(() => false)),
+        {
+          timeout: 120_000,
+        },
+      )
+      .toBe(true);
+    if (await gone()) continue;
     if (await done.isVisible()) return done;
-    const skip = shown.getByRole('button', { name: 'Skip', exact: true });
-    const go = (await skip.isVisible()) ? skip : shown.getByRole('button', { name: CONTINUE });
-    await expect(go).toBeEnabled({ timeout: 120_000 });
-    await go.click();
-    await expect(storyStep(page, at)).toHaveCount(0, { timeout: 60_000 });
+    await ((await skip.isVisible()) ? skip : on).click();
+    await expect(step).toHaveCount(0, { timeout: 60_000 });
   }
   throw new Error('The set-up story did not end');
 }

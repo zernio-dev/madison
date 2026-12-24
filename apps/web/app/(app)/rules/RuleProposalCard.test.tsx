@@ -244,6 +244,15 @@ describe('a rule that Madison proposes in the chat', () => {
     expect(screen.queryByRole('dialog')).toBeNull();
   });
 
+  it('does not say that Madison sets up its checks after a try that failed', async () => {
+    page.unchecked = [{ platform: 'google', state: 'finding', rules: 1, asks: false, failed: { problem: 'Zernio is busy.' } }];
+    show(alert);
+    await userEvent.click(screen.getByRole('button', { name: 'Open in the form' }));
+    const said = (await screen.findByRole('alert')).textContent;
+    expect(said).toContain('Madison does not watch your Google Ads yet, and some rules are in no list yet. One of them can be this rule.');
+    expect(said).not.toContain('setting up its checks');
+  });
+
   it('opens the form only at a click: not when the window gets focus after an error or a warning', async () => {
     const button = () => screen.getByRole('button', { name: 'Open in the form' });
     const focus = async () => {

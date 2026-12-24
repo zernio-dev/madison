@@ -12,6 +12,8 @@ The launcher `apps/cli` is published as `@zernio/madison` (`npx @zernio/madison`
 
 `zernio-dev/madison` gets a commit only as the export of a release. Nothing goes there between two releases: no fix of the README, no picture, no rule, no fix of a dependency. A pull request is not merged there either: its change comes into the development repository, and goes out with the next release.
 
+**One exception: the website.** A change of `apps/landing/` needs no release. It goes there as an export that changes only that folder: no number, no tag, no notes, no images, no npm package, no deploy of the app. The website must not promise something that the live app does not have yet: such a text waits for the release. So does a change that needs a new package, because the lock file goes out only with a release.
+
 ## One version
 
 The tag `vX.Y.Z`, `MADISON_VERSION` in `compose.yaml` and the published package version are the same number. The launcher downloads the tag of its own version, and compose starts the images of that version. These places name it too: `apps/server/package.json` (a backup names it, for the way back after an update), `packages/core/madison/version.ts` (the web app compares it with the newest release), the client name in `apps/server/src/guard.ts` and in two tests, and the commands in `README.md` and `docs/user/self-hosting.md`. `publish-cli.yml` sets the package version (`npm pkg set version`), so `apps/cli/package.json` stays at `0.0.0` in git.
@@ -30,11 +32,11 @@ One text, `docs/releases/vX.Y.Z.md`, is also the text of the GitHub release. It 
 
 ## What runs, and when
 
-| Start                                                                                                        | What it does                                                                                                                                                      |
-| ------------------------------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| A tag `v*`, switch off                                                                                       | Tests the launcher, runs `npm publish --dry-run`, then packs the package and runs it with npx (`--version` must be the release). Nothing is published.            |
-| A start by hand (`workflow_dispatch`, input `version`)                                                       | The same dry run. It never publishes.                                                                                                                             |
-| A tag `v*` in `zernio-dev/madison`, with the repository variable `MADISON_PUBLISH_NPM` set to exactly `true` | The same checks first (job `check`), then the job `publish`: it reads the switch again, installs npm 11.6.0, and runs `npm publish --access public --provenance`. |
+| Start                                                                                                        | What it does                                                                                                                                                                                                                                                                                        |
+| ------------------------------------------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| A tag `v*`, switch off                                                                                       | Tests the launcher, runs `npm publish --dry-run`, then packs the package and runs it with npx (`--version` must be the release). Nothing is published.                                                                                                                                              |
+| A start by hand (`workflow_dispatch`, input `version`)                                                       | The same dry run. It never publishes.                                                                                                                                                                                                                                                               |
+| A tag `v*` in `zernio-dev/madison`, with the repository variable `MADISON_PUBLISH_NPM` set to exactly `true` | The same checks first (job `check`), then the job `publish` in the environment `npm`, after the yes of its reviewer: it reads the switch again, stops when `MADISON_NPM_READY_FOR` of the environment is not the version, installs npm 11.6.0, and runs `npm publish --access public --provenance`. |
 
 A tag must be on `main`, or the run stops. The dry run adds `--provenance` only in `zernio-dev/madison`, the public repository.
 
@@ -62,6 +64,6 @@ A version whose own `max_concurrency` is more than 1 needs one deploy only.
 
 ## How it logs in to npm
 
-With npm trusted publishing (OIDC): no token is stored. The job has `id-token: write`, and npm makes the provenance. `--provenance` needs a public repository, so a real publish runs only in `zernio-dev/madison`. https://docs.npmjs.com/trusted-publishers
+With npm trusted publishing (OIDC): no token is stored. The trusted publisher on npm names the environment `npm`. The job has `id-token: write`, and npm makes the provenance. `--provenance` needs a public repository, so a real publish runs only in `zernio-dev/madison`. https://docs.npmjs.com/trusted-publishers
 
 After a release, `npx @zernio/madison@X.Y.Z --version` prints its version. npm lists a new version one or more minutes before it serves its file: until then the command answers 404. Do not publish again. Wait until `npm view @zernio/madison version` names it and `curl -sIL -o /dev/null -w '%{http_code}' https://registry.npmjs.org/@zernio/madison/-/madison-X.Y.Z.tgz` says 200. Only then start the tests with `@latest`.

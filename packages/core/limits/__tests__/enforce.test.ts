@@ -44,7 +44,7 @@ describe('chat turns', () => {
     expect(await workspace.startTurn()).toEqual({ ok: true });
     const over = refused(await workspace.startTurn());
     expect(over).toMatchObject({ reason: 'turnsPerHour', queue: false, retryAt: new Date('2026-12-21T15:00:00.000Z') });
-    expect(over?.message).toBe("You reached Madison's limit (60 chat turns per hour). It starts again at 2026-12-21 15:00 UTC.");
+    expect(over?.message).toBe('This workspace reached its limit of 60 messages an hour. It starts again at 2026-12-21 15:00 UTC.');
     // The refused turn is not counted.
     expect(await store.get(WS, 'turns', 'hour', NOW)).toBe(60);
     clock = new Date('2026-12-21T15:00:00.000Z');
@@ -58,7 +58,7 @@ describe('chat turns', () => {
     expect((await workspace.startTurn()).ok).toBe(true);
     const over = refused(await workspace.startTurn());
     expect(over).toMatchObject({ reason: 'turnsPerDay', retryAt: new Date('2026-12-22T00:00:00.000Z') });
-    expect(over?.message).toBe("You reached Madison's limit (300 chat turns per day). It starts again at 2026-12-22 00:00 UTC.");
+    expect(over?.message).toBe('This workspace reached its limit of 300 messages a day. It starts again at 2026-12-22 00:00 UTC.');
   });
 
   it('a raised cap for the workspace counts', async () => {
@@ -116,7 +116,7 @@ describe('the monthly infra spend ($2)', () => {
     const turn = refused(await workspace.startTurn());
     expect(turn).toMatchObject({ reason: 'infraUsdPerMonth', retryAt: new Date('2027-01-01T00:00:00.000Z'), queue: false });
     expect(turn?.message).toBe(
-      'This workspace reached its limit of $2 of use per month. Chat and jobs are paused until 2027-01-01 00:00 UTC; the brain and data stay readable.',
+      'This workspace reached its limit of $2 of use a month. Chat and jobs are paused until 2027-01-01 00:00 UTC; the brain and data stay readable.',
     );
     expect(refused(await workspace.startJob())?.reason).toBe('infraUsdPerMonth');
     expect(refused(await workspace.canWakeSandbox(0))?.reason).toBe('infraUsdPerMonth');
@@ -143,7 +143,7 @@ describe('sandbox time', () => {
     await fill('sandboxSeconds', 1);
     const wake = refused(await workspace.canWakeSandbox(0));
     expect(wake).toMatchObject({ reason: 'sandboxHoursPerDay', retryAt: new Date('2026-12-22T00:00:00.000Z') });
-    expect(wake?.message).toBe("You reached Madison's limit (2 hours of agent time per day). It starts again at 2026-12-22 00:00 UTC.");
+    expect(wake?.message).toBe('This workspace reached its limit of 2 hours of agent time a day. It starts again at 2026-12-22 00:00 UTC.');
     expect(refused(await workspace.canStartTurn())?.reason).toBe('sandboxHoursPerDay');
     // A job waits in its queue instead.
     expect(refused(await workspace.canStartJob())).toMatchObject({ reason: 'sandboxHoursPerDay', queue: true });
@@ -156,7 +156,10 @@ describe('sandbox time', () => {
     expect((await workspace.canWakeSandbox(3)).ok).toBe(true);
     const fifth = refused(await workspace.canWakeSandbox(4));
     expect(fifth).toMatchObject({ reason: 'sandboxes', retryAt: null });
-    expect(fifth?.message).toBe('Limit reached (4 chats and jobs at a time), try again when the chat or job that runs now ends.');
+    expect(fifth?.message).toBe('This workspace can run 4 chats and jobs at a time. Try again when one of them ends.');
+    const of = async (sandboxes: number) => refused(await limits({ caps: { ...readCaps({}), sandboxes } }).canWakeSandbox(1))?.message;
+    expect(await of(1)).toBe('This workspace can run 1 chat or job at a time. Try again when it ends.');
+    expect(await of(0)).toBe('This workspace has a limit of 0 chats and jobs at a time.');
   });
 
   it('what the runs that go now can still use counts for the room in the spend of the month', async () => {
@@ -183,7 +186,7 @@ describe('sandbox time', () => {
     expect(workspace.stopMessage('turnMinutes')).toBe('This answer was stopped after 10 minutes. Ask for less in one message.');
     expect(workspace.stopMessage('jobMinutes')).toBe('This job was stopped after 15 minutes.');
     expect(workspace.stopMessage('sandboxHoursPerDay')).toBe(
-      'Stopped: limit reached (2 hours of agent time per day), try again at 2026-12-22 00:00 UTC.',
+      'Stopped: this workspace reached its limit of 2 hours of agent time a day. It starts again at 2026-12-22 00:00 UTC.',
     );
   });
 });
@@ -241,6 +244,25 @@ describe('web fetches', () => {
   });
 });
 
+describe('a limit of 0, which staff can set', () => {
+  it('names no moment: nothing starts again tomorrow', async () => {
+    const message = async (cap: keyof Caps, ask: (workspace: WorkspaceLimits) => Promise<Verdict>) =>
+      refused(await ask(limits({ caps: { [cap]: 0 } })))?.message;
+    expect(await message('turnsPerDay', (workspace) => workspace.startTurn())).toBe('This workspace has a limit of 0 messages a day.');
+    expect(await message('turnsPerHour', (workspace) => workspace.startTurn())).toBe('This workspace has a limit of 0 messages an hour.');
+    expect(await message('sandboxHoursPerDay', (workspace) => workspace.startTurn())).toBe(
+      'This workspace has a limit of 0 hours of agent time a day.',
+    );
+    expect(await message('jobRunsPerDay', (workspace) => workspace.startJob())).toBe('This workspace has a limit of 0 jobs a day.');
+    expect(await message('modelTokensPerDay', (workspace) => workspace.canCallModel())).toBe(
+      'This workspace has a limit of 0 of AI use a day. Your key is fine.',
+    );
+    expect(await message('infraUsdPerMonth', (workspace) => workspace.startTurn())).toBe(
+      'This workspace has a limit of $0 of use a month. Chat and jobs are paused; the brain and data stay readable.',
+    );
+  });
+});
+
 describe('model tokens', () => {
   it('2M per day: one token under still calls; at 2M the call is refused until the next day', async () => {
     const workspace = limits();
@@ -249,7 +271,8 @@ describe('model tokens', () => {
     await workspace.recordTokens(1);
     expect(refused(await workspace.canCallModel())).toMatchObject({
       reason: 'modelTokensPerDay',
-      message: "You reached Madison's daily limit (2,000,000 model tokens). It starts again at 2026-12-22 00:00 UTC. Your key is fine.",
+      message:
+        'This workspace reached the most AI use that Madison allows in a day. It starts again at 2026-12-22 00:00 UTC. Your key is fine.',
     });
   });
 

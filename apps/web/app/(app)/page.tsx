@@ -8,7 +8,6 @@ import { isDemo, legacyViewHref, type SearchParams } from './legacy-view';
 import { MadisonDashboard } from './MadisonDashboard';
 import { MadisonDemo } from './MadisonDemo';
 import { CloudKeysNotice } from './settings/CloudKeysNotice';
-import { ZernioConnectNotice } from './settings/ZernioLoginField';
 import { AppNotices } from './setup/AppNotices';
 
 export const metadata = { title: 'Monitoring' };
@@ -28,12 +27,7 @@ export default async function MonitoringPage(props: { searchParams: Promise<Sear
     if (!hasSetup()) return <MadisonDashboard />;
     return (
       <AppNotices>
-        {isCloudMode() ? (
-          <>
-            <ZernioConnectNotice />
-            <CloudKeysNotice />
-          </>
-        ) : null}
+        {isCloudMode() ? <CloudKeysNotice /> : null}
         <MadisonDashboard cloud={isCloudMode()} />
       </AppNotices>
     );

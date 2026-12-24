@@ -3,7 +3,7 @@
 import { Button } from '@/components/ui/button';
 
 import { useCloudKeys } from '../settings/cloud-keys-api';
-import { WhoDoes } from '../settings/CloudKeysNotice';
+import { AskOwner } from '../settings/CloudKeysNotice';
 
 /** Over the chat box after a message was refused for want of a model, and the panel for it was closed: the way back to that panel. */
 export function ModelLine({ cloud, onOpen }: { cloud: boolean; onOpen: () => void }) {
@@ -20,7 +20,7 @@ export function ModelLine({ cloud, onOpen }: { cloud: boolean; onOpen: () => voi
         {adds ? null : (
           <>
             {' '}
-            <WhoDoes what="adds it" />
+            <AskOwner to="add it" />
           </>
         )}
       </span>

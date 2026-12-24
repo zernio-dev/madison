@@ -3,6 +3,7 @@ import { and, count, eq, sql } from 'drizzle-orm';
 import type { NodePgDatabase } from 'drizzle-orm/node-postgres';
 import { databaseIdWith } from '../../api/database-id';
 import { madisonSweeps } from '../../db/schema/madison-sweeps';
+import type { SecondCheck } from '../second-check';
 import type { MadisonDb, SweepKind, SweepRow, SweepTrigger } from '../types';
 import { countEndedSweeps } from './ended-sweeps';
 
@@ -16,6 +17,10 @@ export interface SweepTurn {
   again: boolean;
   /** A sweep of the kind that started from then on and ended is the one of this message. */
   since: Date;
+  /** The planned check of its hour, and not an order of a person: a daily one that reads nothing may note a second try. */
+  planned?: boolean;
+  /** This is the second try of a daily check: the first one has ended since `since`. */
+  second?: SecondCheck;
 }
 
 export type TakenTurn = {
@@ -91,7 +96,8 @@ export async function takeSweepTurn(
       } else other = row.id;
     }
     // Under the lock: another message of the ad account can have run the kind since the caller looked.
-    if ((await countEndedSweeps(tx, { workspaceId, customerId, kind, since: turn.since })) > 0) return { state: 'ended', died };
+    if ((await countEndedSweeps(tx, { workspaceId, customerId, kind, since: turn.since })) > (turn.second ? 1 : 0))
+      return { state: 'ended', died };
     if (other) return { state: 'busy', runningId: other, died };
     if (cutOff) {
       const [{ runs }] = await tx

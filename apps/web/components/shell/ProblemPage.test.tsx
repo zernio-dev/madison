@@ -5,6 +5,8 @@ import { afterEach, expect, it, vi } from 'vitest';
 const chat = vi.hoisted(() => ({ open: null as null | ((details?: { errorId?: string }) => void) }));
 vi.mock('@/components/shell/SupportChat', () => ({ useSupportChat: () => chat.open }));
 
+import { PAGE_BROKE } from '@/libs/missing-file';
+
 import { BrokenPage, MissingPage } from './ProblemPage';
 
 afterEach(() => {
@@ -31,6 +33,15 @@ it('gives no id for an error of the browser, and links to the support page where
   expect(said).toContain('This page stopped working');
   expect(said).not.toMatch(/Error ID|undefined/);
   expect(screen.getByRole('link', { name: 'Contact support' }).getAttribute('href')).toBe('https://zernio.com/support');
+});
+
+it('tells the script in the head which error took the place of the page', () => {
+  const told = vi.fn();
+  const listen = (event: Event) => told((event as CustomEvent).detail);
+  window.addEventListener(PAGE_BROKE, listen);
+  render(<BrokenPage error={new Error('Importing a module script failed.')} />);
+  window.removeEventListener(PAGE_BROKE, listen);
+  expect(told).toHaveBeenCalledExactlyOnceWith('Importing a module script failed.');
 });
 
 it('gives a way back from an address with nothing at it', () => {

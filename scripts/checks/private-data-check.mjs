@@ -178,6 +178,8 @@ const lets = (entry, { path, category, secret, text, form, index, length }) =>
  */
 export function findPrivateData({ folder, words, allowed = [] }) {
   const findings = [];
+  // Texts in which no word matched. The same text again has no match either, so it is not read again: many lines are equal.
+  const clean = new Set();
   for (const file of filesIn(folder).sort()) {
     const path = relative(folder, file).split(sep).join('/');
     // A name can hold the word in an escaped form, such as %40. Then the plain form is shown, masked.
@@ -187,9 +189,13 @@ export function findPrivateData({ folder, words, allowed = [] }) {
       path;
     // `raws` are readings of the same text. `seen` drops a word that an earlier call with the same `seen` found.
     const look = (raws, placeOf, seen) => {
-      const forms = raws.flatMap(formsOf);
+      if (raws.every((raw) => clean.has(raw))) return;
+      // Each form once: for most lines all of them are the same text.
+      const forms = [...new Set(raws.flatMap(formsOf))];
+      let matched = false;
       for (const { category, pattern, secret } of words) {
         const found = forms.map((form) => ({ form, matches: [...form.matchAll(pattern)] })).find(({ matches }) => matches.length > 0);
+        if (found) matched = true;
         for (const match of found?.matches ?? []) {
           const text = match[0].toLowerCase();
           const place = { form: found.form, index: match.index, length: match[0].length };
@@ -203,6 +209,7 @@ export function findPrivateData({ folder, words, allowed = [] }) {
           else findings.push({ path: shown, category, place: placeOf(match.index), text: secret ? null : text });
         }
       }
+      if (!matched) for (const raw of raws) clean.add(raw);
     };
     look([path], () => 'file name');
     const bytes = readFileSync(file);

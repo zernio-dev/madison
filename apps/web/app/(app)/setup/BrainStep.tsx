@@ -23,7 +23,7 @@ import { ownerText } from '@madison/errors';
 
 import { useBrainImport } from '../brain/BrainTransfer';
 import { FolderZipError, zipPickedFolder } from '../brain/folder-zip';
-import { changedAgain, conflictOf, decideStaged, interruptTurn } from '../chat/chat-api';
+import { ChatApiError, changedAgain, conflictOf, decideStaged, interruptTurn } from '../chat/chat-api';
 import { ChangedFiles, StagedFileRow } from '../chat/StagedFiles';
 import { getJson, MADISON_QUERY_KEY, postJson } from '../paged-list';
 import { NoModelGiven, useModelNeed } from '../model-provider/model-need';
@@ -37,10 +37,11 @@ import { SETUP_KEY } from './use-setup';
 const RUN_POLL_MS = 10 * 1000;
 /** Everything the app read of the brain, here and on the Brain page: an import and a publish make it read again. */
 const ALL_OF_BRAIN = [...MADISON_QUERY_KEY, 'brain'];
+const BRAIN_KEY = [...ALL_OF_BRAIN, 'live'];
 
 /** The brain, for the step and for its Continue: done once it is not the example any more. */
 export function useBrain() {
-  return useQuery({ queryKey: [...ALL_OF_BRAIN, 'live'], queryFn: () => getJson<Brain>('/api/brain'), staleTime: 60 * 1000, retry: false });
+  return useQuery({ queryKey: BRAIN_KEY, queryFn: () => getJson<Brain>('/api/brain'), staleTime: 60 * 1000, retry: false });
 }
 
 type Choice = 'import' | 'website';
@@ -93,6 +94,8 @@ function RunState({
   const [conflict, setConflict] = useState<StagedConflict | null>(null);
   /** They changed once more after the person chose to publish over them. */
   const [again, setAgain] = useState(false);
+  /** The last publish was refused, for another reason than such files. */
+  const [refused, setRefused] = useState(false);
   const {
     data: run,
     error,
@@ -131,14 +134,24 @@ function RunState({
       return queryClient.invalidateQueries({ queryKey: ALL_OF_BRAIN });
     };
     let published = false;
+    setRefused(false);
     const answered = await wait(
       async () => {
         try {
           await decideStaged({ sessionId: id, decision, version: run?.version ?? null, over: conflict });
         } catch (err) {
+          // With no answer the publish can still be done, also when the server had none from the chat's own service (a 5xx). So the
+          // step looks before it says anything: a brain that is not the example any more is published.
+          const sure = err instanceof ChatApiError && err.status < 500;
+          if (decision === 'approve' && !sure) {
+            await lookAgain();
+            published = queryClient.getQueryData<Brain>(BRAIN_KEY)?.starter === false;
+            if (published) return;
+          }
           const changed = conflictOf(err);
           setAgain(changedAgain(changed, conflict));
           setConflict(changed);
+          setRefused(!changed && decision === 'approve' && sure);
           if (!changed) throw err;
           return;
         }
@@ -147,7 +160,7 @@ function RunState({
         await lookAgain();
         published = decision === 'approve';
       },
-      decision === 'approve' ? 'The brain was not published. Try again.' : 'The files are not discarded. Try again.',
+      decision === 'approve' ? 'The files are not published. They are still here.' : 'The files are not discarded. Try again.',
     );
     // With no answer it can still be done.
     if (!answered) void lookAgain();
@@ -269,7 +282,13 @@ function RunState({
         {staged.length > 0 ? (
           <StoryAction>
             <Button size="lg" onClick={() => void decide('approve')} disabled={waiting} loading={waiting && deciding === 'approve'}>
-              {waiting && deciding === 'approve' ? 'Publishing…' : conflict ? 'Publish my version' : 'Publish to the brain'}
+              {waiting && deciding === 'approve'
+                ? 'Publishing…'
+                : conflict
+                  ? 'Publish my version'
+                  : refused
+                    ? 'Publish again'
+                    : 'Publish to the brain'}
             </Button>
           </StoryAction>
         ) : null}

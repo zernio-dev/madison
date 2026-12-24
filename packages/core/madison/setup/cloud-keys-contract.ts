@@ -62,32 +62,44 @@ export interface CloudKeyState {
 }
 
 /**
- * The right that Madison needs for its alerts, in the words of Zernio's page: each area there has a switch, and Zernio starts "Ads" at
- * "Read". Every text that names the right takes the words from here.
+ * The right that Madison needs for its alerts, in the words of Zernio's page. It says what is needed and not what to press: the page starts
+ * "Ads" at "Read" for one Madison and at "Read and write" for another. Every text that names the right takes the words from here.
  */
-export const ZERNIO_ADS_WRITE = 'set “Ads” to “Read and write”';
-/** For a person who was at that page and came back with too little: one of the two is still at "Read". */
-export const ZERNIO_BOTH_WRITE = 'set “Ads” and “Accounts and profiles” to “Read and write”';
+export const ZERNIO_NEEDS_WRITE = '“Ads” and “Accounts and profiles” need “Read and write” in Zernio';
 export const ZERNIO_KEEPS_ALL = 'leave “Ads” and “Accounts and profiles” on';
-/** Beside a button that opens Zernio's page, where the right starts at “Read”. */
-export const ZERNIO_FOR_ALERTS = `For Madison’s alerts, ${ZERNIO_ADS_WRITE} on Zernio’s page.`;
-/** The same for a login that works and may only read: that person was at the page already. */
-export const ZERNIO_BOTH_FOR_ALERTS = `For Madison’s alerts, ${ZERNIO_BOTH_WRITE} on Zernio’s page.`;
+/** For a person who was at Zernio's page, or goes there now. */
+export const ZERNIO_FOR_ALERTS = `For alerts, ${ZERNIO_NEEDS_WRITE}.`;
 
 /** Where "Connect Zernio" starts, and where the person lands after Zernio's page. */
-export const ZERNIO_CONNECT_PATHS = { setup: '/setup', settings: '/settings', monitoring: '/', rules: '/rules' } as const;
+export const ZERNIO_CONNECT_PATHS = {
+  setup: '/setup',
+  settings: '/settings',
+  monitoring: '/',
+  rules: '/rules',
+  chat: '/chat',
+  brain: '/brain',
+  accounts: '/ad-accounts',
+} as const;
 export type ZernioConnectFrom = keyof typeof ZERNIO_CONNECT_PATHS;
+/**
+ * What the person pressed. `allow`: "Allow changes". `read-only`: "Change to read only", which asks Zernio only for reading. `connect`: any
+ * other button; it asks for everything, but for reading only while "Read only" is chosen in Settings.
+ */
+export const ZERNIO_CONNECT_WISHES = ['connect', 'allow', 'read-only'] as const;
+export type ZernioConnectWish = (typeof ZERNIO_CONNECT_WISHES)[number];
 
 /**
- * What came of it, as the address of that page says it (`?zernio=<result>`). The first six are the outcomes of `connectZernioLogin`
+ * What came of it, as the address of that page says it (`?zernio=<result>`). The first seven are the outcomes of `connectZernioLogin`
  * (zernio-login/connect.ts). `denied`: the person said no at Zernio. `expired`: it took too long, or it started in another browser.
  * `other-account`: a login that went on to connect the workspace came back with another account of Zernio. `renewed`: a login that was
- * stored in place of one of the same Zernio workspace. `still-read-only`: the same, and neither may change ads.
+ * stored in place of one of the same Zernio workspace. `still-read-only`: the same, and neither may change ads. `now-may-write` and
+ * `now-read-only`: the same, and the right came or went.
  */
 export const ZERNIO_CONNECT_RESULTS = [
   'stored',
   'kept',
   'kept-may-write',
+  'kept-read-only',
   'kept-key',
   'no-ads',
   'other-workspace',
@@ -99,6 +111,8 @@ export const ZERNIO_CONNECT_RESULTS = [
   'other-account',
   'renewed',
   'still-read-only',
+  'now-may-write',
+  'now-read-only',
 ] as const;
 export type ZernioConnectResult = (typeof ZERNIO_CONNECT_RESULTS)[number];
 
@@ -110,6 +124,10 @@ export interface CloudZernioLogin {
   workspaceName: string | null;
   /** Whether the person allowed changes in accounts and ads. */
   mayWrite: boolean;
+  /** An owner chose "Read only" in Settings. */
+  readOnlyChosen: boolean;
+  /** This person closed the bar about the missing right, for this login or this choice. */
+  barClosed: boolean;
   /** Who connected it (the user id in Madison): the login lives as long as this person keeps Madison at Zernio. */
   connectedBy: string | null;
 }

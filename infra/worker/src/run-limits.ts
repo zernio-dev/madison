@@ -471,7 +471,7 @@ const NONE_BEFORE: RunsBefore = { running: 0, kept: 0 };
 /** A run that would get less than this of a day that others hold does not start. */
 const MIN_RUN_MS = 2 * 60_000;
 /** The refusal while other calls' reservations hold the token cap: the CLI tries again. */
-const WAIT_FOR_CALLS = 'Other model calls of this workspace are still running. Try again in a moment.';
+const WAIT_FOR_CALLS = 'Madison still works on other answers of this workspace. Try again in a moment.';
 /** The most one call reserves (its input part is capped in model-usage.ts `reserveFor`). */
 const MAX_RESERVATION = 1_200_000;
 /** A reservation older than this no longer holds other calls with a 503: its call was cut off, and it stays counted. */

@@ -1,7 +1,7 @@
 /**
  * The checks that the workspace's Durable Object (chat, sandbox), the queue consumer (sweeps, jobs), the brain store
  * (uploads), the email sender and the outbound hook (model calls) run before they spend anything. Each check answers
- * `{ ok: true }` or a refusal with a message a person can read ("You reached Madison's limit (60 chat turns per hour). It starts again at
+ * `{ ok: true }` or a refusal with a message a person can read ("This workspace reached its limit of 60 messages an hour. It starts again at
  * 2026-12-21 15:00 UTC.": the browser says it in the person's own time, retry-time.ts). `start*` and `record*` count what was done.
  *
  * At 80% of the monthly infra cap `spend` answers `warning`, and `takeSpendWarning` is true once,
@@ -11,7 +11,7 @@
 import { SERVICE_STOPPED_MESSAGE } from './service-stop';
 import { type CounterStore, type Metric, type UsageEvent, type UsageSink, type Window, windowEnd } from './counters';
 import { infraCostUsd, type ResourceUsage } from './cost';
-import { type CapName, type Caps, capLabel, SPEND_WARNING_SHARE } from './policy';
+import { type CapName, type Caps, capWords, SPEND_WARNING_SHARE } from './policy';
 import { aboutText, LOW_SECONDS, lowTimeText } from './agent-time';
 import { momentText } from './retry-time';
 
@@ -149,16 +149,22 @@ export class WorkspaceLimits {
     return { ok: false, reason, message, retryAt, queue };
   }
 
+  /** The first sentence of a refusal. Staff can set a cap to 0: no moment ends that one, so no text names one. */
+  private reached(cap: CapName): string {
+    const words = capWords(cap, this.caps[cap]);
+    return this.caps[cap] === 0 ? `This workspace has a limit of ${words}.` : `This workspace reached its limit of ${words}.`;
+  }
+
   private windowRefusal(cap: CapName, window: Window, queue = false): Refusal {
     const now = this.now();
     const retryAt = windowEnd(window, now);
-    const label = capLabel(cap, this.caps[cap]);
-    const again = `It starts again at ${momentText(retryAt)}.`;
-    // The provider has limits too, on the workspace's own key: this one is of Madison.
+    const never = this.caps[cap] === 0;
+    const again = never ? '' : ` It starts again at ${momentText(retryAt)}.`;
+    // The provider has limits too, on the workspace's own key: this one is of Madison. A number of tokens says nothing to most people.
     const message =
       cap === 'modelTokensPerDay'
-        ? `You reached Madison's daily limit (${label.replace(/ per day$/, '')}). ${again} Your key is fine.`
-        : `You reached Madison's limit (${label}). ${again}`;
+        ? `${never ? this.reached(cap) : 'This workspace reached the most AI use that Madison allows in a day.'}${again} Your key is fine.`
+        : `${this.reached(cap)}${again}`;
     return this.refusal(cap, message, retryAt, queue);
   }
 
@@ -176,9 +182,10 @@ export class WorkspaceLimits {
   private async spendRefusal(): Promise<Refusal | null> {
     const spend = await this.spend();
     if (spend.state !== 'paused') return null;
+    const until = spend.capUsd === 0 ? '' : ` until ${momentText(spend.resetsAt)}`;
     return this.refusal(
       'infraUsdPerMonth',
-      `This workspace reached its limit of ${capLabel('infraUsdPerMonth', spend.capUsd)}. Chat and jobs are paused until ${momentText(spend.resetsAt)}; the brain and data stay readable.`,
+      `${this.reached('infraUsdPerMonth')} Chat and jobs are paused${until}; the brain and data stay readable.`,
       spend.resetsAt,
     );
   }
@@ -251,7 +258,9 @@ export class WorkspaceLimits {
     if (!(Number.isFinite(running) && running >= 0) || running >= this.caps.sandboxes)
       return this.refusal(
         'sandboxes',
-        `Limit reached (${capLabel('sandboxes', this.caps.sandboxes)}), try again when the chat or job that runs now ends.`,
+        this.caps.sandboxes === 0
+          ? this.reached('sandboxes')
+          : `This workspace can run ${capWords('sandboxes', this.caps.sandboxes)}. Try again when ${this.caps.sandboxes === 1 ? 'it' : 'one of them'} ends.`,
       );
     return (await this.sandboxTimeRefusal()) ?? OK;
   }
@@ -285,9 +294,10 @@ export class WorkspaceLimits {
   /** The message for a turn or job that was stopped at its deadline. */
   stopMessage(reason: StopReason): string {
     if (reason === 'sandboxHoursPerDay') {
-      return `Stopped: limit reached (${capLabel(reason, this.caps[reason])}), try again at ${momentText(windowEnd('day', this.now()))}.`;
+      return `Stopped: this workspace reached its limit of ${capWords(reason, this.caps[reason])}. It starts again at ${momentText(windowEnd('day', this.now()))}.`;
     }
-    const after = `was stopped after ${this.caps[reason].toLocaleString('en-US')} minutes.`;
+    const minutes = this.caps[reason];
+    const after = `was stopped after ${minutes.toLocaleString('en-US')} ${minutes === 1 ? 'minute' : 'minutes'}.`;
     return reason === 'turnMinutes' ? `This answer ${after} Ask for less in one message.` : `This job ${after}`;
   }
 

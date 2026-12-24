@@ -1939,7 +1939,7 @@ describe('an ad account with no check of Madison', () => {
       expect(screen.queryByText(READ_ONLY)).toBeNull();
       await userEvent.click(screen.getByRole('button', { name: 'Allow changes' }));
       const [, init] = fetchMock.mock.calls.find(([url]) => url === '/api/settings/zernio-login')!;
-      expect(JSON.parse(String(init?.body))).toEqual({ from: 'rules' });
+      expect(JSON.parse(String(init?.body))).toEqual({ from: 'rules', wish: 'allow' });
     } finally {
       fetchMock.mockImplementation(fetched);
     }
@@ -1949,7 +1949,11 @@ describe('an ad account with no check of Madison', () => {
     cloud(false);
     page = { ...page, ...reading, unchecked: [none] };
     show();
-    expect(await screen.findByText('An owner allows it in Settings.')).toBeTruthy();
+    expect(
+      await screen.findByText(
+        'Madison can see your ads, but can’t create alerts or change anything. Ask an owner of the workspace to allow it.',
+      ),
+    ).toBeTruthy();
     expect(screen.queryByRole('button', { name: 'Allow changes' })).toBeNull();
   });
 
@@ -1984,9 +1988,7 @@ describe('an ad account with no check of Madison', () => {
     expect(await screen.findByText('Madison does not watch your ads yet.')).toBeTruthy();
     expect(screen.getByRole('button', { name: 'Allow changes' })).toBeTruthy();
     expect(screen.getByRole('button', { name: /Spend watch/ })).toBeTruthy();
-    expect(
-      screen.getByText(/For Madison’s alerts, set “Ads” and “Accounts and profiles” to “Read and write” on Zernio’s page\./),
-    ).toBeTruthy();
+    expect(screen.getByText(/To allow changes, choose “Read and write” for “Ads” and “Accounts and profiles” in Zernio\.$/)).toBeTruthy();
   });
 
   it('says why with the words of the server, where Madison works with a key', async () => {
@@ -2012,6 +2014,70 @@ describe('an ad account with no check of Madison', () => {
     expect(await screen.findByRole('button', { name: /Spend watch/ })).toBeTruthy();
     expect(screen.queryByText(/setting up its checks/)).toBeNull();
     await waitFor(() => expect(suggestionReads()).toBeGreaterThan(before));
+  });
+
+  describe('after a first try that failed', () => {
+    const BUSY = 'Zernio is busy.';
+    const failed = { problem: BUSY };
+
+    it('says what Monitoring says, and why, with the number of rules that wait', async () => {
+      cloud(true, true);
+      page = { ...page, items: [], unchecked: [{ ...finding(2), failed }] };
+      show();
+      expect(await screen.findByText('Madison does not watch your ads yet')).toBeTruthy();
+      expect(screen.getByText(BUSY)).toBeTruthy();
+      expect(screen.getByText("2 rules in Zernio show here after Madison's next check.")).toBeTruthy();
+      expect(screen.queryByText(/setting up its checks|when that is done/)).toBeNull();
+      expect(screen.queryByRole('button', { name: 'Allow changes' })).toBeNull();
+    });
+
+    it('goes on to say it after a check that found none, and not only that there are no rules', async () => {
+      cloud(true, true);
+      page = { ...page, items: [], unchecked: [{ ...none, failed }] };
+      show();
+      expect(await screen.findByText('Madison does not watch your ads yet')).toBeTruthy();
+      expect(screen.getByText(BUSY)).toBeTruthy();
+      expect(screen.queryByText('No rules yet')).toBeNull();
+    });
+
+    it('keeps the list of a person, and an open rule, with the bar over it', async () => {
+      cloud(true, true);
+      page = { ...page, items: [rule()], unchecked: [{ ...none, failed }] };
+      show();
+      expect(await screen.findByText('Madison does not watch your ads yet.')).toBeTruthy();
+      expect(screen.getByText(BUSY)).toBeTruthy();
+      expect(screen.getByRole('button', { name: /Spend watch/ })).toBeTruthy();
+      cleanup();
+      showRule('r1');
+      expect(await screen.findByText('Madison does not watch your ads yet.')).toBeTruthy();
+    });
+
+    it('has the sentence of Monitoring for a try that stopped with no reason', async () => {
+      cloud(true, true);
+      page = { ...page, items: [], unchecked: [{ ...finding(), failed: { problem: null } }] };
+      show();
+      expect(await screen.findByText("Madison's alerts in Zernio are missing or turned off.")).toBeTruthy();
+    });
+
+    it('comes before the ad account that is on its way, and names its platform', async () => {
+      cloud(true, true);
+      watched = [
+        { customerId: 'g1', platform: 'google', currency: 'EUR' },
+        { customerId: 'act_1', platform: 'meta', currency: 'EUR' },
+      ];
+      page = { ...page, items: [], unchecked: [finding(1), { ...finding(), platform: 'meta', failed }] };
+      show();
+      expect(await screen.findByText('Madison does not watch your Meta Ads yet')).toBeTruthy();
+      expect(screen.queryByText(/setting up its checks/)).toBeNull();
+    });
+  });
+
+  it('says "No rules yet" when Madison made its alerts and none is left', async () => {
+    cloud(true, true);
+    page = { ...page, items: [], unchecked: [none] };
+    show();
+    expect(await screen.findByText('No rules yet')).toBeTruthy();
+    expect(screen.queryByText(/does not watch|setting up its checks/)).toBeNull();
   });
 
   it('does not say of an open rule that it may be deleted, while Madison finds its own rules', async () => {

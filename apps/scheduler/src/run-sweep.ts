@@ -22,6 +22,7 @@ import { activeCompanyConfig } from '@madison/core/madison/active-workspace';
 import { findGoalChangedCampaigns } from '@madison/core/madison/find-goal-changed-campaigns';
 import { decideTriage, type TriageDecision } from '@madison/core/madison/decide-triage';
 import { hadHourlyReview, listRecentJobs } from '@madison/core/madison/repositories/agent-jobs.repository';
+import { readCheckSave } from '@madison/core/madison/repositories/check-save.repository';
 import {
   listEvents,
   listStaffChangedCampaignIds,
@@ -34,7 +35,10 @@ import { zernioReads } from '@madison/core/ads/zernio-reads';
 import type { MetaObjects } from '@madison/core/madison/meta-activity';
 import { checkOf, madisonRules, type MadisonRuleDefinition, makesNow, readsHourlyWindow } from '@madison/core/madison/rules/definitions';
 import { readHourlyWindows } from '@madison/core/madison/services/read-hourly-windows';
+import { cloudMode } from '@madison/core/madison/install-mode';
 import { checksToAdd } from '@madison/core/madison/setup/left-out-rules';
+import { noteCheckOfLogin } from '@madison/core/madison/setup/login-rules';
+import { notMadeChecks } from '@madison/core/madison/setup/not-made-checks';
 import { ownRuleIdsForSweep } from '@madison/core/madison/services/read-own-rules';
 import { isMissingTable } from '@madison/core/madison/repositories/own-rules.repository';
 import { followedAgain, listRuleFollows, type RuleFollow } from '@madison/core/madison/repositories/rule-follows.repository';
@@ -65,9 +69,11 @@ import type {
   SweepSummary,
   SweepTrigger,
 } from '@madison/core/madison/types';
+import { planSecondCheck } from '@madison/core/madison/second-check';
 import { usualSpendOf } from '@madison/core/madison/usual-spend';
 import type { JobRequest } from './request-agent-job';
 import type { SourceContext, SourceLogger, SourceResults } from './sources';
+import { allPassing } from './sources/passing-reason';
 import { sleepUntil } from './time-limit';
 import type { ZernioClient } from './zernio-client';
 
@@ -437,7 +443,7 @@ export async function runSweep({
   const ended = await execute({
     sweepId,
     store,
-    dueSince: turn?.since,
+    turn,
     kind,
     now,
     config,
@@ -462,7 +468,8 @@ export async function runSweep({
       await store(async (tx) => {
         const failed = { status: 'failed' as const, error: message };
         await finishSweep(tx, { workspaceId, sweepId, finishedAt: new Date(), summary: null, report: null, ...failed });
-        await recordRunFailure(tx, { workspaceId, customerId, sweepId, kind, at: new Date(), ...failed });
+        // The first check of the day has its line in the history already.
+        if (!turn?.second) await recordRunFailure(tx, { workspaceId, customerId, sweepId, kind, at: new Date(), ...failed });
       });
       return { outcome: { sweepId, status: 'failed' as const, counts: null, error: message }, requests: [] };
     })
@@ -475,8 +482,7 @@ export async function runSweep({
     return { sweepId, status: 'skipped', counts: null };
   }
   const { outcome, requests } = ended;
-  if (outcome.status === 'checks-not-set-up')
-    logger.warn('Sweep finished, but not every check is set up: run pnpm sync-rules --apply', { kind, customerId, ...outcome });
+  if (outcome.status === 'checks-not-set-up') await tellNotSetUp({ db, config, kind, outcome, logger });
   else if (outcome.status !== 'failed') logger.info('Sweep finished', { kind, customerId, ...outcome });
   if (outcome.status === 'ok' || outcome.status === 'checks-not-set-up') {
     if (kind === 'hourly' && requests.length === 0) logger.info('No triage needed', { sweepId });
@@ -489,6 +495,33 @@ export async function runSweep({
       (cause: unknown) => logger.warn('History not pruned', { error: cause instanceof Error ? cause.message : String(cause) }),
     );
   return outcome;
+}
+
+/**
+ * Nobody can run a command in a hosted Madison: there the line is a warning only when Madison itself did not make a rule, or when that could
+ * not be read. `notSetUp` names every check that misses something, in both.
+ */
+async function tellNotSetUp({
+  db,
+  config,
+  kind,
+  outcome,
+  logger,
+}: {
+  db: MadisonDb;
+  config: MadisonConfig;
+  kind: SweepKind;
+  outcome: SweepOutcome;
+  logger: SweepLogger;
+}): Promise<void> {
+  const line = { kind, customerId: config.customerId, ...outcome };
+  if (!cloudMode()) return logger.warn('Sweep finished, but not every check is set up: run pnpm sync-rules --apply', line);
+  const notMade = await notMadeChecks(db, { config, checks: outcome.notSetUp ?? [] }).catch((error: unknown) => {
+    if (isWorkspaceDeleted(error)) throw error;
+    return null;
+  });
+  if (notMade?.length === 0) return logger.info('Sweep finished', line);
+  logger.warn('Sweep finished, but Madison did not make the rules of every check', { ...line, notMade });
 }
 
 /** Each request is its own hand-off: one that agentd refuses, or that throws, never keeps the next from going out. */
@@ -606,7 +639,7 @@ type StoreSweep = <T>(write: (tx: MadisonDb) => Promise<T>) => Promise<T>;
 async function execute({
   sweepId,
   store,
-  dueSince,
+  turn,
   kind,
   now,
   config: settings,
@@ -622,8 +655,7 @@ async function execute({
 }: {
   sweepId: string;
   store: StoreSweep;
-  /** The start of the hour that its queue message is of. */
-  dueSince: Date | undefined;
+  turn: SweepTurn | undefined;
   kind: SweepKind;
   now: Date;
   config: MadisonConfig;
@@ -640,7 +672,7 @@ async function execute({
   const { workspaceId, customerId } = settings;
   // A daily or weekly sweep of the queue can wait for hours. It keeps the day of its own hour, so that a wait over midnight does not leave
   // out a day and count another one twice.
-  const lastOfHour = dueSince && kind !== 'hourly' ? dueSince.getTime() + HOUR_MS - 1 : Infinity;
+  const lastOfHour = turn && kind !== 'hourly' ? turn.since.getTime() + HOUR_MS - 1 : Infinity;
   const clock = accountClock({ now: new Date(Math.min(now.getTime(), lastOfHour)), timeZone: settings.timeZone });
   const [state, live, resolved, follows] = await Promise.all([
     findState(db, { workspaceId, customerId }),
@@ -652,6 +684,7 @@ async function execute({
   const recentlyResolved = resolved.filter((finding) => !followedAgain({ finding, follows }));
   const carriedCursor = state?.changeEventCursor ?? null;
   const turnedOff = new Set<string>();
+  const madisonRulesHere: { any: boolean | null } = { any: null };
   const context: SourceContext = {
     kind,
     client,
@@ -664,7 +697,9 @@ async function execute({
     slowReadsEnd,
     changeEventCursor: carriedCursor,
     readOwnRuleIds: ownRuleIdsForSweep({ db, config: settings, client, logger }),
+    readWrittenMarks: async () => (await readCheckSave(db, workspaceId)).written,
     turnedOff,
+    madisonRulesHere,
     unfollowedRuleIds: new Set(follows.flatMap(({ ruleId, follows: on }) => (on ? [] : [ruleId]))),
     findMetaObjects: (ids) => findMetaObjectsOrThrow({ customerId, ids, logger }),
   };
@@ -687,7 +722,9 @@ async function execute({
   // A rule that is there and turned off is another thing: a person can turn it on.
   const notMade = new Set(missing.flatMap((rule) => (makesNow(rule.checkKey) || turnedOff.has(checkOf(rule)) ? [] : [checkOf(rule)])));
   const hourlyWindows = await hourlyWindowsOf({ config, client, missing: missing.filter((rule) => !notMade.has(checkOf(rule))), logger });
-  const toAdd = hourlyWindows ? await checksToAdd(db, config) : { comes: new Set<string>(), waits: new Set<string>() };
+  // Madison adds none to a login without its other alerts.
+  const adds = hourlyWindows && madisonRulesHere.any !== false;
+  const toAdd = adds ? await checksToAdd(db, config) : { comes: new Set<string>(), waits: new Set<string>() };
   const detection = runDetectors({
     kind,
     inputs,
@@ -720,11 +757,14 @@ async function execute({
   });
   const audit = draftKeywordAudit({ kind, sweepId, inputs, intents: searchIntents, config, clock });
   const skipReasons = skipReasonsOf({ detection, results });
+  const why = parked && kind === 'daily' && turn?.planned ? allPassing(attempted) : null;
+  const second = why && turn ? planSecondCheck({ now, of: turn.since, timeZone: settings.timeZone, why }) : null;
   const summary: SweepSummary = {
     checks: Object.fromEntries([...detection.ran.map((k) => [k, 'ran']), ...detection.skipped.map((k) => [k, 'skipped'])]),
     ...(Object.keys(skipReasons).length > 0 && { skipReasons }),
     sources: sourceSummary(results),
     counts: plan.counts,
+    ...(second && { second }),
   };
   const report = kind === 'hourly' ? null : buildReport({ kind, today: clock.date, config });
   const status = parked ? 'parked' : 'ok';
@@ -744,10 +784,19 @@ async function execute({
       await saveSnapshot(tx, { workspaceId, customerId, takenAt: now, payload: { campaigns: inputs.campaigns.campaigns } });
     if (!samePending(pending, plan.pending)) await saveState(tx, { workspaceId, customerId, state: { pendingFindings: plan.pending } });
     await finishSweep(tx, { workspaceId, sweepId, status, finishedAt: new Date(), summary, report, error });
-    if (parked) await recordRunFailure(tx, { workspaceId, customerId, sweepId, kind, status: 'parked', error, at: new Date() });
+    if (parked && !turn?.second)
+      await recordRunFailure(tx, { workspaceId, customerId, sweepId, kind, status: 'parked', error, at: new Date() });
     // In the same step: with results that are stored and a review that nobody knows of, a problem that is said only once would be lost.
     return parked ? [] : jobRequestsOf(tx, { sweepId, kind, clock, now, config, auditId });
   });
+  // A check that could read nothing says nothing of the alerts either.
+  if (kind === 'hourly' && !parked)
+    await noteCheckOfLogin(db, settings, { any: madisonRulesHere.any, now }).catch((error: unknown) =>
+      logger.warn('Whether the login has alerts of Madison is not noted', {
+        customerId,
+        error: error instanceof Error ? error.message : String(error),
+      }),
+    );
   const notSetUp = detection.skipped.filter((key) => skipReasons[key] === 'rule-missing');
   const outcome: SweepOutcome =
     !parked && notSetUp.length > 0

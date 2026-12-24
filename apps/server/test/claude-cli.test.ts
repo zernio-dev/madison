@@ -129,6 +129,7 @@ async function run(
   const env = {
     PATH: '/usr/bin:/bin',
     HOME: folder.home,
+    TMPDIR: mkdtempSync(join(folder.home, '..', 'tmp-')),
     ANTHROPIC_API_KEY: 'fake-key',
     ANTHROPIC_BASE_URL: `http://127.0.0.1:${(api.address() as AddressInfo).port}`,
     CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1',

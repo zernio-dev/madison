@@ -33,8 +33,8 @@ function AddKey({ first }: { first: CloudKeyName }) {
   );
 }
 
-/** Who does it, for a member: the owner by name when the workspace has one, as the member note of Settings says. */
-export function WhoDoes({ what }: { what: string }) {
+/** Whom a member asks: the owner by name when the workspace has one, as the member note of Settings says. The owner has the button. */
+export function AskOwner({ to }: { to: string }) {
   const { data: people } = useWorkspacePeople();
   const owners = people?.members ? ownersOf(people) : [];
   const [owner] = owners.length === 1 ? owners : [];
@@ -42,10 +42,10 @@ export function WhoDoes({ what }: { what: string }) {
     ? owner.name
       ? `${owner.name} (${owner.email}), the owner of the workspace,`
       : `${owner.email}, the owner of the workspace,`
-    : 'An owner of the workspace';
+    : 'an owner of the workspace';
   return (
     <>
-      {who} {what} in Settings.
+      Ask {who} to {to}.
     </>
   );
 }
@@ -53,27 +53,26 @@ export function WhoDoes({ what }: { what: string }) {
 /**
  * Over Monitoring and Settings of a hosted workspace: Zernio is not there, or the key of the model that the owner chose (Claude by
  * default) is stored and does not open any more, so a chat or a job is refused. No key of a model at all is no fault: Monitoring says it
- * in its own bar (ModelNotice). The owner's button opens the set-up while it is not done, else that key's field. A member learns who adds it.
+ * in its own bar (ModelNotice). A Zernio login that ended has the bar over every page (AccessBar). The owner's button opens the set-up while
+ * it is not done, else that key's field. A member learns who adds it.
  */
 export function CloudKeysNotice() {
   const { data: keys } = useCloudKeys();
-  if (!keys) return null;
+  if (!keys || keys.zernioLogin?.state === 'reconnect') return null;
   const needed: CloudKeyName[] = ['zernio', CLOUD_PROVIDER_KEYS[keys.model.provider]];
   const missing = needed.filter((name) => (name === 'zernio' ? !hasZernioAccess(keys) : keys.keys[name].state === 'unreadable'));
   const [first] = missing;
   if (!first) return null;
   // Where Zernio is a connection and not a key, it goes first: the model's key is asked for after it.
   if (first === 'zernio' && keys.zernioLogin) {
-    const ended = keys.zernioLogin.state === 'reconnect';
-    const text = ended ? 'Your Zernio connection has ended, so Madison cannot read your ads.' : 'Madison needs Zernio to read your ads.';
     const connect = (
       <Button asChild size="sm" variant="outline">
-        <Link href="/settings#zernio-login">{ended ? 'Connect again' : 'Connect Zernio'}</Link>
+        <Link href="/settings#zernio-login">Connect Zernio</Link>
       </Button>
     );
     return (
-      <NoticeBar tone="warning" title={text} action={keys.canChange ? connect : undefined}>
-        {keys.canChange ? null : <WhoDoes what="connects it" />}
+      <NoticeBar tone="warning" title="Madison needs Zernio to read your ads." action={keys.canChange ? connect : undefined}>
+        {keys.canChange ? null : <AskOwner to="connect it" />}
       </NoticeBar>
     );
   }
@@ -86,7 +85,7 @@ export function CloudKeysNotice() {
     <NoticeBar tone="warning" title={`Madison needs ${what} ${why}`} action={<AddKey first={first} />} />
   ) : (
     <NoticeBar tone="warning" title={`Madison needs ${what} ${why}`}>
-      <WhoDoes what={missing.length > 1 ? 'adds them' : 'adds it'} />
+      <AskOwner to={missing.length > 1 ? 'add them' : 'add it'} />
     </NoticeBar>
   );
 }

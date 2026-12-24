@@ -125,6 +125,8 @@ jobs:
         with:
           persist-credentials: false
       - uses: ./.github/actions/setup
+        with:
+          cache: "false"
       - name: Check which repository deploys the app
         id: live
         env:

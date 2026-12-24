@@ -79,13 +79,12 @@ describe('the member note', () => {
   });
 });
 
-it('cloud Settings says first, and once, what came of the way to Zernio', async () => {
+it('cloud Settings leaves to the bar over the app what came of the way to Zernio', async () => {
   serve({ you: 'owner', me: OLGA.userId, members: [OLGA, MAX], invites: [] });
   nav.search = 'zernio=other-workspace';
-  const { container } = show(<CloudSettingsView exit={null} />);
+  show(<CloudSettingsView exit={null} />);
   await screen.findByText('Model and API keys');
-  expect(screen.getAllByText(/^Nothing changed: this Madison works with/)).toHaveLength(1);
-  expect(container.textContent).toMatch(/^Nothing changed/);
+  expect(screen.queryByText(/^Nothing changed: this Madison works with/)).toBeNull();
 });
 
 describe('a member in cloud Settings and on the set-up page', () => {

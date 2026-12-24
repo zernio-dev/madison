@@ -9,6 +9,7 @@ import type { MadisonConfig } from '../config';
 import { findAllOwnRuleIds, findOwnRuleIds, isMissingTable } from '../repositories/own-rules.repository';
 import { listRuleFollows } from '../repositories/rule-follows.repository';
 import { findRulesSetup } from '../repositories/rules-setup.repository';
+import { hasNotMade } from '../setup/stuck-setup';
 import { madisonWorkspace } from '../workspaces';
 import {
   asksFirst,
@@ -110,12 +111,14 @@ export interface AccountRules {
   elsewhere: number;
   /** Whether Madison ever made a rule here. */
   madeOwn: boolean;
+  failed: UncheckedAccount['failed'];
 }
 
 interface UnsortedAccount {
   account: MadisonConfig;
   rules: Automation[];
   elsewhere: number;
+  failed: UncheckedAccount['failed'];
 }
 
 interface RulesByAccount {
@@ -130,13 +133,21 @@ interface RulesByAccount {
   complete: boolean;
 }
 
-/** Whether Madison makes its rules on the ad account now, or adds one that was left out: it stores the id of each one only after Zernio made it. */
-async function makesRules(account: MadisonConfig): Promise<boolean> {
+/**
+ * `makes`: Madison makes its rules on the ad account now, or adds one that was left out: it stores the id of each one only after Zernio
+ * made it. `failed`: as Monitoring sees it.
+ */
+async function readRulesTry(account: MadisonConfig): Promise<{ makes: boolean; failed: UncheckedAccount['failed'] }> {
   const row = await findRulesSetup(getDb(), account).catch((error: unknown) => {
     if (isMissingTable(error)) return null;
     throw error;
   });
-  return row !== null && row.lockedUntil !== null && row.lockedUntil > new Date();
+  if (!row) return { makes: false, failed: undefined };
+  const now = new Date();
+  return {
+    makes: row.lockedUntil !== null && row.lockedUntil > now,
+    failed: hasNotMade({ row, now }) ? { problem: row.problem } : undefined,
+  };
 }
 
 /**
@@ -147,11 +158,11 @@ async function readRulesByAccount({ workspaceId }: { workspaceId: string }): Pro
   const accounts = accountsOf(workspaceId);
   // One after the other: a rule that Madison made during the read of Zernio has its id stored once nobody makes rules any more.
   const { rules: all, complete } = await readAllRules({ api: zernioRulesApi(), until: Date.now() + PAGE_READ_MS });
-  const ownIds = await Promise.all(
+  const known = await Promise.all(
     accounts.map(async (account) => {
-      if (await makesRules(account)) return null;
-      const ids = await findOwnRuleIds(getDb(), account);
-      return ids && new Set(Object.keys(ids));
+      const { makes, failed } = await readRulesTry(account);
+      const ids = makes ? null : await findOwnRuleIds(getDb(), account);
+      return { mine: ids && new Set(Object.keys(ids)), failed };
     }),
   );
   const rules = all.flatMap(({ rule }) => (rule ? [rule] : []));
@@ -160,12 +171,12 @@ async function readRulesByAccount({ workspaceId }: { workspaceId: string }): Pro
   );
   const finding: RulesByAccount['finding'] = [];
   const byAccount = accounts.flatMap((account, index) => {
-    const mine = ownIds[index];
+    const { mine, failed } = known[index]!;
     const here = rules.filter((rule) => isOn(rule, account));
     // An old check of Madison's on a connection it had before is not a person's rule.
     const elsewhere = rules.filter((rule) => onAdAccount(rule, account) && !isOn(rule, account) && !mine?.has(rule.id)).length;
     if (!mine) {
-      finding.push({ account, rules: here, elsewhere });
+      finding.push({ account, rules: here, elsewhere, failed });
       return [];
     }
     return {
@@ -174,6 +185,7 @@ async function readRulesByAccount({ workspaceId }: { workspaceId: string }): Pro
       own: here.filter((rule) => mine.has(rule.id)),
       elsewhere,
       madeOwn: mine.size > 0,
+      failed,
     };
   });
   return { accounts: byAccount, finding, all, notRead, complete };
@@ -300,15 +312,16 @@ export async function listUserRules({ workspaceId }: { workspaceId: string }): P
     count > 0 ? [{ customerId, platform, count }] : [],
   );
   const unchecked: UncheckedAccount[] = [
-    ...finding.map(({ account: { platform }, rules }) => ({
+    ...finding.map(({ account: { platform }, rules, failed }) => ({
       platform,
       state: 'finding' as const,
       rules: rules.length,
       asks: rules.some(asksFirst),
+      ...(failed && { failed }),
     })),
     ...byAccount
       .filter(({ madeOwn }) => !madeOwn)
-      .map(({ account: { platform } }) => ({ platform, state: 'none' as const, rules: 0, asks: false })),
+      .map(({ account: { platform }, failed }) => ({ platform, state: 'none' as const, rules: 0, asks: false, ...(failed && { failed }) })),
   ];
   // No clear answer says nothing here: the rules that Madison did read are on the page.
   const { gone } = await accountsNotSeen(

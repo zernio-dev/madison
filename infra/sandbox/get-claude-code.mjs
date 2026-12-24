@@ -23,10 +23,26 @@ if (!/^\d+\.\d+\.\d+$/.test(pin.version ?? '') || !/^[0-9a-f]{64}$/.test(wanted 
   throw new Error('claude-code.json has no version or no linux-x64 checksum');
 }
 
+/** The file at `url`. A server that is busy (429, 5xx) or a connection that breaks gets three more tries; any other answer stops at once. */
+async function load(url) {
+  for (const seconds of [5, 20, 60, 0]) {
+    let problem;
+    try {
+      const response = await fetch(url, { signal: AbortSignal.timeout(600_000) });
+      if (response.ok) return Buffer.from(await response.arrayBuffer());
+      problem = new Error(`${url}: the server answered ${response.status}`);
+      if (response.status !== 429 && response.status < 500) throw Object.assign(problem, { final: true });
+    } catch (error) {
+      problem = error;
+    }
+    if (problem.final || !seconds) throw problem;
+    console.error(`${problem.message}. Next try in ${seconds} seconds.`);
+    await new Promise((done) => setTimeout(done, seconds * 1000));
+  }
+}
+
 const url = `${RELEASES}/${pin.version}/${PLATFORM}/claude`;
-const response = await fetch(url, { signal: AbortSignal.timeout(600_000) });
-if (!response.ok) throw new Error(`${url}: the server answered ${response.status}`);
-const data = Buffer.from(await response.arrayBuffer());
+const data = await load(url);
 const got = createHash('sha256').update(data).digest('hex');
 if (got !== wanted) throw new Error(`${url}: the checksum is ${got}, not ${wanted} (claude-code.json)`);
 mkdirSync(folder, { recursive: true });

@@ -8,6 +8,7 @@ import { readCaps } from '@madison/core/limits/policy';
 import { R2BrainStore, type R2BucketLike, workspaceBrainStoreOn } from '@madison/core/madison/brain/store/r2';
 import type { StorageCaps } from '@madison/core/madison/brain/store/types';
 import { setCloudSweepQueue, type SweepOrder } from '@madison/core/madison/services/sweep-queue';
+import { type RulesOrder, setCloudRulesQueue } from '@madison/core/madison/setup/rules-queue';
 import { registerWorkspaceStores } from '@madison/core/madison/workspace-exit/stores';
 
 /** The bindings the cloud stores read (wrangler.jsonc). */
@@ -19,8 +20,8 @@ export interface StoreBindings {
    * Worker is not deployed: chat then answers 503.
    */
   WORKSPACE?: { getByName(name: string): WorkspaceChatObject };
-  /** The queue of the checks, which the scheduler Worker reads. Without it no check starts by hand. */
-  SWEEPS?: { sendBatch(messages: { body: SweepOrder; contentType: 'json' }[]): Promise<unknown> };
+  /** The queue of the checks and of the alerts to make, which the scheduler Worker reads. Without it no check starts by hand. */
+  SWEEPS?: { sendBatch(messages: { body: SweepOrder | RulesOrder; contentType: 'json' }[]): Promise<unknown> };
 }
 
 /**
@@ -85,8 +86,12 @@ export function registerCloudStores(bindings: StoreBindings): void {
     });
   }
   const checks = bindings.SWEEPS;
-  if (checks)
+  if (checks) {
     setCloudSweepQueue(async (orders) => {
       await checks.sendBatch(orders.map((body) => ({ body, contentType: 'json' })));
     });
+    setCloudRulesQueue(async (body) => {
+      await checks.sendBatch([{ body, contentType: 'json' }]);
+    });
+  }
 }

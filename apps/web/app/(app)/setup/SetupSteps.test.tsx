@@ -13,6 +13,7 @@ import { SetupPage } from './SetupPage';
 vi.mock('next/navigation', () => ({
   usePathname: () => '/setup',
   useRouter: () => ({ push: vi.fn(), replace: vi.fn(), refresh: vi.fn() }),
+  useSearchParams: () => new URLSearchParams(),
 }));
 
 const fetchMock = vi.fn<typeof fetch>();
@@ -199,7 +200,7 @@ describe('the set-up steps', () => {
     current = setup({ zernio: 'wrong_key', zernioKey: { source: 'login', last4: null, canStore: true } });
     open();
     const zernio = await screen.findByRole('group', { name: 'Zernio' });
-    expect(zernio.textContent).toContain(`Your Zernio login has ended: connect it again. ${ZERNIO_FOR_ALERTS}`);
+    expect(zernio.textContent).toContain(`Your Zernio connection has ended. Connect again: your settings stay. ${ZERNIO_FOR_ALERTS}`);
     expect(within(zernio).getByRole('button', { name: 'Reconnect Zernio' })).toBeTruthy();
     expect(within(zernio).getByRole('button', { name: 'Use an API key' })).toBeTruthy();
   });
@@ -242,6 +243,21 @@ describe('the set-up steps', () => {
         ),
       );
       expect(writes).toEqual([]);
+    });
+    it.each([
+      ['2026-12-16T10:05:00.000Z', /^Alert rules not made yet\. Zernio was busy\. Madison tries again [^.]*at \d\d:\d\d\.$/],
+      [null, /^Alert rules not made yet\. Zernio was busy\. Madison tries again by itself\.$/],
+    ])('says one time that Madison tries again (next try: %s)', async (nextTryAt, text) => {
+      current = setup({ ads: [ads('google'), none('meta')] });
+      rulesNow = [
+        { platform: 'google', customerId: '123', state: 'failed', nextTryAt, problem: 'Zernio was busy. Madison tries again by itself.' },
+      ];
+      render(
+        <QueryClientProvider client={new QueryClient()}>
+          <Connections setup={current} guided part="connect" />
+        </QueryClientProvider>,
+      );
+      await vi.waitFor(() => expect(line('Google Ads')?.textContent).toMatch(text));
     });
     it('shows no line for a platform with no ad account, nor for an ad account that is no longer the chosen one', async () => {
       current = setup({ ads: [ads('google', { customerId: '456' }), none('meta')] });

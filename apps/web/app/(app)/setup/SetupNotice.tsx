@@ -8,7 +8,8 @@ import { NoticeBar } from '@/components/shell/NoticeBar';
 import { Button } from '@/components/ui/button';
 import { StatusDot } from '@/components/ui/status-dot';
 
-import { WhoDoes } from '../settings/CloudKeysNotice';
+import { useAccessNeed } from '../settings/access-need';
+import { AskOwner } from '../settings/CloudKeysNotice';
 import { useWorkspacePeople } from '../settings/workspace-people';
 import { useSetup } from './use-setup';
 
@@ -19,8 +20,10 @@ import { useSetup } from './use-setup';
  */
 export function SetupBanner() {
   const { data: setup } = useSetup();
+  const need = useAccessNeed();
   const { data: people, isLoadingError } = useWorkspacePeople({ enabled: setup?.cloud === true && setup.attention });
-  if (!setup?.attention) return null;
+  // The bar over the app (AccessBar) says it, with the button that repairs it.
+  if (!setup?.attention || need) return null;
   const said = setup.cloud && (setup.zernio === 'no_key' || (loginNeeded(setup) && !setup.modelNone));
   const chosen = setup.ads.some(({ customerId }) => customerId !== null);
   const page =
@@ -42,7 +45,7 @@ export function SetupBanner() {
   if (!repairs && people)
     return (
       <NoticeBar tone="warning" title="A connection of Madison does not work.">
-        <WhoDoes what="repairs it" />
+        <AskOwner to="repair it" />
       </NoticeBar>
     );
   return (

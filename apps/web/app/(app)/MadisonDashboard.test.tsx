@@ -577,6 +577,39 @@ describe('two ad accounts, with a good check of one', () => {
     expect(await screen.findByTestId('ring-middle')).toBeTruthy();
   });
 
+  it.each([
+    ['of both', { dailyWaits: true }, { google: { dailyWaits: true } }],
+    ['of the new one of two', { dailyWaits: true }, {}],
+  ] as const)('says "so far" while the daily alerts %s were not judged, with the reason in one place', async (_, meta, over) => {
+    show(at('/api/feed', feedWith(meta, over)));
+    expect(await heading('No open problems so far')).toBeTruthy();
+    const list = await screen.findByText('Nothing to fix so far.');
+    expect(list.querySelector('svg')).toBeNull();
+    await userEvent.click(screen.getByRole('tab', { name: 'Signals' }));
+    expect(await screen.findByText('No open problems so far.')).toBeTruthy();
+    expect(screen.getAllByText('Not every daily check has run yet.')).toHaveLength(1);
+    for (const text of ['No open problems', 'Nothing to fix right now.', 'Your ads look fine.', /The next check is at/])
+      expect(screen.queryByText(text)).toBeNull();
+  });
+
+  it('says "so far" of the one that was checked, and why the other one was not', async () => {
+    show(at('/api/feed', feedWith({ firstCheck: 'none' }, { google: { dailyWaits: true } })));
+    expect(await heading('No open problems on Google Ads so far')).toBeTruthy();
+    expect(screen.getByText(/^Madison has not checked Meta Ads yet\./)).toBeTruthy();
+    expect(await screen.findByText('Nothing to fix on Google Ads so far.')).toBeTruthy();
+    expect(screen.queryByText('Not every daily check has run yet.')).toBeNull();
+    await userEvent.click(screen.getByRole('tab', { name: 'Signals' }));
+    expect(await screen.findByText('No open problems on Google Ads so far.')).toBeTruthy();
+  });
+
+  it('keeps the count of the open problems as it is while the daily alerts wait', async () => {
+    const matching: LiveCount[] = [{ checkKey: 'spend-pace', severity: 'critical', state: 'open', count: 1 }];
+    const feed = feedWith({ dailyWaits: true });
+    show((url) => at('/api/feed', feed)(url) ?? at('/api/problems', { items: [critical({})], total: 1, live: matching, matching })(url));
+    expect(await heading('You have 1 open problem')).toBeTruthy();
+    expect(screen.queryByText(/so far|Not every daily check/)).toBeNull();
+  });
+
   it('says nothing of one whose checks are switched off', async () => {
     show(at('/api/feed', feedWith({ firstCheck: 'off' })));
     expect(await heading('No open problems')).toBeTruthy();
@@ -607,6 +640,76 @@ describe('two ad accounts, with a good check of one', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+});
+
+describe('the checks that did not run', () => {
+  /** The feed as the server narrows it: the card has the checks of the first ad account in view. */
+  const feedOf =
+    (
+      missed: Partial<Record<'google' | 'meta', number>>,
+      { watched = ['google', 'meta'], running = false }: { watched?: ('google' | 'meta')[]; running?: boolean } = {},
+    ): Answer =>
+    (url) => {
+      if (url.pathname !== '/api/feed') return undefined;
+      const only = url.searchParams.get('platform');
+      const accounts = FINE.accounts
+        .filter(({ platform }) => watched.includes(platform) && (!only || platform === only))
+        .map((account) => ({ ...account, checksNotRun: missed[account.platform] }));
+      const checks = Array.from({ length: missed[accounts[0].platform] ?? 0 }, (_, index) => ({
+        ...FINE.status.checks[0],
+        key: `check-${index}` as 'spend-pace',
+        label: `Check ${index} of ${accounts[0].platform}`,
+        state: 'skipped' as const,
+      }));
+      const hourly = { ...FINE.status.kinds.hourly, running };
+      return Response.json({ ...FINE, accounts, status: { ...FINE.status, checks, kinds: { ...FINE.status.kinds, hourly } } });
+    };
+  const pressed = (name: string) => screen.getByRole('button', { name }).getAttribute('aria-pressed');
+  const press = async (name: string) => userEvent.click(await screen.findByRole('button', { name }));
+
+  it.each([
+    ['1 check did not run on Google Ads', { google: 1 }, 'Google Ads', 1],
+    ['4 checks did not run on Meta Ads', { meta: 4 }, 'Meta Ads', 4],
+    ['6 checks did not run on Google Ads and Meta Ads', { google: 2, meta: 4 }, 'Google Ads', 2],
+  ] as const)('are counted on both ad accounts, and a press shows them: %s', async (name, missed, platform, shown) => {
+    const scrolled = vi.spyOn(Element.prototype, 'scrollIntoView');
+    show(feedOf(missed));
+    await press(name);
+    expect(await screen.findByRole('heading', { name: `Checks of ${platform}` })).toBeTruthy();
+    expect(pressed(platform)).toBe('true');
+    expect(screen.getByRole('tab', { name: 'Runs' }).getAttribute('aria-selected')).toBe('true');
+    expect(screen.getAllByRole('img', { name: /^Check \d of/ })).toHaveLength(shown);
+    // With one ad account in view, the button says its number with no name.
+    expect(screen.getByRole('button', { name: shown === 1 ? '1 check did not run' : `${shown} checks did not run` })).toBeTruthy();
+    // The lists were not on the page while the feed of that platform loaded.
+    expect(scrolled).toHaveBeenCalledTimes(1);
+    expect((scrolled.mock.contexts[0] as Element).isConnected).toBe(true);
+    // Another platform after it does not move the page.
+    await press('All');
+    expect(await screen.findByRole('button', { name })).toBeTruthy();
+    expect(scrolled).toHaveBeenCalledTimes(1);
+    scrolled.mockRestore();
+  });
+
+  it('are none: the button opens Runs, with all platforms still picked', async () => {
+    show(feedOf({}));
+    await press('Checks');
+    expect(await screen.findByRole('heading', { name: 'Checks of Google Ads' })).toBeTruthy();
+    expect(pressed('All')).toBe('true');
+  });
+
+  it('are not said while a check runs, and the press keeps the platforms', async () => {
+    show(feedOf({ meta: 4 }, { running: true }));
+    await press('Checks running');
+    expect(await screen.findByRole('heading', { name: 'Checks of Google Ads' })).toBeTruthy();
+    expect(pressed('All')).toBe('true');
+  });
+
+  it('have no platform where Madison watches one ad account', async () => {
+    show(feedOf({ meta: 4 }, { watched: ['meta'] }), ['meta']);
+    await press('4 checks did not run');
+    expect(await screen.findByRole('heading', { name: 'Checks' })).toBeTruthy();
   });
 });
 
@@ -678,7 +781,7 @@ describe('a report that a person cleared', () => {
 describe('ad accounts that no check watches', () => {
   const ALLOW = 'Allow changes';
   const SENTENCE =
-    'Madison may only read in Zernio, so it cannot make its alerts: press “Allow changes” and set “Ads” and “Accounts and profiles” to “Read and write” there. It changes your ads only when you approve, or by a rule that you set to automatic.';
+    'Madison can see your ads, but can’t create alerts or change anything. To allow changes, choose “Read and write” for “Ads” and “Accounts and profiles” in Zernio. Madison changes your ads only when you approve it, or by a rule that you set to automatic.';
   type Unwatched = NonNullable<FeedResponse['status']['unwatched']>;
   const none = (over: Partial<Unwatched> = {}): Unwatched => ({
     state: 'missing',
@@ -730,12 +833,22 @@ describe('ad accounts that no check watches', () => {
     await userEvent.click(await screen.findByRole('button', { name: ALLOW }));
     await waitFor(() => expect(assign).toHaveBeenCalledWith('https://zernio.example/oauth'));
     const [, init] = (vi.mocked(fetch).mock.calls as unknown as [string, RequestInit?][]).find(([url]) => url.endsWith('/zernio-login'))!;
-    expect(JSON.parse(String(init?.body))).toEqual({ from: 'monitoring' });
+    expect(JSON.parse(String(init?.body))).toEqual({ from: 'monitoring', wish: 'allow' });
+  });
+
+  it('keeps its own title while daily alerts wait too', async () => {
+    see(none(), { more: undefined });
+    expect(await heading('Madison does not watch your ads yet')).toBeTruthy();
+    expect(screen.queryByText(/so far|Not every daily check/)).toBeNull();
   });
 
   it('says to a member who acts, with no button', async () => {
     see(none(), { keys: keysOf({ canChange: false }) });
-    expect(await screen.findByText('An owner allows it in Settings.')).toBeTruthy();
+    expect(
+      await screen.findByText(
+        'Madison can see your ads, but can’t create alerts or change anything. Ask an owner of the workspace to allow it.',
+      ),
+    ).toBeTruthy();
     expect(screen.queryByRole('button', { name: ALLOW })).toBeNull();
     expect(screen.queryByText(SENTENCE)).toBeNull();
   });

@@ -2,8 +2,8 @@ import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypt
 
 import { z } from 'zod';
 
-import { ZERNIO_LOGIN_SCOPES, type ZernioOAuthClient } from '@madison/core/madison/zernio-login/client';
-import { ZERNIO_CONNECT_PATHS, type ZernioConnectFrom } from '@madison/core/madison/setup/cloud-keys-contract';
+import { ZERNIO_LOGIN_SCOPES, ZERNIO_READ_SCOPES, type ZernioOAuthClient } from '@madison/core/madison/zernio-login/client';
+import { ZERNIO_CONNECT_PATHS, ZERNIO_CONNECT_WISHES, type ZernioConnectFrom } from '@madison/core/madison/setup/cloud-keys-contract';
 
 import { shortAddress } from '@/libs/addresses';
 
@@ -40,6 +40,8 @@ const pendingSchema = z.object({
    * logged in may connect it, and the person then lands at `to`, where the login leads.
    */
   login: z.object({ zernioUserId: z.string().min(1), to: z.string().regex(OWN_PAGE) }).optional(),
+  /** What the person pressed. Sealed here, so no address can make Madison store less than it has. */
+  wish: z.enum(ZERNIO_CONNECT_WISHES).default('connect'),
   until: z.number(),
 });
 type Pending = z.infer<typeof pendingSchema>;
@@ -54,13 +56,20 @@ const cookieOf = (baseUrl: string, value: string, maxAge: number) =>
 
 export const zernioConnectRedirect = (baseUrl: string) => new URL(ZERNIO_CONNECT_CALLBACK, new URL(baseUrl).origin).toString();
 
-/** The address of Zernio's page for this owner, and the cookie that the way back needs. */
+/**
+ * The address of Zernio's page for this owner, and the cookie that the way back needs. `readsOnly`: Madison asks only for reading, and
+ * Zernio's page then offers no more.
+ */
 export function startZernioConnect(
   { client, baseUrl, secret }: { client: ZernioOAuthClient; baseUrl: string; secret: string },
-  who: Pick<Pending, 'workspaceId' | 'userId' | 'from' | 'login'>,
+  {
+    readsOnly = false,
+    ...who
+  }: Pick<Pending, 'workspaceId' | 'userId' | 'from' | 'login'> & { wish?: Pending['wish']; readsOnly?: boolean },
   now = Date.now(),
 ): { url: string; cookie: string } {
   const pending: Pending = {
+    wish: 'connect',
     ...who,
     state: randomBytes(24).toString('base64url'),
     verifier: randomBytes(48).toString('base64url'),
@@ -71,7 +80,7 @@ export function startZernioConnect(
     response_type: 'code',
     client_id: client.clientId,
     redirect_uri: zernioConnectRedirect(baseUrl),
-    scope: ZERNIO_LOGIN_SCOPES,
+    scope: readsOnly ? ZERNIO_READ_SCOPES : ZERNIO_LOGIN_SCOPES,
     state: pending.state,
     code_challenge: createHash('sha256').update(pending.verifier).digest('base64url'),
     code_challenge_method: 'S256',
@@ -88,7 +97,7 @@ export function openZernioConnect(
   cookie: string | undefined,
   { workspaceId, userId, state }: { workspaceId: string; userId: string; state: string | null },
   now = Date.now(),
-): Pick<Pending, 'verifier' | 'from' | 'login'> | null {
+): Pick<Pending, 'verifier' | 'from' | 'login' | 'wish'> | null {
   const [payload, mac, ...rest] = (cookie ?? '').split('.');
   if (!payload || !mac || rest.length > 0) return null;
   const expected = macOf(secret, payload);
@@ -98,5 +107,5 @@ export function openZernioConnect(
   if (!parsed.success) return null;
   const { data } = parsed;
   if (data.workspaceId !== workspaceId || data.userId !== userId || data.state !== state || data.until <= now) return null;
-  return { verifier: data.verifier, from: data.from, login: data.login };
+  return { verifier: data.verifier, from: data.from, login: data.login, wish: data.wish };
 }

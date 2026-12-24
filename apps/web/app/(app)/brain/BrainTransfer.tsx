@@ -317,7 +317,8 @@ function ImportDialog({
   const removed = mode === 'replace' ? preview.removed : [];
   const { text, keepFocus } = useKeptFocus();
   useCloseWarning(busy);
-  const nothing = mode !== null && preview.added.length === 0 && preview.changed.length === 0 && removed.length === 0;
+  const writes = preview.added.length + preview.changed.length + removed.length;
+  const nothing = mode !== null && writes === 0;
   const { workspace } = preview;
   return (
     <DrawerShell
@@ -370,7 +371,7 @@ function ImportDialog({
             <PathList title={cloud ? CLOUD_LEFT_OUT : 'Left out (hidden, or ignored by git here)'} paths={preview.skipped} />
           </div>
           {nothing ? <p className="text-sm">Nothing changes: the brain already has these files.</p> : null}
-          {busy ? <WaitStatus /> : null}
+          {busy ? <WaitStatus text={`Saving ${writes} ${writes === 1 ? 'file' : 'files'}…`} /> : null}
         </div>
       </DrawerBody>
       <DrawerFooter>

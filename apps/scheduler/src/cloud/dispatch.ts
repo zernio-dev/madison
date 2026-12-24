@@ -1,4 +1,5 @@
 import { MAX_BATCH, type PlannedMessage, type SweepMessage, type SweepQueue } from './queue';
+import { type SecondCheck, secondCheckStands } from '@madison/core/madison/second-check';
 import type { SweepKind } from '@madison/core/madison/types';
 import { dueKinds, hourStartOf, type WorkspaceSchedules } from './sweep-kinds';
 
@@ -6,8 +7,11 @@ import { dueKinds, hourStartOf, type WorkspaceSchedules } from './sweep-kinds';
 export interface CloudWorkspace {
   id: string;
   schedules: WorkspaceSchedules;
-  /** `lastCheckAt`: the start of its last hourly check; null when it had none in the last days. */
-  accounts: ReadonlyArray<{ customerId: string; enabled: boolean; lastCheckAt: Date | null }>;
+  /**
+   * `lastCheckAt`: the start of its last hourly check; null when it had none in the last days. `second`: its last daily check read nothing and
+   * noted a second try, which did not begin yet.
+   */
+  accounts: ReadonlyArray<{ customerId: string; enabled: boolean; lastCheckAt: Date | null; timeZone: string; second?: SecondCheck }>;
 }
 
 export interface DispatchLogger {
@@ -19,13 +23,16 @@ export interface DispatchLogger {
 export interface DueSweep {
   message: SweepMessage;
   lastCheckAt: Date | null;
+  /** The second try of a daily check, whose hour has passed: the queue has a message of it already, or the cron missed that hour. */
+  late?: boolean;
 }
 
 const isHourly = (kind: SweepKind) => kind === 'hourly';
 
 /**
  * The messages of one hour: for each enabled ad account of a workspace, one for the hourly check that is due in that hour, and one for the
- * daily and the weekly one, which take longer and have a time of their own in the round (`planRound`).
+ * daily and the weekly one, which take longer and have a time of their own in the round (`planRound`). The second try of a daily check is one of
+ * these too: its message has the hour of the first one in `after`, so it is of the same day.
  */
 export function sweepMessages(workspaces: readonly CloudWorkspace[], hour: Date): DueSweep[] {
   return workspaces.flatMap((workspace) => {
@@ -33,12 +40,22 @@ export function sweepMessages(workspaces: readonly CloudWorkspace[], hour: Date)
     const parts = [kinds.filter(isHourly), kinds.filter((kind) => !isHourly(kind))].filter((part) => part.length > 0);
     return workspace.accounts
       .filter((account) => account.enabled)
-      .flatMap(({ customerId, lastCheckAt }) =>
-        parts.map((part) => ({
-          message: { v: 1 as const, workspaceId: workspace.id, customerId, hour: hour.toISOString(), kinds: part },
-          lastCheckAt,
-        })),
-      );
+      .flatMap(({ customerId, lastCheckAt, timeZone, second }) => {
+        const message = { v: 1 as const, workspaceId: workspace.id, customerId, hour: hour.toISOString() };
+        const messages: DueSweep[] = parts.map((part) => ({ message: { ...message, kinds: part }, lastCheckAt }));
+        // From its hour on, so that a cron that missed the hour does not lose it. Not when the daily checks are off, or beside a new one.
+        const comes =
+          second &&
+          workspace.schedules.daily !== null &&
+          !kinds.includes('daily') &&
+          Date.parse(second.hour) <= hour.getTime() &&
+          secondCheckStands(second, { now: hour, timeZone });
+        if (comes) {
+          const late = Date.parse(second.hour) < hour.getTime();
+          messages.push({ message: { ...message, kinds: ['daily'], after: second.of }, lastCheckAt, late });
+        }
+        return messages;
+      });
   });
 }
 
@@ -130,11 +147,9 @@ export function planRound(
   const waitsSince = ({ lastCheckAt }: DueSweep) => lastCheckAt?.getTime() ?? 0;
   const inOrder = [...due].sort((a, b) => waitsSince(a) - waitsSince(b));
   const hourly = inOrder.filter(({ message }) => message.kinds.some(isHourly));
-  const daily = spreadDaily(
-    inOrder.filter(({ message }) => !message.kinds.some(isHourly)),
-    hourly.length,
-    before,
-  );
+  const longer = inOrder.filter(({ message }) => !message.kinds.some(isHourly));
+  // The late ones first: they take the places of their messages of an hour before, and the new checks come after both.
+  const daily = spreadDaily([...longer.filter(({ late }) => late), ...longer.filter(({ late }) => !late)], hourly.length, before);
   const planned = [
     ...spreadHourly(hourly, Math.max(0, ROUND_MS - passed)),
     ...daily.planned.map(({ message, at }) => ({ message, at: Math.max(0, at - passed) })),

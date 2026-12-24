@@ -9,7 +9,7 @@ import { compose, ROOT, sql } from './stack';
 
 export { ANSWERS, KEYS, type ProviderCase } from './provider-keys';
 
-/** The whole onboarding for each model provider (tests/14-onboarding-providers.spec.ts): its name on the page (PROVIDER_LABELS of packages/core). */
+/** The whole onboarding for each model provider (onboarding-walk.ts): its name on the page (PROVIDER_LABELS of packages/core). */
 export const LABELS: Record<ProviderCase, 'Claude' | 'OpenAI' | 'Gemini'> = {
   claude: 'Claude',
   'openai-key': 'OpenAI',

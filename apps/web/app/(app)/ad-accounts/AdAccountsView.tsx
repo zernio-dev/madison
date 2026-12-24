@@ -89,7 +89,7 @@ function ZernioProblem({
 export function AdAccountsView({ canChange }: { canChange: boolean }) {
   const queryClient = useQueryClient();
   const login = useConnectReturn();
-  const { accounts, loading, error, refetch, details } = useAdAccounts({ follows: login.returned !== null });
+  const { accounts, loading, error, refetch, rests, details } = useAdAccounts({ follows: login.returned !== null });
   const { data: rules } = useRulesStatus(accounts !== null && chosenPlatforms(accounts.connections).length > 0);
   // A look that Zernio does not answer must not take the buttons away in the middle of a save.
   const [holds, setHolds] = useState(0);
@@ -162,8 +162,11 @@ export function AdAccountsView({ canChange }: { canChange: boolean }) {
               />
             );
           })}
-          {cloud && canChange && unread ? (
-            <CheckAgain onCheck={() => queryClient.refetchQueries({ queryKey: SETUP_KEY }, { throwOnError: true })} />
+          {canChange && ((cloud && unread) || (rests && !checking)) ? (
+            <CheckAgain
+              failed={cloud && unread}
+              onCheck={() => queryClient.refetchQueries({ queryKey: SETUP_KEY }, { throwOnError: true })}
+            />
           ) : null}
         </Card>
       ) : null}

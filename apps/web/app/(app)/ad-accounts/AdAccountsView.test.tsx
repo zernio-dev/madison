@@ -48,6 +48,7 @@ const choice = (customerId: string, name: string) => ({
   currency: 'EUR',
   timeZone: 'Europe/Madrid',
   connectionId: 'c1',
+  inUse: true,
 });
 /** What the page asked the server to save. */
 const saves = () =>
@@ -136,10 +137,10 @@ describe('the Ad accounts page', () => {
     setup = { zernio: 'connected', ads: [google({ state: 'reconnect' }), ad('meta')] };
     open();
     const shown = await row('Google Ads');
-    expect(shown.getByText('Login ended')).toBeTruthy();
+    expect(shown.getByText('Connection ended')).toBeTruthy();
     // Madison cannot watch it now.
     expect(await shown.findByText('Paused')).toBeTruthy();
-    expect(shown.queryByText('Your Google Ads login has ended.')).toBeNull();
+    expect(shown.queryByText('Your Google Ads connection has ended.')).toBeNull();
     expect(buttons(shown)).toEqual(['Reconnect Google Ads', 'More for Google Ads']);
     await userEvent.click(shown.getByRole('button', { name: 'More for Google Ads' }));
     expect(await screen.findByRole('menuitem', { name: 'Change ad account' })).toBeTruthy();
@@ -201,7 +202,7 @@ describe('the Ad accounts page', () => {
     open(false);
     const shown = await row('Google Ads');
     expect(await shown.findByText('Europe/Madrid')).toBeTruthy();
-    expect(shown.getByText('Login ended')).toBeTruthy();
+    expect(shown.getByText('Connection ended')).toBeTruthy();
     expect(screen.queryAllByRole('button')).toEqual([]);
     expect(screen.queryByRole('group', { name: 'Meta Ads' })).toBeNull();
     cleanup();
@@ -263,6 +264,17 @@ describe('the Ad accounts page', () => {
     open(false);
     await row('Google Ads');
     expect(screen.queryByText(failed)).toBeNull();
+  });
+  it('has Check again while no ad account is connected and the page does not look often any more', async () => {
+    setup = { attention: true, zernio: 'connected', ads: [ad('google'), ad('meta')] };
+    open();
+    expect(await screen.findByText('No ad account is connected yet.')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Check again' })).toBeNull();
+    await act(() => vi.advanceTimersByTimeAsync(11 * 60 * 1000));
+    setup = { attention: true, zernio: 'connected', ads: [ad('google', { state: 'not_chosen' }), ad('meta')] };
+    fireEvent.click(screen.getByRole('button', { name: 'Check again' }));
+    expect(await screen.findByRole('button', { name: 'Choose ad account' })).toBeTruthy();
+    expect(screen.queryByText('Madison could not check your ad accounts.')).toBeNull();
   });
   it('says that it checks, and not that Zernio gives no answer, while the first look did not wait for Zernio', async () => {
     const checking = { state: 'unknown' as const, checking: true as const };

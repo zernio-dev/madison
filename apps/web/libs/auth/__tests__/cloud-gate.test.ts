@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { WorkspaceDeletedError } from '@madison/core/db/workspace-deleted';
 
 const h = vi.hoisted(() => ({
   waits: vi.fn(),
@@ -136,6 +137,20 @@ describe('the gate of a hosted Madison (MADISON_MODE=cloud)', () => {
     expect(h.isMemberOf).not.toHaveBeenCalled();
     expect(log).toHaveBeenCalledWith('[auth] the membership check failed:', expect.stringContaining('DATABASE_URL is not set'));
     log.mockRestore();
+  });
+
+  it('lets nobody in while the workspace is being deleted, as after the delete, and writes no error', async () => {
+    const logs = [vi.spyOn(console, 'error'), vi.spyOn(console, 'info')].map((log) => log.mockImplementation(() => {}));
+    // drizzle wraps the refusal of the workspace in the error of its query.
+    h.isMemberOf.mockRejectedValue(new Error('Failed query: select', { cause: new WorkspaceDeletedError() }));
+    h.getSession.mockResolvedValue(signedIn());
+    await expect(requireStaffApi()).rejects.toMatchObject({ status: 403 });
+    await expect(requireStaff()).rejects.toThrow('redirect /?error=no_workspace');
+    expect(logs.map((log) => log.mock.calls.length)).toEqual([0, 2]);
+    // Any other failure of the same query is no answer about the member.
+    h.isMemberOf.mockRejectedValue(new Error('Failed query: select', { cause: new Error('the server closed the connection') }));
+    await expect(requireStaffApi()).rejects.toMatchObject({ status: 503 });
+    for (const log of logs) log.mockRestore();
   });
 
   it('sends a page visitor who is not a member back to the landing page', async () => {

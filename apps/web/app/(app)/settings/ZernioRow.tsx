@@ -1,28 +1,28 @@
 'use client';
 
-import { useRef } from 'react';
+import { useRef, useState } from 'react';
 
 import {
   type CloudKeys,
   type CloudZernioLogin,
-  ZERNIO_BOTH_FOR_ALERTS,
-  ZERNIO_BOTH_WRITE,
   ZERNIO_FOR_ALERTS,
+  type ZernioConnectWish,
 } from '@madison/core/madison/setup/cloud-keys-contract';
 
+import { ZernioMark } from '@/components/shell/ZernioLogo';
 import { Button } from '@/components/ui/button';
 import { Callout } from '@/components/ui/callout';
-import { Plug } from '@/components/ui/icons';
 import { WaitStatus } from '@/components/ui/wait-status';
 import { PlatformTile } from '@/libs/platform-icons';
 
+import { useStopsRules } from '../rules/StopAutomatic';
 import { ConnectionRow } from '../setup/ConnectionRow';
 import type { StateText } from '../setup/connection-text';
 import { needsFix, usesZernioKey } from './connection-states';
 import { useOpenFocus } from './CloudKeyRow';
 import { Problem } from './Problem';
 import { RulesStayOn } from './RulesStayOn';
-import { NOT_CONNECTED, NOT_TAKEN, useZernioConnection } from './ZernioLoginField';
+import { NOT_CONNECTED, NOT_TAKEN, ONLY_WHEN, TO_ALLOW, useZernioConnection } from './ZernioLoginField';
 
 /** What an owner needs to know to do the next step, in place of the help that every member reads. */
 function helpFor(login: CloudZernioLogin, { label, help }: StateText, { canChange, byKey }: { canChange: boolean; byKey: boolean }) {
@@ -32,16 +32,78 @@ function helpFor(login: CloudZernioLogin, { label, help }: StateText, { canChang
   if (label === 'Not working') help = NOT_TAKEN;
   if (!canChange) return help;
   if (login.state === 'none') return NOT_CONNECTED;
-  if (login.state === 'connected' && !login.mayWrite && label === 'Can only read')
-    return `Madison may only read, so it cannot make its alerts. On Zernio’s page, ${ZERNIO_BOTH_WRITE}.`;
-  if (login.state === 'reconnect') return [help, ZERNIO_FOR_ALERTS].filter(Boolean).join(' ');
-  if (login.state === 'connected' && !login.mayWrite) return [help, ZERNIO_BOTH_FOR_ALERTS].filter(Boolean).join(' ');
+  // With "View only" chosen, the button asks for no more.
+  if (login.state === 'reconnect' && !login.readOnlyChosen) return [help, ZERNIO_FOR_ALERTS].filter(Boolean).join(' ');
   return help;
 }
 
+const ADS_RIGHT = 'What Madison can do with your ads';
+
 /**
- * The Zernio login of a hosted workspace in Settings: the workspace at Zernio, the state, and the one next step of an owner (connect,
- * connect again, or allow changes). To disconnect, or to use an API key in its place (`onUseKey`), comes second. A member sees the state.
+ * What Madison may do to the ads, as Zernio gave it, and the way to change it: up at once, down after a question. Madison can stop no rule
+ * once it may only read, so the offer to stop them comes before the way down.
+ */
+function AdsRight({
+  login,
+  canChange,
+  busy,
+  connect,
+}: {
+  login: CloudZernioLogin;
+  canChange: boolean;
+  busy: boolean;
+  connect: (wish: ZernioConnectWish) => Promise<boolean>;
+}) {
+  const [asks, setAsks] = useState(false);
+  const stopsRules = useStopsRules();
+  const open = asks && canChange && login.mayWrite;
+  const { part, button } = useOpenFocus<HTMLDivElement>(open);
+  return (
+    <div role="group" aria-label={ADS_RIGHT} className="space-y-3 rounded-lg border border-border px-3 py-2.5">
+      <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
+        <div className="min-w-0 flex-1 basis-56 text-sm text-foreground">
+          <p className="font-medium">{ADS_RIGHT}</p>
+          <p>{login.mayWrite ? 'View and change' : 'View only'}</p>
+        </div>
+        {!canChange || open ? null : login.mayWrite ? (
+          <Button ref={button} type="button" size="sm" variant="outline" disabled={busy} onClick={() => setAsks(true)}>
+            Change to view only
+          </Button>
+        ) : (
+          <Button type="button" size="sm" disabled={busy} onClick={() => void connect('allow')}>
+            Allow changes
+          </Button>
+        )}
+      </div>
+      {canChange && !login.mayWrite && !login.readOnlyChosen ? (
+        <p className="text-sm text-foreground">
+          Madison can’t create alerts or change anything. {TO_ALLOW} {ONLY_WHEN}
+        </p>
+      ) : null}
+      {open ? (
+        <div ref={part} tabIndex={-1} role="group" aria-label="Change to view only?" className="space-y-3 outline-none">
+          <p className="text-sm text-foreground">
+            Change to view only? Madison can then only view your ads, and can’t create, change or stop alerts and rules.
+          </p>
+          <RulesStayOn ended={false} />
+          <div className="flex flex-wrap gap-2">
+            <Button type="button" size="sm" loading={busy} disabled={stopsRules} onClick={() => void connect('read-only')}>
+              Change to view only
+            </Button>
+            <Button type="button" size="sm" variant="ghost" disabled={busy} onClick={() => setAsks(false)}>
+              Cancel
+            </Button>
+          </div>
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
+/**
+ * The Zernio login of a hosted workspace in Settings: the workspace at Zernio, the state, and the one next step of an owner (connect, or
+ * connect again). A login that works has a row with what it may do to the ads, and the way up and down. To disconnect, or to use an API key
+ * in its place (`onUseKey`), comes second. A member sees the state.
  */
 export function ZernioRow({
   keys,
@@ -62,25 +124,25 @@ export function ZernioRow({
     useZernioConnection({ keys, login, from: 'settings', onChange });
   const { canChange } = keys;
   const byKey = usesZernioKey(keys);
-  const text = busy && !asksDisconnect ? ({ label: 'Connecting', variant: 'neutral', help: null } as const) : state;
+  // The row of the ads says that it may only read.
+  const said = state.label === 'View only' ? ({ label: 'Connected', variant: 'success', help: null } as const) : state;
+  const text = busy && !asksDisconnect ? ({ label: 'Connecting', variant: 'neutral', help: null } as const) : said;
   const connected = login.state === 'connected';
   const connectButton = useRef<HTMLButtonElement>(null);
   const { part: question, button: disconnectButton } = useOpenFocus<HTMLDivElement>(canChange && asksDisconnect, connectButton);
   // What the button does now, and whether it is the next step or only a way that is there.
   const [action, next] = byKey
-    ? ['Use your Zernio login', false]
+    ? ['Connect Zernio', false]
     : login.state === 'none'
       ? ['Connect', true]
       : orphan
         ? ['Connect yours', true]
-        : connected && !login.mayWrite && !['Not working', 'No answer'].includes(state.label)
-          ? ['Allow changes', true]
-          : ['Connect again', !connected || needsFix(state)];
+        : ['Connect again', !connected || needsFix(said)];
 
   return (
     <div id="zernio-login" className="scroll-mt-4">
       <ConnectionRow
-        icon={<PlatformTile platform="zernio" glyph={Plug} />}
+        icon={<PlatformTile platform="zernio" glyph={ZernioMark} />}
         title="Zernio"
         label="Zernio connection"
         tight={!canChange || asksDisconnect}
@@ -122,6 +184,9 @@ export function ZernioRow({
           ) : null
         }
       >
+        {connected && !asksDisconnect && !['Not working', 'No answer'].includes(said.label) ? (
+          <AdsRight login={login} canChange={canChange} busy={busy} connect={connect} />
+        ) : null}
         {orphan ? (
           <Callout className="look-v2:text-foreground">
             The person who connected Zernio is no owner of this workspace any more.{' '}

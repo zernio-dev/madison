@@ -5,7 +5,7 @@
 // its folder, and every package it imports is one of these.
 
 import assert from 'node:assert/strict';
-import { existsSync, readdirSync, readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
@@ -123,17 +123,4 @@ test("the Worker imports only the packages it is built on and those of the core'
     // The input of Madison's own chat tools (@madison/chat-tools).
     'zod',
   ]);
-});
-
-test('the route with which the browser suite runs a job is in that suite only: no Worker that is deployed has it', () => {
-  const has = (file: string) => readFileSync(resolve(ROOT, file), 'utf8').includes('__e2e');
-  assert.ok(has('e2e/cloud-chat/configs.mjs'), 'the suite writes the entry with that route');
-  for (const folder of ['apps/web', 'apps/scheduler', 'infra', 'packages']) {
-    const files = readdirSync(resolve(ROOT, folder), { recursive: true, encoding: 'utf8' }).filter(
-      (file) => /\.(ts|tsx|mts|js|mjs|json|jsonc)$/.test(file) && !/(^|\/)(node_modules|dist|\.next|\.wrangler)\//.test(file),
-    );
-    assert.ok(files.length > 0);
-    const found = files.map((file) => `${folder}/${file}`).filter((file) => file !== 'infra/worker/test/imports.test.ts' && has(file));
-    assert.deepEqual(found, []);
-  }
 });

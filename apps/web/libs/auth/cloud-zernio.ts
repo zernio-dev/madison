@@ -11,7 +11,9 @@ import { exchangeZernioCode, type ZernioOAuthClient, type ZernioTokens } from '@
 import { connectHostedLogin, endZernioTokens, neverConnected } from '@madison/core/madison/zernio-login/hosted-login';
 import { HELD_SECONDS } from '@madison/core/madison/cloud/zernio-join';
 import { readZernioIdentity, type ZernioIdentity } from '@madison/core/madison/zernio-login/identity';
-import { mayRead } from '@madison/core/madison/zernio-login/login';
+import { tryFailedRulesAgain } from '@madison/core/madison/setup/connect-ads';
+import { withMadisonRequest } from '@madison/core/madison/workspaces';
+import { mayRead, mayWrite } from '@madison/core/madison/zernio-login/login';
 
 import { setupAfterLogin } from '@/libs/addresses';
 import { landingOf, startZernioConnect } from '@/libs/setup/zernio-connect';
@@ -62,9 +64,12 @@ interface Callback {
 
 /**
  * What the login did for the workspace. `settled`: nothing is open, also for a member and for a workspace that was disconnected on
- * purpose. `go-on`: its owner never connected it, and was asked only who they are. A word for the set-up: it is not connected, and why.
+ * purpose. `go-on`: its owner never connected it, and was asked only who they are. `no-ads` and `not-saved`, for the set-up: it is not
+ * connected, and why. `kept-may-write` and `kept-read-only`, for the page where they land: they gave another right than Madison keeps.
  */
-type HandedOver = 'settled' | 'go-on' | Extract<ZernioConnectResult, 'no-ads' | 'not-saved'>;
+type HandedOver = 'settled' | 'go-on' | Extract<ZernioConnectResult, 'no-ads' | 'not-saved'> | (typeof KEPT_RIGHT)[number];
+const KEPT_RIGHT = ['kept-may-write', 'kept-read-only'] as const satisfies readonly ZernioConnectResult[];
+const keptRight = (outcome: string) => KEPT_RIGHT.find((one) => one === outcome);
 
 /**
  * "Log in with Zernio" of a hosted Madison, around better-auth: it makes the user, the account row and the session, and never
@@ -174,7 +179,12 @@ export function cloudZernio({
     try {
       const outcome = await connect({ workspaceId, userId, tokens, identity, intent: 'sign-in', settings });
       console.info('[cloud-zernio] a login of an owner:', { workspaceId, login: outcome });
-      return outcome === 'no-ads' && (await isOpen()) ? 'no-ads' : 'settled';
+      // As after "Allow changes" (the callback of setup/zernio-connect.ts): the alerts that waited for the right are made now.
+      if (outcome === 'stored' && mayWrite(tokens))
+        await withMadisonRequest(workspaceId, tryFailedRulesAgain, settings, userId).catch((error: unknown) =>
+          console.error('[cloud-zernio] the rules are not tried again now:', errorForLog(error)),
+        );
+      return outcome === 'no-ads' && (await isOpen()) ? 'no-ads' : (keptRight(outcome) ?? 'settled');
     } catch (error) {
       console.error('[cloud-zernio] the login was not stored:', errorForLog(error));
       return 'not-saved';
@@ -251,7 +261,10 @@ export function cloudZernio({
           (to, headers) => {
             // The set-up of a new workspace looks whether the team of this person has one already (setup/TeamIsHere.tsx).
             if (isNew) to.searchParams.set('welcome', 'new');
-            if (workspaceId) headers.append('set-cookie', knownBrowserCookie(done === 'settled', { secure }));
+            const kept = keptRight(done);
+            if (workspaceId) headers.append('set-cookie', knownBrowserCookie(done === 'settled' || kept !== undefined, { secure }));
+            // A page of the app says it (ZernioConnectNotice); an invite goes on as it is.
+            if (kept && to.pathname !== '/join') to.searchParams.set('zernio', kept);
             if (done === 'go-on' && workspaceId && callback.identity) {
               const login = { zernioUserId: callback.identity.userId, to: landingOf(`${to.pathname}${to.search}`) };
               const next = startZernioConnect({ client, baseUrl, secret }, { workspaceId, userId, from: 'setup', login });

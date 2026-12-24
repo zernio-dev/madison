@@ -1,15 +1,20 @@
 'use client';
 
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { useQueryClient } from '@tanstack/react-query';
+import { type QueryClient, useQueryClient } from '@tanstack/react-query';
 
 import type { AdsConnection, SetupAnswer } from '@madison/core/madison';
 import type { MadisonPlatform } from '@madison/core/madison/config';
 import { type RefusalWords, refusalWordsOf, type ZernioPage, zernioPageOf } from '@madison/core/madison/setup/connect-contract';
 
+import { toast } from '@/components/ui/sonner';
+
+import { getJson } from '../paged-list';
 import { MADISON_PLATFORM_LABELS } from '../platform';
 import { DoInZernioFirst, readConnect } from './connect-api';
+import { needsLogin } from './connection-text';
 import { forgetLogin, markTold, onLoginElsewhere, type StartedLogin, startedLogin } from './started-login';
+import { lookForOtherConnection } from './use-other-connection';
 import { SETUP_KEY } from './use-setup';
 
 /**
@@ -17,11 +22,21 @@ import { SETUP_KEY } from './use-setup';
  * browser that did not start the login. `retry`: what Try again does, the login once more or only the question how it ended. `again`:
  * the login was a new sign-in for the account that is chosen already; a problem has it only where this browser started the login. `page`:
  * the person has something to do in Zernio first, on this page of it. `open`: the login has no result; it was left, or it goes on elsewhere.
+ * `stillEnded`: the login worked, and the ad account still has the one that ended.
  */
 export type LoginReturn = { platform: MadisonPlatform | null } & (
   | { kind: 'checking'; text: string }
-  | { kind: 'connected'; again: boolean }
-  | { kind: 'problem'; text: string; tone: 'danger' | 'info'; retry: 'connect' | 'check'; again?: boolean; page?: ZernioPage; open?: true }
+  | { kind: 'connected' }
+  | {
+      kind: 'problem';
+      text: string;
+      tone: 'danger' | 'info';
+      retry: 'connect' | 'check';
+      again?: boolean;
+      page?: ZernioPage;
+      open?: true;
+      stillEnded?: true;
+    }
 );
 
 /** No login to tell about: for a page that shows the connections with no way back from a login. */
@@ -57,6 +72,8 @@ const ZERNIO_PARAMS = [
 /** Zernio can send the person back a moment before it has the result: the question is asked again for this long. */
 const SETTLES_MS = 20 * 1000;
 const ASK_EVERY_MS = 2500;
+/** As the word after a save on the row (use-connect-ads.ts). */
+const SAID_MS = 4 * 1000;
 const UNKNOWN = 'This login link is old or was already used. If your account is not listed below, connect it again.';
 
 const notFinished = (platform: MadisonPlatform, again?: boolean): LoginReturn => ({
@@ -73,11 +90,37 @@ const notFinished = (platform: MadisonPlatform, again?: boolean): LoginReturn =>
 export const forPage = (returned: LoginReturn | null): LoginReturn | null =>
   returned?.kind === 'problem' && returned.open ? null : returned;
 
-type Ask = Pick<StartedLogin, 'state'> & { login: StartedLogin | null; cameBack: boolean; words?: RefusalWords };
+/** `outcome`: Zernio said already how the login ended, which it says once; only the look at the ad account is asked again. */
+type Ask = Pick<StartedLogin, 'state'> & {
+  login: StartedLogin | null;
+  cameBack: boolean;
+  words?: RefusalWords;
+  outcome?: Awaited<ReturnType<typeof readConnect>>;
+};
 
-/** The row's state in the set-up answer that the page has, until the new look has it from Zernio. */
+/** The row's state in the set-up answer that the page has, until the new look has it from Zernio. Of a chosen ad account only a look knows it. */
 const connectedRow = (row: AdsConnection): AdsConnection =>
-  row.state === 'missing' || row.state === 'reconnect' ? { ...row, state: row.customerId === null ? 'not_chosen' : 'connected' } : row;
+  row.customerId === null && needsLogin(row.state) ? { ...row, state: 'not_chosen' } : row;
+
+/**
+ * The connection as Zernio has it after now; null when that look gave no answer. Not the look of the page (use-setup.ts): that one can be on
+ * its way since before the login ended, and it keeps an older answer when Zernio gives none.
+ */
+async function lookAgain(queryClient: QueryClient, platform: MadisonPlatform): Promise<AdsConnection | null> {
+  const answer = await getJson<SetupAnswer>('/api/setup').catch(() => null);
+  if (!answer) return null;
+  await queryClient.cancelQueries({ queryKey: SETUP_KEY });
+  queryClient.setQueryData(SETUP_KEY, answer);
+  const row = answer.ads.find((ads) => ads.platform === platform);
+  return row && !row.checking && row.state !== 'unknown' ? row : null;
+}
+
+/** The login worked, and the ad account still has the one that ended. `ofChosen` as in ConnectOutcome. */
+function stillEnded(name: string, customerId: string | null, ofChosen: boolean | undefined): string {
+  if (ofChosen) return `Zernio still says that the ${name} connection has ended. Try again.`;
+  const needs = ofChosen === false ? 'still uses the one that ended' : 'still needs its own login';
+  return `The new login is connected, but ad account ${customerId} ${needs}. Try again with the login of this ad account.`;
+}
 
 /**
  * The person comes back from Zernio's login to `?connect=<state>`, or with no such address: Back, a login that they closed, another tab.
@@ -108,11 +151,12 @@ export function useConnectReturn(): ConnectReturnState {
       const text = ask.cameBack ? 'Connecting your account…' : `Checking your ${label}login…`;
       setUnfinished(null);
       show({ platform: known, kind: 'checking', text });
+      let looked = false;
       try {
         const until = Date.now() + (ask.cameBack ? SETTLES_MS : 0);
         const isLast = () => Date.now() >= until;
         let noMore = isLast();
-        let outcome = await readConnect(ask.state, ask.words, noMore);
+        let outcome = ask.outcome ?? (await readConnect(ask.state, ask.words, noMore));
         while (outcome?.status === 'pending' && !noMore) {
           show({ platform: outcome.platform, kind: 'checking', text });
           await new Promise((resolve) => setTimeout(resolve, ASK_EVERY_MS));
@@ -128,14 +172,30 @@ export function useConnectReturn(): ConnectReturnState {
           show(ask.cameBack ? { platform: known, kind: 'problem', tone: 'info', retry: 'connect', again, text: UNKNOWN } : null);
           return;
         }
-        const { platform, status, message, denied, zernioPage } = outcome;
+        const { platform, status, message, denied, zernioPage, ofChosen } = outcome;
         const name = MADISON_PLATFORM_LABELS[platform];
-        if (status === 'connected') {
+        if (status === 'connected' && again) {
+          // Another login can have worked: only a look at the ad account's own one says that it is back.
+          looked = true;
+          last.current = { ...ask, outcome };
+          const row = await lookAgain(queryClient, platform);
+          if (row?.state === 'reconnect') await lookForOtherConnection(queryClient, row);
+          if (number !== asks.current) return;
+          const problem = { platform, kind: 'problem', again } as const;
+          if (!row) show({ ...problem, tone: 'danger', retry: 'check', text: `Madison could not check the ${name} login. Try again.` });
+          else if (row.state === 'reconnect') {
+            const why = stillEnded(name, row.customerId, ofChosen);
+            show({ ...problem, tone: 'danger', retry: 'connect', stillEnded: true, text: why });
+          } else {
+            show(null);
+            if (row.state === 'connected') toast.success(`${name} is connected again.`, { duration: SAID_MS });
+          }
+        } else if (status === 'connected') {
           queryClient.setQueryData<SetupAnswer>(
             SETUP_KEY,
             (seen) => seen && { ...seen, ads: seen.ads.map((row) => (row.platform === platform ? connectedRow(row) : row)) },
           );
-          show({ platform, kind: 'connected', again: again ?? false });
+          show({ platform, kind: 'connected' });
         } else if (status === 'pending') {
           show(notFinished(platform, again));
         } else {
@@ -157,7 +217,7 @@ export function useConnectReturn(): ConnectReturnState {
           page: error instanceof DoInZernioFirst ? error.page : undefined,
         });
       } finally {
-        void queryClient.invalidateQueries({ queryKey: SETUP_KEY });
+        if (!looked) void queryClient.invalidateQueries({ queryKey: SETUP_KEY });
       }
     },
     [queryClient],

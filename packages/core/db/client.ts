@@ -71,6 +71,9 @@ function discardOnQueryTimeout(client: PoolClient): void {
 // A Worker can hold 6 open connections at once per request; a request's own pool stays under that.
 const REQUEST_POOL_MAX = 5;
 
+/** Cloudflare's words for a socket that is closed already. On an idle connection nothing is lost: no query runs on it. */
+const isClosedSocket = (error: Error): boolean => error.message === 'This socket has been closed.';
+
 /** Exported for tests: the pool behind poolDatabase() and requestPoolDatabase(). `max` is pg's default (10) unless given. */
 export function createPool(connectionString: string, max?: number): Pool {
   const pool = new Pool({
@@ -85,11 +88,19 @@ export function createPool(connectionString: string, max?: number): Pool {
   // idle connections and re-emits their errors on the pool; with no listener on the pool, or on a checked-out
   // connection, that 'error' event is uncaught and kills the process. Log it and go on: the next checkout opens a
   // new connection.
+  const inUse = new WeakSet<PoolClient>();
+  pool.on('acquire', (client) => inUse.add(client));
+  pool.on('release', (_error, client) => inUse.delete(client));
   pool.on('connect', (client) => {
-    client.on('error', (error) => logger.warn('Postgres connection lost', { error }));
+    client.on('error', (error) => {
+      if (inUse.has(client) || !isClosedSocket(error)) logger.warn('Postgres connection lost', { error });
+    });
     discardOnQueryTimeout(client);
   });
-  pool.on('error', (error) => logger.warn('Postgres idle connection lost', { error }));
+  // Only an idle connection gets here.
+  pool.on('error', (error) => {
+    if (!isClosedSocket(error)) logger.warn('Postgres idle connection lost', { error });
+  });
   return pool;
 }
 

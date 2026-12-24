@@ -517,6 +517,7 @@ export function harness(
     hold: (token, call) => workspace.hold(token, call),
     modelAllowed: (token, reserve) => workspace.modelAllowed(token, reserve),
     modelUsed: (tokens, reserved) => workspace.modelUsed(tokens, reserved),
+    noteRefusedField: (token) => workspace.noteRefusedField(token),
     webFetch: (token) => workspace.webFetch(token),
     siteRefusal: (token, site) => workspace.siteRefusal(token, site),
     askPerson: (token, questions) => workspace.askPerson(token, questions),
@@ -528,6 +529,7 @@ export function harness(
     releaseSearches: (token, held, used) => workspace.releaseSearches(token, held, used),
     noteModelRefusal: (token, message) => workspace.noteModelRefusal(token, message),
     busyModel: (token) => workspace.busyModel(token),
+    noteJobAnswer: (token, model, answer) => workspace.noteJobAnswer(token, model, answer),
   };
   const hookDeps: HookDeps = {
     secrets: opts.secrets ?? { modelKey: async () => 'model-key-of-test', zernioToken: async () => 'zernio-token-of-test' },

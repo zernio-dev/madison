@@ -104,6 +104,8 @@ async function renew(login: ZernioLogin, lease: string, options: FreshTokenOptio
   const answer = client
     ? await refreshZernioTokens(client, login.refreshToken, { fetch, now: options.now })
     : ({ ok: false, why: 'client' } as const);
+  // Only the kind: no token, no workspace and no text of Zernio.
+  if (!answer.ok && answer.why === 'refused') console.warn(`[zernio-login] Zernio refused to renew a login: ${answer.kind}`);
   const { result, over } = await transaction(async (db): Promise<{ result: FreshToken; over?: boolean }> => {
     await takeLoginLock(db, workspaceId);
     const latest = await readZernioLogin(db, workspaceId, settings);

@@ -54,7 +54,9 @@ export function CheckSaveState({ save }: { save: CheckSave }) {
             </Button>
           }
         >
-          <AlertList intro={`${alertsOf(stopped.changed)} changed. Still as before:`} names={stopped.old} />
+          {stopped.old.length > 0 ? (
+            <AlertList intro={`${alertsOf(stopped.changed)} changed. Still as before:`} names={stopped.old} />
+          ) : null}
         </Callout>
       ) : null}
       <ConfirmDialog

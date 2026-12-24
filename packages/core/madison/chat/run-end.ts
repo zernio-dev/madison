@@ -44,7 +44,8 @@ const forButton = (text: string): string =>
     )
     .replace('went wrong in this answer', 'went wrong')
     .replace(/^This answer was stopped/, 'The build was stopped')
-    .replace(/^The turn read/, 'The build read')
+    // `The turn`: how an older Madison said it, in the chats that are stored.
+    .replace(/^(?:The turn|This answer) (read|took)/, 'The build $1')
     .replace('so the turn stopped', 'so the build stopped')
     .replace(' Your next message starts a new one, without what was said before.', '')
     .replace(/ (?:Ask for less in one message|Write in the chat to go on|Ask again in the chat)\.$/, ' Try again.')

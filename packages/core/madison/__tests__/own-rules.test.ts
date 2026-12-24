@@ -559,7 +559,7 @@ describe('syncAccountRules', () => {
     expect(zernio.writes).toEqual([]);
   });
 
-  it('says what to look for when Zernio does not confirm a create, and passes a clear refusal on', async () => {
+  it('says which one when Zernio does not confirm a create, and passes a clear refusal on', async () => {
     const failing = (error: Error) =>
       ({
         ...fakeZernio({}).api,
@@ -568,7 +568,7 @@ describe('syncAccountRules', () => {
         },
       }) as ZernioApi;
     await expect(sync({ config: madisonConfig(), api: failing(new ZernioApiError('no answer', 'timeout')) })).rejects.toThrow(
-      'delete it in Zernio before you try again',
+      /^Zernio did not confirm that it created ".+"$/,
     );
     await expect(
       sync({ config: madisonConfig(), api: failing(new ZernioApiError('POST: 400 bad rule', 'http', { status: 400 })) }),
@@ -680,7 +680,7 @@ describe('syncAccountRules', () => {
   it('names the rule it created when its id could not be stored', async () => {
     h.failAdd = true;
     await expect(sync({ config: madisonConfig(), api: fakeZernio({}).api })).rejects.toThrow(
-      /^Madison made ".+" in Zernio, but could not note it: delete it in Zernio before you try again$/,
+      /^Madison made ".+" in Zernio, but could not note it$/,
     );
   });
 });

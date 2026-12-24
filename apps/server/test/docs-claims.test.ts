@@ -3,7 +3,8 @@
 
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { existsSync, readdirSync, readFileSync } from 'node:fs'
+import { execFileSync } from 'node:child_process'
+import { readdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { REPO_ROOT } from '../src/config.ts'
 import { ALWAYS_LOADED_CAP } from '../src/always-loaded.ts'
@@ -26,7 +27,8 @@ test('building-on-zernio.md names only paths that are in the repository', () => 
   const paths = [...doc.matchAll(/`((?:apps|packages|defaults|scripts|examples)\/[^`\s]+)`/g)].map((m) => (m[1] ?? '').replace(/\/$/, ''))
   assert.ok(paths.includes('apps/scheduler/src/sync-rules.ts'))
   assert.deepEqual(
-    paths.filter((path) => !existsSync(join(REPO_ROOT, path))),
+    // git, not the disk: on GitHub a job has only the files of its area.
+    paths.filter((path) => execFileSync('git', ['ls-files', '--', path], { cwd: REPO_ROOT, encoding: 'utf8' }) === ''),
     [],
   )
   assert.doesNotMatch(doc, /not in this repository/)

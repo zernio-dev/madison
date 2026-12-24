@@ -88,7 +88,7 @@ curl -fsSL https://github.com/zernio-dev/madison/releases/latest/download/instal
 **From a clone** (to read or change the code):
 
 ```sh
-git clone --branch v0.1.5 https://github.com/zernio-dev/madison
+git clone --branch v0.1.6 https://github.com/zernio-dev/madison
 cd madison
 scripts/setup
 ```

@@ -7,8 +7,9 @@
 # when the repository variable MADISON_PUBLISH_NPM is exactly `true`. Everything else (a start by hand, a tag with the switch off, a
 # copy of this file in another repository) only checks, and runs `npm publish --dry-run`. A start by hand never publishes.
 # The package version is the release version: the tag, MADISON_VERSION in compose.yaml and the version that is published are one.
-# The job `publish` is the only one with the secret. It runs no code of a dependency (only the one npm that it installs, at a fixed version):
-# the package has none.
+# The job `publish` is the only one with the secret and with `id-token: write`. It runs no code of a dependency (only the one npm that
+# it installs, at a fixed version): the package has none. It is in the environment `npm`, and stops before it publishes when the
+# variable MADISON_NPM_READY_FOR of that environment is not the version: the owner sets it after the steps on npmjs.com.
 name: publish-cli
 
 on:
@@ -33,10 +34,9 @@ jobs:
   check:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
-    # No secret here. `id-token` only lets the dry run take the shape of a real publish with provenance.
+    # No secret here, and no `id-token`: `npm publish --dry-run` signs nothing and does not log in, also with --provenance.
     permissions:
       contents: read
-      id-token: write
     outputs:
       version: ${{ steps.version.outputs.version }}
       publish: ${{ steps.version.outputs.publish }}
@@ -48,6 +48,7 @@ jobs:
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24
+          package-manager-cache: false
       - name: Version
         id: version
         env:
@@ -100,6 +101,8 @@ jobs:
     if: github.event_name == 'push' && github.ref_type == 'tag' && needs.check.outputs.publish == 'true' && vars.MADISON_PUBLISH_NPM == 'true' && github.repository == 'zernio-dev/madison'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
+    # npm takes a package only from this environment, and GitHub gives it only to a tag v*, after a yes of its reviewer.
+    environment: npm
     permissions:
       contents: read
       id-token: write
@@ -109,17 +112,29 @@ jobs:
         env:
           SWITCH: ${{ vars.MADISON_PUBLISH_NPM }}
         run: test "$SWITCH" = true
+      # npm shows its settings only to its owner, so the owner says here that they are done for this version.
+      - name: The steps on npmjs.com are done for this version
+        env:
+          READY_FOR: ${{ vars.MADISON_NPM_READY_FOR }}
+          VERSION: ${{ needs.check.outputs.version }}
+        run: |
+          if [ -z "$VERSION" ] || [ "$READY_FOR" != "$VERSION" ]; then
+            echo "::error::The steps on npmjs.com are not done for $VERSION: the variable MADISON_NPM_READY_FOR of the environment npm is '$READY_FOR'. Nothing was published, and the number $VERSION is still free. Do the steps of \"Just before the npm switch\" in the npm guide, then run all jobs of this run again."
+            exit 1
+          fi
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24
+          package-manager-cache: false
           registry-url: "https://registry.npmjs.org"
       # Trusted publishing needs npm 11.5.1 or later (the one of the runner's Node may be older).
       - name: Use an npm that supports trusted publishing
         run: npm install -g npm@11.6.0
       - name: Publish to npm
+        id: npm
         working-directory: apps/cli
         env:
           VERSION: ${{ needs.check.outputs.version }}
@@ -129,3 +144,9 @@ jobs:
         run: |
           npm pkg set version="$VERSION"
           npm publish --access public --provenance
+      - name: What to do when npm did not take it
+        if: failure() && steps.npm.outcome == 'failure'
+        env:
+          VERSION: ${{ needs.check.outputs.version }}
+        run: |
+          echo "::error::npm did not take $VERSION. First look if it is there: npm view @zernio/madison@$VERSION version. When it is not, the number is still free. For a refused login (ENEEDAUTH, E401, E403, E404), compare the trusted publisher on npmjs.com with: organization zernio-dev, repository madison, workflow publish-cli.yml, environment npm, action npm publish. Delete a wrong one, add it again, then run all jobs of this run again."

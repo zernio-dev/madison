@@ -16,11 +16,10 @@ export default defineConfig({
   fullyParallel: false,
   workers: 1,
   retries: 0,
-  // The providers part walks the login, then the whole set-up eight times, each on a stack started again, and then the errors.
-  globalTimeout: (part === 'providers' ? 60 : 40) * 60_000,
+  globalTimeout: 40 * 60_000,
   timeout: 3 * 60_000,
   expect: { timeout: 15_000 },
-  reporter: [['list'], ['html', { open: 'never' }]],
+  reporter: [['list'], ['html', { open: 'never' }], ...(part ? [['./lib/ran.mjs', { files: PARTS[part] }] as const] : [])],
   use: {
     baseURL: process.env.MADISON_URL ?? 'http://127.0.0.1:3000',
     viewport: { width: 1440, height: 900 },

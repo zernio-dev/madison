@@ -8,7 +8,8 @@
  * - `<account>.r2.cloudflarestorage.com` (R2 over S3, the sandbox's brain mount): takes a request signed with the suite's R2 key, signs
  *   it again, and passes it to the S3 endpoint of the local R2 of `wrangler dev`: the bucket that the app writes.
  * - `cloudflare-dns.com` (DNS over HTTPS, web_fetch's check of a name): the names of `DNS` below, and no other.
- * - `api.anthropic.com` (the check of a typed key), `zernio.com`, `api.zernio.com` and `mcp.zernio.com`: the fake model and the fake Zernio.
+ * - `api.anthropic.com` and `generativelanguage.googleapis.com` (the check of a typed key): the fake model.
+ * - `zernio.com`, `api.zernio.com` and `mcp.zernio.com`: the fake Zernio.
  * - `shop.example`: a small page for web_fetch.
  *
  *   node .github/fake-internet/server.mjs names    # the names it answers, one a line (for the certificate and the hosts file)
@@ -53,14 +54,17 @@ function pass(request, response, origin, path, headers = {}) {
   request.pipe(upstream);
 }
 
+/** The providers that the fake model answers for: the header of the key, and how a key starts. */
+const KEYS = { anthropic: { header: 'x-api-key', start: 'sk-ant-' }, 'google-ai-studio': { header: 'x-goog-api-key', start: 'AIza' } };
+
 /** AI Gateway: `/v1/<account>/<gateway>/<provider>/<the provider's own path>`. */
 function gateway(request, response, url) {
   const [, account, provider, path] = /^\/v1\/([^/]+)\/madison\/([a-z-]+)(\/.*)$/.exec(url.pathname) ?? [];
-  if (account !== ACCOUNT_ID || provider !== 'anthropic') return json(response, 404, { error: 'no such gateway' });
+  if (account !== ACCOUNT_ID || !(provider in KEYS)) return json(response, 404, { error: 'no such gateway' });
   if (request.headers['cf-aig-authorization'] !== `Bearer ${env.GATEWAY_TOKEN}`) return json(response, 401, { error: 'gateway token' });
   // The sandbox's placeholder key must never come this far: the hook puts the workspace's own in its place.
-  const key = String(request.headers['x-api-key'] ?? '');
-  if (!key.startsWith('sk-ant-')) return json(response, 401, { error: 'no workspace key' });
+  const { header, start } = KEYS[provider];
+  if (!String(request.headers[header] ?? '').startsWith(start)) return json(response, 401, { error: 'no workspace key' });
   return pass(request, response, FAKE_MODEL, `${path}${url.search}`);
 }
 
@@ -118,6 +122,7 @@ const SITES = {
   [`${ACCOUNT_ID}.r2.cloudflarestorage.com`]: r2,
   'cloudflare-dns.com': (_request, response, url) => dns(response, url),
   'api.anthropic.com': (request, response, url) => pass(request, response, FAKE_MODEL, `${url.pathname}${url.search}`),
+  'generativelanguage.googleapis.com': (request, response, url) => pass(request, response, FAKE_MODEL, `${url.pathname}${url.search}`),
   'zernio.com': (request, response, url) => pass(request, response, FAKE_ZERNIO, `${url.pathname}${url.search}`),
   'api.zernio.com': (request, response, url) => pass(request, response, FAKE_ZERNIO, `${url.pathname}${url.search}`),
   'mcp.zernio.com': (request, response, url) => pass(request, response, FAKE_ZERNIO, `${url.pathname}${url.search}`),

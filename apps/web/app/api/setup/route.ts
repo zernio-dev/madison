@@ -3,6 +3,7 @@ import { NextResponse } from 'next/server';
 import { logger } from '@madison/core/logger';
 import { getDb } from '@madison/core/db';
 import {
+  hadFirstChecks,
   loadZernioKey,
   readCompanyStatus,
   readSetup,
@@ -58,6 +59,8 @@ export const GET = withApiErrors('setup', async (request: Request) => {
   });
   const setup = await readSetup(undefined, new URL(request.url).searchParams.get('look') === 'quick' ? 'quick' : 'all');
   const [story, nextRuns] = await Promise.all([readStory(setup), readNextRuns()]);
+  // The person can come back to the last step hours after its check ran.
+  const checked = story?.current === 'done' && (await hadFirstChecks());
   const answer: SetupAnswer = {
     ...setup,
     ...(isCloudMode() ? { cloud: true as const } : {}),
@@ -65,6 +68,7 @@ export const GET = withApiErrors('setup', async (request: Request) => {
     company: readCompanyStatus(),
     earlierData: isSelfHosted() ? earlierData() : null,
     story,
+    ...(checked ? { checked } : {}),
     nextRuns,
   };
   return NextResponse.json(answer, { headers: NO_STORE });

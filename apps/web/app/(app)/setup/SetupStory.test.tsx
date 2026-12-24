@@ -310,6 +310,35 @@ describe('the set-up as a story', () => {
     expect(posts.some(({ url }) => url === '/api/rules/suggestions')).toBe(false);
   });
 
+  it('gives the time of the next check to a person who comes back after the first one ran', async () => {
+    outcomes = { connect: 'done', brain: 'skipped', rules: 'done' };
+    base = live({ checked: true });
+    open();
+    const last = await at(4, 'Madison is ready');
+    // In the time zone of the person.
+    const parts = { weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' } as const;
+    const at17 = new Intl.DateTimeFormat(undefined, parts).format(new Date('2026-12-20T17:07:00.000Z'));
+    expect(within(last).getAllByRole('listitem')[0]!.textContent).toBe(`Next check${at17}`);
+    expect(screen.queryByText('First check')).toBeNull();
+  });
+
+  it('opens the first step, with no error over it, when Zernio stopped working before the end', async () => {
+    outcomes = { connect: 'done', brain: 'skipped', rules: 'done' };
+    open();
+    await at(4, 'Madison is ready');
+    const fetchNow = vi.mocked(fetch).getMockImplementation()!;
+    const error = 'The set-up is not finished: connect Zernio and choose an ad account first.';
+    vi.mocked(fetch).mockImplementation(async (input, init) =>
+      String(input) === '/api/setup/done'
+        ? Response.json({ error, details: { reason: 'not_connected' } }, { status: 409 })
+        : fetchNow(input, init),
+    );
+    press('Open Madison');
+    await at(1, 'Connect your ads');
+    expect(screen.queryByText(error)).toBeNull();
+    expect(load).not.toHaveBeenCalled();
+  });
+
   it('says once that Zernio did not answer for the suggestions and the new rule, and reads both again on Try again', async () => {
     outcomes = { connect: 'done', brain: 'skipped' };
     zernioDown = true;
@@ -708,7 +737,7 @@ describe('the set-up as a story', () => {
     expect(allow!.className).toContain('bg-primary');
     expect(
       screen.getByText(
-        /cannot make its alerts: press “Allow changes” and set “Ads” and “Accounts and profiles” to “Read and write” there\. It changes your ads only when you approve/,
+        /can’t create alerts or change anything\. To allow changes, choose “Read and write” for “Ads” and “Accounts and profiles” in Zernio\. Madison changes your ads only when you approve it, or by a rule that you set to automatic\.$/,
       ),
     ).toBeTruthy();
     expect(screen.queryByRole('button', { name: 'Continue' })).toBeNull();
@@ -747,32 +776,31 @@ describe('the set-up as a story', () => {
 
   describe('a login that may only read is said once in the first step', () => {
     const NO_RIGHT = 'Madison may not change ad rules in Zernio.';
-    const said = () =>
-      document.body.textContent!.match(/cannot make (its )?alerts|still may only read|may not change ad rules|For Madison’s alerts/g);
+    const said = () => document.body.textContent!.match(/can’t create alerts|can still only view|may not change ad rules/g);
     const none = (platform: 'google' | 'meta') => ads(platform, { state: 'missing', customerId: null, name: null });
-    const row =
-      'Madison can read your ads, but it cannot make alerts. Press “Allow changes” and set “Ads” and “Accounts and profiles” to “Read and write”.';
+    const TO_ALLOW = 'To allow changes, choose “Read and write” for “Ads” and “Accounts and profiles” in Zernio.';
+    const row = `Madison can see your ads, but can’t create alerts or change anything. ${TO_ALLOW} Madison changes your ads only when you approve it, or by a rule that you set to automatic.`;
     beforeEach(() => {
       zernioLogin = { state: 'connected', workspaceName: 'Acme', mayWrite: false, connectedBy: 'u1' };
       alerts = [{ platform: 'google', customerId: '123', state: 'failed', nextTryAt: null, problem: NO_RIGHT }];
     });
 
-    it.each(['stored', 'still-read-only'])(
-      'at once after the way back (%s), with nothing chosen: a person can still choose',
-      async (result) => {
-        base = live({
-          cloud: true,
-          complete: false,
-          ads: [ads('google', { state: 'not_chosen', customerId: null, name: null }), none('meta')],
-        });
-        window.history.replaceState(null, '', `/setup?zernio=${result}`);
-        open();
-        expect(await screen.findByText(row)).toBeTruthy();
-        expect(said()).toHaveLength(1);
-        expect(screen.getAllByRole('button', { name: 'Allow changes' })).toHaveLength(1);
-        expect((screen.getByRole('button', { name: 'Choose ad account' }) as HTMLButtonElement).disabled).toBe(false);
-      },
-    );
+    it.each([
+      ['stored', row],
+      ['still-read-only', `Nothing changed. Madison can still only view your ads. ${TO_ALLOW}`],
+    ])('at once after the way back (%s), with nothing chosen: a person can still choose', async (result, says) => {
+      base = live({
+        cloud: true,
+        complete: false,
+        ads: [ads('google', { state: 'not_chosen', customerId: null, name: null }), none('meta')],
+      });
+      window.history.replaceState(null, '', `/setup?zernio=${result}`);
+      open();
+      expect(await screen.findByText(says)).toBeTruthy();
+      expect(said()).toHaveLength(1);
+      expect(screen.getAllByRole('button', { name: 'Allow changes' })).toHaveLength(1);
+      expect((screen.getByRole('button', { name: 'Choose ad account' }) as HTMLButtonElement).disabled).toBe(false);
+    });
 
     it('to a person with no ad account, who goes on without one', async () => {
       base = live({ cloud: true, complete: false, ads: [none('google'), none('meta')] });
@@ -789,7 +817,7 @@ describe('the set-up as a story', () => {
       expect(await screen.findByRole('button', { name: 'Continue without alerts' })).toBeTruthy();
       await new Promise((resolve) => setTimeout(resolve, 50));
       // "Ads" can be right already, and the other one not.
-      expect(screen.getByText(/set “Ads” and “Accounts and profiles” to “Read and write”/)).toBeTruthy();
+      expect(screen.getByText(/choose “Read and write” for “Ads” and “Accounts and profiles” in Zernio/)).toBeTruthy();
       expect(said()).toHaveLength(1);
       expect(screen.getAllByRole('button', { name: 'Allow changes' })).toHaveLength(1);
     });
@@ -813,7 +841,7 @@ describe('the set-up as a story', () => {
     zernioLogin = { state: 'connected', workspaceName: 'Acme', mayWrite: false, connectedBy: 'u1' };
     open();
     const last = await at(4, 'Your alerts are missing');
-    expect(within(last).getByText('Madison has no alerts yet, because it may only read in Zernio.')).toBeTruthy();
+    expect(within(last).getByText('Madison can see your ads, but can’t create alerts or change anything.')).toBeTruthy();
     expect(within(last).getAllByRole('button', { name: 'Allow changes' })).toHaveLength(1);
     expect(screen.queryByText('Madison is ready')).toBeNull();
     expect(screen.queryByText('First check')).toBeNull();
@@ -852,7 +880,7 @@ describe('the set-up as a story', () => {
       fail = () => resolve(Response.json({ error: 'Not now.' }, { status: 502 }));
     });
     vi.mocked(fetch).mockImplementation(async (input, init) => (String(input).startsWith(asked) ? noAnswer : fetchNow(input, init)));
-    const claims = () => screen.queryAllByText(/Madison is ready|First check|alerts are missing|no alerts yet/);
+    const claims = () => screen.queryAllByText(/Madison is ready|First check|alerts are missing|can’t create alerts/);
     open();
     const last = await at(4, 'The last step');
     expect(await within(last).findByLabelText('Loading the last step')).toBeTruthy();

@@ -2,6 +2,7 @@ import { isWorkspaceDeleted } from '../../db/workspace-deleted';
 import { randomUUID } from 'node:crypto';
 import { logger } from '../../logger';
 import { recordAudit } from '../audit-log';
+import { removeReadOnlyChoice, saveReadOnlyChoice } from '../repositories/read-only-choice.repository';
 import { findSecret } from '../repositories/secrets.repository';
 import { revokeZernioToken, type ZernioTokens } from './client';
 import { type FreshTokenOptions, freshZernioToken } from './fresh-token';
@@ -11,6 +12,7 @@ import { type LockingDb, takeLoginLock } from './lock';
 import {
   mayRead,
   mayWrite,
+  readOnlySince,
   readZernioLogin,
   removeZernioLogin,
   type StoredZernioLogin,
@@ -48,30 +50,45 @@ export const newZernioLogin = (
  *   the login that works now is not taken: a person who forgot the switch on Zernio's page must not stop every automation.
  * `sign-in`: they only signed in. It fills an empty place, renews a login of the same Zernio workspace that has ended, or adds the
  *   right to write. It never moves the workspace to another one of Zernio, and never replaces a login that works as well.
+ * `allow`: "Allow changes". As `connect`, and the right that it brings ends the choice of "Read only".
+ * `read-only`: "Change to read only" in Settings, the one way to less. Every later login keeps this choice until the right comes with
+ *   `allow`.
  */
-export type ConnectIntent = 'connect' | 'sign-in';
+export type ConnectIntent = 'connect' | 'sign-in' | 'allow' | 'read-only';
 /**
  * `kept`: the login of before stays, or there is still none because a person disconnected. `kept-may-write`: the same, because the new
- * one, of the same Zernio workspace, may write less. `kept-key`: the workspace works with its API key, which may be of another Zernio
- * workspace or may do more, and a sign-in does not change that. `no-ads`: the new login gives no access to accounts and ads, so it is of
- * no use to a workspace. `other-workspace`: this Madison is in use with another Zernio workspace (`mayTake`).
+ * one, of the same Zernio workspace, may write less. `kept-read-only`: the same, because the new one may write more, and an owner chose
+ * "Read only". `kept-key`: the workspace works with its API key, which may be of another Zernio workspace or may do more, and a sign-in
+ * does not change that. `no-ads`: the new login gives no access to accounts and ads, so it is of no use to a workspace.
+ * `other-workspace`: this Madison is in use with another Zernio workspace (`mayTake`).
  */
-export type ConnectOutcome = 'stored' | 'kept' | 'kept-may-write' | 'kept-key' | 'no-ads' | 'other-workspace';
+export type ConnectOutcome = 'stored' | 'kept' | 'kept-may-write' | 'kept-read-only' | 'kept-key' | 'no-ads' | 'other-workspace';
 
 const sameWorkspace = (a: ZernioLogin, b: ZernioLogin) => a.zernioWorkspaceId !== null && a.zernioWorkspaceId === b.zernioWorkspaceId;
 const otherWorkspace = (a: ZernioLogin, b: ZernioLogin) =>
   a.zernioWorkspaceId !== null && b.zernioWorkspaceId !== null && a.zernioWorkspaceId !== b.zernioWorkspaceId;
 
-/** `works`: the present login is connected, Zernio did not refuse its token, and this install can renew it. */
-function outcomeOf(current: StoredZernioLogin, next: ZernioLogin, intent: ConnectIntent, works: boolean): ConnectOutcome {
+/**
+ * `works`: the present login is connected, Zernio did not refuse its token, and this install can renew it. `readsOnly`: an owner chose
+ * "Read only".
+ */
+function outcomeOf(
+  current: StoredZernioLogin,
+  next: ZernioLogin,
+  intent: ConnectIntent,
+  { works, readsOnly }: { works: boolean; readsOnly: boolean },
+): ConnectOutcome {
   if (current.state === 'none') return 'stored';
+  const isAsked = intent !== 'sign-in';
   // A row that does not open may open again with the right MADISON_SECRET_KEY: only a person who asks for it replaces it.
-  if (!('login' in current)) return intent === 'connect' ? 'stored' : 'kept';
+  if (!('login' in current)) return isAsked ? 'stored' : 'kept';
+  // Also one that has ended: "Connect again" then asks Zernio for reading only.
+  if (readsOnly && mayWrite(next) && intent !== 'allow') return 'kept-read-only';
   // The right to write protects nothing here: `mayTake` allows this one only while Madison has no ad account and no rule, or when all of
   // them are in the new workspace, where the present login does not reach them.
-  if (intent === 'connect' && otherWorkspace(current.login, next)) return 'stored';
-  if (works && mayWrite(current.login) && !mayWrite(next)) return 'kept-may-write';
-  if (intent === 'connect') return 'stored';
+  if (isAsked && otherWorkspace(current.login, next)) return 'stored';
+  if (works && mayWrite(current.login) && !mayWrite(next) && intent !== 'read-only') return 'kept-may-write';
+  if (isAsked) return 'stored';
   if (!sameWorkspace(current.login, next)) return 'kept';
   return !works || (mayWrite(next) && !mayWrite(current.login)) ? 'stored' : 'kept';
 }
@@ -190,7 +207,8 @@ export async function connectZernioLogin(
       if (ended.has(login.consent)) throw new Error(OVER);
       const renewable = before !== null && before.failure?.why !== 'client' && options.clientOf(before.clientId) !== null;
       const works = current.state === 'connected' && renewable && before.accessToken !== refused;
-      let outcome = outcomeOf(current, login, intent, works);
+      const chosen = await readOnlySince(db, workspaceId, before);
+      let outcome = outcomeOf(current, login, intent, { works, readsOnly: chosen !== null });
       if (intent === 'sign-in' && current.state === 'none' && (await options.wasDisconnected?.(db))) outcome = 'kept';
       // Without a login, a stored key is what the workspace works with. A person who only signs in must not move it to another Zernio
       // workspace, nor take away the right to write (Zernio's page leaves that one off). Beside a login, also an ended one, no key is used.
@@ -201,6 +219,10 @@ export async function connectZernioLogin(
       if (outcome === 'stored' && !(await options.mayTake(db))) outcome = 'other-workspace';
       if (outcome === 'stored') {
         await storeZernioLogin(db, workspaceId, login, settings);
+        // Only the right itself ends the choice, and not a press on "Allow changes" that brought none.
+        const since = mayWrite(login) ? null : intent === 'read-only' ? login.connectedAt : chosen;
+        if (since === null) await removeReadOnlyChoice(db, workspaceId);
+        else await saveReadOnlyChoice(db, workspaceId, { since, zernioWorkspaceId: login.zernioWorkspaceId });
         const detail = { name: ZERNIO_LOGIN_NAME, zernioWorkspaceId: login.zernioWorkspaceId };
         await recordAudit(db, { workspaceId, action: 'key.changed', actorUserId: login.connectedBy, detail });
         await options.onStored?.(db);

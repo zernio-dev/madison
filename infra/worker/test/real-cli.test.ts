@@ -32,9 +32,10 @@ const NOWHERE = 'http://127.0.0.1:9';
 /** Runs the real CLI in a folder of its own. The sandbox's three hosts are one local server here, which passes each request to the hook. */
 /**
  * `root`: a folder that stays between the runs of one chat, as the saved HOME does; without it, each run has its own. `plain`: the first run
- * gets no folder of Madison, as before the cloud had one.
+ * gets no folder of Madison, as before the cloud had one. `silent`: a call to the model gets no answer. `env`: more of the CLI's environment.
  */
-function realCli(bin: string, container: () => FakeContainer, opts: { root?: string; plain?: boolean } = {}): Program {
+type RealCli = { root?: string; plain?: boolean; silent?: boolean; env?: Record<string, string> };
+function realCli(bin: string, container: () => FakeContainer, opts: RealCli = {}): Program {
   return async ({ exec, out, request, killed }) => {
     const root = opts.root ?? mkdtempSync(join(BASE, 'madison-real-cli-'));
     const home = join(root, 'home');
@@ -63,6 +64,7 @@ function realCli(bin: string, container: () => FakeContainer, opts: { root?: str
         headers,
         ...(body.length > 0 ? { body: new Uint8Array(body) } : {}),
       }).catch(() => new Response('refused', { status: 502 }));
+      if (opts.silent && host === AI_HOST) return;
       res.writeHead(answer.status, Object.fromEntries(answer.headers));
       res.end(Buffer.from(await answer.arrayBuffer()));
     });
@@ -95,7 +97,15 @@ function realCli(bin: string, container: () => FakeContainer, opts: { root?: str
       const child = spawn(argv[0]!, argv.slice(1), {
         cwd: work,
         // The sandbox has no Internet: here a call to any host but the three goes to a closed port.
-        env: { PATH: process.env.PATH, TMPDIR: temp, HTTP_PROXY: NOWHERE, HTTPS_PROXY: NOWHERE, NO_PROXY: '127.0.0.1', ...env },
+        env: {
+          PATH: process.env.PATH,
+          TMPDIR: temp,
+          HTTP_PROXY: NOWHERE,
+          HTTPS_PROXY: NOWHERE,
+          NO_PROXY: '127.0.0.1',
+          ...env,
+          ...opts.env,
+        },
         stdio: ['pipe', 'pipe', 'pipe'],
         // A process group of its own: the Gemini CLI starts itself again as a child, which a kill of the first process leaves alive.
         detached: true,
@@ -305,7 +315,7 @@ for (const provider of ['claude', 'codex', 'gemini'] as const) {
   const model = MODEL[provider];
 
   /** One chat turn on the real CLI: how it ended, what the chat says, and the model calls that left the hook. */
-  const turn = async (answer: (url: string, body: string) => Response, message = 'How are my ads doing?') => {
+  const turn = async (answer: (url: string, body: string) => Response, message = 'How are my ads doing?', opts: RealCli = {}) => {
     const h = harness({ deps: { modelChoice: async () => ({ provider, model: null }) } });
     h.upstream.answer = (url, body) => (url.includes('mcp.zernio.com') ? zernio(body) : answer(url, body));
     // The sandbox finds the skill files that a message names (filesThere).
@@ -315,7 +325,7 @@ for (const provider of ['claude', 'codex', 'gemini'] as const) {
       const skills = argv.slice(at + 3).filter((path) => path.startsWith('.claude/skills/'));
       return { code: 0, out: new TextEncoder().encode(skills.join('\n')) };
     };
-    h.container.programs = [realCli(bin!, () => h.container)];
+    h.container.programs = [realCli(bin!, () => h.container, opts)];
     assert.equal(await h.send('chat-1', message), null);
     await h.settle();
     return { h, calls: h.upstream.got.filter((call) => model.path.test(call.url)) };
@@ -358,12 +368,16 @@ for (const provider of ['claude', 'codex', 'gemini'] as const) {
         const never = await turn(busy);
         assert.deepEqual(models(never.h), ['gemini-3.8-flash', 'gemini-3.8-flash', 'gemini-3.5-flash-lite', 'gemini-3.5-flash-lite']);
         assert.match(never.h.socket.texts().at(-1)!, /^notice: Google is busy with this model\. Try again in a minute/);
+        // With no word from Google the program gives a call up, after a minute (here sooner), and that counts as a try too.
+        const silent = await turn((url) => model.answer(url), undefined, { silent: true, env: { GEMINI_API_HEADERS_TIMEOUT_MS: '500' } });
+        assert.deepEqual(models(silent.h), Array(3).fill('gemini-3.8-flash'));
+        assert.match(silent.h.socket.texts().at(-1)!, /^notice: Google did not answer\. Try again in a minute\./);
       },
     );
 
   if (provider === 'claude')
     test(
-      'claude: an organization that refuses a field of Claude Code gets its answer, with one new try a call',
+      'claude: an organization that refuses a field of Claude Code gets its answer, with one new try a run',
       { skip: !bin },
       async () => {
         const message = 'The requested features are not available for HIPAA-configured organizations: context_management.';
@@ -374,7 +388,8 @@ for (const provider of ['claude', 'codex', 'gemini'] as const) {
         assert.deepEqual(h.socket.texts(), ['user: How are my ads doing?', `assistant: ${ANSWER}`]);
         const sent = calls.filter((call) => hasField(call.body)).length;
         assert.ok(sent > 0, 'Claude Code does not send the field any more: then the new try can go');
-        assert.equal(calls.length, 2 * sent);
+        assert.equal(sent, 1);
+        assert.ok(calls.length > 1);
       },
     );
 

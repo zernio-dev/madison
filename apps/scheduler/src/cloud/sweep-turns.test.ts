@@ -5,7 +5,7 @@ import { drizzle } from 'drizzle-orm/pglite';
 import { migrate } from 'drizzle-orm/pglite/migrator';
 import { beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { madisonSweeps } from '@madison/core/db/schema/madison-sweeps';
-import { countEndedSweeps } from '@madison/core/madison/repositories/ended-sweeps';
+import { countEndedSweeps, findSecondCheck, listSecondChecks, nextSweepByHand } from '@madison/core/madison/repositories/ended-sweeps';
 import { SweepOverError, takeSweepTurn, whileSweepRuns } from '@madison/core/madison/repositories/sweep-turns.repository';
 import { finishSweep, insertRunningSweep } from '@madison/core/madison/repositories/sweeps.repository';
 import type { MadisonDb, SweepKind } from '@madison/core/madison/types';
@@ -131,6 +131,70 @@ describe('the turn of a queue message on an ad account', () => {
   it('the first delivery never takes a row of its own message: only one that comes again does', async () => {
     const first = await taken('m1', 0);
     expect(await take('m1', 1)).toMatchObject({ state: 'busy', runningId: first });
+  });
+
+  describe('the second try of a daily check', () => {
+    const second = { hour: at(180).toISOString(), of: HOUR.toISOString(), why: 'answer 503' };
+    const summary = { checks: {}, sources: {}, counts: { opened: 0, escalated: 0, resolved: 0, refreshed: 0 } };
+    const daily = { kind: 'daily', since: HOUR } as const;
+    const readNothing = async (messageId: string, minutes: number, note: typeof second | null, more: object = {}) => {
+      const sweepId = await taken(messageId, minutes, { ...daily, ...more });
+      await finishSweep(db, {
+        workspaceId: 'acme',
+        sweepId,
+        status: 'parked',
+        finishedAt: at(minutes + 1),
+        summary: { ...summary, ...(note && { second: note }) },
+        report: null,
+        error: 'every source failed',
+      });
+    };
+    const listed = (minutes: number) => listSecondChecks(db, { workspaceId: 'acme', now: at(minutes) });
+    const found = () => findSecondCheck(db, { ...ACCOUNT, kind: 'daily', since: HOUR });
+    const takeSecond = (messageId: string, minutes: number, again = false) =>
+      takeSweepTurn(db, {
+        ...ACCOUNT,
+        kind: 'daily',
+        trigger: 'cron',
+        now: at(minutes),
+        olderThan: at(minutes - 20),
+        turn: { messageId, again, since: HOUR, second },
+      });
+
+    it('is listed until a later daily check of the account began, whatever became of that one', async () => {
+      await readNothing('m1', 0, second);
+      await readNothing('m2', 1, null, { customerId: '222' });
+      expect([...(await listed(180))]).toEqual([['111', second]]);
+      expect(await found()).toEqual(second);
+      expect((await takeSecond('m3', 181)).state).toBe('taken');
+      expect((await listed(240)).size).toBe(0);
+      // Its process died: the message comes again by itself and still finds the note.
+      expect(await found()).toEqual(second);
+      expect((await takeSecond('m3', 182, true)).state).toBe('taken');
+      expect((await listed(241)).size).toBe(0);
+    });
+
+    it('counts as one check with the first one for a person who starts a check after it', async () => {
+      const byHand = (minutes: number) => nextSweepByHand(db, { ...ACCOUNT, kind: 'daily', now: at(minutes) });
+      await readNothing('m1', 0, second);
+      const turn = await takeSecond('m3', 181);
+      if (turn.state !== 'taken') throw new Error('not taken');
+      await end(turn.sweepId, 183);
+      expect(await byHand(260)).toBeNull();
+      await end(await taken('m5', 261, { kind: 'daily', since: at(240) }), 262);
+      expect(await byHand(330)).toEqual(expect.any(Date));
+    });
+
+    it('runs once: two messages for it, or a check that a person started meanwhile, make no third daily check', async () => {
+      await readNothing('m1', 0, second);
+      const turn = await takeSecond('m3', 181);
+      if (turn.state !== 'taken') throw new Error('not taken');
+      expect((await takeSecond('m4', 182)).state).toBe('busy');
+      await end(turn.sweepId, 183);
+      expect(await takeSecond('m4', 184)).toMatchObject({ state: 'ended' });
+      expect(await found()).toBeNull();
+      expect((await listed(240)).size).toBe(0);
+    });
   });
 
   it('a row that is older than any run can be gives its place to every message, and is told', async () => {

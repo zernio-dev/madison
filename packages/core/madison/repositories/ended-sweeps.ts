@@ -1,5 +1,6 @@
-import { and, count, desc, eq, gte, ne, or, sql } from 'drizzle-orm';
+import { and, count, desc, eq, gte, ne, or, type SQL, sql } from 'drizzle-orm';
 import { madisonSweeps } from '../../db/schema/madison-sweeps';
+import type { SecondCheck } from '../second-check';
 import type { MadisonDb, MadisonQueries, SweepKind } from '../types';
 
 /**
@@ -39,12 +40,51 @@ export async function countEndedSweeps(db: MadisonQueries, { since, ...sweeps }:
   return row?.total ?? 0;
 }
 
+const noteOfSecond = sql<SecondCheck | null>`${madisonSweeps.summary} -> 'second'`;
+
+/** The second try that the only ended daily sweep since `since` noted; null when it noted none, or when there are more: then the second one ran. */
+export async function findSecondCheck(db: MadisonDb, { since, ...sweeps }: SweepsOf & { since: Date }): Promise<SecondCheck | null> {
+  const rows = await db.select({ second: noteOfSecond }).from(madisonSweeps).where(endedSince(sweeps, since)).limit(2);
+  return rows.length === 1 ? rows[0]!.second : null;
+}
+
+/**
+ * The second tries of a workspace that still have to go, by ad account. Any later daily sweep of the account ends the note, also one that runs or
+ * died: its message comes again by itself.
+ */
+export async function listSecondChecks(
+  db: MadisonDb,
+  { workspaceId, now }: { workspaceId: string; now: Date },
+): Promise<Map<string, SecondCheck>> {
+  const rows = await db
+    .select({ customerId: madisonSweeps.customerId, second: noteOfSecond })
+    .from(madisonSweeps)
+    .where(
+      and(
+        eq(madisonSweeps.workspaceId, workspaceId),
+        eq(madisonSweeps.kind, 'daily'),
+        gte(madisonSweeps.startedAt, new Date(now.getTime() - 24 * HOUR_MS)),
+      ),
+    )
+    .orderBy(desc(madisonSweeps.startedAt));
+  const seen = new Set<string>();
+  const found = new Map<string, SecondCheck>();
+  for (const { customerId, second } of rows) {
+    if (!seen.has(customerId) && second) found.set(customerId, second);
+    seen.add(customerId);
+  }
+  return found;
+}
+
 /** The starts of the last `most` sweeps of the kind in the window, last first. */
-async function lastStarts(db: MadisonDb, { now, most, ...sweeps }: SweepsOf & { now: Date; most: number }): Promise<number[]> {
+async function lastStarts(
+  db: MadisonDb,
+  { now, most, onlyOf, ...sweeps }: SweepsOf & { now: Date; most: number; onlyOf?: SQL },
+): Promise<number[]> {
   const rows = await db
     .select({ startedAt: madisonSweeps.startedAt })
     .from(madisonSweeps)
-    .where(endedSince(sweeps, new Date(now.getTime() - WINDOW_MS)))
+    .where(and(endedSince(sweeps, new Date(now.getTime() - WINDOW_MS)), onlyOf))
     .orderBy(desc(madisonSweeps.startedAt))
     .limit(most);
   return rows.map(({ startedAt }) => startedAt.getTime());
@@ -62,7 +102,8 @@ export async function nextSweepPlace(db: MadisonDb, input: SweepsOf & { now: Dat
 /** When a person can start a sweep of the kind on the account again, if no planned one runs before; null: now. */
 export async function nextSweepByHand(db: MadisonDb, input: SweepsOf & { now: Date }): Promise<Date | null> {
   if (input.kind === 'hourly') return null;
-  const starts = await lastStarts(db, { ...input, most: MOST_BY_HAND });
+  // A daily check that noted a second try read nothing: the two count as one.
+  const starts = await lastStarts(db, { ...input, most: MOST_BY_HAND, onlyOf: sql`${noteOfSecond} is null` });
   const [last, first] = [starts[0], starts[MOST_BY_HAND - 1]];
   if (last === undefined || first === undefined) return null;
   // Not in the hour of the last one either: the queue runs a kind once in an hour.

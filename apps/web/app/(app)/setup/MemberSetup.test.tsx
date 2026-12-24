@@ -75,7 +75,7 @@ describe('the set-up page of a member', () => {
     );
     render(page(false));
     expect(await screen.findByText('Zernio')).toBeTruthy();
-    const said = 'Madison can read your ads, but it cannot make alerts. An owner allows it in Settings.';
+    const said = 'Madison can see your ads, but can’t create alerts or change anything. Ask an owner of the workspace to allow it.';
     expect(screen.queryAllByText(said)).toHaveLength(times);
     expect(screen.queryByRole('button')).toBeNull();
   });

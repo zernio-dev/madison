@@ -6,6 +6,7 @@ import {
   CapConfigError,
   capLabel,
   capNote,
+  capWords,
   effectiveCaps,
   parseOverrides,
   readCaps,
@@ -96,6 +97,23 @@ describe('the caps of one workspace', () => {
     expect(capLabel('turnsPerHour', 60)).toBe('60 chat turns per hour');
     expect(capLabel('infraUsdPerMonth', 2)).toBe('$2 of use per month');
     expect(capLabel('modelTokensPerDay', 2_000_000)).toBe('2,000,000 model tokens per day');
+  });
+
+  it('read in words that a person knows, one of a thing in the singular', () => {
+    expect([1, 60, 1200].map((value) => capWords('turnsPerHour', value))).toEqual([
+      '1 message an hour',
+      '60 messages an hour',
+      '1,200 messages an hour',
+    ]);
+    expect([1, 300].map((value) => capWords('turnsPerDay', value))).toEqual(['1 message a day', '300 messages a day']);
+    expect([0.5, 1, 2].map((value) => capWords('sandboxHoursPerDay', value))).toEqual([
+      '0.5 hours of agent time a day',
+      '1 hour of agent time a day',
+      '2 hours of agent time a day',
+    ]);
+    expect([1, 20].map((value) => capWords('jobRunsPerDay', value))).toEqual(['1 job a day', '20 jobs a day']);
+    expect([1, 200].map((value) => capWords('webFetchesPerDay', value))).toEqual(['1 web page a day', '200 web pages a day']);
+    expect(capWords('infraUsdPerMonth', 2)).toBe('$2 of use a month');
   });
 
   it('the token cap says on the admin page how cached input counts; the others have no note', () => {

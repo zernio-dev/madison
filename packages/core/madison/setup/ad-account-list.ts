@@ -88,7 +88,9 @@ const UNKNOWN_FOR_MS = 60 * 1000;
 /** The name is only for the look of a row: the page does not wait longer than this for it. */
 const WAIT_MS = 3000;
 const known = new Map<string, { name: string | null; until: number }>();
-const reading = new Map<string, Promise<string | null>>();
+/** Longer than every page of a long list takes. A hosted Madison can stop a read in the middle, and that one never ends. */
+const READ_FOR_MS = 2 * 60 * 1000;
+const reading = new Map<string, { read: Promise<string | null>; until: number }>();
 /** Reads that the page already waited for, and gave up on: later looks do not wait for them again. */
 const slow = new Set<string>();
 /** With the workspace of a hosted Madison: one process serves many, and none gets a name that only another one's key can read. */
@@ -117,7 +119,8 @@ export function knownAdAccountName(
  * The name of the ad account that Madison works on, as Zernio lists it. The settings hold the id and not the name, so it is read from
  * the list of the connection, one time in some minutes: the set-up page asks every few seconds, and a long list is many requests.
  * Null when Zernio does not list it or does not answer; when it is slow, the name that is out of date, if there is one, else null (the
- * read goes on and keeps its result). The page then shows the name of the connection. Calls for the same ad account share one read.
+ * read goes on and keeps its result). The page then shows the name of the connection. Calls for the same ad account share one read, until
+ * it is too old to end (`READ_FOR_MS`): then a new one takes its place.
  */
 export async function adAccountName(
   zernio: ZernioApi,
@@ -129,28 +132,31 @@ export async function adAccountName(
   const key = keyOf(platform, connectionId, customerId);
   const hit = known.get(key);
   if (hit && hit.until > Date.now()) return hit.name;
-  let read = reading.get(key);
+  const isOn = (one: Promise<string | null>) => reading.get(key)?.read === one;
+  const on = reading.get(key);
+  let read = on && on.until > Date.now() ? on.read : undefined;
   if (!read) {
+    slow.delete(key);
     const mine: Promise<string | null> = adAccountsOf(zernio, platform, connectionId, { until: customerId })
       .then(
         (list) => {
           const name = list.find((one) => one.customerId === customerId)?.name?.trim() || null;
-          if (reading.get(key) === mine) keep(key, name, true);
+          if (isOn(mine)) keep(key, name, true);
           return name;
         },
         () => {
           // A name that was good before stays while Zernio does not answer, and Madison tries again each minute.
-          if (reading.get(key) === mine) keep(key, hit?.name ?? null, false);
+          if (isOn(mine)) keep(key, hit?.name ?? null, false);
           return hit?.name ?? null;
         },
       )
       .finally(() => {
-        if (reading.get(key) === mine) {
+        if (isOn(mine)) {
           reading.delete(key);
           slow.delete(key);
         }
       });
-    reading.set(key, mine);
+    reading.set(key, { read: mine, until: Date.now() + READ_FOR_MS });
     read = mine;
   } else if (slow.has(key)) {
     return hit?.name ?? null;
@@ -163,7 +169,7 @@ export async function adAccountName(
   try {
     const name = await Promise.race([read, late]);
     // The read that is still on after the wait: later looks do not wait for it again. (A read that ended has left `reading` already.)
-    if (reading.get(key) === read) slow.add(key);
+    if (isOn(read)) slow.add(key);
     return name;
   } finally {
     clearTimeout(timer);

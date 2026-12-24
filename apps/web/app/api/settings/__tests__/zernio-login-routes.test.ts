@@ -7,6 +7,8 @@ const h = vi.hoisted(() => ({
   role: 'owner' as string | null,
   stored: 'none' as string,
   login: undefined as undefined | { zernioWorkspaceId: string | null; scope: string },
+  readOnlyChosen: false,
+  closeBar: vi.fn(),
   tryRules: vi.fn(),
   inWorkspace: vi.fn(),
   requireStaffApi: vi.fn(),
@@ -28,13 +30,23 @@ vi.mock('@madison/core/db/client', () => ({
 }));
 vi.mock('@madison/core/db', () => ({ getDb: () => ({}) }));
 vi.mock('@madison/core/madison/setup/cloud-keys', () => ({
+  closeRightBar: h.closeBar,
   readCloudKeys: async () => ({ canStore: true, zernioLogin: { state: 'none', workspaceName: null, mayWrite: false, connectedBy: null } }),
 }));
 vi.mock('@madison/core/madison', () => ({ tryFailedRulesAgain: h.tryRules }));
-vi.mock('@madison/core/madison/zernio-login/login', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('@madison/core/madison/zernio-login/login')>()),
-  readZernioLogin: async () => ({ state: h.stored, ...(h.login ? { login: h.login } : {}) }),
-}));
+vi.mock('@madison/core/madison/zernio-login/login', async (importOriginal) => {
+  const real = await importOriginal<typeof import('@madison/core/madison/zernio-login/login')>();
+  return {
+    ...real,
+    readZernioLoginStatus: async () => ({
+      state: h.stored,
+      zernioWorkspaceId: h.login?.zernioWorkspaceId ?? null,
+      mayWrite: h.login !== undefined && real.mayWrite(h.login),
+      readOnlyChosen: h.readOnlyChosen,
+    }),
+    readZernioLogin: async () => ({ state: h.stored, ...(h.login ? { login: h.login } : {}) }),
+  };
+});
 vi.mock('@madison/core/madison/zernio-login/identity', () => ({ readZernioIdentity: h.identity }));
 vi.mock('@madison/core/madison/zernio-login/hosted-login', () => ({
   connectHostedLogin: h.connect,
@@ -47,6 +59,7 @@ vi.mock('@madison/core/madison/zernio-login/client', async (importOriginal) => (
 }));
 
 import { GET } from '../zernio-login/callback/route';
+import { DELETE as CLOSE_BAR } from '../zernio-login/bar/route';
 import { MembersError } from '@madison/core/madison/members/members';
 import { DELETE, POST } from '../zernio-login/route';
 import { landingOf, startZernioConnect } from '@/libs/setup/zernio-connect';
@@ -82,8 +95,11 @@ const change = (method: 'POST' | 'DELETE', { body, origin = SITE as string | nul
   });
 
 /** The start: the address of Zernio's page, and the cookie of the browser. */
-async function begin(from: 'setup' | 'settings' | 'monitoring' | 'rules' = 'settings') {
-  const response = await POST(change('POST', { body: { from } }));
+async function begin(
+  from: 'setup' | 'settings' | 'monitoring' | 'rules' | 'chat' | 'brain' | 'accounts' = 'settings',
+  wish?: 'connect' | 'allow' | 'read-only',
+) {
+  const response = await POST(change('POST', { body: { from, ...(wish ? { wish } : {}) } }));
   expect(response.status).toBe(200);
   const url = new URL(((await response.json()) as { url: string }).url);
   const cookie = response.headers.get('set-cookie')!;
@@ -103,6 +119,7 @@ beforeEach(() => {
   h.role = 'owner';
   h.stored = 'none';
   h.login = undefined;
+  h.readOnlyChosen = false;
   h.inWorkspace.mockImplementation((_workspaceId: string, run: () => Promise<unknown>) => run());
   for (const [name, value] of Object.entries(SETTINGS)) vi.stubEnv(name, value);
   h.requireStaffApi.mockResolvedValue(OWNER);
@@ -110,6 +127,7 @@ beforeEach(() => {
   h.identity.mockResolvedValue(IDENTITY);
   h.connect.mockResolvedValue('stored');
   h.disconnect.mockResolvedValue('ended');
+  h.tryRules.mockResolvedValue(undefined);
   vi.spyOn(console, 'error').mockImplementation(() => undefined);
 });
 afterEach(() => {
@@ -132,8 +150,38 @@ describe('the start', () => {
     expect(url.toString()).not.toContain('cloud-secret');
   });
 
+  it('asks Zernio only for reading on the way down, and on each way but "Allow changes" while “Read only” is chosen', async () => {
+    const READS = 'accounts:read ads:read email';
+    const ALL = 'accounts:read accounts:write ads:read ads:write email';
+    const asked = async (wish: 'connect' | 'allow' | 'read-only') => (await begin('rules', wish)).url.searchParams.get('scope');
+    expect([await asked('connect'), await asked('allow'), await asked('read-only')]).toEqual([ALL, ALL, READS]);
+    h.readOnlyChosen = true;
+    expect([await asked('connect'), await asked('allow'), await asked('read-only')]).toEqual([READS, ALL, READS]);
+  });
+
+  it('closes the bar of the right for this owner only from a page of this app, and answers with the state', async () => {
+    const bar = (origin: string | null = SITE) =>
+      CLOSE_BAR(
+        new Request(`${SITE}/api/settings/zernio-login/bar`, {
+          method: 'DELETE',
+          headers: { host: 'madison.example', ...(origin ? { origin } : {}) },
+        }),
+      );
+    const answer = await bar();
+    expect(answer.status).toBe(200);
+    expect(await answer.json()).toMatchObject({ canChange: true, zernioLogin: { state: 'none' } });
+    expect(h.closeBar).toHaveBeenCalledExactlyOnceWith(expect.anything(), 'user-1');
+    expect((await bar('https://other.example')).status).toBe(403);
+    h.role = 'member';
+    expect((await bar()).status).toBe(403);
+    vi.stubEnv('MADISON_MODE', 'self-hosted');
+    expect((await bar()).status).toBe(404);
+    expect(h.closeBar).toHaveBeenCalledOnce();
+  });
+
   it('refuses a member, another site and a made-up page, and starts nothing', async () => {
     expect((await POST(change('POST', { body: { from: '//other.example' } }))).status).toBe(400);
+    expect((await POST(change('POST', { body: { from: 'setup', wish: 'sign-in' } }))).status).toBe(400);
     expect((await POST(change('POST', { body: { from: 'setup' }, origin: 'https://other.example' }))).status).toBe(403);
     expect((await DELETE(change('DELETE', { origin: null }))).status).toBe(403);
     h.role = 'member';
@@ -170,6 +218,9 @@ describe('the way back', () => {
     ['settings', '/settings'],
     ['monitoring', '/'],
     ['rules', '/rules'],
+    ['chat', '/chat'],
+    ['brain', '/brain'],
+    ['accounts', '/ad-accounts'],
   ] as const)('stores the login and lands on the page of the start: %s', async (from, page) => {
     const { state, cookie } = await begin(from);
     const landed = await back({ code: 'code-1', state }, cookie);
@@ -187,11 +238,12 @@ describe('the way back', () => {
   const READ = 'accounts:read ads:read';
   const WRITE = `${READ} accounts:write ads:write`;
   it.each([
-    ['the right to change ads', 'connected', 'zw-1', READ, WRITE, 'renewed', 1],
+    ['the right to change ads', 'connected', 'zw-1', READ, WRITE, 'now-may-write', 1],
     ['the same rights', 'connected', 'zw-1', WRITE, WRITE, 'renewed', 1],
     ['no right to change ads again', 'connected', 'zw-1', READ, READ, 'still-read-only', 0],
     ['a login that ended', 'reconnect', 'zw-1', READ, READ, 'renewed', 0],
-    ['a login that ended, now with the right', 'reconnect', 'zw-1', READ, WRITE, 'renewed', 1],
+    ['a login that ended, now with the right', 'reconnect', 'zw-1', READ, WRITE, 'now-may-write', 1],
+    ['a login that ended and had the right, now without it', 'reconnect', 'zw-1', WRITE, READ, 'now-read-only', 0],
     ['another Zernio workspace', 'connected', 'zw-2', READ, READ, 'stored', 0],
     ['a workspace that was not known', 'connected', null, READ, READ, 'stored', 0],
   ])('over a login of before: %s', async (_name, state, zernioWorkspaceId, had, gets, word, tries) => {
@@ -209,8 +261,32 @@ describe('the way back', () => {
     expect(h.tryRules.mock.invocationCallOrder[0]!).toBeGreaterThan(h.connect.mock.invocationCallOrder[0]!);
   });
 
+  it.each([
+    ['down', 'read-only', 'connected', WRITE, false, READ, 'now-read-only'],
+    ['down, after the login ended', 'read-only', 'reconnect', WRITE, false, READ, 'now-read-only'],
+    ['down, and it could only read before', 'read-only', 'connected', READ, false, READ, 'renewed'],
+    ['up', 'allow', 'connected', READ, true, WRITE, 'now-may-write'],
+    ['up, and Zernio gave no more', 'allow', 'connected', READ, true, READ, 'still-read-only'],
+    ['up after the login ended, and Zernio gave no more', 'allow', 'reconnect', READ, true, READ, 'still-read-only'],
+    ['up after a login with the right ended, and Zernio gave less', 'allow', 'reconnect', WRITE, false, READ, 'now-read-only'],
+    ['again after a login with the right ended, and Zernio gave less', 'connect', 'reconnect', WRITE, false, READ, 'now-read-only'],
+    ['again, with “Read only” chosen', 'connect', 'connected', READ, true, READ, 'renewed'],
+    ['again, with “Read only” chosen, after it ended', 'connect', 'reconnect', READ, true, READ, 'renewed'],
+  ] as const)(
+    '%s: what Zernio gave counts, and the wish is the one that was pressed',
+    async (_name, wish, state, had, chosen, gets, word) => {
+      h.stored = state;
+      h.readOnlyChosen = chosen;
+      h.login = { zernioWorkspaceId: 'zw-1', scope: had };
+      h.exchange.mockResolvedValue({ ok: true, tokens: { ...TOKENS, scope: gets } });
+      const start = await begin('settings', wish);
+      expect((await back({ code: 'code-1', state: start.state }, start.cookie)).to).toBe(`/settings?zernio=${word}`);
+      expect(h.connect).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ intent: wish }));
+    },
+  );
+
   it('says what came of it, in one of the fixed words', async () => {
-    for (const outcome of ['kept', 'kept-may-write', 'kept-key', 'no-ads']) {
+    for (const outcome of ['kept', 'kept-may-write', 'kept-read-only', 'kept-key', 'no-ads']) {
       h.connect.mockResolvedValue(outcome);
       const { state, cookie } = await begin();
       expect((await back({ code: 'code-1', state }, cookie)).to).toBe(`/settings?zernio=${outcome}`);

@@ -10,6 +10,7 @@ import { activeWorkspaceId } from '../active-workspace';
 import { recordAudit } from '../audit-log';
 import { cloudMode } from '../install-mode';
 import { KEY_FORM_HELP, KEY_PATTERNS } from '../providers/providers';
+import { readClosedBar, saveClosedBar } from '../repositories/access-bar.repository';
 import { readAnthropicKeyStatus, removeAnthropicKey, storeAnthropicKey } from '../secrets/anthropic-key';
 import { readModelChoice, readProviderKeyStatus, removeProviderKey, storeModelChoice, storeProviderKey } from '../secrets/provider-key';
 import { SealError, sealKeys } from '../secrets/seal';
@@ -100,21 +101,45 @@ async function readCloudModel(db: () => MadisonDb, env: Env): Promise<CloudModel
     : { provider: 'claude', model: null };
 }
 
-/** The workspace's Zernio login, as a page shows it. */
-async function readLogin(db: () => MadisonDb, env: Env): Promise<CloudZernioLogin> {
-  const { state, failure, zernioWorkspaceName, mayWrite, connectedBy } = await readZernioLoginStatus(db(), activeWorkspaceId(), env);
+/** The workspace's Zernio login, as a page shows it to this person. */
+async function readLogin(db: () => MadisonDb, env: Env, userId: string | null): Promise<CloudZernioLogin> {
+  const workspaceId = activeWorkspaceId();
+  const [login, closed] = await Promise.all([
+    readZernioLoginStatus(db(), workspaceId, env),
+    userId === null ? null : readClosedBar(db(), { workspaceId, userId }),
+  ]);
+  const { state, failure, zernioWorkspaceName, mayWrite, readOnlyChosen, rightMark, connectedBy } = login;
   const cannot = state === 'unreadable' || (state === 'connected' && failure?.why === 'client');
-  return { state: cannot ? 'unavailable' : state, workspaceName: zernioWorkspaceName, mayWrite, connectedBy };
+  return {
+    state: cannot ? 'unavailable' : state,
+    workspaceName: zernioWorkspaceName,
+    mayWrite,
+    readOnlyChosen,
+    barClosed: rightMark !== null && closed === rightMark,
+    connectedBy,
+  };
 }
 
-/** The state of the workspace's keys: set or not, and the last 4 characters. `canChange` is the caller's to add. */
+/** This person closes the bar about the missing right, for the login or the choice that is there now. It says nothing about what they want. */
+export async function closeRightBar(db: MadisonDb, userId: string, env: Env = process.env): Promise<void> {
+  requireCloud(env);
+  const workspaceId = activeWorkspaceId();
+  const { rightMark } = await readZernioLoginStatus(db, workspaceId, env);
+  if (rightMark !== null) await saveClosedBar(db, { workspaceId, userId }, rightMark);
+}
+
+/**
+ * The state of the workspace's keys: set or not, and the last 4 characters. `canChange` is the caller's to add. `userId`: who looks, for the
+ * bar that they closed.
+ */
 export async function readCloudKeys(
   db: () => MadisonDb,
   env: Env = process.env,
+  userId: string | null = null,
 ): Promise<Omit<CloudKeys, 'canChange'> & { zernioLogin: CloudZernioLogin }> {
   requireCloud(env);
   const [zernioLogin, zernio, anthropic, openai, gemini, model] = await Promise.all([
-    readLogin(db, env),
+    readLogin(db, env, userId),
     readZernioKeyStatus(db, env),
     readAnthropicKeyStatus(db, env),
     readProviderKeyStatus(db, 'openai', env),

@@ -1,5 +1,6 @@
 import type { SweepOrder } from '@madison/core/madison/services/sweep-queue';
-import { sweepMessageSchema } from './queue';
+import type { RulesOrder } from '@madison/core/madison/setup/rules-queue';
+import { rulesMessageSchema, sweepMessageSchema } from './queue';
 import { describe, expect, it, vi } from 'vitest';
 import { bindingSweepQueue, consumeMessageBatch } from './bindings';
 
@@ -26,5 +27,20 @@ describe('an order of the web app (a check by hand)', () => {
   it('passes the check of a message: both write to one queue', () => {
     const order: SweepOrder = { v: 1, workspaceId: 'w1', customerId: '123', hour: '2026-12-21T14:00:00.000Z', kinds: ['hourly'] };
     expect(sweepMessageSchema.parse(order)).toEqual(order);
+    const at = '2026-12-21T14:03:07.123Z';
+    const rules: RulesOrder = {
+      v: 1,
+      make: 'rules',
+      workspaceId: 'w1',
+      customerId: 'act_1',
+      at,
+      picked: true,
+      usualOn: null,
+      isNew: true,
+      check: false,
+    };
+    expect(rulesMessageSchema.parse(rules)).toEqual(rules);
+    // Neither is taken for the other.
+    expect([rulesMessageSchema.safeParse(order).success, sweepMessageSchema.safeParse(rules).success]).toEqual([false, false]);
   });
 });

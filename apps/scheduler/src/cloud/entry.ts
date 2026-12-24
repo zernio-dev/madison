@@ -3,6 +3,8 @@ import { redactUrlSecrets } from '@madison/errors/redact';
 import { logger as jsonLogger } from '@madison/core/logger';
 import { cloudMode } from '@madison/core/madison/install-mode';
 import { isWorkspaceDeleted } from '@madison/core/db/workspace-deleted';
+import { ApiError } from '@madison/core/api/errors';
+import { withRequestWorkspace } from '@madison/core/db/client';
 import { withRequestDatabase } from '@madison/core/db/request-database';
 import { getStaffDb, PgAuditLog, PgSpendLedger } from '@madison/core/limits/pg';
 import { readCaps } from '@madison/core/limits/policy';
@@ -16,7 +18,10 @@ import type { MadisonDb } from '@madison/core/madison/types';
 import type { WorkspaceChatRpc } from '@madison/core/madison/workspace-chat-rpc';
 import type { WorkspaceJobRpc } from '@madison/core/madison/workspace-job-rpc';
 import { sealKeys } from '@madison/core/madison/secrets/seal';
+import { setCloudSweepQueue } from '@madison/core/madison/services/sweep-queue';
 import { readModelState } from '@madison/core/madison/setup/model-state';
+import { runRulesOrder } from '@madison/core/madison/setup/rules-order';
+import { requireActiveWorkspace } from '@madison/core/madison/workspace-active';
 import { workspaceContext } from '@madison/core/madison/workspace-context';
 import { runInWorkspaceContext } from '@madison/core/madison/workspace-context-store';
 import { madisonWorkspace, withMadisonWorkspace } from '@madison/core/madison/workspaces';
@@ -28,6 +33,7 @@ import type { QueueBinding } from './bindings';
 import type { CloudSweepDeps, SweepTarget } from './consume';
 import { dispatchSweeps } from './dispatch';
 import { prepareJobPrompt, readJobInput } from './job-prompt';
+import { mayRunAgain } from './second-run';
 import { hourlyKillSwitch } from './kill-switch';
 import { closeJobRow, workflowJobHandOff, type JobPorts } from './jobs';
 import type { LimitAnswer, WorkspaceLimiter } from './limits';
@@ -71,6 +77,8 @@ export interface SchedulerBindings {
   /** What to do with Madison's late rules, and on which ad accounts (setup/spike-rule.ts). A Worker secret, as it names ad accounts. Not set: nothing. */
   LATE_RULES?: string;
   ZERNIO_URL?: string;
+  /** A Worker secret of the workflow cloud-stop: no rule is made while it says so (core's limits/service-stop.ts). A check asks the workspace's object, an order for alerts does not. */
+  MADISON_SERVICE_STOPPED?: string;
   /**
    * A Worker secret: opens each workspace's sealed Zernio key (madison/secrets/seal.ts). The scheduler passes it only to
    * `inWorkspaceContext`, and to the read of the workspace's choice of a model (setup/model-state.ts); the platform may also put it in `process.env` (nodejs_compat), as for the web app.
@@ -199,7 +207,7 @@ export function resolveInContext(settings: Record<string, string | undefined>, l
       return null;
     }
     const client = sourcesClient({ ZERNIO_STAFF_API_KEY: context.zernioKey, ZERNIO_URL: settings.ZERNIO_URL });
-    return { config, client: timedClient(client) };
+    return { config, client: timedClient(client), schedules: context.company.schedules };
   };
 }
 
@@ -216,6 +224,34 @@ function messageDb(workspaceId: string, settings: Record<string, string | undefi
   return workspaceStatementDb((run) => timed('database', () => inWorkspace(run)));
 }
 
+/**
+ * Makes the alerts of an order, in its workspace: with its settings of now, its Zernio login, and a `getDb()` that reads and writes only
+ * its rows (`withRequestWorkspace`), as in the request of the press.
+ */
+function makeRulesOf(
+  settings: Record<string, string | undefined>,
+  inWorkspace: ReturnType<typeof inWorkspaceContext>,
+): NonNullable<CloudSweepDeps['makeRules']> {
+  return (order, logger) =>
+    inWorkspace(order.workspaceId, () =>
+      withRequestWorkspace(
+        order.workspaceId,
+        async () => {
+          try {
+            await requireActiveWorkspace(settings);
+          } catch (error) {
+            // A status that could not be read is another error: the order comes again.
+            if (error instanceof ApiError && error.status === 403) return 'stopped';
+            throw error;
+          }
+          const target = await resolveInContext(settings, logger)(order);
+          return target?.config.enabled ? runRulesOrder({ order, config: target.config, log: logger }) : 'gone';
+        },
+        settings,
+      ),
+    );
+}
+
 /** The consumer's dependencies in the Worker. Each message runs in its workspace, with a database of that workspace. */
 export function cloudSweepDeps(bindings: SchedulerBindings, waitUntil: (work: Promise<unknown>) => void): CloudSweepDeps {
   const settings = settingsOf(bindings);
@@ -230,10 +266,16 @@ export function cloudSweepDeps(bindings: SchedulerBindings, waitUntil: (work: Pr
     createLogger: workerLogger,
     waitUntil,
   };
+  const inWorkspace = inWorkspaceContext(settings, secretKeys);
+  // For the one check that reads new alerts (setup/rules-order.ts).
+  setCloudSweepQueue(async (orders) => {
+    await bindings.SWEEPS.sendBatch(orders.map((body) => ({ body, contentType: 'json' as const })));
+  });
   return {
     runtime,
     workspaceDb: (workspaceId) => messageDb(workspaceId, settings),
-    inWorkspace: inWorkspaceContext(settings, secretKeys),
+    inWorkspace,
+    makeRules: makeRulesOf({ ...settings, MADISON_SERVICE_STOPPED: bindings.MADISON_SERVICE_STOPPED }, inWorkspace),
     resolve: resolveInContext(settings),
     limiter: durableObjectLimiter(bindings),
     handOff: workflowJobHandOff({ workflow: bindings.JOBS, settings: { ...settings, ...sealing } }),
@@ -305,8 +347,7 @@ export function cloudJobPorts(bindings: SchedulerBindings, withDatabase: <T>(run
   return {
     limiter: durableObjectLimiter(bindings),
     runner: {
-      runJob: (workspaceId, jobId, prompt, resultSchema) =>
-        bindings.WORKSPACE.getByName(workspaceId).runJob(workspaceId, jobId, prompt, resultSchema),
+      runJob: (workspaceId, ...call) => bindings.WORKSPACE.getByName(workspaceId).runJob(workspaceId, ...call),
     },
     // The input is read in the workspace; the brain's files after its transaction has ended.
     prepare: (job) =>
@@ -318,6 +359,11 @@ export function cloudJobPorts(bindings: SchedulerBindings, withDatabase: <T>(run
           logger,
         }),
         null,
+      ),
+    mayRunAgain: (job, model) =>
+      orGone(
+        inWorkspace(job.workspaceId, (db) => mayRunAgain(db, { job, model, accounts: madisonWorkspace(job.workspaceId).accounts })),
+        false,
       ),
     store: (job, agentJob) =>
       orGone(

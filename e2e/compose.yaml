@@ -20,7 +20,7 @@ services:
 
   # The other model providers, faked with no network and no real key (.github/fake-model): the page checks an OpenAI or Gemini key
   # against the fake model, and the agent runs the fake `codex` and `gemini` programs in place of the real ones, through the same
-  # settings that name the real ones (tests/14-onboarding-providers.spec.ts).
+  # settings that name the real ones (tests/14-onboarding-*.spec.ts).
   agent:
     environment:
       # Claude Code asks Anthropic for more than the model with a claude.ai login, and drops the made-up one of

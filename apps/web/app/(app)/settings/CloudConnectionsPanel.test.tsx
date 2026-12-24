@@ -105,7 +105,7 @@ describe('the connections in the cloud Settings', () => {
     for (const [name, word] of [
       ['Zernio', 'Key refused'],
       ['Claude', 'No key'],
-      ['Meta Ads', 'Login ended'],
+      ['Meta Ads', 'Connection ended'],
     ] as const) {
       const pill = (await row(name)).getByText(word);
       expect(pill.querySelector('svg')).toBeTruthy();
@@ -130,23 +130,41 @@ describe('the connections in the cloud Settings', () => {
     expect((await row('Zernio')).getByText('Checking…')).toBeTruthy();
     expect(screen.queryByText('No answer')).toBeNull();
     cleanup();
-    keys = keysOf({ zernioLogin: { state: 'connected', workspaceName: 'Acme', mayWrite: true, connectedBy: 'u1' } });
+    keys = keysOf({
+      zernioLogin: {
+        state: 'connected',
+        workspaceName: 'Acme',
+        mayWrite: true,
+        readOnlyChosen: false,
+        barClosed: false,
+        connectedBy: 'u1',
+      },
+    });
     show();
     expect((await row('Zernio')).getByText('Checking…')).toBeTruthy();
   });
 
   it('sends an owner to connect Zernio again where Zernio is a login', async () => {
     setup = setupOf({ zernio: 'no_key' });
-    keys = keysOf({ zernioLogin: { state: 'reconnect', workspaceName: 'Acme', mayWrite: true, connectedBy: 'u1' } });
+    keys = keysOf({
+      zernioLogin: {
+        state: 'reconnect',
+        workspaceName: 'Acme',
+        mayWrite: true,
+        readOnlyChosen: false,
+        barClosed: false,
+        connectedBy: 'u1',
+      },
+    });
     show();
 
-    expect((await row('Zernio')).getByText('Login ended')).toBeTruthy();
+    expect((await row('Zernio')).getByText('Connection ended')).toBeTruthy();
     expect((await row('Zernio')).getByRole('link', { name: 'Connect again' }).getAttribute('href')).toBe('/settings#zernio-login');
     cleanup();
     const none = { state: 'none', last4: null } as const;
     keys = keysOf({
       keys: { zernio: none, anthropic: set, openai: none, gemini: none },
-      zernioLogin: { state: 'none', workspaceName: null, mayWrite: false, connectedBy: null },
+      zernioLogin: { state: 'none', workspaceName: null, mayWrite: false, readOnlyChosen: false, barClosed: false, connectedBy: null },
     });
     show();
     const connect = (await row('Zernio')).getByRole('link', { name: 'Connect Zernio' });
@@ -154,9 +172,66 @@ describe('the connections in the cloud Settings', () => {
     expect(connect.textContent).toBe('Connect');
   });
 
+  it('gives an owner the button to allow changes beside "View only", and a member none', async () => {
+    const views = {
+      state: 'connected',
+      workspaceName: 'Acme',
+      mayWrite: false,
+      readOnlyChosen: false,
+      barClosed: true,
+      connectedBy: 'u1',
+    } as const;
+    const zernio = async () => (await row('Zernio')).queryByRole('button', { name: 'Allow changes' });
+    for (const readOnlyChosen of [false, true]) {
+      keys = keysOf({ zernioLogin: { ...views, readOnlyChosen } });
+      show();
+      expect((await row('Zernio')).getByText('View only')).toBeTruthy();
+      expect(await zernio()).toBeTruthy();
+      cleanup();
+    }
+    keys = keysOf({ canChange: false, zernioLogin: views });
+    show();
+    expect((await row('Zernio')).getByText('View only')).toBeTruthy();
+    expect(await zernio()).toBeNull();
+    cleanup();
+    keys = keysOf({ zernioLogin: { ...views, mayWrite: true } });
+    show();
+    expect((await row('Zernio')).getByText('Connected')).toBeTruthy();
+    expect(await zernio()).toBeNull();
+  });
+
+  it('goes to Zernio for the right from the row, and says there when Zernio does not open', async () => {
+    keys = keysOf({
+      zernioLogin: {
+        state: 'connected',
+        workspaceName: 'Acme',
+        mayWrite: false,
+        readOnlyChosen: true,
+        barClosed: false,
+        connectedBy: 'u1',
+      },
+    });
+    show();
+    const zernio = await row('Zernio');
+    const posts: unknown[] = [];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        posts.push([String(input), init?.method, JSON.parse(String(init?.body))]);
+        return Response.json({ error: 'Zernio does not answer. Try again.' }, { status: 502 });
+      }),
+    );
+    await userEvent.click(zernio.getByRole('button', { name: 'Allow changes' }));
+    expect(await zernio.findByText('Zernio does not answer. Try again.')).toBeTruthy();
+    expect(posts).toEqual([['/api/settings/zernio-login', 'POST', { from: 'settings', wish: 'allow' }]]);
+    expect(zernio.getByRole<HTMLButtonElement>('button', { name: 'Allow changes' }).disabled).toBe(false);
+  });
+
   it('goes to the key of a workspace that works with one and has no login', async () => {
     setup = setupOf({ zernio: 'wrong_key' });
-    keys = keysOf({ zernioLogin: { state: 'none', workspaceName: null, mayWrite: false, connectedBy: null } });
+    keys = keysOf({
+      zernioLogin: { state: 'none', workspaceName: null, mayWrite: false, readOnlyChosen: false, barClosed: false, connectedBy: null },
+    });
     show();
     expect((await row('Zernio')).getByRole('link', { name: 'Change key' }).getAttribute('href')).toBe('/settings#key-zernio');
   });

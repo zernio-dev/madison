@@ -26,7 +26,7 @@ describe('signInErrorMessage', () => {
   });
 
   it('says what to choose at Zernio, after a login that brought too little', () => {
-    expect(signInErrorMessage(LOGIN_KEPT)).toMatch(/on Zernio’s page set “Ads” and “Accounts and profiles” to “Read and write”\.$/);
+    expect(signInErrorMessage(LOGIN_KEPT)).toMatch(/“Ads” and “Accounts and profiles” need “Read and write” in Zernio\.$/);
     expect(signInErrorMessage(LOGIN_NO_ADS)).toMatch(/on Zernio’s page leave “Ads” and “Accounts and profiles” on\.$/);
   });
 

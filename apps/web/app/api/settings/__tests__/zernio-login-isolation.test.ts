@@ -43,11 +43,13 @@ import { storeZernioKey } from '@madison/core/madison/secrets/zernio-key';
 import type { MadisonDb } from '@madison/core/madison/types';
 import { withMadisonRequest, withMadisonWorkspace } from '@madison/core/madison/workspaces';
 import { chooseAdAccount } from '@madison/core/madison/setup/connect-ads';
-import { changeCloudKey, deleteCloudKey } from '@madison/core/madison/setup/cloud-keys';
+import { changeCloudKey, closeRightBar, deleteCloudKey, readCloudKeys } from '@madison/core/madison/setup/cloud-keys';
 import { workspaceContext } from '@madison/core/madison/workspace-context';
 import { runInWorkspaceContext } from '@madison/core/madison/workspace-context-store';
 import { connectHostedLogin, disconnectHostedLogin, neverConnected, readLoginToEnd } from '@madison/core/madison/zernio-login/hosted-login';
-import { readZernioLoginStatus } from '@madison/core/madison/zernio-login/login';
+import type { ConnectIntent } from '@madison/core/madison/zernio-login/connect';
+import type { LockingDb } from '@madison/core/madison/zernio-login/lock';
+import { readZernioLogin, readZernioLoginStatus, storeZernioLogin } from '@madison/core/madison/zernio-login/login';
 import { workspaceZernioCredential } from '@madison/core/madison/zernio-login/workspace-credential';
 
 const SETTINGS = {
@@ -150,13 +152,7 @@ const tokensOf = (name: string, minutes: number, scope = SCOPE) => ({
 const connect = (
   workspaceId: string,
   name: string,
-  {
-    minutes = 60,
-    intent = 'connect' as 'connect' | 'sign-in',
-    to = 'zw-1' as string | null,
-    userId = `owner-${workspaceId}`,
-    scope = SCOPE,
-  } = {},
+  { minutes = 60, intent = 'connect' as ConnectIntent, to = 'zw-1' as string | null, userId = `owner-${workspaceId}`, scope = SCOPE } = {},
 ) =>
   connectHostedLogin({
     workspaceId,
@@ -223,6 +219,7 @@ beforeEach(async () => {
   await asOwner(() => db.execute(sql`delete from madison_audit`));
   await asOwner(() => db.execute(sql`delete from madison_own_rules`));
   await asOwner(() => db.execute(sql`delete from madison_workspace_settings`));
+  await asOwner(() => db.execute(sql`delete from madison_state`));
 });
 afterEach(() => {
   vi.useRealTimers();
@@ -275,6 +272,87 @@ describe('the Zernio login of a hosted workspace, under row-level security', () 
     expect((await inRequest('a')).key).toBe('access-one');
     expect((await inRequest('b')).key).toBeNull();
     expect(zernio.revoked).toEqual(['refresh-two', 'refresh-three']);
+  });
+
+  describe('the bar about the missing right', () => {
+    const inside = <T>(workspaceId: string, run: (tx: MadisonDb) => Promise<T>) =>
+      runInWorkspaceContext({ workspaceId, company: {} as never, zernioKey: null }, () =>
+        withWorkspace(workspaceId, (tx) => run(tx as unknown as MadisonDb), SETTINGS),
+      );
+    const seenBy = async (userId: string, workspaceId = 'a') =>
+      (await inside(workspaceId, (tx) => readCloudKeys(() => tx, SETTINGS, userId))).zernioLogin;
+    const close = (userId: string, workspaceId = 'a') => inside(workspaceId, (tx) => closeRightBar(tx, userId, SETTINGS));
+
+    it('stays closed for the person who closed it and for this login, and for nobody else', async () => {
+      await connect('a', 'one', { scope: READ_ONLY });
+      await connect('b', 'two', { scope: READ_ONLY });
+      expect(await seenBy('owner-a')).toMatchObject({ mayWrite: false, readOnlyChosen: false, barClosed: false });
+      await close('owner-a');
+      expect((await seenBy('owner-a')).barClosed).toBe(true);
+      expect((await seenBy('owner-new')).barClosed).toBe(false);
+      expect((await seenBy('owner-b', 'b')).barClosed).toBe(false);
+      await close('owner-new');
+      expect([(await seenBy('owner-a')).barClosed, (await seenBy('owner-new')).barClosed]).toEqual([true, true]);
+      // A new login that only reads: the bar is there again.
+      await connect('a', 'three', { scope: READ_ONLY });
+      expect((await seenBy('owner-a')).barClosed).toBe(false);
+    });
+
+    it('closed is not “Read only on purpose”: a new login with the right brings it', async () => {
+      await connect('a', 'one', { scope: READ_ONLY });
+      await close('owner-a');
+      expect(await seenBy('owner-a')).toMatchObject({ readOnlyChosen: false });
+      expect(await connect('a', 'two', { intent: 'sign-in' })).toBe('stored');
+      expect(await seenBy('owner-a')).toMatchObject({ mayWrite: true, barClosed: false });
+    });
+
+    it('closed after “Change to read only” stays closed through later logins, of any owner', async () => {
+      await connect('a', 'one');
+      expect(await connect('a', 'down', { intent: 'read-only', scope: READ_ONLY })).toBe('stored');
+      await close('owner-a');
+      expect(await connect('a', 'again', { scope: READ_ONLY, userId: 'owner-new' })).toBe('stored');
+      expect(await seenBy('owner-a')).toMatchObject({ mayWrite: false, readOnlyChosen: true, barClosed: true });
+      // "Allow changes", and Zernio gave only reading: it is the same choice, closed by the same person.
+      expect(await connect('a', 'tried', { intent: 'allow', scope: READ_ONLY, userId: 'owner-new' })).toBe('stored');
+      expect(await seenBy('owner-a')).toMatchObject({ mayWrite: false, readOnlyChosen: true, barClosed: true });
+      expect(await connect('a', 'more', { intent: 'sign-in', userId: 'owner-new' })).toBe('kept-read-only');
+      expect(await connect('a', 'allowed', { intent: 'allow', userId: 'owner-new' })).toBe('stored');
+      expect(await seenBy('owner-a')).toMatchObject({ mayWrite: true, readOnlyChosen: false, barClosed: false });
+      // Each login that is not used has ended at Zernio.
+      expect(zernio.revoked).toEqual(['refresh-one', 'refresh-down', 'refresh-again', 'refresh-more', 'refresh-tried']);
+    });
+
+    it('“Read only” stays when an older Madison renews the login, which writes only the fields that it knows', async () => {
+      await connect('a', 'one');
+      await connect('a', 'down', { intent: 'read-only', scope: READ_ONLY });
+      await withWorkspace(
+        'a',
+        async (tx) => {
+          const own = tx as unknown as LockingDb;
+          const read = await readZernioLogin(own, 'a', SETTINGS);
+          if (!('login' in read)) throw new Error('no login');
+          const known = Object.fromEntries(Object.entries(read.login).filter(([name]) => name !== 'readOnlySince'));
+          await storeZernioLogin(own, 'a', { ...(known as typeof read.login), accessToken: 'access-renewed' }, SETTINGS);
+        },
+        SETTINGS,
+      );
+      expect((await inRequest('a')).key).toBe('access-renewed');
+      expect(await seenBy('owner-a')).toMatchObject({ mayWrite: false, readOnlyChosen: true });
+      expect(await connect('a', 'more', { intent: 'sign-in', userId: 'owner-new' })).toBe('kept-read-only');
+    });
+
+    it('“Read only” is of one workspace: another one has its own, and Disconnect takes only the own one', async () => {
+      for (const id of ['a', 'b']) {
+        await connect(id, `${id}-one`);
+        await connect(id, `${id}-down`, { intent: 'read-only', scope: READ_ONLY });
+      }
+      expect(await disconnectHostedLogin({ workspaceId: 'a', userId: 'owner-a', settings: SETTINGS })).toBe('ended');
+      expect(await seenBy('owner-a')).toMatchObject({ state: 'none', readOnlyChosen: false });
+      expect(await connect('a', 'a-two')).toBe('stored');
+      expect(await seenBy('owner-a')).toMatchObject({ mayWrite: true, readOnlyChosen: false });
+      expect(await seenBy('owner-b', 'b')).toMatchObject({ mayWrite: false, readOnlyChosen: true });
+      expect(await connect('b', 'b-two')).toBe('kept-read-only');
+    });
   });
 
   it('renews once for calls at the same moment', async () => {

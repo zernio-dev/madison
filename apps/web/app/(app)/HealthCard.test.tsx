@@ -26,7 +26,9 @@ function show(
     dailyJob = null,
     failedSources = [],
     nextAt = NEXT,
+    platform,
   }: {
+    platform?: 'google' | 'meta';
     forcing?: SweepKind | null;
     dailyRunning?: boolean;
     firstCheck?: FeedResponse['status']['firstCheck'];
@@ -47,7 +49,7 @@ function show(
     kinds: { hourly: kind, daily: { ...kind, running: dailyRunning, lastJob: dailyJob }, weekly: kind },
     jobs,
   };
-  render(<HealthCard status={status} generatedAt="2026-10-13T18:20:00.000Z" forcing={forcing} onForce={() => {}} />);
+  render(<HealthCard platform={platform} status={status} generatedAt="2026-10-13T18:20:00.000Z" forcing={forcing} onForce={() => {}} />);
 }
 
 beforeEach(() => vi.stubEnv('TZ', 'Europe/Madrid'));
@@ -62,6 +64,15 @@ describe('HealthCard', () => {
 
     expect(screen.getAllByRole('tab').map((tab) => tab.textContent)).toEqual(['Schedule', 'Status']);
     expect(screen.getByRole('tab', { name: 'Schedule' }).getAttribute('aria-selected')).toBe('true');
+  });
+
+  it('says whose checks these are where there is more than one ad account', () => {
+    show([check({})]);
+    expect(screen.getByRole('heading', { name: 'Checks' }).textContent).toBe('Checks');
+    cleanup();
+    show([check({})], { platform: 'meta' });
+    // The header has room for the name of the platform only.
+    expect(screen.getByRole('heading', { name: 'Checks of Meta Ads' }).textContent).toBe('Meta Ads');
   });
 
   it('says a schedule that is off has no next run', () => {

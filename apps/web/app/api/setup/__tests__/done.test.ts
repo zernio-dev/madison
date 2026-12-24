@@ -78,7 +78,7 @@ describe('POST /api/setup/done', () => {
       h.readSetup.mockResolvedValue({ ...READY, ...missing });
       const refused = await POST(request());
       expect(refused.status).toBe(409);
-      expect((await refused.json()).error).toContain('not finished');
+      expect(await refused.json()).toMatchObject({ error: expect.stringContaining('not finished'), details: { reason: 'not_connected' } });
     }
     expect(h.markSetupDone).not.toHaveBeenCalled();
     expect(h.requestSweep).not.toHaveBeenCalled();

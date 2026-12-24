@@ -6,7 +6,7 @@ import type { AgentJobOutcome } from '@madison/core/madison/services/apply-agent
 import { readModelState } from '@madison/core/madison/setup/model-state';
 import { JOB_LIMIT, storedJobError } from '@madison/core/madison/stored-errors';
 import type { AgentJobKind, MadisonDb } from '@madison/core/madison/types';
-import type { JobResultSchema, JobRunAnswer, WorkspaceJobRpc } from '@madison/core/madison/workspace-job-rpc';
+import type { JobModel, JobResultSchema, JobRunAnswer, WorkspaceJobRpc } from '@madison/core/madison/workspace-job-rpc';
 import { errorForLog, hasErrorId } from '@madison/errors';
 import { checkJobConsistency, fitJobResult, forModel, JOB_KINDS } from '@madison/jobs';
 import type { JobHandOff, RunLogger } from '../run-scheduled';
@@ -46,6 +46,8 @@ export interface JobPorts {
   prepare: (job: AgentJobParams) => Promise<JobPrompt>;
   /** Stores the finished job (core's applyAgentJobOutcome). */
   store: (job: AgentJobParams, agentJob: AgentJob) => Promise<AgentJobOutcome>;
+  /** Whether a job that found its model busy may still run once more (second-run.ts). False when its workspace is gone. */
+  mayRunAgain: (job: AgentJobParams, model: JobModel) => Promise<boolean>;
   /** Closes the job's row when the job does not end well (`closeJobRow`). */
   close: (job: AgentJobParams, close: JobClose) => Promise<void>;
   logger: Pick<RunLogger, 'info' | 'warn'>;
@@ -76,11 +78,24 @@ const MAX_SLEEP_MS = 24 * 60 * 60 * 1000;
  * and run the agent a second time.
  */
 const CAP_WAIT_AFTER_RUN_MS = 13 * 24 * 60 * 60 * 1000;
-/** Answers `busy` (another job runs, or a chat holds the rest of the day's time) before the job ends as not accepted, and the wait after each. */
-export const MAX_BUSY_WAITS = 12;
-const BUSY_WAIT_MS = 10 * 60 * 1000;
+/**
+ * How long a job waits for the sandbox in all, after answers `busy` (another job runs, or a chat holds the rest of the day's time), before it
+ * ends as not accepted. Two hours are about 120 tries of three steps, and a Workflow can have 10,000.
+ */
+const BUSY_LIMIT_MS = 2 * 60 * 60 * 1000;
+/**
+ * The wait after each: 60 to 90 seconds, of its own for each job. Nobody wakes a job when the place is free, and a report often takes a minute,
+ * so a long wait would leave the place empty.
+ */
+export const busyWaitMs = (jobId: string): number => 60_000 + Math.floor(spreadMs(jobId) / 10);
 /** Jobs that wake at the same time wake up to this much apart (`spreadMs`). */
 const SPREAD_MS = 5 * 60 * 1000;
+/** How long after a run that found its model busy the job runs once more, plus the job's spread. A provider is busy for minutes, and the next check comes in an hour. */
+const BUSY_MODEL_WAIT_MS = 30 * 60 * 1000;
+/** The second run starts at most this long after the first one, whatever holds it. `mayRunAgain` also looks at the time since the job was asked for. */
+const SECOND_RUN_WITHIN_MS = 75 * 60 * 1000;
+/** The call that begins a sleep takes a moment: its end must not pass meanwhile. */
+const SHORTEST_SLEEP_MS = 2_000;
 /** The wait before the second try to store a job's row; three times as long before the third. */
 const HAND_OFF_AGAIN_MS = 5_000;
 /**
@@ -172,6 +187,7 @@ async function runJobSteps({
   if (!prepared) return closed('not-accepted', 'the job or its sweep is gone');
   // Refused as madison-agentd refuses it: the row closes as failed, so the next sweep does not ask again at once.
   if ('refused' in prepared) return closed('failed', prepared.refused);
+  let { input } = prepared;
   let answer: JobRunAnswer;
   if ('empty' in prepared) answer = { status: 'done', result: prepared.empty };
   else {
@@ -188,7 +204,18 @@ async function runJobSteps({
     // Before any run the agent never ran. After one it may have: a `busy` answer can be this job's own run, and its
     // status does not say which (only its text does), so a chat's `busy` closes as failed too.
     if ('capsRefused' in ran) return closed(ran.sent ? 'failed' : 'not-accepted', `${JOB_LIMIT}${ran.capsRefused}`);
-    answer = ran;
+    answer = ran.answer;
+    if (answer.status === 'failed' && answer.busyModel) {
+      const second = await runOnceMore({
+        job,
+        step,
+        ports,
+        waits,
+        first: { ...ran, model: answer.busyModel },
+        schema: forModel(kind.result),
+      });
+      if (second) ({ answer, input } = second);
+    }
   }
   if (answer.status !== 'done') {
     // `busy` for 2 hours or more: the object runs a job for 15 minutes at most, so this is almost always another run's.
@@ -201,7 +228,7 @@ async function runJobSteps({
   }
   const { result } = answer;
   const outcome = await step.do('store the result', async () => {
-    const stored = await ports.store(job, agentJobOf({ job, input: prepared.input, result, now: new Date(), logger: ports.logger }));
+    const stored = await ports.store(job, agentJobOf({ job, input, result, now: new Date(), logger: ports.logger }));
     // In the step: a Workflow that the platform runs again does not log it twice.
     const context = { jobId: job.jobId, kind: job.kind, workspaceId: job.workspaceId, ...stored };
     ports.logger.info(stored.applied ? 'Agent job stored' : 'Agent job result not stored', context);
@@ -209,6 +236,15 @@ async function runJobSteps({
   });
   if (!outcome.applied && LEFT_OPEN.has(outcome.reason)) return closed('failed', `the result was not stored: ${outcome.reason}`);
   return { status: 'stored', outcome };
+}
+
+/**
+ * Sleeps until then, or goes on when that time has passed: the platform throws for a sleep in the past, and the start after a restart can come
+ * later than the end of a short sleep. The step names are all different, so a sleep that is left out moves no other step.
+ */
+async function sleepUntil(step: JobWorkflowStep, name: string, wake: number): Promise<void> {
+  const now = Date.now();
+  if (wake > now) await step.sleepUntil(name, new Date(Math.max(wake, now + SHORTEST_SLEEP_MS)));
 }
 
 const closed = (status: JobClose['status'], error: string): JobEnd => ({ status: 'closed', close: { status, error } });
@@ -243,7 +279,7 @@ function capWaits(job: AgentJobParams, step: JobWorkflowStep): CapWaits {
     if (!retryAt || stalls >= MAX_CAP_STALLS || sleeps >= MAX_CAP_SLEEPS) return reason;
     promised = Date.parse(retryAt);
     const wake = Math.min(promised, asked + MAX_SLEEP_MS) + spreadMs(job.jobId);
-    await step.sleepUntil(`wait for the cap ${sleeps++}`, new Date(wake));
+    await sleepUntil(step, `wait for the cap ${sleeps++}`, wake);
     return null;
   };
   return { wait, allowed: () => void (promised = null) };
@@ -288,7 +324,8 @@ async function waitForCaps({
  * refusal never holds back the answer of a run that went out. While another run is in the way (`busy`), it waits and asks
  * again. After a run went out, it waits for the caps only while the object still keeps the answer (CAP_WAIT_AFTER_RUN_MS).
  * `capsRefused`: the caps ended the job; `sent` says a `runJob` of it went out before, so the agent may have run.
- * `progress.agentStarted` is set just before the first run step.
+ * `progress.agentStarted` is set just before the first run step. `again`: the second run of the job (`runOnceMore`), which has steps of its own
+ * names, and starts before `until` or not at all.
  */
 async function runInSandbox({
   job,
@@ -299,6 +336,7 @@ async function runInSandbox({
   waits,
   prompt,
   schema,
+  again,
 }: {
   job: AgentJobParams;
   step: JobWorkflowStep;
@@ -308,21 +346,84 @@ async function runInSandbox({
   waits: CapWaits;
   prompt: string;
   schema: JobResultSchema;
-}): Promise<JobRunAnswer | { capsRefused: string; sent: boolean }> {
+  again?: { model: JobModel; until: number; wanted: () => Promise<boolean> };
+}): Promise<{ answer: JobRunAnswer; at: string } | { capsRefused: string; sent: boolean }> {
   const checks = { n: 0 };
-  let deadline: number | null = null;
+  const names = again ? ' again' : '';
+  let deadline: number | null = again?.until ?? null;
+  const busyWait = busyWaitMs(job.jobId);
   for (let attempt = 0; ; attempt++) {
-    const caps = await waitForCaps({ job, step, limiter, waits, name: 'check the caps before run', checks, deadline });
+    const caps = await waitForCaps({ job, step, limiter, waits, name: `check the caps before run${names}`, checks, deadline });
     if (caps) return { capsRefused: caps, sent: attempt > 0 };
+    // The wait for the place can be long: the job is looked at again just before each start.
+    if (again && !(await step.do(`look at the job before run again ${attempt}`, again.wanted)))
+      return { answer: { status: 'not-started', error: 'not wanted any more' }, at: new Date().toISOString() };
     progress.agentStarted = true;
-    const { answer, at } = await step.do(`run the job ${attempt}`, AGENT_STEP, async () => ({
-      answer: jobRunAnswerOf(await runner.runJob(job.workspaceId, job.jobId, prompt, schema)),
+    const { answer, at } = await step.do(`run the job${names} ${attempt}`, AGENT_STEP, async () => ({
+      answer: jobRunAnswerOf(await runner.runJob(job.workspaceId, job.jobId, prompt, schema, ...(again ? [again.model] : []))),
       at: new Date().toISOString(),
     }));
-    if (answer.status !== 'busy' || attempt + 1 >= MAX_BUSY_WAITS) return answer;
+    const wake = Date.parse(at) + busyWait;
+    if (answer.status !== 'busy' || (attempt + 1) * busyWait > BUSY_LIMIT_MS || (again && wake > again.until)) return { answer, at };
     deadline ??= Date.parse(at) + CAP_WAIT_AFTER_RUN_MS;
-    await step.sleepUntil(`wait for the sandbox ${attempt}`, new Date(Date.parse(at) + BUSY_WAIT_MS + spreadMs(job.jobId)));
+    await sleepUntil(step, `wait for the sandbox${names} ${attempt}`, wake);
   }
+}
+
+/**
+ * The second and last run of a job whose first one found its model busy and did nothing. It waits in the Workflow, holds no sandbox meanwhile,
+ * and goes on after a new version of the Worker. Before it, all is asked again: the job (`mayRunAgain`), its input, the caps, and in the
+ * object the model and the token limit of the workspace. Null: it did not run, and the first answer counts.
+ */
+async function runOnceMore({
+  job,
+  step,
+  ports,
+  waits,
+  first,
+  schema,
+}: {
+  job: AgentJobParams;
+  step: JobWorkflowStep;
+  ports: JobPorts;
+  waits: CapWaits;
+  first: { model: JobModel; at: string };
+  schema: JobResultSchema;
+}): Promise<{ answer: JobRunAnswer; input: unknown } | null> {
+  const { model } = first;
+  const at = Date.parse(first.at);
+  const wake = at + BUSY_MODEL_WAIT_MS + spreadMs(job.jobId);
+  await sleepUntil(step, 'wait for the busy model', wake);
+  const run = async (): Promise<{ answer: JobRunAnswer; input: unknown } | string> => {
+    const prepared = await step.do('build the prompt again', async () =>
+      (await ports.mayRunAgain(job, model)) ? ports.prepare(job) : null,
+    );
+    if (!prepared) return 'not wanted any more';
+    if ('refused' in prepared) return 'its input is too large';
+    if ('empty' in prepared) return { answer: { status: 'done', result: prepared.empty }, input: prepared.input };
+    const ran = await runInSandbox({
+      job,
+      step,
+      progress: { agentStarted: true },
+      runner: ports.runner,
+      limiter: ports.limiter,
+      waits,
+      prompt: prepared.prompt,
+      schema,
+      again: { model, until: at + SECOND_RUN_WITHIN_MS, wanted: () => ports.mayRunAgain(job, model) },
+    });
+    if ('capsRefused' in ran) return 'a limit of the workspace';
+    // It never ran: the text of the first run says what happened.
+    if (ran.answer.status === 'busy' || ran.answer.status === 'not-started') return ran.answer.status;
+    return { answer: ran.answer, input: prepared.input };
+  };
+  const second = await run();
+  const result = typeof second === 'string' ? second : second.answer.status;
+  await step.do('log the second run', async () => {
+    const { workspaceId, jobId, kind } = job;
+    ports.logger.info('Second try of a report', { workspaceId, jobId, kind, reason: `${model.provider} was busy`, result });
+  });
+  return typeof second === 'string' ? null : second;
 }
 
 /**
@@ -333,9 +434,19 @@ export function jobRunAnswerOf(answer: unknown): JobRunAnswer {
   const value = answer && typeof answer === 'object' ? (answer as Record<string, unknown>) : {};
   if (value.status === 'done' && 'result' in value) return { status: 'done', result: value.result };
   if ((value.status === 'failed' || value.status === 'not-started' || value.status === 'busy') && typeof value.error === 'string')
-    return { status: value.status, error: value.error.slice(0, 500), ...(value.plain === true ? { plain: true as const } : {}) };
+    return {
+      status: value.status,
+      error: value.error.slice(0, 500),
+      ...(value.plain === true ? { plain: true as const } : {}),
+      ...(isJobModel(value.busyModel) ? { busyModel: { provider: value.busyModel.provider, model: value.busyModel.model } } : {}),
+    };
   return { status: 'failed', error: 'The workspace object answered the job in another shape' };
 }
+
+const isJobModel = (value: unknown): value is JobModel => {
+  const { provider, model } = (value ?? {}) as Record<string, unknown>;
+  return ['claude', 'codex', 'gemini'].includes(provider as string) && (model === null || typeof model === 'string');
+};
 
 /**
  * The finished job as core stores it, from the sandbox's answer, checked as madison-agentd checks it: text and lists

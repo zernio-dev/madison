@@ -1,7 +1,7 @@
 'use client';
 
 import { useViewerTimeZone } from '@/hooks/use-viewer-time-zone';
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { LoaderCircle } from '@/components/shell/madison-icons';
 import { RefreshCw } from '@/components/ui/icons';
@@ -13,6 +13,7 @@ import { Skeleton } from '@/components/ui/skeleton';
 import { toast } from '@/components/ui/sonner';
 import { SubNav, type SubNavItem } from '@/components/ui/sub-nav';
 import { Tooltip } from '@/components/ui/tooltip';
+import { PlatformTile } from '@/libs/platform-icons';
 import { LONG_LIMIT_MS } from '@/libs/timed-fetch';
 import { CampaignSheet } from './CampaignSheet';
 import { type CheckProblem, CheckProblemNotice, checkProblemOf } from './CheckProblem';
@@ -24,7 +25,14 @@ import { DEFAULT_MONITOR, MonitoringTab, type MonitorState, type MonitorView } f
 import { PlatformTabs } from './filters';
 import { NoModelGiven, useModelNeed } from './model-provider/model-need';
 import type { MadisonPlatform } from '@madison/core/madison/config';
-import { ALL_PLATFORMS, PlatformProvider, type PlatformView } from './platform';
+import {
+  ALL_PLATFORMS,
+  MADISON_PLATFORM_ICONS,
+  MADISON_PLATFORM_LABELS,
+  PlatformProvider,
+  type PlatformView,
+  useWatchedAccounts,
+} from './platform';
 import { OPEN_ONLY } from './ProblemsPanel';
 import { ALL, ErrorBanner, getJson, ListSkeleton, MADISON_QUERY_KEY, POLLING, postJson } from './paged-list';
 import { endOfChecks, nextByItself, NoDataError, type CheckEnd } from './queued-check';
@@ -160,14 +168,32 @@ export function MadisonDashboard({ cloud = false }: { cloud?: boolean }) {
   const sweeping = force.isPending || isSweeping(feed.data);
   const data = feed.data;
   const error = feed.error;
-  /** The card of the checks is in Runs, so the top of the page has a way to it, which says when one failed. */
-  const notRun = data?.status.checks.filter(({ state }) => state === 'skipped').length ?? 0;
+  /** The card of the checks is in Runs, so the top of the page has a way to it, which says when one failed, on any ad account in view. */
+  const missed = data?.accounts.filter(({ checksNotRun }) => checksNotRun) ?? [];
+  const notRun = missed.reduce((sum, { checksNotRun = 0 }) => sum + checksNotRun, 0);
+  const missedOn = (data?.accounts.length ?? 0) > 1 ? missed.map((account) => account.platform) : [];
   const ran = (data?.status.checks.some(({ state }) => state === 'ok') && !data.status.unwatched) ?? false;
   const lists = useRef<HTMLDivElement>(null);
+  const scrollToLists = () => lists.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
   const showTab = (next: Tab) => {
     setTab(next);
-    lists.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    scrollToLists();
   };
+  /** The platform whose checks a press opened: its feed loads first, and the lists are not on the page until then. */
+  const opening = useRef<PlatformView | null>(null);
+  useEffect(() => {
+    if (!data) return;
+    if (opening.current === platform) scrollToLists();
+    opening.current = null;
+  }, [data, platform]);
+  /** The card in Runs is of one ad account, so the press picks the first one with a check that did not run. */
+  const openChecks = () => {
+    if (sweeping || missedOn.length === 0) return showTab('runs');
+    opening.current = missedOn[0];
+    setPlatform(missedOn[0]);
+    setTab('runs');
+  };
+  const twoAccounts = useWatchedAccounts().length > 1;
   const openSignalsOf = (campaignId: string) => {
     setMonitorState((state) => ({ ...state, ...WHOLE_ACCOUNT, ...AS_CHARTED, campaignId }));
     if (selected) setPlatform(selected.platform);
@@ -185,7 +211,7 @@ export function MadisonDashboard({ cloud = false }: { cloud?: boolean }) {
     <div className="flex items-center gap-2 sm:ml-auto">
       {data ? <span className="text-xs text-muted-foreground">Updated {formatClock({ iso: data.generatedAt, timeZone })}</span> : null}
       {data ? (
-        <Button variant="outline" size="sm" onClick={() => showTab('runs')}>
+        <Button variant="outline" size="sm" onClick={openChecks}>
           {sweeping ? (
             <LoaderCircle className="size-3.5 animate-spin" aria-hidden />
           ) : (
@@ -194,7 +220,21 @@ export function MadisonDashboard({ cloud = false }: { cloud?: boolean }) {
               aria-hidden
             />
           )}
+          {sweeping || missedOn.length === 0 ? null : (
+            // On a narrow phone the words need the room.
+            <span className="inline-flex shrink-0 items-center gap-0.5 max-[389px]:hidden" aria-hidden>
+              {missedOn.map((one) => (
+                <PlatformTile key={one} platform={MADISON_PLATFORM_ICONS[one]} size="sm" />
+              ))}
+            </span>
+          )}
           {sweeping ? 'Checks running' : notRun === 0 ? 'Checks' : notRun === 1 ? '1 check did not run' : `${notRun} checks did not run`}
+          {sweeping || missedOn.length === 0 ? null : (
+            <>
+              {' '}
+              <span className="sr-only">on {missedOn.map((one) => MADISON_PLATFORM_LABELS[one]).join(' and ')}</span>
+            </>
+          )}
         </Button>
       ) : null}
       <Tooltip content="Refresh">
@@ -270,6 +310,7 @@ export function MadisonDashboard({ cloud = false }: { cloud?: boolean }) {
                     state={monitorState}
                     checks={
                       <HealthCard
+                        platform={twoAccounts ? data.accounts[0].platform : undefined}
                         status={data.status}
                         generatedAt={data.generatedAt}
                         forcing={force.isPending ? force.variables : null}

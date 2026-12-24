@@ -27,7 +27,7 @@ import { madisonSweeps } from '@madison/core/db/schema/madison-sweeps';
 import { nextSweepPlace } from '@madison/core/madison/repositories/ended-sweeps';
 import { dropSweepOrders, readFirstOrders, readSweepOrders } from '@madison/core/madison/repositories/sweep-orders';
 import { findFirstGoodSweeps } from '@madison/core/madison/repositories/sweeps.repository';
-import { startFirstChecks } from '@madison/core/madison/services/first-check';
+import { hadFirstChecks, startFirstChecks } from '@madison/core/madison/services/first-check';
 import { queueFirstCheck, queueSweep, setCloudSweepQueue, type SweepOrder } from '@madison/core/madison/services/sweep-queue';
 import type { MadisonDb } from '@madison/core/madison/types';
 
@@ -141,6 +141,21 @@ it('starts the first check of the set-up once, for two saves and a press, and no
   await pg.execute(sql`delete from madison_state`);
   setCloudSweepQueue(null);
   await expect(startFirstChecks()).resolves.toBeUndefined();
+});
+
+it('knows that the first check ran once each ad account had one that ended, well or not', async () => {
+  const check = { workspaceId: 'w1', kind: 'hourly' as const, trigger: 'cron' as const, startedAt: new Date() };
+  expect(await hadFirstChecks()).toBe(false);
+  await db.insert(madisonSweeps).values({ ...check, customerId: '1', status: 'ok' });
+  await db.insert(madisonSweeps).values({ ...check, customerId: '2', status: 'running' });
+  await db.insert(madisonSweeps).values({ ...check, customerId: '2', kind: 'daily', status: 'ok' });
+  await db.insert(madisonSweeps).values({ ...check, customerId: '2', workspaceId: 'w2', status: 'ok' });
+  expect(await hadFirstChecks()).toBe(false);
+  await pg.execute(sql`update madison_sweeps set status = 'failed' where status = 'running'`);
+  expect(await hadFirstChecks()).toBe(true);
+  h.db = null;
+  expect(await hadFirstChecks()).toBe(false);
+  h.db = db;
 });
 
 it('starts one more first check when the alerts were made after the first one began, once', async () => {

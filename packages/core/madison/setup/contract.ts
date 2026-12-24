@@ -132,6 +132,8 @@ export type SetupAnswer = SetupStatus & {
   company: CompanyStatus | null;
   earlierData: EarlierData | null;
   story: SetupStory | null;
+  /** On the last step: each ad account had its first check already. Missing when not, and when the database does not say. */
+  checked?: true;
   nextRuns: NextRuns | null;
 };
 

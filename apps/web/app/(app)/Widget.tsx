@@ -16,6 +16,8 @@ export interface WidgetAction {
 /** "Title window": the header every Monitoring card wears, with an optional ⋯ menu of what the card leads to. */
 export function Widget({
   title,
+  logo,
+  shortTitle,
   window,
   info,
   badge,
@@ -26,6 +28,10 @@ export function Widget({
   children,
 }: {
   title: string;
+  /** Before the title. */
+  logo?: ReactNode;
+  /** The words of the header where the title has no room: a screen reader still hears the title. */
+  shortTitle?: string;
   /** The span of time the card reads, such as "12h" or "This week". */
   window?: string;
   info?: string;
@@ -40,7 +46,10 @@ export function Widget({
   return (
     <Card data-section={title} className={cn('flex h-full min-w-0 flex-col rounded-lg look-v2:border-border', className)}>
       <header className="flex h-12 shrink-0 items-center gap-2 px-4">
-        <h2 className="min-w-0 truncate text-sm font-medium text-foreground">{title}</h2>
+        {logo}
+        <h2 className="min-w-0 truncate text-sm font-medium text-foreground" aria-label={shortTitle ? title : undefined}>
+          {shortTitle ?? title}
+        </h2>
         {window ? <span className="shrink-0 text-xs text-muted-foreground">{window}</span> : null}
         {info ? <InfoTip content={info} /> : null}
         {badge}

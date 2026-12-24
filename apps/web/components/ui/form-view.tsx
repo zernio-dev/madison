@@ -1,12 +1,14 @@
 "use client";
 
-import { Fragment, useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from "react";
+import { Fragment, useContext, useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { toast } from "@/components/ui/sonner";
 import { Button } from "@/components/ui/button";
 import { Callout } from "@/components/ui/callout";
 import { ChevronLeft } from "@/components/ui/icons";
 import { useConfirm } from "@/components/ui/confirm-dialog";
 import { DisabledReason } from "@/components/ui/disabled-reason";
+import { useDismissLock } from "@/components/ui/dismiss-lock";
+import { DrawerCoveredContext } from "@/components/ui/drawer-step-host";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { FormViewFieldItem } from "@/components/ui/form-view-fields";
 import type { FormViewErrors, FormViewField, FormViewProps, FormViewSetValue } from "@/components/ui/form-view-types";
@@ -119,6 +121,16 @@ function FormSurface({ as, size, open, onClose, confirmClose, header, children }
   );
 }
 
+/**
+ * While the form saves, the X and Back of its panel are off, as its own buttons are. Not under a step that the save itself opened, such as
+ * the choice of a model: the person must be able to leave that one.
+ */
+function SavingLock({ saving }: { saving: boolean }) {
+  const covered = useContext(DrawerCoveredContext);
+  useDismissLock(saving && !covered);
+  return null;
+}
+
 /** The primary submit while it is busy with a `submittingLabel` keeps its normal look: still not clickable, but the words it waits with stay readable, not greyed out. */
 const SUBMITTING_READABLE = "disabled:opacity-100 disabled:cursor-wait look-v2:disabled:bg-primary look-v2:disabled:text-primary-foreground";
 
@@ -134,6 +146,12 @@ export function FormView<V extends object>(props: FormViewProps<V>) {
   const [submitting, setSubmitting] = useState(false);
   // The state disables the button only from the next render: a double click or a repeated Enter lands before it, so the ref decides.
   const submitInFlight = useRef(false);
+  // Counts the times that this form was open: the late answer of a save never closes, or marks, a form that was opened after it.
+  const opening = useRef(0);
+  useEffect(() => {
+    if (!open) return;
+    return () => { opening.current += 1; };
+  }, [open]);
   const form = useFormState({ open, initialValues, initialErrors: props.initialErrors });
 
   const onValuesChange = useRef(props.onValuesChange);
@@ -210,17 +228,19 @@ export function FormView<V extends object>(props: FormViewProps<V>) {
     }
     submitInFlight.current = true;
     setSubmitting(true);
+    const savedIn = opening.current;
+    const isGone = () => opening.current !== savedIn;
     try {
       const result = await onSubmit(values);
       if (result && "fieldErrors" in result) {
-        form.setServerErrors(cleanErrors(result.fieldErrors));
+        if (!isGone()) form.setServerErrors(cleanErrors(result.fieldErrors));
         return;
       }
       const message = result && "toast" in result ? result.toast : props.successToast;
       if (message) toast.success(message);
-      onOpenChange(false);
+      if (!isGone()) onOpenChange(false);
     } catch (error) {
-      form.setSubmitError(errorMessage(error));
+      if (!isGone()) form.setSubmitError(errorMessage(error));
     } finally {
       submitInFlight.current = false;
       setSubmitting(false);
@@ -299,6 +319,7 @@ export function FormView<V extends object>(props: FormViewProps<V>) {
 
   return (
     <FormSurface as={as} size={size} open={open} onClose={() => void requestClose()} confirmClose={() => (asksBeforeClosing() ? agreesToClose() : true)} header={{ title: props.title, description: props.description, icon: props.icon, picture: props.picture }}>
+      <SavingLock saving={submitting} />
       <form onSubmit={submit} noValidate className={as === "sheet" ? "flex min-h-0 min-w-0 flex-1 flex-col" : "flex min-w-0 flex-col gap-4 look-v2:gap-3"}>
         {as === "sheet" ? (
           <DrawerBody ref={body} layout="flex" className="gap-3">

@@ -14,6 +14,7 @@ import { Connections } from './Connections';
 vi.mock('next/navigation', () => ({
   usePathname: () => '/setup',
   useRouter: () => ({ push: vi.fn(), replace: vi.fn(), refresh: vi.fn() }),
+  useSearchParams: () => new URLSearchParams(),
 }));
 
 const fetchMock = vi.fn<typeof fetch>();
@@ -49,10 +50,10 @@ const answer = (over: Partial<SetupAnswer> = {}): SetupAnswer => ({
 const none = { state: 'none', last4: null } as const;
 let keys: CloudKeys;
 
-const show = (setup: SetupAnswer, part: 'connect', unread = false) =>
+const show = (setup: SetupAnswer, part: 'connect', unread = false, rests = false) =>
   render(
     <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
-      <Connections setup={setup} unread={unread} guided part={part} />
+      <Connections setup={setup} unread={unread} rests={rests} guided part={part} />
     </QueryClientProvider>,
   );
 
@@ -137,10 +138,25 @@ describe('Connections in the cloud', () => {
     // Zernio answered for one platform only.
     show(answer({ ads: [notChosen('google'), { ...missing('meta'), state: 'unknown' }] }), 'connect');
     expect(await screen.findByRole('button', { name: 'Check again' })).toBeTruthy();
+    expect(screen.getByText('Madison could not check your ad accounts.')).toBeTruthy();
     cleanup();
     const onCheck = vi.fn();
     render(<CheckAgain onCheck={onCheck} />);
     fireEvent.click(screen.getByRole('button', { name: 'Check again' }));
     expect(onCheck).toHaveBeenCalledTimes(1);
+  });
+
+  it('has Check again for a step that is still missing when the page does not look often any more, and says no failure', async () => {
+    const noKey = { zernio: 'no_key' as const, zernioKey: { source: 'none' as const, last4: null, canStore: true } };
+    for (const still of [answer(), answer(noKey), { ...answer(), cloud: undefined }]) {
+      show(still, 'connect', false, true);
+      expect(await screen.findByRole('button', { name: 'Check again' })).toBeTruthy();
+      expect(screen.queryByText('Madison could not check your ad accounts.')).toBeNull();
+      cleanup();
+    }
+    // Nothing is missing: there is nothing to look for.
+    show(answer({ ads: [{ ...notChosen('google'), state: 'connected', customerId: '123' }, missing('meta')] }), 'connect', false, true);
+    expect(await screen.findByRole('button', { name: 'Connect Meta Ads' })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Check again' })).toBeNull();
   });
 });

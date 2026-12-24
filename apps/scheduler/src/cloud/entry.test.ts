@@ -181,9 +181,12 @@ describe('the scheduler Worker entry', () => {
     h.sourcesClient.mockReturnValue({ get: vi.fn(), post: vi.fn(), request: vi.fn() });
     const warn = vi.fn();
     const resolve = resolveInContext(CLOUD, { warn });
-    expect(await runInWorkspaceContext(context('acme'), () => resolve({ workspaceId: 'acme', customerId: '111' }))).toEqual({
+    const schedules = { timeZone: 'UTC', hourly: '7 * * * *', daily: '20 6 * * *', weekly: null };
+    const planned = { ...context('acme'), company: { schedules } as never };
+    expect(await runInWorkspaceContext(planned, () => resolve({ workspaceId: 'acme', customerId: '111' }))).toEqual({
       config: account,
       client: expect.anything(),
+      schedules,
     });
     expect(h.sourcesClient).toHaveBeenCalledWith({ ZERNIO_STAFF_API_KEY: 'zk', ZERNIO_URL: 'https://zernio.test' });
     // An account the workspace does not have, or no Zernio key yet: nothing to sweep.
@@ -443,6 +446,10 @@ describe('the scheduler Worker entry', () => {
 
     await ports.runner.runJob('acme', job.jobId, 'p', { type: 'object' });
     expect(b.WORKSPACE.getByName).toHaveBeenCalledWith('acme');
-    expect(runJob).toHaveBeenCalledWith('acme', job.jobId, 'p', { type: 'object' });
+    expect(runJob).toHaveBeenLastCalledWith('acme', job.jobId, 'p', { type: 'object' });
+    // The second run of a job: without the model the object takes it for the first one, and gives that one's answer again.
+    const model = { provider: 'gemini' as const, model: null };
+    await ports.runner.runJob('acme', job.jobId, 'p', { type: 'object' }, model);
+    expect(runJob).toHaveBeenLastCalledWith('acme', job.jobId, 'p', { type: 'object' }, model);
   });
 });

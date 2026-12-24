@@ -3,7 +3,13 @@ import { z } from 'zod';
 const platform = z.enum(['google', 'meta']);
 const zernioId = z.string().regex(/^[0-9a-f]{24}$/, { error: 'must be a Zernio id' });
 
-export const chooseAdAccountSchema = z.strictObject({ platform, connectionId: zernioId, customerId: z.string().min(1).max(40) });
+export const chooseAdAccountSchema = z.strictObject({
+  platform,
+  connectionId: zernioId,
+  customerId: z.string().min(1).max(40),
+  /** The person asks for Madison's usual alerts on this login (`RulesStatus.asks`). */
+  usual: z.literal(true).optional(),
+});
 export const platformSchema = platform;
 
 /**
@@ -69,6 +75,8 @@ export interface ConnectOutcome {
   denied?: true;
   /** The person has something to do in Zernio first, on this page of it. */
   zernioPage?: ZernioPage;
+  /** Of a login that worked: it is the one of the ad account that is chosen, or another one. Not set when Zernio does not say it. */
+  ofChosen?: boolean;
 }
 
 /**
@@ -86,6 +94,8 @@ export interface AdAccountChoice {
   timeZone: string | null;
   /** Only a connection whose login has ended reaches it: Madison can read nothing of it until the person connects again. */
   loginEnded?: true;
+  /** Madison works on this ad account through this connection now. */
+  inUse?: true;
 }
 
 /** Madison reads days and money in the ad account's own time zone and currency, so it cannot work on one without them. */
@@ -96,6 +106,12 @@ export const isReadyToChoose = (account: AdAccountChoice): boolean => isUsable(a
 
 /** `details.reason` of a refused end of the set-up: the person went on without an ad account, and has one to choose now. */
 export const CHOOSE_AD_ACCOUNT = 'choose_ad_account';
+
+/** `details.reason` of a refused end of the set-up: Zernio, or the ad account, does not work any more. The first step says what is wrong. */
+export const NOT_CONNECTED = 'not_connected';
+
+/** `details.reason` of an ad account that is not saved: it was chosen from the list of another Zernio login. */
+export const ZERNIO_CHANGED = 'zernio_changed';
 
 /** `details.reason` of a list that Madison did not read, as it reads others of the workspace: it says nothing about the ad accounts. */
 export const LISTS_ARE_BUSY = 'lists_are_busy';

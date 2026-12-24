@@ -78,7 +78,10 @@ export async function hasNoPlace({
   return !(await readHourlyWindows(account));
 }
 
-/** Zernio may have made the rule, and Madison has no id for it: a new try could make a second one. */
+/**
+ * Zernio may have made the rule, and Madison has no id for it: a new try could make a second one. The message says only what happened: what
+ * to do depends on the next try, and the place that shows it knows that. Never ask to delete the rule: it can be of another Madison.
+ */
 export class UnconfirmedRuleError extends Error {}
 
 const createdRuleSchema = z.object({ rule: z.object({ id: z.string() }) }).transform(({ rule }) => rule);
@@ -97,10 +100,7 @@ async function send({ api, rule }: { api: Pick<ZernioApi, 'post'>; rule: NewOwnR
       error instanceof ZernioApiError &&
       (error.reason === 'rate-limited' || (error.reason === 'http' && (error.details.status ?? 500) < 500));
     if (refused) throw error;
-    throw new UnconfirmedRuleError(
-      `Zernio did not confirm that it created "${rule.name}": if it is there, delete it in Zernio before you try again`,
-      { cause: error },
-    );
+    throw new UnconfirmedRuleError(`Zernio did not confirm that it created "${rule.name}"`, { cause: error });
   }
 }
 
@@ -124,10 +124,7 @@ export async function createOwnRule({
   try {
     await addOwnRuleId(db, { workspaceId: config.workspaceId, customerId: config.customerId, ruleId, check: rule.check });
   } catch (error) {
-    throw new UnconfirmedRuleError(
-      `Madison made "${rule.name}" in Zernio, but could not note it: delete it in Zernio before you try again`,
-      { cause: error },
-    );
+    throw new UnconfirmedRuleError(`Madison made "${rule.name}" in Zernio, but could not note it`, { cause: error });
   }
   return ruleId;
 }

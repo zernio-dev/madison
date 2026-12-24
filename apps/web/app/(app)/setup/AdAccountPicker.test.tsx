@@ -71,8 +71,8 @@ describe('the ad account picker', () => {
   });
   it('marks an ad account whose login ended', () => {
     open([account('111', 'Acme Shoes', { loginEnded: true }), account('333', 'Beta Boots')]);
-    expect(screen.getByRole('option', { name: /Acme Shoes/ }).textContent).toContain('Login ended · 111');
-    expect(screen.getByRole('option', { name: /Beta Boots/ }).textContent).not.toContain('Login ended');
+    expect(screen.getByRole('option', { name: /Acme Shoes/ }).textContent).toContain('Connection ended · 111');
+    expect(screen.getByRole('option', { name: /Beta Boots/ }).textContent).not.toContain('Connection ended');
   });
   it('says when Zernio did not give all of them, and reads the list again', () => {
     open();

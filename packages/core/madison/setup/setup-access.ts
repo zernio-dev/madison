@@ -1,10 +1,15 @@
+import { eq } from 'drizzle-orm';
 import { z } from 'zod';
 import { logger } from '../../logger';
 import { type ZernioApi, ZernioApiError } from '../../zernio-api/client';
+import { madisonWorkspaceSettings } from '../../db/schema/madison-tenancy';
 import { activeCompanyConfig } from '../active-workspace';
-import { madisonAccounts, type MadisonConfig } from '../config';
+import { madisonAccounts, type MadisonConfig, refreshAccounts } from '../config';
+import { cloudMode } from '../install-mode';
 import { isMissingTable } from '../repositories/own-rules.repository';
+import type { MadisonDb } from '../types';
 import { whyReadOnly } from '../user-rules/zernio-rules-api';
+import { accountsOf } from '../workspace-settings-write';
 
 /**
  * What the set-up code needs before it touches Madison's rules in Zernio: the ad accounts of this install, whether the Zernio key
@@ -15,6 +20,19 @@ import { whyReadOnly } from '../user-rules/zernio-rules-api';
 export function chosenAccounts(): MadisonConfig[] {
   const chosen = new Set(activeCompanyConfig().accounts?.map(({ customerId }) => customerId));
   return madisonAccounts().filter(({ customerId, enabled }) => enabled && chosen.has(customerId));
+}
+
+/** Whether the settings still name this login for the ad account, read again: a try, or a check, can be older than the last choice. */
+export async function isChosenNow(db: MadisonDb, { workspaceId, customerId, socialAccountId }: MadisonConfig): Promise<boolean> {
+  const isIt = (account: { customerId?: unknown; socialAccountId?: unknown }) =>
+    String(account.customerId) === customerId && account.socialAccountId === socialAccountId;
+  if (!cloudMode()) {
+    refreshAccounts();
+    return chosenAccounts().some(isIt);
+  }
+  const t = madisonWorkspaceSettings;
+  const [row] = await db.select({ settings: t.settings }).from(t).where(eq(t.workspaceId, workspaceId)).limit(1);
+  return accountsOf(row?.settings ?? {}).some(isIt);
 }
 
 /** A reason that the person can act on. */
@@ -46,7 +64,8 @@ export async function seeConnection({ config, v2 }: { config: MadisonConfig; v2:
 
 export const textOf = (error: unknown) => (error instanceof Error ? error.message : String(error));
 
-export function problemOf(error: unknown): string {
+/** `otherwise`: what to say of a failure that has no words of its own here. */
+export function problemOf(error: unknown, otherwise = 'Madison could not read the rules of this ad account. Look again.'): string {
   if (error instanceof SetupProblem) return error.message;
   if (isMissingTable(error))
     return 'The database of Madison is older than this version. Start Madison again, so that it updates the database.';
@@ -56,7 +75,7 @@ export function problemOf(error: unknown): string {
     return 'Madison may not read this ad account and its rules in Zernio.';
   if (error instanceof ZernioApiError && error.details.status === 404)
     return 'Zernio does not find the connection of this ad account. Choose the ad account again on the Ad accounts page, or give Madison access to it in Zernio.';
-  return 'Madison could not read the rules of this ad account. Look again.';
+  return otherwise;
 }
 
 export async function readOnlyReason(): Promise<string | null> {

@@ -19,6 +19,8 @@ const h = vi.hoisted(() => ({
   hidden: false,
   refused: '',
   deletedFrom: Infinity,
+  holdEndsAt: Infinity,
+  claimedUntil: '2999-01-01T00:00:00.000Z',
   row: { until: null as string | null, behind: false, written: {} as Record<string, string[]> },
 }));
 vi.mock('../../logger', () => ({ logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() } }));
@@ -37,7 +39,8 @@ vi.mock('../workspace-settings-write', async (importOriginal) => {
   return {
     ...(await importOriginal<typeof import('../workspace-settings-write')>()),
     previewWorkspaceSettings: async (change: (settings: Raw) => Raw) => parse(change(structuredClone(h.settings))),
-    changeWorkspaceSettings: async (_what: string, change: (settings: Raw) => Raw) => {
+    changeWorkspaceSettings: async (_what: string, change: (settings: Raw) => Raw, first?: (tx: object) => Promise<void>) => {
+      await first?.({});
       const next = change(structuredClone(h.settings));
       const parsed = parse(next);
       h.settings = next;
@@ -56,10 +59,11 @@ vi.mock('../repositories/rules-setup.repository', () => ({
 }));
 vi.mock('../repositories/check-save.repository', () => ({
   readCheckSave: async () => ({ behind: h.row.behind, written: h.row.written, spend: {} }),
-  claimCheckSave: async () => (h.row.until ? null : (h.row.until = 'now')),
+  claimCheckSave: async () => (h.row.until ? null : (h.row.until = h.claimedUntil)),
   holdCheckSave: async (_db: unknown, { until }: { until: string }) => {
     if (h.patches.length >= h.deletedFrom) throw new Error('Failed query', { cause: new WorkspaceDeletedError() });
-    return h.row.until === until ? until : null;
+    if (h.row.until !== until || h.patches.length >= h.holdEndsAt) return null;
+    return new Date(until) > new Date() ? until : (h.row.until = '2999-01-01T00:00:00.000Z');
   },
   noteAlertWrites: async (_db: unknown, { written }: { written: Record<string, string[]> }) => {
     h.row.behind = true;
@@ -70,7 +74,8 @@ vi.mock('../repositories/check-save.repository', () => ({
     h.row.written = { ...written, ...h.row.written };
   },
   markAlertsBehind: async () => void (h.row.behind = true),
-  endCheckSave: async (_db: unknown, { written }: { written: Record<string, string[]> | null }) => {
+  endCheckSave: async (_db: unknown, { until, written }: { until: string; written: Record<string, string[]> | null }) => {
+    if (h.row.until !== until) return;
     h.row.until = null;
     if (written) Object.assign(h.row, { behind: false, written: { ...h.row.written, ...written } });
   },
@@ -170,6 +175,8 @@ beforeEach(() => {
     hidden: false,
     refused: '',
     deletedFrom: Infinity,
+    holdEndsAt: Infinity,
+    claimedUntil: '2999-01-01T00:00:00.000Z',
     row: { until: null, behind: false, written: {} },
   });
 });
@@ -256,6 +263,35 @@ describe('a save that does not go through', () => {
     expect((await saveCheckSettings(change)).saved).toBe(true);
     expect(h.writes).toBe(1);
     expect(h.row).toMatchObject({ until: null, behind: false });
+  });
+
+  it('stores nothing when its hold ends after the last alert: the answer says so, and the same save stores the setting', async () => {
+    const { saveCheckSettings } = await core();
+    const daily = await zernioHolds();
+    h.holdEndsAt = daily;
+    const answer = await saveCheckSettings(change);
+    expect(answer).toMatchObject({
+      saved: false,
+      changed: daily,
+      old: [],
+      settings: { alertsBehind: true, times: { daily: { hour: 6 } } },
+    });
+    expect(answer.problem).toBe('The alerts are changed, but the settings are not saved: Zernio took too long.');
+    expect(h.settings).toEqual(START);
+    h.holdEndsAt = Infinity;
+    expect(await saveCheckSettings(change)).toMatchObject({ saved: true, changed: 0 });
+    expect(h.row).toMatchObject({ until: null, behind: false });
+  });
+
+  it('changes no alert when its hold ended before the first one, and lets the next save start at once', async () => {
+    const { saveCheckSettings } = await core();
+    const daily = await zernioHolds();
+    h.claimedUntil = '2000-01-01T00:00:00.000Z';
+    expect(await saveCheckSettings(change)).toMatchObject({ saved: false, changed: 0 });
+    expect(h.patches).toHaveLength(0);
+    expect(h.row.until).toBeNull();
+    h.claimedUntil = '2999-01-01T00:00:00.000Z';
+    expect(await saveCheckSettings(change)).toMatchObject({ saved: true, changed: daily });
   });
 
   it('then takes another value for every alert, and never says that a person changed them', async () => {
