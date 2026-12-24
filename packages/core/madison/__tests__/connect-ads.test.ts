@@ -88,7 +88,7 @@ const answerOf: typeof fetch = async (input, init) => {
   calls.push({ method: String(init?.method), path: url.pathname, body });
   const handler = routes[name];
   if (!handler) throw new Error(`no fake for ${name}`);
-  const answer = handler(body, url.searchParams);
+  const answer = await handler(body, url.searchParams);
   return answer instanceof Response ? answer : Response.json(answer);
 };
 const fakeZernio = vi.fn<typeof fetch>(answerOf);
@@ -140,7 +140,7 @@ describe('self-hosted, when the Zernio login changes in another tab', () => {
     ['a login that names no workspace', [login(null, '2026-12-01'), login(null, '2026-12-02')]],
   ])('saves nothing when there is %s before the save', async (_name, sources) => {
     h.sources = sources;
-    await expect(choose()).rejects.toMatchObject({ status: 409, message: expect.stringContaining('Reload the page and choose again') });
+    await expect(choose()).rejects.toMatchObject({ status: 409, message: expect.stringContaining('Reload the page and choose it again') });
     expect(h.save).not.toHaveBeenCalled();
     expect(h.adopt).not.toHaveBeenCalled();
   });
@@ -493,6 +493,25 @@ describe('the ad accounts', () => {
       currency: 'EUR',
       timeZone: 'Europe/Madrid',
     });
+  });
+  it('asks for the connection and its ad accounts at the same time', async () => {
+    const asked: string[] = [];
+    let answer = () => {};
+    const wait = new Promise<void>((resolve) => (answer = resolve));
+    const [connection, list] = [routes[`GET /accounts/${id('a')}/health`]!, routes['GET /ad-accounts']!];
+    routes[`GET /accounts/${id('a')}/health`] = async (...args) => {
+      asked.push('connection');
+      await wait;
+      return connection(...args);
+    };
+    routes['GET /ad-accounts'] = (...args) => {
+      asked.push('list');
+      return list(...args);
+    };
+    const choice = chooseAdAccount({ platform: 'google', connectionId: id('a'), customerId: '1234567890' });
+    await vi.waitFor(() => expect(asked.sort()).toEqual(['connection', 'list']));
+    answer();
+    await expect(choice).resolves.toMatchObject({ ok: true });
   });
   it('keeps the name of the chosen ad account, so the set-up page shows it at once with no new look-up', async () => {
     await chooseAdAccount({ platform: 'google', connectionId: id('a'), customerId: '1234567890' });

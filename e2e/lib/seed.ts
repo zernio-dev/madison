@@ -142,6 +142,15 @@ export function seedChat(session: string, { question, answer } = { question: QUE
   sql(`UPDATE madison_chat_sessions SET last_seq = 3 WHERE id = ${quote(session)} AND workspace_id = ${workspace}`);
 }
 
+/** A made-up report of a chat. Gives its id, for its page. */
+export function seedReport(session: string): string {
+  const report = newId(`chat-report-${session}`);
+  const text = 'Example Brand Search paid 18% more per click than in the week before. Example Retargeting stayed the same.';
+  sql(`INSERT INTO madison_chat_reports (id, session_id, title, summary, blocks, created_by_email, workspace_id)
+    VALUES (${quote(report)}, ${quote(session)}, 'Click price of the last 7 days', 'One campaign pays more per click.', ${json([{ type: 'markdown', text }])}, 'person@example.com', ${quote(workspaceId())})`);
+  return report;
+}
+
 /**
  * Marks Zernio rules as Madison's own checks (id -> the check it stands for), as the adoption of an account's rules stores them
  * (`madison_own_rules`). The Rules page then shows them in "Madison's checks", and not in the list of the person's rules.

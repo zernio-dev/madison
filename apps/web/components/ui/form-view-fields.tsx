@@ -10,6 +10,7 @@ import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
 import { Textarea } from "@/components/ui/textarea";
+import { ErrorMark } from "@/components/ui/marks";
 import { cn } from "@/libs/design-system";
 import { normalizeWebUrlForDisplay } from "@/libs/utils/website-url";
 
@@ -48,7 +49,7 @@ function FieldMessages({ id, help, error }: { id: string; help?: ReactNode; erro
   return (
     <>
       {help && <p id={`${id}-help`} className="type-caption">{help}</p>}
-      {error && <p id={`${id}-error`} className="text-xs text-danger look-v2:text-sm">{error}</p>}
+      {error && <p id={`${id}-error`} className="text-xs text-foreground look-v2:text-sm"><ErrorMark />{error}</p>}
     </>
   );
 }

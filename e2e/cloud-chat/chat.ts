@@ -1,5 +1,3 @@
-import { readFileSync } from 'node:fs';
-import { resolve } from 'node:path';
 import { expect, type Page } from '@playwright/test';
 
 /** What the specs of this folder do in a chat, and before it in Settings. */
@@ -34,25 +32,6 @@ export async function startChat(page: Page, message: string): Promise<void> {
 
 /** A failed turn in the thread: every such line has an error id, or it is the line of a turn that stopped with no reason. */
 export const TURN_FAILED = /\(Error ID: |Madison stopped before the answer was complete/;
-
-/**
- * The end of a turn whose sandbox starts a second time in one object: Madison's answer, or the one fault of the local runtime, which cannot
- * mount the brain in that sandbox (the top of cloud-chat.spec.ts). The page tells only an error id, so the Worker's log says which fault it was.
- */
-export async function expectAnswerOrNoLocalBrain(page: Page, answer: string | RegExp): Promise<void> {
-  const chat = page.locator('#app-content');
-  const failed = chat.getByText(TURN_FAILED);
-  await expect(chat.getByText(answer).or(failed).first()).toBeVisible({ timeout: 150_000 });
-  if (!(await failed.first().isVisible())) return;
-  const id = /Error ID: (\w+)/.exec(await failed.first().innerText())?.[1];
-  expect(id, 'the failed turn has an error id').toBeTruthy();
-  const log = resolve(import.meta.dirname, '../.cloud-chat/logs/wrangler-dev.log');
-  const line = () =>
-    readFileSync(log, 'utf8')
-      .split('\n')
-      .find((text) => text.includes(`error ${id} `)) ?? '';
-  await expect.poll(line, { message: `the log line of error ${id}` }).toMatch(/: run \S+ did not run: .*\bmount '\/mnt\/brain'/);
-}
 
 /** Opens a new chat, sends the message, and waits for Madison's line with this text. */
 export async function ask(page: Page, message: string, answer: string | RegExp): Promise<void> {

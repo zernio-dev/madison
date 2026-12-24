@@ -121,6 +121,27 @@ function clone(t, { docker = 'echo other_postgres' } = {}) {
   return { root, dir, write: (path, text) => write(`clone/${path}`, text), git, run, runWith, values, state, env, noSetup };
 }
 
+test('a git that does not run, as on a Mac without its developer tools, stops the set-up before its first question', (t) => {
+  const { root, runWith, noSetup } = clone(t);
+  writeFileSync(join(root, 'bin/git'), '#!/bin/sh\nexit 1\n', { mode: 0o755 });
+  const { status, said } = runWith({ input: 'Acme Co\n' });
+  assert.equal(status, 1, said);
+  assert.match(said, /`git` is missing/);
+  assert.doesNotMatch(said, /Company name|Writing files/);
+  noSetup();
+});
+
+test('a git that does not run stops the set-up also where the company folder is there already, and leaves the folder as it was', (t) => {
+  const { root, write, runWith, state } = clone(t);
+  write('company/madison.yaml', 'name: Acme Co\n');
+  const before = state('company');
+  writeFileSync(join(root, 'bin/git'), '#!/bin/sh\nexit 1\n', { mode: 0o755 });
+  const { status, said } = runWith({ input: '' });
+  assert.equal(status, 1, said);
+  assert.match(said, /`git` is missing/);
+  assert.equal(state('company'), before);
+});
+
 test('an empty clone gets a company folder with one commit by Madison, and .env with new secrets', (t) => {
   const { dir, git, run, values, env } = clone(t);
   const { status, said } = run();

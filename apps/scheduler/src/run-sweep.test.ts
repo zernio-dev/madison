@@ -22,6 +22,7 @@ const h = vi.hoisted(() => ({
   saveSnapshot: vi.fn(),
   listStaffChangedCampaignIds: vi.fn(),
   pruneHistory: vi.fn(),
+  takeTurn: vi.fn(),
   upsertScorecards: vi.fn(),
   replaceAudit: vi.fn(),
   listSweepFindingChanges: vi.fn(),
@@ -59,6 +60,12 @@ vi.mock('@madison/core/madison/repositories/agent-jobs.repository', () => ({
   hadHourlyReview: h.hadHourlyReview,
 }));
 vi.mock('@madison/core/madison/setup/left-out-rules', () => ({ checksToAdd: h.checksToAdd }));
+// Its own tests have a real database (cloud/sweep-turns.test.ts).
+vi.mock('@madison/core/madison/repositories/sweep-turns.repository', async (original) => ({
+  ...(await original<object>()),
+  takeSweepTurn: h.takeTurn,
+  whileSweepRuns: (tx: unknown, _row: unknown, write: (tx: unknown) => Promise<unknown>) => write(tx),
+}));
 vi.mock('@madison/core/madison/repositories/retention.repository', () => ({ pruneHistory: h.pruneHistory }));
 vi.mock('@madison/core/madison/repositories/keyword-audits.repository', () => ({ replaceAudit: h.replaceAudit }));
 vi.mock('@madison/core/madison/ask-search-intents', () => ({ askSearchIntents: h.askSearchIntents }));
@@ -852,8 +859,44 @@ describe('runSweep', () => {
     expect(h.pruneHistory.mock.invocationCallOrder[0]).toBeGreaterThan(h.saveSweepResults.mock.invocationCallOrder[0]);
     expect(logger.info).toHaveBeenCalledWith('History pruned', PRUNED);
     expect(h.finishSweep.mock.calls[0][1].summary).not.toHaveProperty('pruned');
+    // The review starts before: a first clean-up can take long.
+    const requestJob = vi.fn();
+    h.pruneHistory.mockClear();
+    await run({ kind: 'daily', fetchSources: async () => ({}), requestJob });
+    expect(requestJob.mock.invocationCallOrder[0]).toBeLessThan(h.pruneHistory.mock.invocationCallOrder[0]);
     await run();
     expect(h.pruneHistory).toHaveBeenCalledTimes(1);
+  });
+  it('gives a daily sweep of the queue the day of its own hour, also when it waited over midnight of the ad account', async () => {
+    h.takeTurn.mockResolvedValue({ state: 'taken', sweepId: 's9', died: [] });
+    const dayAt = async (since: string, now: string, timeZone = 'America/Los_Angeles') => {
+      const requestJob = vi.fn();
+      const turn = { messageId: 'm1', again: false, since: new Date(since) };
+      const account = { ...config, timeZone };
+      await run({ kind: 'daily', turn, now: new Date(now), config: account, fetchSources: async () => ({}), requestJob });
+      return requestJob.mock.calls.map(([request]) => request.params.date);
+    };
+    // Midnight in Los Angeles is 07:00 UTC in July.
+    expect(await dayAt('2026-07-06T06:00:00Z', '2026-07-06T06:15:00Z')).toEqual(['2026-07-05']);
+    expect(await dayAt('2026-07-06T06:00:00Z', '2026-07-06T07:40:00Z')).toEqual(['2026-07-05']);
+    // A half-hour zone: a check that a person starts right after midnight has the new day.
+    expect(await dayAt('2026-07-06T18:00:00Z', '2026-07-06T18:40:00Z', 'Asia/Kolkata')).toEqual(['2026-07-07']);
+  });
+  it('gives an hourly sweep of the queue the day of the moment it runs, also when it waited over midnight', async () => {
+    h.takeTurn.mockResolvedValue({ state: 'taken', sweepId: 's9', died: [] });
+    const fetchSources = vi.fn(async (_context: { clock: { date: string } }) => ({}));
+    const turn = { messageId: 'm1', again: false, since: new Date('2026-07-06T06:00:00Z') };
+    const account = { ...config, timeZone: 'America/Los_Angeles' };
+    for (const now of ['2026-07-06T06:55:00Z', '2026-07-06T07:05:00Z'])
+      await run({ turn, now: new Date(now), config: account, fetchSources });
+    expect(fetchSources.mock.calls.map(([{ clock }]) => clock.date)).toEqual(['2026-07-05', '2026-07-06']);
+  });
+  it('keeps the results of a daily sweep whose old history cannot be removed', async () => {
+    h.pruneHistory.mockRejectedValueOnce(new Error('the statement took too long'));
+    expect(await run({ kind: 'daily', fetchSources: async () => ({}) })).toMatchObject({ status: 'ok' });
+    expect(h.finishSweep).toHaveBeenCalledOnce();
+    expect(h.finishSweep.mock.calls[0][1]).toMatchObject({ status: 'ok' });
+    expect(logger.warn).toHaveBeenCalledWith('History not pruned', expect.objectContaining({ error: 'the statement took too long' }));
   });
   it('asks for a triage of an hourly sweep once it is stored, carrying what the sweep opened and what was never triaged', async () => {
     const requestJob = vi.fn();

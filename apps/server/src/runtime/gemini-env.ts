@@ -2,7 +2,7 @@
 // - GEMINI_API_KEY: the key of a paid Gemini API plan. Without it, the key that a person typed in the web app
 //   (`api/internal/madison/provider-key/gemini`), held in this process's memory only. The setting wins. The key goes to one place
 //   only: the environment of the Gemini CLI (gemini-config.ts geminiEnv). It is never written to a file or a log.
-// - GEMINI_MODEL: the model; empty is the CLI's own default (GEMINI_DEFAULT_MODEL). GOOGLE_GEMINI_BASE_URL: a Gemini API endpoint, such as a gateway.
+// - GEMINI_MODEL: the model; empty is Madison's default (GEMINI_DEFAULT_MODEL). GOOGLE_GEMINI_BASE_URL: a Gemini API endpoint, such as a gateway.
 // The CLI is GEMINI_BIN, else `gemini` on PATH (the agent image installs it: infra/docker/gemini-cli.json); its version is
 // checked at the start either way. It reaches tools only through the MCP
 // proxy, which is the guard of every call: without it, Gemini does not start.
@@ -15,7 +15,7 @@ import { MADISON_SERVER } from '../tools.ts'
 import { StoredSecret } from '../zernio-key.ts'
 import { codexInstructions } from './instructions.ts'
 import { GeminiHost } from './gemini.ts'
-import { GEMINI_DEFAULT_MODEL } from './gemini-config.ts'
+import { GEMINI_DEFAULT_MODEL } from './gemini-base.ts'
 
 /** A Gemini key as the web app checks it (`KEY_PATTERNS.gemini`): a value of another form is never put in an environment. */
 const GEMINI_KEY_FORM = /^[A-Za-z0-9._-]{30,300}$/
@@ -35,7 +35,7 @@ export function geminiFromEnv(
   },
   log: (msg: string) => void,
   fetchImpl?: typeof fetch,
-  /** The model chosen in the web app, read at each start of the CLI; GEMINI_MODEL wins, then the CLI's default. */
+  /** The model chosen in the web app, read at each start of the CLI; GEMINI_MODEL wins, then Madison's default. */
   chosenModel: () => string | null = () => null,
 ): { host: GeminiHost; key: StoredSecret | null; source: () => 'settings' | 'app' | null } | null {
   if ((env.MADISON_PROVIDER ?? '').trim() !== 'gemini') return null

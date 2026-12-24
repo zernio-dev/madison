@@ -223,6 +223,14 @@ describe('POST /api/ad-changes/:changeId', () => {
     expect(JSON.parse(String(init?.body))).toEqual({ decision: 'approve', userEmail: 'mia@example.com', seen: 'v1' });
   });
 
+  it('decides nothing for a chat that is not of the workspace, and asks the service nothing', async () => {
+    h.findChatSession.mockResolvedValue(null);
+    const response = await decideChange({ body: { decision: 'approve', sessionId: SESSION_ID, seen: 'v1' } });
+    expect(response.status).toBe(404);
+    expect(h.findChatSession).toHaveBeenCalledWith({}, { workspaceId: 'zernio', sessionId: SESSION_ID });
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
   it('writes a row in the audit log with the change that the service confirmed, and none for a refusal of the service itself', async () => {
     fetchMock.mockResolvedValue(Response.json({ updated: 1, confirmed: CHANGE }));
     expect((await decideChange({ body: { decision: 'approve', sessionId: SESSION_ID, seen: 'v1' } })).status).toBe(200);
@@ -282,6 +290,13 @@ describe('POST /api/ad-changes/:changeId', () => {
     expect(await response.json()).toMatchObject({ error: 'change not found' });
     fetchMock.mockResolvedValue(Response.json({ error: { code: 'busy', message: 'a turn is running' } }, { status: 503 }));
     expect((await decideChange({ body: { decision: 'approve' } })).status).toBe(503);
+  });
+
+  it('names no time when Zernio is busy: the wait can be longer than a minute', async () => {
+    fetchMock.mockResolvedValue(Response.json({ error: fakeProviderError() }, { status: 429 }));
+    const response = await decideChange({ body: { decision: 'approve' } });
+    expect(response.status).toBe(429);
+    expect(((await response.json()) as { error: string }).error).toMatch(/^Zernio is busy\. Try again later\./);
   });
 
   it('answers 502 for a refusal it cannot read', async () => {

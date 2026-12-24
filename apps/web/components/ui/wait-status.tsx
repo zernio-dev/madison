@@ -3,6 +3,7 @@
 import { useSupportChat } from '@/components/shell/SupportChat';
 import { Button } from '@/components/ui/button';
 import { Callout } from '@/components/ui/callout';
+import { ErrorCircle, Info } from '@/components/ui/icons';
 import { Spinner } from '@/components/ui/spinner';
 import { useLasting } from '@/hooks/use-lasting';
 import { ZERNIO_SUPPORT } from '@/libs/site-links';
@@ -77,8 +78,9 @@ export function ContactSupport({ problem = '', leave }: { problem?: string; leav
 }
 
 /**
- * A wait that ended with no result: what happened, then Try again and Contact support. It stays until the person does something. `way`: the
- * one page where the person does what is missing; it is then the only button.
+ * A wait that ended with no result, in black and white: what happened, then Try again and Contact support. It stays until the person does
+ * something. `way`: the one page where the person does what is missing, in place of Contact support. A page of Zernio opens beside Madison,
+ * so Try again stays for after it. A page of Madison opens in this tab, and is the only button.
  */
 export function WaitProblem({
   children,
@@ -93,29 +95,28 @@ export function WaitProblem({
   leave?: () => void;
   tone?: 'danger' | 'info';
 }) {
+  const leaves = way?.href.startsWith('/') ?? false;
   return (
     <Callout
-      tone={tone}
-      role={tone === 'info' ? 'status' : undefined}
+      icon={tone === 'info' ? Info : ErrorCircle}
+      role={tone === 'info' ? 'status' : 'alert'}
+      className="look-v2:text-foreground"
       actionBelow
       action={
         <div className="flex flex-wrap items-center gap-x-3 gap-y-2 pt-1">
           {way ? (
             <Button asChild size="sm" variant="outline">
-              <a href={way.href} target="_blank" rel="noopener noreferrer">
+              <a href={way.href} {...(leaves ? {} : { target: '_blank', rel: 'noopener noreferrer' })}>
                 {way.text}
               </a>
             </Button>
-          ) : (
-            <>
-              {onRetry ? (
-                <Button type="button" size="sm" variant="outline" onClick={onRetry}>
-                  Try again
-                </Button>
-              ) : null}
-              <ContactSupport problem={children} leave={leave} />
-            </>
-          )}
+          ) : null}
+          {onRetry && !leaves ? (
+            <Button type="button" size="sm" variant="outline" onClick={onRetry}>
+              Try again
+            </Button>
+          ) : null}
+          {way ? null : <ContactSupport problem={children} leave={leave} />}
         </div>
       }
     >

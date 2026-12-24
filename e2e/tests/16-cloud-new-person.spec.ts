@@ -120,6 +120,12 @@ test('(d) the owner invites a person', async ({ page }) => {
   await expect(page.locator('#app-content').getByRole('link', { name: 'Open the set-up' }).last()).toBeVisible();
   await expect(page.getByRole('link', { name: 'Privacy Policy' })).toHaveAttribute('href', 'https://zernio.com/privacy-policy');
   await shot(page, 'owner-settings');
+  await page.getByRole('button', { name: 'Delete workspace' }).click();
+  const question = page.getByRole('dialog');
+  await expect(question.getByRole('button', { name: 'Delete workspace' })).toBeDisabled();
+  await shot(page, 'delete-workspace-question');
+  await question.getByRole('button', { name: 'Cancel' }).click();
+  await expect(question).toHaveCount(0);
 });
 
 test('(d) the invited person joins by the link, reads who the owner is, and sees no owner settings or steps', async ({ page }) => {

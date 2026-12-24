@@ -48,6 +48,7 @@ beforeEach(() => {
   }));
   vi.stubGlobal('fetch', async (url: string) => {
     if (held) await new Promise<void>((go) => held!.push(go));
+    if (String(url).includes('/lost')) return Response.json({ error: 'Not found' }, { status: 404 });
     const chat = /sessions\/([^/]+)/.exec(String(url))![1]!;
     return Response.json(
       String(url).includes('/pushed-changes') ? { changes: [], more: false } : { changes: staged[chat], canDecide: true },
@@ -60,7 +61,7 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-type Chat = { id: string; loading?: boolean; busy?: boolean; files?: boolean };
+type Chat = { id: string; loading?: boolean; unread?: boolean; busy?: boolean; files?: boolean };
 const FILE = { path: 'knowledge/a.md', status: 'modified' as const, additions: 1, deletions: 0, diff: '' };
 
 /** The app with a chat in it, or a page with no chat; `open` moves to another one. */
@@ -75,6 +76,7 @@ function app(first: Chat | null) {
               key={chat.id}
               sessionId={chat.id}
               loading={chat.loading}
+              unread={chat.unread}
               staged={chat.files ? [FILE] : []}
               lastDecision={null}
               busy={chat.busy ?? false}
@@ -128,6 +130,19 @@ describe('the navigation beside the changes panel', () => {
     const seen = record();
     await settle();
     expect(seen).toEqual(['open']);
+  });
+
+  it('opens again for a chat that cannot be read, and stays folded beside the error of a list in one that can', async () => {
+    const { open } = app({ id: 'full' });
+    await panel();
+    await open({ id: 'lost', unread: true });
+    await settle();
+    expect(screen.queryByRole('complementary', { name: 'Changes' })).toBeNull();
+    expect(navigation()).toBe('open');
+    await open({ id: 'lost', unread: false });
+    await settle();
+    expect(screen.getByRole('complementary', { name: 'Changes' })).toBeTruthy();
+    expect(navigation()).toBe('folded');
   });
 
   it('stays folded after the panel for a person who had folded it', async () => {

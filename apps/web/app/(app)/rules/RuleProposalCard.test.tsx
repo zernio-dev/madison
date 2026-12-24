@@ -395,13 +395,13 @@ describe('a rule that Madison proposes in the chat', () => {
       canWrite: false,
       canPause: false,
       readOnlyBecause:
-        'Madison can only read in Zernio. Use a read-write key, or connect Zernio again with “write” on, to make rules here.',
+        'Madison can only read in Zernio. To make rules here, use a read-write key, or connect Zernio again and set “Ads” and “Accounts and profiles” to “Read and write” there.',
     };
     show(alert);
     await userEvent.click(screen.getByRole('button', { name: 'Open in the form' }));
     expect(
       await screen.findByText(
-        'Madison can only read in Zernio. Use a read-write key, or connect Zernio again with “write” on, to make rules here.',
+        'Madison can only read in Zernio. To make rules here, use a read-write key, or connect Zernio again and set “Ads” and “Accounts and profiles” to “Read and write” there.',
       ),
     ).toBeTruthy();
     expect(screen.queryByRole('dialog')).toBeNull();

@@ -12,10 +12,11 @@ export type StoryStepId = (typeof STORY_STEPS)[number];
 const OPTIONAL_STEPS: ReadonlySet<StoryStepId> = new Set(['brain', 'rules']);
 
 /**
- * What a person did on a step: `done` (Continue), `skipped`, or on the first one `no_ad_account` (none works, and they have none to
- * choose: the chat and the brain work without one). A `skipped` on a step that Madison needs is from before, and counts as nothing.
+ * What a person did on a step: `done` (Continue), `skipped`, on the brain `running` (Continue while Madison builds it: the step is done
+ * when its files are published), or on the first one `no_ad_account` (none works, and they have none to choose: the chat and the brain work
+ * without one). A `skipped` on a step that Madison needs is from before, and counts as nothing.
  */
-export type StoryOutcome = 'done' | 'skipped' | 'no_ad_account';
+export type StoryOutcome = 'done' | 'skipped' | 'running' | 'no_ad_account';
 
 export interface StoryStep {
   id: StoryStepId;
@@ -117,10 +118,11 @@ export const mayFinish = ({ steps }: Pick<SetupStory, 'steps'>): boolean => step
 
 /** Whether a step takes this outcome at all. A `done` on a step that Madison needs also waits for its live state (`ready`). */
 export const takesOutcome = (step: StoryStepId, outcome: StoryOutcome): boolean =>
-  outcome === 'done' || (outcome === 'skipped' ? OPTIONAL_STEPS.has(step) : step === 'connect');
+  outcome === 'done' || (outcome === 'skipped' ? OPTIONAL_STEPS.has(step) : outcome === 'running' ? step === 'brain' : step === 'connect');
 
 const isStep = (value: string): value is StoryStepId => (STORY_STEPS as readonly string[]).includes(value);
-const isOutcome = (value: string): value is StoryOutcome => value === 'done' || value === 'skipped' || value === 'no_ad_account';
+const isOutcome = (value: string): value is StoryOutcome =>
+  value === 'done' || value === 'skipped' || value === 'running' || value === 'no_ad_account';
 
 /** The stored map, read with care: a key or a value that this version does not know is left out. */
 export function parseStoryRecord(map: Record<string, string> | null | undefined): StoryRecord {

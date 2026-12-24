@@ -5,14 +5,15 @@ import { madisonAccountsOf, type MadisonConfig, type MadisonPlatform } from '../
 import { listEventScopes } from '../repositories/events.repository';
 import { listFindingScopes } from '../repositories/findings.repository';
 import { findLatestSnapshot } from '../repositories/snapshots.repository';
-import { isMissingTable } from '../repositories/own-rules.repository';
+import { findOwnRuleIds, findOwnRules, isMissingTable } from '../repositories/own-rules.repository';
 import { findRulesSetup } from '../repositories/rules-setup.repository';
 import { cloudMode } from '../install-mode';
 import { orderKey, readFirstOrders, readSweepOrders, sweepTurn } from '../repositories/sweep-orders';
 import { findFirstGoodSweeps, findLatestSweepsPerKind } from '../repositories/sweeps.repository';
+import { checkOf, madisonRules, makesNow } from '../rules/definitions';
 import { SWEEP_KINDS } from '../schedule';
 import { withReasonsOfNow } from '../setup/left-out-rules';
-import { nextRunsNow } from '../setup/next-runs';
+import { nextRunsNow, waitingSince } from '../setup/next-runs';
 import type { CheckStatus, FeedSweep, JobsStatus, SourceFailure, SweepKind, SweepReviewJob, SweepRow } from '../types';
 import { describeChecks, describeFailedSources } from './describe-checks';
 import { describeScopes, type FeedScopes } from './describe-scopes';
@@ -38,6 +39,8 @@ export interface Unwatched {
   problem: string | null;
   /** `missing`, and it was made before: it is deleted or turned off in Zernio since. */
   gone?: true;
+  /** `made`, and the check that reads it did not come. */
+  late?: true;
 }
 
 export interface FeedResponse {
@@ -52,7 +55,7 @@ export interface FeedResponse {
     unwatched: Unwatched | null;
     /**
      * `running`: it runs, or waits for its turn on the cloud's queue, on one of the accounts in view. `lastJob` is Madison's latest review of that kind of sweep, the step
-     * after the checks. `nextAt` is null when its schedule is off.
+     * after the checks. `nextAt` is null when its schedule is off, and in the past while the sweep waits for its turn.
      */
     kinds: Record<SweepKind, { last: FeedSweep | null; nextAt: string | null; running: boolean; lastJob: SweepReviewJob | null }>;
     jobs: JobsStatus;
@@ -62,24 +65,55 @@ export interface FeedResponse {
    * The accounts in view. `timeZone`, `currency` and `customerId` are the first one's (Google when both are), and so is `status`, but for what
    * runs now, for the first check and for `unwatched`: these look at all of them.
    */
-  accounts: Array<{ platform: MadisonPlatform; customerId: string; currency: string; timeZone: string; campaignsWatched: number | null }>;
+  accounts: Array<{
+    platform: MadisonPlatform;
+    customerId: string;
+    currency: string;
+    timeZone: string;
+    campaignsWatched: number | null;
+    /** How the first check of this one goes; `off`: its checks are switched off, so none comes. */
+    firstCheck: FirstCheck | 'off';
+    /** The kinds of check that run, or wait for their turn, on this one. */
+    running: SweepKind[];
+  }>;
   timeZone: string;
   currency: string;
   customerId: string;
   generatedAt: string;
 }
 
+type RulesSetupRow = NonNullable<Awaited<ReturnType<typeof findRulesSetup>>>;
+
+const readRulesSetup = (db: ReturnType<typeof getDb>, account: { workspaceId: string; customerId: string }) =>
+  findRulesSetup(db, account).catch((error: unknown) => {
+    if (isMissingTable(error)) return null;
+    throw error;
+  });
+
+/** Madison made its alerts after the start of this run, so the run could not find them. */
+const madeAfter = ({ row, run }: { row: RulesSetupRow | null; run: SweepRow | undefined }) =>
+  row?.state === 'ready' && run !== undefined && row.updatedAt > run.startedAt;
+
+const HOUR_MS = 3_600_000;
+/** In the cloud the checks of all workspaces take turns, so one can wait this long after its time. Later than this, it does not come. */
+const CLOUD_WAITS_MS: Record<SweepKind, number> = { hourly: 1.5 * HOUR_MS, daily: 12 * HOUR_MS, weekly: 12 * HOUR_MS };
+
+/** The next run of this kind after Madison made its alerts did not come. */
+const isLate = ({ row, kind, now }: { row: RulesSetupRow; kind: SweepKind; now: Date }) =>
+  now.getTime() > new Date(nextRunsNow(row.updatedAt)[kind] ?? row.updatedAt).getTime() + (cloudMode() ? CLOUD_WAITS_MS[kind] : HOUR_MS);
+
 /**
  * Whether what Madison's checks need in Zernio is missing on the whole ad account. One check that works is enough to say that Madison
  * watches it, and one that Zernio has no numbers for says nothing. The rules that people made are not Madison's checks. A weekly check
  * does not count: its good run can be older than the alerts that are gone.
  */
-async function readUnwatched({
+async function unwatchedOf({
   db,
   workspaceId,
   account,
   checks,
   finished,
+  row,
   now,
 }: {
   db: ReturnType<typeof getDb>;
@@ -87,26 +121,98 @@ async function readUnwatched({
   account: MadisonConfig;
   checks: CheckStatus[];
   finished: Partial<Record<SweepKind, SweepRow>>;
+  row: RulesSetupRow | null;
   now: Date;
-}): Promise<Pick<Unwatched, 'state' | 'problem' | 'gone'> | null> {
+}): Promise<Omit<Unwatched, 'platforms' | 'checked'> | null> {
   if (!account.enabled) return null;
   const own = checks.filter(
     ({ key, kind }) => kind !== 'weekly' && (key === 'status-flip' || account.ruleChecks.some((check) => check === key)),
   );
   const gaps = own.filter(({ state }) => state === 'not-set-up');
   if (gaps.length === 0 || own.some(({ state }) => state === 'ok')) return null;
-  const row = await findRulesSetup(db, { workspaceId, customerId: account.customerId }).catch((error: unknown) => {
-    if (isMissingTable(error)) return null;
-    throw error;
-  });
   // A try that stopped with its process holds the row until then, and makes nothing after it.
   if (row?.state === 'making' && row.lockedUntil && row.lockedUntil > now) return { state: 'making', problem: null };
   // Made after the start of each check that missed it.
-  const isNewer = row?.state === 'ready' && gaps.every(({ kind }) => row.updatedAt > finished[kind]!.startedAt);
-  if (isNewer) return { state: 'made', problem: null };
-  // A check that was cut short, or whose alert did not run, does not say that nothing is there. Only a try that failed does.
-  if ((!row || row.state === 'ready') && own.some(({ state }) => state === 'skipped')) return null;
-  return { state: 'missing', problem: row?.problem ?? null, ...(row?.state === 'ready' ? { gone: true } : {}) };
+  if (row && gaps.every(({ kind }) => madeAfter({ row, run: finished[kind] })))
+    return { state: 'made', problem: null, ...(gaps.some(({ kind }) => isLate({ row, kind, now })) ? { late: true } : {}) };
+  // A check that was cut short, or whose alert did not run (yet), does not say that nothing is there. Only a try that failed does.
+  const isOpen = ({ key, kind, state }: CheckStatus) => state === 'skipped' || finished[kind]?.summary?.skipReasons?.[key] === 'first-run';
+  if ((!row || row.state === 'ready') && own.some(isOpen)) return null;
+  // The id of an alert stays when the alert is deleted, so it also tells of alerts that a failed try did not make again.
+  const ids = row?.state === 'ready' ? null : await findOwnRuleIds(db, { workspaceId, customerId: account.customerId });
+  const hadAlerts = row?.state === 'ready' || Object.keys(ids ?? {}).length > 0;
+  return { state: 'missing', problem: row?.problem ?? null, ...(hadAlerts ? { gone: true } : {}) };
+}
+
+/**
+ * Says of a check that is not set up when its alerts were there before the run that missed them. The stored ids tell it: an id stays when
+ * its rule is deleted. Alerts that were made after that run were missing in it because nobody had made them yet. Zernio answers an empty
+ * list to a key that cannot see the rules: only another alert that worked in the same run says that it could.
+ */
+async function withGoneAlerts({
+  db,
+  account,
+  checks,
+  finished,
+}: {
+  db: ReturnType<typeof getDb>;
+  account: MadisonConfig;
+  checks: CheckStatus[];
+  finished: Partial<Record<SweepKind, SweepRow>>;
+}): Promise<CheckStatus[]> {
+  if (!checks.some(({ state }) => state === 'not-set-up')) return checks;
+  const stored = await findOwnRules(db, account);
+  if (!stored) return checks;
+  const made = new Set(Object.values(stored.ruleChecks));
+  const rules = madisonRules(account);
+  const sees = (kind: SweepKind) =>
+    checks.some((other) => other.kind === kind && other.state === 'ok' && rules.some(({ checkKey }) => checkKey === other.key));
+  return checks.map((check) => {
+    if (check.state !== 'not-set-up') return check;
+    const own = rules.filter(({ checkKey }) => checkKey === check.key);
+    const run = finished[check.kind];
+    const isGone =
+      run && sees(check.kind) && stored.updatedAt < run.startedAt && own.length > 0 && own.every((rule) => made.has(checkOf(rule)));
+    if (isGone) return { ...check, reason: 'Turned off or deleted in Zernio.', gone: true };
+    // Nobody can set it up: the page does not ask for it.
+    const isOffered = own.length === 0 || own.some(({ checkKey }) => makesNow(checkKey));
+    return isOffered ? check : { ...check, state: 'not-used', reason: 'Madison does not make this alert now.' };
+  });
+}
+
+/**
+ * The checks whose alerts were made after the run that missed them, and that no run has read since: nobody has to set them up. When the
+ * next run does not come in time, they are missing again, so that a check that never runs does not look fine for ever.
+ */
+async function withNewAlerts({
+  db,
+  account,
+  checks,
+  finished,
+  row,
+  now,
+}: {
+  db: ReturnType<typeof getDb>;
+  account: MadisonConfig;
+  checks: CheckStatus[];
+  finished: Partial<Record<SweepKind, SweepRow>>;
+  row: RulesSetupRow | null;
+  now: Date;
+}): Promise<CheckStatus[]> {
+  // No check comes for an ad account that is switched off.
+  if (row?.state !== 'ready' || !account.enabled) return checks;
+  const stored = await findOwnRules(db, account);
+  if (!stored) return checks;
+  const made = new Set(Object.values(stored.ruleChecks));
+  const rules = madisonRules(account);
+  return checks.map((check) => {
+    const { key, kind, state, gone } = check;
+    if (state !== 'not-set-up' || gone || !madeAfter({ row, run: finished[kind] })) return check;
+    const own = rules.filter(({ checkKey }) => checkKey === key && makesNow(checkKey)).map(checkOf);
+    const isMade = (own.length > 0 ? own : [key]).every((one) => made.has(one));
+    if (!isMade || isLate({ row, kind, now })) return check;
+    return { ...check, state: 'not-run', reason: 'This alert is new. The next check reads it.', lastRunAt: null };
+  });
 }
 
 async function readAccount({
@@ -154,7 +260,10 @@ async function readAccount({
         kind,
         {
           last: last ? toFeedSweep(last) : null,
-          nextAt: nextRuns[kind],
+          // The planned checks leave out an ad account that is switched off. `waitingSince`: one that still waits for its turn.
+          nextAt: account.enabled
+            ? (kind !== 'hourly' && waitingSince(kind, { last: last?.startedAt ?? null, now })) || nextRuns[kind]
+            : null,
           running: sweepTurn({ last, order: orders[orderKey(kind, customerId)], now }).state === 'busy',
           lastJob: reviews[kind],
         },
@@ -167,11 +276,15 @@ async function readAccount({
   const checked = checkedBefore || ended.some((sweep) => sweep?.status === 'ok');
   const { hourly } = sweepsPerKind.finished;
   const hourlyNow = hourly && (await withReasonsOfNow(db, account, hourly));
-  const checks = describeChecks({
+  const described = describeChecks({
     latestFinished: { ...sweepsPerKind.finished, ...(hourlyNow && { hourly: hourlyNow }) },
     config: account,
   });
-  const unwatched = await readUnwatched({ db, workspaceId, account, checks, finished: sweepsPerKind.finished, now });
+  const { finished } = sweepsPerKind;
+  const found = await withGoneAlerts({ db, account, checks: described, finished });
+  const row = found.some(({ state }) => state === 'not-set-up') ? await readRulesSetup(db, { workspaceId, customerId }) : null;
+  const unwatched = await unwatchedOf({ db, workspaceId, account, checks: found, finished, row, now });
+  const checks = await withNewAlerts({ db, account, checks: found, finished, row, now });
   const { platform } = account;
   const status: FeedResponse['status'] = {
     campaignsWatched: snapshot ? snapshot.payload.campaigns.filter((campaign) => campaign.status === 'ENABLED').length : null,
@@ -187,7 +300,7 @@ async function readAccount({
 }
 
 /** Two ad accounts that a person chose in the set-up have their first checks in the same hour. */
-const FIRST_CHECKS_MS = 3_600_000;
+const FIRST_CHECKS_MS = HOUR_MS;
 
 /** What needs a person first: an ad account with nothing made, then one where it is being made. */
 function unwatchedInView(all: ReadonlyArray<{ platform: MadisonPlatform; status: FeedResponse['status'] }>): Unwatched | null {
@@ -201,6 +314,7 @@ function unwatchedInView(all: ReadonlyArray<{ platform: MadisonPlatform; status:
         checked,
         problem: found.find(({ problem }) => problem !== null)?.problem ?? null,
         ...(found.every(({ gone }) => gone) ? { gone: true } : {}),
+        ...(found.some(({ late }) => late) ? { late: true } : {}),
       };
   }
   return null;
@@ -209,15 +323,24 @@ function unwatchedInView(all: ReadonlyArray<{ platform: MadisonPlatform; status:
 /**
  * The first account's status, with what runs on any of them, the ones that nothing watches, and the first check of the ads in view. For a person who has had results
  * for longer (`hadResults`), one ad account with results is enough: the first check of one that came later is no news for the whole view.
+ * An account that is switched off (`on`) says nothing of the first check while another one is on.
  */
-function statusInView(accounts: ReadonlyArray<{ platform: MadisonPlatform; status: FeedResponse['status'] }>): FeedResponse['status'] {
+function statusInView(
+  accounts: ReadonlyArray<{ platform: MadisonPlatform; on: boolean; status: FeedResponse['status'] }>,
+): FeedResponse['status'] {
   const all = accounts.map(({ status }) => status);
   const [first] = all;
+  const on = accounts.filter((account) => account.on);
+  const looked = on.length > 0 ? on.map(({ status }) => status) : all;
   const order: FirstCheck[] = first.hadResults ? ['done', 'running', 'failed'] : ['running', 'done', 'failed'];
-  const runs = (kind: SweepKind) => ({ ...first.kinds[kind], running: all.some(({ kinds }) => kinds[kind].running) });
+  const runs = (kind: SweepKind) => ({
+    ...first.kinds[kind],
+    nextAt: looked[0].kinds[kind].nextAt,
+    running: all.some(({ kinds }) => kinds[kind].running),
+  });
   return {
     ...first,
-    firstCheck: order.find((state) => all.some(({ firstCheck }) => firstCheck === state)) ?? 'none',
+    firstCheck: order.find((state) => looked.some(({ firstCheck }) => firstCheck === state)) ?? 'none',
     unwatched: unwatchedInView(accounts),
     kinds: { hourly: runs('hourly'), daily: runs('daily'), weekly: runs('weekly') },
   };
@@ -235,9 +358,10 @@ export async function listFeed({
 }): Promise<FeedResponse> {
   const db = getDb();
   const accounts = madisonAccountsOf(platform);
-  const customerIds = accounts.map(({ customerId }) => customerId);
   // The accounts of config.ts stand for none that a person chose: no check starts for them.
-  const chosen = customerIds.filter((id) => activeCompanyConfig().accounts?.some(({ customerId }) => customerId === id));
+  const isChosen = (id: string) => activeCompanyConfig().accounts?.some(({ customerId }) => customerId === id);
+  // The end of the set-up starts no check of one that is switched off.
+  const chosen = accounts.flatMap(({ customerId, enabled }) => (enabled && isChosen(customerId) ? [customerId] : []));
   const [orders, firstGood] = await Promise.all([
     cloudMode() ? readSweepOrders(db, workspaceId) : readFirstOrders(db, { workspaceId, customerIds: chosen, now }),
     findFirstGoodSweeps(db, { workspaceId }),
@@ -250,7 +374,7 @@ export async function listFeed({
   );
   const [first] = accounts;
   return {
-    status: statusInView(accounts.map(({ platform: of }, index) => ({ platform: of, status: reads[index].status }))),
+    status: statusInView(accounts.map(({ platform: of, enabled: on }, index) => ({ platform: of, on, status: reads[index].status }))),
     scopes: describeScopes({
       rows: reads.flatMap((read) => read.scopeRows),
       campaignNames: new Map(reads.flatMap((read) => [...read.campaignNames])),
@@ -262,6 +386,8 @@ export async function listFeed({
       currency: account.currency,
       timeZone: account.timeZone,
       campaignsWatched: reads[index].status.campaignsWatched,
+      firstCheck: account.enabled ? reads[index].status.firstCheck : 'off',
+      running: SWEEP_KINDS.filter((kind) => reads[index].status.kinds[kind].running),
     })),
     timeZone: first.timeZone,
     currency: first.currency,

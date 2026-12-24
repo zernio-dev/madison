@@ -14,7 +14,7 @@ npx @zernio/madison
 
 The command checks Docker, downloads the files of the release that it belongs to (into `~/madison`, or the folder of `--dir`), makes your settings and your company folder, starts Madison, and opens it in your browser when it answers. The terminal shows only the progress. With no Docker, it says so, opens the download page of Docker Desktop, and stops: it never installs Docker. The rest is in the browser:
 
-1. Press **Log in with Zernio** and say yes there, or press **Use an API key** and paste a Zernio API key. The first Zernio account that connects is the owner, and the page then closes to everyone else.
+1. Press **Log in with Zernio**, set **Ads** to **Read and write** there (Madison needs it for its alerts) and say yes, or press **Use an API key** and paste a Zernio API key. The first Zernio account that connects is the owner, and the page then closes to everyone else.
 2. Type your company's name. The page asks for it once, and Madison saves it in the settings of your company (`company/madison.yaml`). The company's id stays what it was when Madison first started (`acme` when no name was given): it is an internal key that nobody sees, and the name is what people read.
 3. Choose a model when you first need one: Madison asks at your first chat message, your first review, or the first rule that you describe. Until then you see your ads and the alerts of your rules. Paste an Anthropic API key there. Madison installs Claude Code itself: you do nothing for it. To use your own Claude subscription (personal use only), press **Use your Claude subscription** and log in at Anthropic, in the window that opens: Madison goes on by itself when you are logged in.
 4. When there is data of an earlier Madison on this computer, the command keeps it, and the first page says so. To delete it there, press **Start fresh**: a window says what goes, and you type `delete`. See [An earlier Madison on this computer](#an-earlier-madison-on-this-computer).
@@ -55,11 +55,11 @@ The checksum finds a broken or cut download. It does not find a release that was
 Get the files of a release. [The list of releases](https://github.com/zernio-dev/madison/releases) has the newest one:
 
 ```sh
-git clone --branch v0.1.4 https://github.com/zernio-dev/madison
+git clone --branch v0.1.5 https://github.com/zernio-dev/madison
 cd madison
 ```
 
-To use the newest code, leave out `--branch v0.1.4`. The steps are the same: your computer then builds the images itself.
+To use the newest code, leave out `--branch v0.1.5`. The steps are the same: your computer then builds the images itself.
 
 Run these in that folder.
 
@@ -127,7 +127,7 @@ docker compose exec -T -w /app/apps/scheduler scheduler sh -c 'ZERNIO_RULES_API_
 
 You can run the second command again at any time: it makes or changes only what is different. If you changed or paused one of Madison's rules (on the Rules page or in Zernio), it lists that rule and asks before it writes over it. Add `--yes` after `--apply`, inside the quotes, to answer yes; with `-T`, as here, there is no terminal to ask, so such a rule is left as it is (the run says so) until you add `--yes`.
 
-**Expect fewer hourly checks.** Some of them need hourly numbers. Zernio keeps those for at most 10 ad accounts of a workspace, and for a limited number of ad accounts in all. On the others, both commands say `left out, not possible here` for each rule that needs them, and the rest is made. You do not have to fix anything: Monitoring shows "Ads showing" in grey, as not available on this ad account, and on Meta "Spend pace" too. When Zernio starts to keep the hourly numbers of your ad account, Monitoring says that these checks are not set up: run the second command again, and it makes the missing rules. "Click price spike" is grey on every ad account that does not have its rule already: Madison makes no new one for now. On Google, "Spend pace" still runs with the one rule that needs no hourly numbers: by default it then sees only a campaign that spends twice its daily budget in the 3 days after a budget change. With `budgetMultiple: null` under `checks: spend-pace:` of the ad account in `madison.yaml`, it is grey there too.
+**Expect fewer hourly checks.** Some of them need hourly numbers. Zernio keeps those for at most 10 ad accounts of a workspace, and for a limited number of ad accounts in all. On the others, both commands say `left out, not possible here` for each rule that needs them, and the rest is made. You do not have to fix anything: Monitoring shows "Ads showing" in light grey, as not available on this ad account, and on Meta "Spend pace" too. When Zernio starts to keep the hourly numbers of your ad account, Monitoring says that these checks are not set up: run the second command again, and it makes the missing rules. "Click price spike" is light grey on every ad account that does not have its rule already: Madison makes no new one for now. On Google, "Spend pace" still runs with the one rule that needs no hourly numbers: by default it then sees only a campaign that spends twice its daily budget in the 3 days after a budget change. With `budgetMultiple: null` under `checks: spend-pace:` of the ad account in `madison.yaml`, it is light grey there too.
 
 | when      | without hourly numbers too                                                                                                                                                                                                                           | only with hourly numbers                                             |
 | --------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------- |
@@ -152,11 +152,11 @@ After the login, Madison opens its set-up (`/setup`). The rest of the app opens 
 1. **Connect your ads**: Zernio and the ad accounts. One ad platform is enough. If your Zernio has no ad account, press **Continue without an ad account**: the chat and the brain work without one.
 2. **Teach Madison your company** (optional): import a brain, or build it from your website. This step shows only when Madison has a model. Without one, the **Brain** page has it later.
 3. **Choose your starter alerts** (optional): accept or deny the suggested alert rules. Nothing is saved without your click.
-4. **Madison is ready**: when the daily and weekly reports run, from `schedules` in `madison.yaml`. **Open Madison** starts the first check and opens Monitoring. With no ad account, **Connect** opens step 1 again.
+4. **Madison is ready**: when the daily and weekly checks run, from `schedules` in `madison.yaml`. **Open Madison** starts the first check and opens Monitoring. With no ad account, **Connect** opens step 1 again.
 
 **Back**, or the browser's Back, shows an earlier step. The brain has **Skip**. A build from your website ends with **Publish to the brain**; **Continue without publishing** leaves the files, and the Brain page then says that they wait. Madison keeps the step in its database, so a reload or a second window opens the same one. A step that worked and then stops (a key or a login that Zernio refuses) is the current step again. The first step has no **Skip**: Madison needs Zernio. The set-up does not ask for a model. While there is none, a bar on Monitoring says so, and **Choose a model** there opens a panel for the API key or the login. The planned reviews and the routines wait until then. After **Open Madison** the steps do not come back by themselves, and the app stays open: if a connection stops working, Monitoring shows a notice, and **Ad accounts** in the menu, or your avatar for **Settings**, has a mark. Settings is in the menu that your name and avatar open; on a phone the menu button has the mark. **Ad accounts** shows each connected ad account: its state, whether Madison monitors it, its currency and time zone, the last check, and the spend of the last 7 days. Settings shows the Zernio login or key and the model with their health, and a link to the set-up steps. A Madison that you used before an update to this version is open at once; its **Set up** tab stays until you press **Open Madison** in it. The **Theme** (light, dark or system) is in the account menu, which opens from your name at the foot of the sidebar. An agent does the same steps through the API and the flags of the install (`AGENTS.md`).
 
-**The Zernio login.** Press **Log in with Zernio** on the login page and say yes in Zernio. Madison registers itself at Zernio the first time (each install has its own registration, and there is no secret in the code), stores the login encrypted, and makes you the one owner. It renews the login by itself. When the login ended (Madison was off for more than 30 days, or you took its access away in Zernio), Settings and the login page connect it again, and your rules, chats and settings stay.
+**The Zernio login.** Press **Log in with Zernio** on the login page, set **Ads** to **Read and write** in Zernio, and say yes. Zernio starts Ads at Read: Madison then reads your ads, and cannot make its alerts. Madison registers itself at Zernio the first time (each install has its own registration, and there is no secret in the code), stores the login encrypted, and makes you the one owner. It renews the login by itself. When the login ended (Madison was off for more than 30 days, or you took its access away in Zernio), Settings and the login page connect it again, and your rules, chats and settings stay.
 
 - **Settings > Connections** says which of the two is in use: your Zernio login or an API key. The owner can change from one to the other there. A check that runs at that moment can fail; the next one uses the new one.
 - What Madison can read: with your Zernio login, your ads, your connected accounts and profiles, and the usage and billing of your Zernio account. With an API key, all that this key opens. A full key also opens your messages, contacts and posts. In a hosted workspace, the members use the workspace's connection in their chats, so Madison can read the same for them: invite only people who may see that.
@@ -223,10 +223,10 @@ Only you can choose, in the page. The agent cannot connect an account or change 
 Madison has no login of its own, and its code does not read Claude Code's own login files. Compose passes a login of `.env` to the agent's container only. The login of your subscription is in the folder of Claude Code, which only the agent's container and `madison-claude-login` have. Use one of these:
 
 - **An Anthropic API key (recommended):** `scripts/setup` asks for it first, and writes it in `.env` as `ANTHROPIC_API_KEY`. It works for one person and for a team. Make the key for one workspace in the Anthropic Console: a key for the whole organization does not work in Madison.
-- **Your Claude subscription:** for personal use by the one person who runs Madison. Press **Use your Claude subscription** in the panel that asks for a model or in **Settings > Claude**, and log in at Anthropic ([how it works](https://github.com/zernio-dev/madison/blob/main/docs/user/claude-login.md#log-in-with-your-claude-subscription)). When your browser is on another computer than Madison, run `npx @zernio/madison claude-login` there, or `scripts/setup --claude-login` in a clone.
+- **Your Claude subscription:** for personal use by the one person who runs Madison. Press **Use your Claude subscription** in the panel that asks for a model or in **Settings > Connections**, and log in at Anthropic ([how it works](https://github.com/zernio-dev/madison/blob/main/docs/user/claude-login.md#log-in-with-your-claude-subscription)). When your browser is on another computer than Madison, run `npx @zernio/madison claude-login` there, or `scripts/setup --claude-login` in a clone.
 - **A token of your Claude subscription, in `.env`:** for personal use by the one person who runs Madison. `scripts/setup` runs `claude setup-token` for you when [Claude Code](https://code.claude.com/docs/en/setup) is on your computer, and writes the token in `.env` as `CLAUDE_CODE_OAUTH_TOKEN`. To do it by hand, run `claude setup-token`, approve it in the browser, and set the token that it prints there.
 - With both in `.env`, the API key wins. A key or a token in the terminal that runs `docker compose` wins over `.env`.
-- **An Anthropic API key typed in the page:** with no Claude login in `.env`, the panel that asks for a model and **Settings > Claude** take an Anthropic API key. Madison checks it with Anthropic, stores it encrypted with `MADISON_SECRET_KEY`, and shows a check mark. The agent takes it with no restart. A key or a token in `.env` wins over it. The page never takes a subscription token.
+- **An Anthropic API key typed in the page:** with no Claude login in `.env`, the panel that asks for a model and **Settings > Connections** take an Anthropic API key. Madison checks it with Anthropic, stores it encrypted with `MADISON_SECRET_KEY`, and shows a check mark. The agent takes it with no restart. A key or a token in `.env` wins over it. The page never takes a subscription token.
 - **Cloud credentials for a team:** make a file `.env.claude` beside `.env`, and run `chmod 600 .env.claude`. Put one of these in it:
   - for Amazon Bedrock: `CLAUDE_CODE_USE_BEDROCK=1`, `AWS_REGION=…`, and `AWS_BEARER_TOKEN_BEDROCK=…` or your AWS access keys.
 
@@ -251,11 +251,11 @@ Madison runs on Claude by default. In **Settings > Connections**, and in the pan
 
 ## Update
 
-A release is a version, such as 0.1.4. [The list of releases](https://github.com/zernio-dev/madison/releases) says what changed.
+A release is a version, such as 0.1.5. [The list of releases](https://github.com/zernio-dev/madison/releases) says what changed.
 
-**Madison tells you.** When there is a newer release, the side menu has the button **Update to** with its number. It opens the command for your install, which you copy and run in a terminal: Madison never updates by itself. For this, Madison asks `https://github.com/zernio-dev/madison/releases/latest` for the number of the newest release, at most once in 24 hours, and only while you have a page of Madison open. The request has no version, no id, no cookie and no other data of your install: only the name `Madison`, and the same general headers as every program that uses this kind of request. GitHub sees the internet address of your computer, as when you install or update. When GitHub cannot be reached, nothing happens. To turn it off, go to **Settings > Check for new versions**: then Madison asks nothing.
+**Madison tells you.** When there is a newer release, the side menu has the button **Update to** with its number. It opens the command for your install, which you copy and run in a terminal, or this guide when the computer has no Node.js: Madison never updates by itself. For this, Madison asks `https://github.com/zernio-dev/madison/releases/latest` for the number of the newest release, at most once in 24 hours, and only while you have a page of Madison open. The request has no version, no id, no cookie and no other data of your install: only the name `Madison`, and the same general headers as every program that uses this kind of request. GitHub sees the internet address of your computer, as when you install or update. When GitHub cannot be reached, nothing happens. To turn it off, go to **Settings > Check for new versions**: then Madison asks nothing.
 
-**Installed with `npx` or `curl`:** run `npx @zernio/madison@latest update` (with `--dir <folder>` when Madison is not in `~/madison`). It backs up first, and prints the name of the backup. Keep that name: [Go back](#go-back) needs it.
+**Installed with `npx` or `curl`:** run `npx @zernio/madison@latest update` (with `--dir <folder>` when Madison is not in `~/madison`). It needs Node.js 20 or later: when you installed with `curl` and have no Node, [install Node](https://nodejs.org/en/download) first. It backs up first, and prints the name of the backup. Keep that name: [Go back](#go-back) needs it.
 
 **In a clone:**
 
@@ -267,10 +267,10 @@ A release is a version, such as 0.1.4. [The list of releases](https://github.com
 
    Go on only when it gives no error. Write down the file, and the last line: that is the version you run now. [`backup.md`](backup.md) says what is in the file.
 
-2. Get the files of the new release, and start it. On `main`, use `git pull` in place of `git checkout v0.1.4`:
+2. Get the files of the new release, and start it. On `main`, use `git pull` in place of `git checkout v0.1.5`:
 
    ```sh
-   git fetch --tags && git checkout v0.1.4 &&
+   git fetch --tags && git checkout v0.1.5 &&
      scripts/setup
    ```
 

@@ -4,19 +4,18 @@ import { expect, type Page, test } from '@playwright/test';
 
 import { fake, usual } from '../lib/fake';
 import { fakeTurnstile, type Person } from '../lib/google';
-import { KEY_REFUSED } from '../lib/key-refused';
 import { KEYS } from '../lib/provider-keys';
 import { shot } from '../lib/ui';
-import { ask, callTool, expectAnswerOrNoLocalBrain, startChat, TURN_FAILED } from './chat';
-import { newOwner, sql, workspaceOf } from './people';
+import { ask, callTool, startChat, TURN_FAILED } from './chat';
+import { newOwner, setCaps, sql, workspaceOf } from './people';
 import { containersNow, sandboxesSince } from './sandboxes';
 
 // The turns of the hosted Madison that work for minutes, or next to each other, on the same Workers as cloud-chat.spec.ts, in a job of
 // their own (../parts.mjs). They look for the containers of the whole computer, so they run one after the other.
 //
-// One sandbox a workspace: Madison stops the sandbox after each turn, and the next turn starts a new one. In the cloud an intercept of a
-// container ends with it; the local runtime (workerd 1.20261210.1) keeps it, so the refusal of every other host would also take the brain
-// mount of the second sandbox. So each test that needs an answer of the agent has an owner, and a workspace, of its own.
+// Madison stops the sandbox after each turn, and the next turn starts a new one. In the cloud an intercept of a container ends with it; the
+// local runtime (workerd 1.20261210.1) keeps it, and start.sh has the way round that for the brain mount. Most tests that need an answer of
+// the agent have an owner, and a workspace, of their own.
 test.describe.configure({ mode: 'serial' });
 
 const REMY: Person = { sub: 'g-remy', email: 'remy@example.org', email_verified: true, name: 'Remy Example' };
@@ -26,13 +25,6 @@ const KAI: Person = { sub: 'g-kai', email: 'kai@example.org', email_verified: tr
 const LENA: Person = { sub: 'g-lena', email: 'lena@example.org', email_verified: true, name: 'Lena Example' };
 /** Her workspace has little agent time. */
 const JUNO: Person = { sub: 'g-juno', email: 'juno@example.org', email_verified: true, name: 'Juno Example' };
-
-/** Caps of this workspace alone, as staff set them on the admin page. */
-const setCaps = (workspaceId: string, caps: Record<string, number>) =>
-  sql(
-    `INSERT INTO madison_workspace_limits (workspace_id, caps, created_at, updated_at) VALUES ('${workspaceId}', '${JSON.stringify(caps)}', now(), now())
-     ON CONFLICT (workspace_id) DO UPDATE SET caps = excluded.caps`,
-  );
 
 test.beforeAll(async () => {
   await fake.reset();
@@ -46,7 +38,7 @@ test.beforeEach(async ({ page }) => {
 // The words that check 6 of the smoke test of a deploy looks for (cloud-smoke/smoke.spec.ts), from the real Claude Code.
 test('a key that the provider refuses after it was saved: the chat says that the key is refused', async ({ page }) => {
   await newOwner(page, REMY, KEYS.anthropic.replace('onboarding', 'revoked'));
-  await ask(page, 'How are my ads doing this week?', KEY_REFUSED);
+  await ask(page, 'How are my ads doing this week?', /Anthropic refused your key\. Change it\./);
   await shot(page, 'refused-key');
 });
 
@@ -229,14 +221,14 @@ test('three chats and a job work at the same time, each with its own files; more
   // Its place goes to the chat that waits, with nobody doing anything.
   await expect.poll(() => sandboxesSince(stopped).length, { timeout: 60_000 }).toBe(1);
   // The next one moves up. When the alarm looks right now, it reads the limit already.
-  const limit = fifth.getByText(/^Limit reached \(4 chat turns per day\), try again/);
+  const limit = fifth.getByText(/^You reached Madison's limit \(4 chat turns per day\)\. It starts again/);
   await expect(fifth.getByText('Next in line', { exact: true }).or(limit).first()).toBeVisible();
   const again = await second.newPage();
   // A sandbox starts now: Docker's change of the network can cut the request.
   await expect(async () => void (await again.goto(href))).toPass({ timeout: 60_000 });
   await expect(again.getByRole('log').getByText('Do you have time for me?')).toHaveCount(1, { timeout: 60_000 });
   await expect(place(again)).toHaveCount(0);
-  await expectAnswerOrNoLocalBrain(again, 'Hello from the fake model.');
+  await expect(again.locator('#app-content').getByText('Hello from the fake model.').first()).toBeVisible({ timeout: 150_000 });
   await shot(again, 'chat-started-from-the-line');
   // The next one reads the limit when its turn comes, and its message stays in the chat.
   await expect(limit).toBeVisible({ timeout: 270_000 });

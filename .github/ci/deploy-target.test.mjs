@@ -136,12 +136,11 @@ test('cloud-deploy.yml: every step that says or keeps more in the private reposi
     Array.from({ length: 5 }, () => `\${{ ${IS_DEV} }}`),
   );
   assert.deepEqual(values('PRINT_COUNTS'), [`\${{ ${IS_DEV} }}`]);
-  assert.deepEqual(values('IS_DEV'), [`\${{ ${IS_DEV} }}`]);
   assert.deepEqual(values('DEV_REPOSITORY'), ['${{ vars.CLOUD_DEV_REPOSITORY }}']);
   assert.ok(workflow.includes(`- name: Keep the smoke test's screenshots\n        if: failure() && ${IS_DEV}\n`));
   // No guard of another form.
-  assert.equal(workflow.match(/github\.repository [!=]=/g).length, 8);
-  assert.equal(workflow.split(IS_DEV).length - 1, 8);
+  assert.equal(workflow.match(/github\.repository [!=]=/g).length, 7);
+  assert.equal(workflow.split(IS_DEV).length - 1, 7);
 });
 
 test('the workflows that are started by hand run in the private repository only, on main', () => {

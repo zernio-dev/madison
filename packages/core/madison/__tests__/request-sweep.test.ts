@@ -44,14 +44,35 @@ afterEach(() => {
   vi.resetModules();
 });
 
+describe('the log of a refused check', () => {
+  it('has the kind and the reason in fixed words, and nothing else', async () => {
+    const lines: unknown[][] = [];
+    const requestSweep = await requestSweepOf({ workspace: { id: 'acme' }, accounts: [GOOGLE] });
+    const { logger } = await import('@madison/core/logger');
+    vi.spyOn(logger, 'info').mockImplementation((...line) => void lines.push(line));
+    const { ApiError } = await import('../../api/errors');
+    requireModel.mockRejectedValueOnce(
+      new ApiError({ code: 'invalid_resource_state', status: 409, message: 'No model.', details: { reason: 'model_needed' } } as never),
+    );
+    await expect(requestSweep({ kind: 'daily' })).rejects.toMatchObject({ status: 409 });
+    await expect(requestSweep({ kind: 'hourly', platform: 'meta' })).rejects.toMatchObject({ status: 409 });
+    const text = '[sweep] a check by hand was refused';
+    expect(lines).toEqual([
+      [text, { kind: 'daily', reason: 'no-model' }],
+      [text, { kind: 'hourly', reason: 'no-account' }],
+    ]);
+  });
+});
+
 describe('requestSweep with no ad account', () => {
   it.each([[undefined], ['google'], ['meta']] as const)(
-    'answers 409 "Choose an ad account first." for %s, and asks the scheduler for nothing',
+    'answers 409 with what to do for %s, and asks the scheduler for nothing',
     async (platform) => {
       const requestSweep = await requestSweepOf({ workspace: { id: 'acme' }, accounts: [] });
       await expect(requestSweep({ kind: 'hourly', platform })).rejects.toMatchObject({
         status: 409,
-        message: 'Choose an ad account first.',
+        message: `Madison has no ${platform ? { google: 'Google Ads', meta: 'Meta Ads' }[platform] : 'ad'} account to check. Choose one.`,
+        details: { reason: 'no-account' },
       });
       expect(fetchMock).not.toHaveBeenCalled();
     },
@@ -59,7 +80,10 @@ describe('requestSweep with no ad account', () => {
 
   it('answers the same when the settings have no list at all', async () => {
     const requestSweep = await requestSweepOf({});
-    await expect(requestSweep({ kind: 'daily' })).rejects.toMatchObject({ status: 409, message: 'Choose an ad account first.' });
+    await expect(requestSweep({ kind: 'daily' })).rejects.toMatchObject({
+      status: 409,
+      message: 'Madison has no ad account to check. Choose one.',
+    });
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
@@ -70,7 +94,7 @@ describe('requestSweep with no ad account', () => {
     expect(JSON.parse(String(fetchMock.mock.calls[0][1]?.body))).toEqual({ kind: 'hourly', customerId: 'act_99' });
     await expect(requestSweep({ kind: 'hourly', platform: 'google' })).rejects.toMatchObject({
       status: 409,
-      message: 'Choose an ad account first.',
+      message: 'Madison has no Google Ads account to check. Choose one.',
     });
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
@@ -103,7 +127,10 @@ describe('requestSweep with no ad account', () => {
     expect(JSON.parse(String(fetchMock.mock.calls[0][1]?.body))).toEqual({ kind: 'hourly', customerId: '1234567890' });
     await expect(requestSweep({ kind: 'hourly', platform: 'meta' })).rejects.toMatchObject({ status: 409 });
     // "Every account" is the switched-on ones: the scheduler would answer 400 for none.
-    await expect(requestSweep({ kind: 'daily' })).rejects.toMatchObject({ status: 409, message: 'No ad account is switched on.' });
+    await expect(requestSweep({ kind: 'daily' })).rejects.toMatchObject({
+      status: 409,
+      message: 'All your ad accounts are switched off in Madison. Switch one on in madison.yaml.',
+    });
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 
@@ -125,7 +152,11 @@ describe('requestSweep while a check of that kind runs', () => {
   it('answers with the run of each account asked for, and with the refusal only when there is none', async () => {
     const requestSweep = await requestSweepOf({ workspace: { id: 'acme' }, accounts: [GOOGLE, { ...META, enabled: false }] });
     fetchMock.mockImplementation(async () => Response.json({ error: 'A hourly sweep is already running' }, { status: 409 }));
-    await expect(requestSweep({ kind: 'hourly' })).rejects.toMatchObject({ status: 409, message: 'A hourly sweep is already running' });
+    await expect(requestSweep({ kind: 'hourly' })).rejects.toMatchObject({
+      status: 409,
+      message: 'The hourly check is running.',
+      details: { reason: 'runs' },
+    });
     const run = (time: string) => ({ hourly: { status: 'running', startedAt: new Date(time) } });
     latest[GOOGLE.customerId] = run('2026-12-21T14:07:00Z');
     latest[META.customerId] = run('2026-12-21T14:08:00Z');
@@ -165,6 +196,7 @@ describe('requestSweep when the scheduler fails', () => {
     const raw = await failing();
     fetchMock.mockRejectedValueOnce(new Error(`connect ECONNREFUSED ${FAKE_SECRETS.host}`));
     const silent = await failing();
+    expect(silent).toMatch(/^Madison's scheduler does not answer\. Check that it runs\. \(Error ID/);
     vi.stubEnv('MADISON_SCHEDULER_URL', '');
     const unset = await failing();
     for (const text of [raw, silent, unset]) {

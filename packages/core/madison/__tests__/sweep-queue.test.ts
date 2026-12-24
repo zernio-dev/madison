@@ -6,6 +6,7 @@ const h = vi.hoisted(() => ({
   model: { claude: { state: 'ok' } } as object,
   orders: {} as Record<string, string>,
   stopped: null as Error | null,
+  schedules: { timeZone: 'UTC', hourly: '7 * * * *' as string | null, daily: '20 6 * * *', weekly: '40 6 * * 1' },
   requireModel: vi.fn(async () => {}),
 }));
 /** The orders of the hour, as the one row of `madison_state` keeps them: a second one of the same key is not taken. */
@@ -27,7 +28,11 @@ vi.mock('@madison/core/db', () => ({
     select: () => ({ from: () => ({ where: async () => [{ orders: { ...h.orders } }] }) }),
   }),
 }));
-vi.mock('../active-workspace', () => ({ activeCompanyConfig: () => ({ accounts: h.accounts }), activeWorkspaceId: () => 'w1' }));
+vi.mock('@madison/core/logger', () => ({ logger: { error: vi.fn(), warn: vi.fn(), info: vi.fn() } }));
+vi.mock('../active-workspace', () => ({
+  activeCompanyConfig: () => ({ accounts: h.accounts, schedules: h.schedules }),
+  activeWorkspaceId: () => 'w1',
+}));
 vi.mock('../repositories/sweeps.repository', () => ({
   findLatestSweepsPerKind: async (_db: unknown, { customerId }: { customerId: string }) => ({ latest: h.latest[customerId] ?? {} }),
 }));
@@ -66,10 +71,15 @@ beforeEach(() => {
   h.latest = {};
   h.orders = {};
   h.stopped = null;
+  h.schedules.hourly = '7 * * * *';
+  vi.stubEnv('MADISON_MODE', 'cloud');
   h.model = { claude: { state: 'ok' } };
   setCloudSweepQueue(async (orders) => void sent.push(...orders));
 });
-afterEach(() => setCloudSweepQueue(null));
+afterEach(() => {
+  setCloudSweepQueue(null);
+  vi.unstubAllEnvs();
+});
 
 describe('a check by hand in the cloud', () => {
   it('puts one order per ad account on the queue, or of the platform in view, and says from when on the page looks for the runs', async () => {
@@ -150,7 +160,8 @@ describe('a check by hand in the cloud', () => {
     for (const kind of ['daily', 'weekly'] as const)
       await expect(queue({ kind })).rejects.toMatchObject({
         status: 409,
-        message: expect.stringContaining('needs the API key of your model'),
+        message: `The ${kind} check needs an AI key: Madison writes a review with it.`,
+        details: { reason: 'no-key' },
       });
     expect(sent).toEqual([]);
     await queue();
@@ -169,9 +180,23 @@ describe('a check by hand in the cloud', () => {
 
   it('refuses with no ad account, with none switched on, and with no queue', async () => {
     h.accounts = [{ platform: 'google', customerId: '1', enabled: false }];
-    await expect(queue()).rejects.toMatchObject({ status: 409, message: 'No ad account is switched on.' });
-    await expect(queue({ platform: 'meta' })).rejects.toMatchObject({ status: 409, message: 'Choose an ad account first.' });
+    await expect(queue()).rejects.toMatchObject({ status: 409, message: 'All your ad accounts are switched off in Madison.' });
+    await expect(queue({ platform: 'google' })).rejects.toMatchObject({ message: 'Your Google Ads account is switched off in Madison.' });
+    const none = { status: 409, details: { reason: 'no-account' } };
+    await expect(queue({ platform: 'meta' })).rejects.toMatchObject({
+      ...none,
+      message: 'Madison has no Meta Ads account to check. Choose one.',
+    });
+    h.accounts = [];
+    await expect(queue()).rejects.toMatchObject({ ...none, message: 'Madison has no ad account to check. Choose one.' });
+  });
+
+  it('says when the next check starts by itself with no queue, and nothing of it while the schedule is off', async () => {
     setCloudSweepQueue(null);
-    await expect(queue()).rejects.toMatchObject({ status: 503 });
+    const ours = 'Madison could not start this check. This is on our side.';
+    const refused = () => queue().catch(({ status, message }) => [status, message.replace(/\(Error ID: [A-Z0-9]{8}\)$/, 'ID')]);
+    expect(await refused()).toEqual([503, `${ours} The next one starts by itself at 2026-12-21 15:00 UTC. ID`]);
+    h.schedules.hourly = null;
+    expect(await refused()).toEqual([503, `${ours} ID`]);
   });
 });

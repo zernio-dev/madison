@@ -31,7 +31,7 @@ export function SetupStep({
   if (state === 'done' && !(open && children))
     return (
       <div role="group" aria-label={title} className="flex items-center gap-2 text-sm">
-        <Check aria-hidden className="size-4 shrink-0 text-success" />
+        <Check aria-hidden className="size-4 shrink-0 text-foreground" />
         <div className="flex min-w-0 flex-wrap items-baseline gap-x-2">
           <h2 className="font-medium text-foreground">{title}</h2>
           {line ? <p className="min-w-0 text-muted-foreground [overflow-wrap:anywhere]">{line}</p> : null}
@@ -44,10 +44,7 @@ export function SetupStep({
       <div className="flex items-start gap-3">
         <span
           aria-hidden
-          className={cn(
-            'flex size-7 shrink-0 items-center justify-center rounded-full text-sm font-medium',
-            state === 'done' ? 'bg-success-subtle text-success' : 'bg-warning-subtle text-warning',
-          )}
+          className="flex size-7 shrink-0 items-center justify-center rounded-full bg-muted text-sm font-medium text-foreground"
         >
           {state === 'done' ? <Check className="size-4" /> : <TriangleAlert className="size-4" />}
         </span>

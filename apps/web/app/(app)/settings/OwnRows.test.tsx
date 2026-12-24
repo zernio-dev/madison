@@ -537,7 +537,7 @@ describe('Zernio in Settings of a self-hosted Madison', () => {
     show(setupOf({ zernioKey: { source, last4: null, canStore: true }, ...over }));
 
   it.each([
-    ['login', {}, 'Connected', 'Your Zernio login', ['Use an API key']],
+    ['login', {}, 'Connected', 'Your Zernio login', ['Connect again', 'Use an API key']],
     ['stored', {}, 'Connected', 'API key', ['Change', 'Use your Zernio login']],
     ['stored', { zernio: 'wrong_key' }, 'Key refused', 'API key', ['Change', 'Use your Zernio login']],
     ['none', { zernio: 'no_key' }, 'Not connected', null, ['Log in with Zernio', 'Use an API key']],

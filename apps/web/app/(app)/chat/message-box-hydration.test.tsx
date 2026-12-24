@@ -125,7 +125,7 @@ it.each([
   await ready();
   expect(screen.queryByRole('listbox')).toBeNull();
   await userEvent.setup().keyboard('/');
-  expect((await screen.findByRole('option', { name: /chart/i })).textContent).toContain('chart');
+  expect((await screen.findByRole('option', { name: /chart/i })).textContent).toContain('Chart');
 });
 
 it('is empty, with Send off, when nothing was typed', async () => {

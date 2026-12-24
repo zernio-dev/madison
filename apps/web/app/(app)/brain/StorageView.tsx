@@ -11,6 +11,7 @@ import { EmptyState } from '@/components/ui/empty-state';
 import { Folder, Trash2, Undo2 } from '@/components/ui/icons';
 import { Skeleton } from '@/components/ui/skeleton';
 import { toast } from '@/components/ui/sonner';
+import { WarningMark } from '@/components/ui/marks';
 import { leaveWhenSignedOut } from '@/libs/auth/signed-out';
 import { cn } from '@/libs/design-system';
 import { LONG_LIMIT_MS, timedFetch } from '@/libs/timed-fetch';
@@ -18,7 +19,7 @@ import { failureOf } from '@/libs/download';
 import type { Brain } from '@madison/core/madison/brain/contract';
 import type { BrainStorage, PublishResult } from '@madison/core/madison/brain/store/types';
 import { MADISON_QUERY_KEY } from '../paged-list';
-import { endImport, ExportFirst } from './BrainTransfer';
+import { endImport, ExportFirst, stoppedHere } from './BrainTransfer';
 
 /** `owner`: this person may delete files. */
 export type StorageAnswer = BrainStorage & { owner: boolean };
@@ -63,7 +64,14 @@ const shareOf = (used: number, max: number) => (max > 0 ? used / max : 1);
 
 /** What the brain takes of its limits (the cloud). */
 export const useBrainStorage = ({ enabled }: { enabled: boolean }) =>
-  useQuery({ queryKey: [...MADISON_QUERY_KEY, 'brain-storage'], queryFn: fetchStorage, enabled, staleTime: 60 * 1000 });
+  useQuery({
+    queryKey: [...MADISON_QUERY_KEY, 'brain-storage'],
+    queryFn: fetchStorage,
+    enabled,
+    staleTime: 60 * 1000,
+    // The files of an import that runs come in from another page.
+    refetchInterval: ({ state }) => (state.data?.importing.some(({ running }) => running) ? 15_000 : false),
+  });
 
 /** From 80% of a limit on: how full the brain is, what to do, and the way to the largest files. */
 export function StorageCallout({ storage, onOpen }: { storage: StorageAnswer; onOpen?: () => void }) {
@@ -92,7 +100,7 @@ export function StorageCallout({ storage, onOpen }: { storage: StorageAnswer; on
 }
 
 /** An import of a big zip that is not finished: nobody takes the brain for complete. */
-export function ImportCallout({ importing: { id, done, total } }: { importing: BrainStorage['importing'][number] }) {
+export function ImportCallout({ importing: { id, done, total, running } }: { importing: BrainStorage['importing'][number] }) {
   const queryClient = useQueryClient();
   const [busy, setBusy] = useState(false);
   const keep = async () => {
@@ -106,10 +114,12 @@ export function ImportCallout({ importing: { id, done, total } }: { importing: B
       setBusy(false);
     }
   };
+  const files = `${count(done)} of ${filesText(total)} are in the brain.`;
+  if (running && !stoppedHere.has(id)) return <NoticeBar tone="info" title={`An import is running: ${files}`} />;
   return (
     <NoticeBar
       tone="warning"
-      title={`An import is not finished: ${count(done)} of ${filesText(total)} are in the brain.`}
+      title={`An import is not finished: ${files}`}
       action={
         <Button size="sm" variant="outline" disabled={busy} onClick={() => void keep()}>
           Keep the brain as it is
@@ -134,10 +144,7 @@ function Meter({ label, share, text }: { label: string; share: number; text: str
         aria-valuetext={text}
         className="h-1.5 w-24 overflow-hidden rounded-full bg-border"
       >
-        <span
-          className={cn('block h-full', share >= 1 ? 'bg-danger' : share >= NEAR_LIMIT ? 'bg-warning' : 'bg-foreground')}
-          style={{ width: `${percent}%` }}
-        />
+        <span className="block h-full bg-foreground" style={{ width: `${percent}%` }} />
       </span>
       {text}
     </span>
@@ -195,14 +202,23 @@ function DeleteDialog({
                     <span className="shrink-0 tabular-nums">{storageSize(size)}</span>
                   </span>
                   {links.length > 0 ? (
-                    <span className="block break-words text-warning">
+                    <span className="block break-words text-foreground">
+                      <WarningMark />
                       Linked from {links.slice(0, LINKS_SHOWN).join(', ')}
                       {links.length > LINKS_SHOWN ? ` and ${filesText(links.length - LINKS_SHOWN)} more` : ''}
                     </span>
                   ) : null}
-                  {skill ? <span className="block break-words text-warning">Part of the skill {skill}</span> : null}
+                  {skill ? (
+                    <span className="block break-words text-foreground">
+                      <WarningMark />
+                      Part of the skill {skill}
+                    </span>
+                  ) : null}
                   {brain && !FOUND_IN_TEXTS.test(path) ? (
-                    <span className="block text-warning">Links to this file are not known</span>
+                    <span className="block text-foreground">
+                      <WarningMark />
+                      Links to this file are not known
+                    </span>
                   ) : null}
                 </li>
               );

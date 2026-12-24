@@ -208,7 +208,7 @@ export function AdAccountPicker({
                 <div className="flex items-start justify-between gap-2">
                   <p className="break-words text-sm text-foreground [overflow-wrap:anywhere]">{account.name ?? account.customerId}</p>
                   {account.customerId === currentId ? (
-                    <Check aria-label="Chosen now" role="img" className="mt-0.5 size-4 shrink-0 text-success" />
+                    <Check aria-label="Chosen now" role="img" className="mt-0.5 size-4 shrink-0 text-foreground" />
                   ) : null}
                 </div>
                 <p className="break-words text-xs text-muted-foreground [overflow-wrap:anywhere]">{detailOf(account)}</p>

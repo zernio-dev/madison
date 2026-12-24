@@ -33,12 +33,18 @@ const account = (platform: 'google' | 'meta', customerId: string | number, extra
   ...extra,
 });
 
+const found = (settings: unknown) => ({ settings, lastChecks: new Map<string, Date>() });
+
 describe('readCloudWorkspaces', () => {
   it("reads each active workspace's schedules and accounts, under its own id", async () => {
+    const last = new Date('2026-12-21T09:10:00Z');
     const readSettings = vi.fn(async () => ({
-      workspace: { id: 'something-else', name: 'Acme' },
-      accounts: [account('google', 1234567890), account('meta', 'act_1', { enabled: false })],
-      schedules: { timeZone: 'Europe/Madrid', daily: '0 8 * * *', weekly: 'off' },
+      settings: {
+        workspace: { id: 'something-else', name: 'Acme' },
+        accounts: [account('google', 1234567890), account('meta', 'act_1', { enabled: false })],
+        schedules: { timeZone: 'Europe/Madrid', daily: '0 8 * * *', weekly: 'off' },
+      },
+      lastChecks: new Map([['1234567890', last]]),
     }));
     const warn = vi.fn();
     expect(await readCloudWorkspaces(['acme'], { warn }, { readSettings })).toEqual([
@@ -46,8 +52,8 @@ describe('readCloudWorkspaces', () => {
         id: 'acme',
         schedules: { timeZone: 'Europe/Madrid', hourly: '7 * * * *', daily: '0 8 * * *', weekly: null },
         accounts: [
-          { customerId: '1234567890', enabled: true },
-          { customerId: 'act_1', enabled: false },
+          { customerId: '1234567890', enabled: true, lastCheckAt: last },
+          { customerId: 'act_1', enabled: false, lastCheckAt: null },
         ],
       },
     ]);
@@ -63,7 +69,7 @@ describe('readCloudWorkspaces', () => {
       fine: { accounts: [account('google', '2')] },
     };
     const warn = vi.fn();
-    const read = await readCloudWorkspaces(Object.keys(settings), { warn }, { readSettings: async (id) => settings[id] });
+    const read = await readCloudWorkspaces(Object.keys(settings), { warn }, { readSettings: async (id) => found(settings[id]) });
     expect(read.map((workspace) => workspace.id)).toEqual(['fine']);
     expect(warn.mock.calls.map(([, context]) => context.workspaceId)).toEqual(['wrong']);
   });
@@ -72,7 +78,7 @@ describe('readCloudWorkspaces', () => {
     const { WorkspaceDeletedError } = await import('@madison/core/db/workspace-deleted');
     const readSettings = async (id: string) => {
       if (id === 'gone') throw new WorkspaceDeletedError();
-      return { accounts: [account('google', '2')] };
+      return found({ accounts: [account('google', '2')] });
     };
     const read = await readCloudWorkspaces(['gone', 'fine'], { warn: vi.fn() }, { readSettings });
     expect(read.map((workspace) => workspace.id)).toEqual(['fine']);
@@ -81,7 +87,7 @@ describe('readCloudWorkspaces', () => {
   it('throws when a read fails, so the dispatcher tries again and the cron shows it', async () => {
     const readSettings = vi.fn(async (id: string) => {
       if (id === 'b') throw new Error('withWorkspace: not held');
-      return { accounts: [account('google', '2')] };
+      return found({ accounts: [account('google', '2')] });
     });
     await expect(readCloudWorkspaces(['a', 'b', 'c'], { warn: vi.fn() }, { readSettings })).rejects.toThrow('not held');
   });
@@ -106,15 +112,18 @@ describe('poolWorkspaceReads', () => {
     expect(() => poolWorkspaceReads({ MADISON_MODE: 'self-hosted' })).toThrow('MADISON_MODE=cloud');
   });
 
-  it("reads one workspace's settings in its own withWorkspace, with the entry's mode", async () => {
-    h.rows = [[{ accounts: [] }]];
+  it("reads one workspace's settings and its last checks in its own withWorkspace, with the entry's mode", async () => {
     const mode = { MADISON_MODE: 'cloud' };
-    expect(await poolWorkspaceReads(mode).readSettings('acme')).toEqual({ accounts: [] });
+    // Both statements get this row: the settings, and one ad account with no time.
+    h.rows = [[{ accounts: [] }, null]];
+    expect(await poolWorkspaceReads(mode).readSettings('acme')).toEqual({ settings: { accounts: [] }, lastChecks: new Map() });
     expect(h.withWorkspace).toHaveBeenCalledWith('acme', expect.any(Function), mode);
-    const text = h.statements[0].text.replace(/\s+/g, ' ');
-    expect(text).toContain('from "madison_workspace_settings" where "madison_workspace_settings"."workspace_id" = $1 limit $2');
+    const [settings, checks] = h.statements.map(({ text }) => text.replace(/\s+/g, ' '));
+    expect(settings).toContain('from "madison_workspace_settings" where "madison_workspace_settings"."workspace_id" = $1 limit $2');
     expect(h.statements[0].values).toEqual(['acme', 1]);
+    expect(checks).toContain('group by "madison_sweeps"."customer_id"');
+    expect(h.statements[1].values.slice(0, 2)).toEqual(['acme', 'hourly']);
     h.rows = [];
-    expect(await poolWorkspaceReads(mode).readSettings('new-one')).toBeNull();
+    expect(await poolWorkspaceReads(mode).readSettings('new-one')).toEqual({ settings: null, lastChecks: new Map() });
   });
 });

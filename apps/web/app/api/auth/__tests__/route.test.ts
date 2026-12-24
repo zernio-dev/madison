@@ -1,5 +1,6 @@
 import { afterEach, expect, it, vi } from 'vitest';
 
+import { logger } from '@madison/core/logger';
 import { fakeProviderError, leaksIn } from '@madison/errors/leaks';
 
 const h = vi.hoisted(() => ({ handler: vi.fn() }));
@@ -21,10 +22,31 @@ it('answers an error that is no refusal in plain words, and sends a person who c
   // Google's way back, and Zernio's of a self-hosted install.
   for (const path of ['callback/google', 'zernio/callback']) {
     const back = await GET(new Request(`https://app.example/api/auth/${path}?code=secret-code&state=s`));
-    expect([back.status, back.headers.get('location')]).toEqual([302, '/?error=sign_in_broke']);
+    expect([back.status, back.headers.get('location')]).toEqual([302, '/?error=sign_in_cut']);
   }
-  expect(log).toHaveBeenCalledTimes(3);
+  // With no code, nobody let the person in.
+  const without = await GET(new Request('https://app.example/api/auth/callback/google?error=server_error'));
+  expect(without.headers.get('location')).toBe('/?error=sign_in_broke');
+  expect(log).toHaveBeenCalledTimes(4);
   expect(JSON.stringify(log.mock.calls)).not.toContain('secret-code');
+});
+
+it('logs why a login that came back did not go on, with a known reason only', async () => {
+  const said = vi.spyOn(logger, 'info').mockImplementation(() => {});
+  const back = (location: string, path = 'callback/google') => {
+    h.handler.mockReset().mockResolvedValue(new Response(null, { status: 302, headers: { location } }));
+    return GET(new Request(`https://app.example/api/auth/${path}?code=secret-code&state=secret-state`));
+  };
+  expect((await back('/?error=state_mismatch')).headers.get('location')).toBe('/?error=state_mismatch');
+  await back('https://app.example/?error=zernio_email_not_shared', 'zernio/callback');
+  await back('/?error=made-up%20text');
+  await back('/?error=__proto__');
+  // A login that went on, and an address that is no return.
+  await back('/setup');
+  await back('/?error=state_mismatch', 'get-session');
+  expect(said.mock.calls).toEqual(
+    ['state_mismatch', 'zernio_email_not_shared', 'other', 'other'].map((reason) => ['login return refused', { reason }]),
+  );
 });
 
 it('gives the login library a small body as it came, and refuses a long one before the library sees it', async () => {

@@ -180,14 +180,16 @@ if (mode === 'before') {
   if (story && mode === 'kept') {
     const { story: kept } = await readSetup();
     // Up to 0.1.2 the set-up had a step for the model, `claude`, before `brain`. A later version has every other step as it was. After an
-    // update that broke, the old version is back, and its step with it.
-    const expected = kept.steps.some(({ id: step }) => step === 'claude')
-      ? story
-      : {
-          ...story,
-          steps: story.steps.filter(({ id: step }) => step !== 'claude'),
-          current: story.current === 'claude' ? 'brain' : story.current,
-        };
+    // update that broke, the old version is back, and its step with it. The files of the folder say which version runs, not the page.
+    const [major, minor, patch] = /MADISON_VERSION:-(\d+\.\d+\.\d+)\}/.exec(readFileSync('compose.yaml', 'utf8'))[1].split('.').map(Number);
+    const expected =
+      major === 0 && (minor < 1 || (minor === 1 && patch < 3))
+        ? story
+        : {
+            ...story,
+            steps: story.steps.filter(({ id: step }) => step !== 'claude'),
+            current: story.current === 'claude' ? 'brain' : story.current,
+          };
     check('the set-up is as far as it was', isDeepStrictEqual(kept, expected), `${JSON.stringify(kept)}, before ${JSON.stringify(story)}`);
   }
   check('the chat is in the list', (await call('/api/chat/sessions')).text.includes(id));

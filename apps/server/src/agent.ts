@@ -17,7 +17,15 @@ import { type BrainFolder, localBrainFiles, scriptBrainFiles } from './harness-t
 import { type HeldCall, mcpServersFor, type ProxyHost } from './mcp-proxy.ts'
 import { callbackTargetOf, type Config } from './config.ts'
 import { STEP_FAILED, storable } from '@madison/chat-tools'
-import { errorForLog, type ModelErrorSignal, modelErrorKind, modelErrorText, reportError } from '@madison/errors'
+import {
+  errorForLog,
+  type ModelErrorKind,
+  type ModelErrorSignal,
+  type ModelProviderName,
+  modelErrorKind,
+  modelErrorText,
+  reportError,
+} from '@madison/errors'
 import {
   childEnv,
   DISALLOWED_TOOLS,
@@ -82,7 +90,7 @@ const NOTICE = 'notice'
 /** How the answer to a call starts whose card the person refused. */
 /** For a decision of an app from before it named the set. The app says the same to a service from before (packages/core agent-client.ts). */
 const OTHER_VERSION =
-  "Madison's app and her agent service have different versions, so nothing was published. The owner updates both with `npx @zernio/madison update`. Then reload the page and publish"
+  "Madison's app and her agent service have different versions, so nothing was published. The owner updates both with `npx @zernio/madison@latest update`. Then reload the page and publish"
 const REFUSED_ON_CARD = 'The user denied this action'
 /** What the agent gets when a card ran out of time (requests.ts CARD_MS, or makeRoom): the turn goes on. */
 const NOBODY_ANSWERED = 'Nobody answered this card, so it is closed. Say what you need from staff and end your answer.'
@@ -93,11 +101,14 @@ const NOBODY_ALLOWS =
   'Nobody is watching this run, so nobody can allow this step, and it did not run. Go on without it: decide yourself, and state the assumption in your answer.'
 const AGENT_NOT_STARTED = 'Madison could not start this answer. Send your message again. If it fails again, restart Madison.'
 const CONNECTOR_REFUSED =
-  'Madison stopped this answer: the agent had a connector that is not in the settings, such as one of the Claude login itself (claude.ai). Turn it off there, then send your message again.'
+  'Madison stopped this answer: the agent had a connector that is not in the settings, such as one of the Claude login itself (claude.ai). Turn it off there, then try again.'
 
 /** What the person reads when the model or its program failed, by the kind of the error. */
-const modelText = (live: Live, signal: ModelErrorSignal): string =>
-  modelErrorText({ provider: live.runtime ?? 'claude', kind: modelErrorKind(signal), run: 'chat' })
+const modelText = (live: Live, signal: ModelErrorSignal): { text: string; kind: ModelErrorKind; provider: ModelProviderName } => {
+  const kind = modelErrorKind(signal)
+  const provider = live.runtime ?? 'claude'
+  return { text: modelErrorText({ provider, kind, run: 'chat' }), kind, provider }
+}
 
 const INTERRUPT_GRACE_MS = 10_000
 /**
@@ -188,6 +199,8 @@ type Live = {
   declined?: Set<string>
   /** A Codex turn: the id of the access in use when it started (SessionManager.codexAccessId). */
   codexAccess?: string | null
+  /** The same turn: a key or a login (SessionManager.codexAccessKind). */
+  codexKind?: 'key' | 'login'
   /** The main thread writes again after a held result (it answers what a subagent sent back): no quiet limit then. */
   heldAnswering: boolean
 }
@@ -568,6 +581,7 @@ export class SessionManager {
   codexRefused: (access: string | null) => void = () => {}
   codexWorked: (access: string | null) => void = () => {}
   codexAccessId: () => string | null = () => null
+  codexAccessKind: () => 'key' | 'login' = () => 'login'
   private jobFolders = new Map<string, BrainFolder>()
   private login: LoginWatch | null
 
@@ -845,7 +859,7 @@ export class SessionManager {
     live.modelError = null
     live.unanswered = message
     live.declined = new Set()
-    if (live.runtime === 'codex') live.codexAccess = this.codexAccessId()
+    if (live.runtime === 'codex') Object.assign(live, { codexAccess: this.codexAccessId(), codexKind: this.codexAccessKind() })
     live.subagents.startTurn()
     this.setStatus(live.sessionId, 'running')
     // Background subagents from the turn before still run: the new turn shows them from its start.
@@ -1106,12 +1120,9 @@ export class SessionManager {
     if (/no conversation found/i.test(reason)) return this.store.forgetRewindUndo(live.sessionId)
     if (!this.store.undoRewind(live.sessionId)) this.store.setResumeAt(live.sessionId, null)
     if (live.onceMore) return
-    this.report(
-      live.sessionId,
-      'a rewind failed',
-      reason,
-      'Madison could not go back to the edited message. The next message continues the conversation as it was before the edit, the removed messages included.',
-    )
+    this.report(live.sessionId, 'a rewind failed', reason, {
+      text: 'Madison could not go back to the edited message. The next message continues the conversation as it was before the edit, the removed messages included.',
+    })
   }
 
   private onEvent(live: Live, ev: AgentEvent): void {
@@ -1212,6 +1223,8 @@ export class SessionManager {
           this.store.append(id, 'error', {
             code: NOTICE,
             message: live.runtime === 'gemini' ? GEMINI_LOGIN_MESSAGE : CODEX_LOGIN_MESSAGE,
+            kind: live.runtime === 'gemini' ? 'key' : (live.codexKind ?? 'login'),
+            provider: live.runtime,
           })
         else if (loginRefused && this.newChatRuntime() !== 'claude' && isUnattendedTurn(this.store, id)) this.claudeChatUnattended(id)
         else if (loginRefused) this.loginNeeded(id)
@@ -1224,7 +1237,7 @@ export class SessionManager {
             'the turn ended with an error',
             detail,
             // The next message goes without what was refused: to send it again is all that the person has to do.
-            m.ownWords ? detail : modelText(live, leftOut ? {} : { type: live.modelError, text: detail }),
+            m.ownWords ? { text: detail } : modelText(live, leftOut ? {} : { type: live.modelError, text: detail }),
           )
           this.forgetMissingConversation(id, detail)
           this.abandonRewind(live, detail)
@@ -1410,9 +1423,14 @@ export class SessionManager {
   }
 
   /** An `error` line of the chat in plain words, with an error id. What happened goes to the log with the same id. */
-  private report(sessionId: string, where: string, error: unknown, text: string): void {
+  private report(
+    sessionId: string,
+    where: string,
+    error: unknown,
+    { text, ...problem }: { text: string; kind?: ModelErrorKind; provider?: ModelProviderName },
+  ): void {
     const { text: message } = reportError({ where: `session ${sessionId}: ${where}`, error, text, log: this.log })
-    this.store.append(sessionId, 'error', { code: 'internal', message })
+    this.store.append(sessionId, 'error', { code: 'internal', message, ...(problem.kind === 'other' ? {} : problem) })
   }
 
   /**
@@ -1432,7 +1450,7 @@ export class SessionManager {
       this.beginTurn(next, message)
       next.turnStartedAt = live.turnStartedAt
     } catch (err) {
-      this.report(live.sessionId, 'the agent process did not start again', err, AGENT_NOT_STARTED)
+      this.report(live.sessionId, 'the agent process did not start again', err, { text: AGENT_NOT_STARTED })
       this.finishTurn(live, 'error')
     }
     return true
@@ -1466,7 +1484,7 @@ export class SessionManager {
   private failTurn(live: Live, where: string, error: unknown, text?: string): void {
     this.registry.cancelAll(live.sessionId, 'closed')
     const raw = error instanceof Error ? error.message : null
-    this.report(live.sessionId, where, error ?? where, text ?? modelText(live, { type: live.modelError, text: raw }))
+    this.report(live.sessionId, where, error ?? where, text ? { text } : modelText(live, { type: live.modelError, text: raw }))
     this.finishTurn(live, 'error')
     this.closeLive(live.sessionId)
   }

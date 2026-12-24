@@ -7,13 +7,15 @@ import { ConfirmDialog } from '@/components/ui/confirm-dialog';
 import { DataTable, type DataTableColumn } from '@/components/ui/DataTable';
 import { History } from '@/components/ui/icons';
 import { toast } from '@/components/ui/sonner';
+import { StatusPill } from '@/components/ui/status-pill';
 import { formatDateTime } from '@madison/core/madison/format';
 import type { RuleLogEntry } from '@madison/core/madison/user-rules/contract';
 import { browserTimeZone } from '../chat/chat-api';
 import { sameProblem } from '@/components/ui/wait-status';
+import { ErrorMark } from '@/components/ui/marks';
 import { ErrorBanner, MADISON_QUERY_KEY, POLLING } from '../paged-list';
 import { RuleName } from './RuleName';
-import { Tag, type Tone } from '../tone';
+import type { Tone } from '../tone';
 import { listChanges, undoChange } from './rules-api';
 import { changeText, reasonLabel, undoText } from './rule-words';
 
@@ -82,7 +84,7 @@ export function RuleLog({
         const { reason } = entry;
         return (
           <>
-            <Tag tone={tone}>{label}</Tag>
+            <StatusPill size="sm" label={label} variant={tone} />
             {reason ? <span className="block whitespace-normal text-xs text-muted-foreground">{reasonLabel(reason)}</span> : null}
           </>
         );
@@ -155,7 +157,8 @@ export function RuleLog({
           <>
             {undoing ? `This changes your live ads now. ${undoText(undoing)} Zernio refuses it when someone changed it since.` : null}
             {undo.error ? (
-              <span role="alert" className="mt-2 block text-danger">
+              <span role="alert" className="mt-2 block text-foreground">
+                <ErrorMark />
                 {undo.error.message}
               </span>
             ) : null}

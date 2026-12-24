@@ -16,6 +16,8 @@ export const PURGE_HOUR = 4;
 const SETTLED_MS = 60 * 60_000;
 /** Chats of one workspace in one run; the rest goes on the next day. */
 const CHATS_PER_WORKSPACE = 50;
+/** The most chats of one workspace that a run tries: those that fail are passed over, so the ones after them still go. */
+const CHATS_TRIED = 500;
 /** The most chats of a workspace that the count without a delete looks at. */
 const CHATS_COUNTED = 1000;
 /** Nothing new starts after this time: the cron call has other work, and may take 15 minutes in all. */
@@ -25,6 +27,8 @@ const DAY_MS = 24 * 60 * 60_000;
 
 /** The var PURGE_DELETED_CHATS: only exactly `on` deletes. With anything else the run only counts. */
 export const purgesDeletedChats = (value: string | undefined): boolean => value === 'on';
+/** The var PURGE_PAST_FAILED_CHATS, the same way: after chats that failed, the ones that come next go too. Else they are only counted. */
+export const purgesPastFailedChats = (value: string | undefined): boolean => value === 'on';
 
 /** The object of a workspace gave no answer in time. */
 export class NoAnswerError extends Error {
@@ -36,8 +40,8 @@ export interface PurgePorts {
   now(): Promise<Date>;
   /** Every workspace that is not being deleted: also a suspended one. */
   listIds(): Promise<string[]>;
-  /** The chats that a person deleted before `olderThan` and nobody restored, oldest first. */
-  expiredChats(workspaceId: string, olderThan: Date, limit: number): Promise<string[]>;
+  /** The chats that a person deleted before `olderThan` and nobody restored, oldest first, without those of `skip`. */
+  expiredChats(workspaceId: string, olderThan: Date, limit: number, skip?: string[]): Promise<string[]>;
   /** The chat's text, images and saved session in the workspace's object: as "Delete forever" does it. */
   purgeChat(workspaceId: string, chatId: string): Promise<ChatAnswer>;
   /** Its rows, only if it is still deleted. False: it was restored. */
@@ -81,9 +85,15 @@ export function shuffled(ids: string[], day: number): string[] {
  * The daily purge of the cloud, as a self-hosted Madison has it (core's chat/purge-chats.ts): each chat and routine that a person deleted
  * more than 30 days ago goes for good. The object comes first and the rows last, so what fails is found again the next day. Without
  * `deletes` it only counts them. Then one log line for each workspace says how much its saved sessions take. The log has ids and counts
- * only. It never throws: the cron has other work.
+ * only. It never throws: the cron has other work. `pastFailed`: the chats after those that failed go in the same run, else the log says
+ * how many they are.
  */
-export async function purgeDeleted(ports: PurgePorts, deletes: boolean, clock: () => number = Date.now): Promise<PurgeCounts> {
+export async function purgeDeleted(
+  ports: PurgePorts,
+  deletes: boolean,
+  clock: () => number = Date.now,
+  pastFailed = false,
+): Promise<PurgeCounts> {
   const total: PurgeCounts = { chats: 0, routines: 0, kept: 0, failed: 0, left: 0 };
   const until = clock() + BUDGET_MS;
   const failed = (what: string, error: unknown, workspaceId?: string) => {
@@ -104,6 +114,26 @@ export async function purgeDeleted(ports: PurgePorts, deletes: boolean, clock: (
   const day = Math.floor(now.getTime() / DAY_MS);
   const olderThan = new Date(restorableSince(now).getTime() - SETTLED_MS);
   const silent = new Set<string>();
+  /** All that wait after the first chats of a run. These go without the second switch too, as long as not all of the first ones fail. */
+  const countAfter = async (workspaceId: string, first: string[], failedNow: number) => {
+    try {
+      const chats = (await ports.expiredChats(workspaceId, olderThan, CHATS_COUNTED, first)).length;
+      if (chats > 0)
+        ports.logger.info('Deleted chats wait after ones that failed', {
+          workspaceId,
+          chats,
+          more: chats === CHATS_COUNTED,
+          failed: failedNow,
+          of: first.length,
+        });
+    } catch (error) {
+      if (!goneMeanwhile(error))
+        ports.logger.warn('The deleted chats that wait were not counted, and none of them was deleted', {
+          workspaceId,
+          error: kindOf(error),
+        });
+    }
+  };
   const workspaces = shuffled(ids, day);
   for (const workspaceId of workspaces) {
     if (clock() >= until) {
@@ -120,22 +150,44 @@ export async function purgeDeleted(ports: PurgePorts, deletes: boolean, clock: (
         continue;
       }
       total.routines += await ports.purgeRoutines(workspaceId, olderThan);
-      for (const chatId of shuffled(await ports.expiredChats(workspaceId, olderThan, CHATS_PER_WORKSPACE), day)) {
-        if (clock() >= until) break;
-        try {
-          const answer = await ports.purgeChat(workspaceId, chatId);
-          if (!answer.ok) throw new Error(answer.message);
-          if (await ports.purgeRows(workspaceId, chatId, olderThan)) total.chats++;
-          else total.kept++;
-        } catch (error) {
-          failed('A deleted chat was not purged', error, workspaceId);
-          if (goneMeanwhile(error)) break;
-          if (!(error instanceof NoAnswerError)) continue;
-          // Its other chats would each wait as long.
-          silent.add(workspaceId);
-          break;
+      const tried: string[] = [];
+      let first: string[] = [];
+      let open = CHATS_PER_WORKSPACE;
+      let goesOn = true;
+      while (goesOn && open > 0 && tried.length < CHATS_TRIED && (pastFailed || tried.length === 0)) {
+        const limit = Math.min(open, CHATS_TRIED - tried.length);
+        const batch = await ports.expiredChats(workspaceId, olderThan, limit, tried);
+        if (batch.length === 0) break;
+        if (tried.length === 0) first = batch;
+        for (const chatId of shuffled(batch, day)) {
+          if (clock() >= until) {
+            goesOn = false;
+            break;
+          }
+          tried.push(chatId);
+          try {
+            const answer = await ports.purgeChat(workspaceId, chatId);
+            if (!answer.ok) throw new Error(answer.message);
+            if (await ports.purgeRows(workspaceId, chatId, olderThan)) total.chats++;
+            else total.kept++;
+            open--;
+          } catch (error) {
+            failed('A deleted chat was not purged', error, workspaceId);
+            if (!goneMeanwhile(error) && !(error instanceof NoAnswerError)) continue;
+            // Its other chats would each wait as long.
+            if (error instanceof NoAnswerError) silent.add(workspaceId);
+            goesOn = false;
+            break;
+          }
         }
+        // These were the last ones.
+        if (batch.length < limit) break;
       }
+      const went = CHATS_PER_WORKSPACE - open;
+      if (!pastFailed && first.length === CHATS_PER_WORKSPACE && went < tried.length && clock() < until)
+        await countAfter(workspaceId, first, tried.length - went);
+      if (pastFailed && open > 0 && tried.length >= CHATS_TRIED)
+        ports.logger.warn('The purge tried its most chats of a workspace, and did not look at the ones after them', { workspaceId });
     } catch (error) {
       failed('The deleted chats and routines of a workspace were not read', error, workspaceId);
     }
@@ -206,8 +258,8 @@ export function poolPurge(
         .orderBy(madisonWorkspaces.id);
       return rows.map((row) => row.id);
     },
-    expiredChats: (workspaceId, olderThan, limit) =>
-      withWorkspace(workspaceId, (db) => listExpiredDeletedChatIds(db, { workspaceId, olderThan, limit }), settings),
+    expiredChats: (workspaceId, olderThan, limit, skip) =>
+      withWorkspace(workspaceId, (db) => listExpiredDeletedChatIds(db, { workspaceId, olderThan, limit, skip }), settings),
     purgeChat: (workspaceId, chatId) => inTime(objectOf(workspaceId).purgeChat(workspaceId, chatId)),
     purgeRows: (workspaceId, sessionId, expiredBefore) =>
       withWorkspace(workspaceId, (db) => purgeChatSession(db, { workspaceId, sessionId, expiredBefore }), settings),

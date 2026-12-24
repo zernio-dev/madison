@@ -12,9 +12,9 @@ const PROBLEMS: Record<string, string> = {
   disabled: 'disabled',
 };
 const DOT: Record<Health, string> = {
-  connected: 'bg-success',
-  connecting: 'animate-pulse bg-current opacity-60 motion-reduce:animate-none',
-  broken: 'bg-warning',
+  connected: 'bg-current opacity-50',
+  connecting: 'animate-pulse border border-current motion-reduce:animate-none',
+  broken: 'bg-current',
 };
 const ORDER: Record<Health, number> = { broken: 0, connecting: 1, connected: 2 };
 
@@ -55,7 +55,7 @@ export function McpStatus({ servers }: { servers: McpServer[] }) {
         aria-label={[`${count} MCPs connected`, ...rows.filter((row) => row.note).map(({ name, note }) => `${name}: ${note}`)].join('. ')}
         className="inline-flex cursor-default items-center gap-1.5 whitespace-nowrap rounded px-2 text-xs tabular-nums text-muted-foreground outline-none duration-500 animate-in fade-in focus-visible:text-foreground"
       >
-        <Dot health={overall} />
+        <Dot health={overall} className={overall === 'broken' ? 'text-foreground' : undefined} />
         {count} MCPs
       </span>
     </Tooltip>

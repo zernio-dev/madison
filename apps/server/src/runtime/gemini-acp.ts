@@ -119,7 +119,15 @@ export class AcpConnection {
       error?: {
         code?: number
         message?: string
-        data?: { details?: unknown; error?: { message?: unknown; code?: unknown; status?: unknown; details?: { reason?: unknown }[] } }
+        data?: {
+          details?: unknown
+          error?: {
+            message?: unknown
+            code?: unknown
+            status?: unknown
+            details?: { reason?: unknown; violations?: ({ quotaId?: unknown } | null)[] }[]
+          }
+        }
       }
     }
     try {
@@ -158,15 +166,20 @@ export class AcpConnection {
     if (msg.error) {
       // The CLI sends most of its errors as "Internal error", with its own text in data.details; a text that was JSON
       // (a Gemini API error) is there parsed.
-      // Its code, status and reasons stay with the message: they tell a refused key (isGeminiLoginError).
+      // Its code, status and reasons stay with the message: they tell a refused key (isGeminiLoginError). So do the names of the limits
+      // that it reached: they tell the limit of a day from too many calls at once.
       const data = msg.error.data
       const api = data?.error
       const reasons = Array.isArray(api?.details) ? api.details.map((d) => d?.reason).filter((r) => typeof r === 'string') : []
+      const limits = (Array.isArray(api?.details) ? api.details : [])
+        .flatMap((d) => (Array.isArray(d?.violations) ? d.violations : []))
+        .map((violation) => violation?.quotaId)
+        .filter((name) => typeof name === 'string' && /^[\w-]{1,120}$/.test(name))
       const details =
         typeof data?.details === 'string'
           ? data.details
           : typeof api?.message === 'string'
-            ? `${api.message} ${JSON.stringify({ code: api.code, status: api.status, reasons })}`
+            ? `${api.message} ${JSON.stringify({ code: api.code, status: api.status, reasons, ...(limits.length > 0 ? { limits } : {}) })}`
             : data && Object.keys(data).length > 0
               ? JSON.stringify(data)
               : ''

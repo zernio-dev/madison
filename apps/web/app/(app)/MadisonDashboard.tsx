@@ -15,6 +15,7 @@ import { SubNav, type SubNavItem } from '@/components/ui/sub-nav';
 import { Tooltip } from '@/components/ui/tooltip';
 import { LONG_LIMIT_MS } from '@/libs/timed-fetch';
 import { CampaignSheet } from './CampaignSheet';
+import { type CheckProblem, CheckProblemNotice, checkProblemOf } from './CheckProblem';
 import { DEFAULT_FEED, FeedTab, type FeedState } from './FeedTab';
 import { Focus, FOCUS_GRID, OverviewSkeleton } from './Focus';
 import { HealthCard } from './HealthCard';
@@ -26,7 +27,7 @@ import type { MadisonPlatform } from '@madison/core/madison/config';
 import { ALL_PLATFORMS, PlatformProvider, type PlatformView } from './platform';
 import { OPEN_ONLY } from './ProblemsPanel';
 import { ALL, ErrorBanner, getJson, ListSkeleton, MADISON_QUERY_KEY, POLLING, postJson } from './paged-list';
-import { endOfChecks, type CheckEnd } from './queued-check';
+import { endOfChecks, nextByItself, NoDataError, type CheckEnd } from './queued-check';
 import { useFullTurns } from './use-full-turns';
 
 type Tab = 'feed' | 'keywords' | MonitorView;
@@ -51,11 +52,13 @@ const isSweeping = (feed: FeedResponse | undefined) => Object.values(feed?.statu
 /** Something changes soon by itself: a check runs, or its alerts are made just before it. */
 const isBusy = (feed: FeedResponse | undefined) => isSweeping(feed) || feed?.status.unwatched?.state === 'making';
 
-/** A kind of check ended, or the first one did while another kind runs: there is something new to read. */
+/** A kind of check ended on one of the ad accounts, or its first one did while another kind runs: there is something new to read. */
 const hasEnded = (before: FeedResponse | undefined, now: FeedResponse) =>
   before !== undefined &&
-  (Object.entries(before.status.kinds).some(([kind, { running }]) => running && !now.status.kinds[kind as SweepKind].running) ||
-    (before.status.firstCheck !== 'done' && now.status.firstCheck === 'done'));
+  before.accounts.some((was) => {
+    const is = now.accounts.find(({ customerId }) => customerId === was.customerId);
+    return was.running.some((kind) => !is?.running.includes(kind)) || (was.firstCheck !== 'done' && is?.firstCheck === 'done');
+  });
 
 function Loading() {
   return (
@@ -74,20 +77,24 @@ export function MadisonDashboard({ cloud = false }: { cloud?: boolean }) {
   const [tab, setTab] = useState<Tab>('feed');
   const [platform, setPlatform] = useState<PlatformView>(ALL_PLATFORMS);
   const [feedState, setFeedState] = useState<FeedState>(DEFAULT_FEED);
+  /** The daily report of the action that a person pressed, until the feed shows it; each press starts the feed again, on its first page. */
+  const [asked, setAsked] = useState<{ press: number; itemId: string | null }>({ press: 0, itemId: null });
   const [monitorState, setMonitorState] = useState<MonitorState>(DEFAULT_MONITOR);
   const [keywordsState, setKeywordsState] = useState<KeywordsState>(DEFAULT_KEYWORDS);
   /** The open campaign, read on the account of the row that opened it: under All a campaign id alone could be either. */
   const [selected, setSelected] = useState<{ campaignId: string; platform: PlatformView } | null>(null);
   const openCampaign = (campaignId: string, campaignPlatform?: MadisonPlatform) =>
     setSelected({ campaignId, platform: campaignPlatform ?? platform });
-  const [actionError, setActionError] = useState<string | null>(null);
+  const [checkProblem, setCheckProblem] = useState<CheckProblem | null>(null);
   const timeZone = useViewerTimeZone();
   const queryClient = useQueryClient();
   const { withModel } = useModelNeed();
   const feedUrl = platform === ALL_PLATFORMS ? '/api/feed' : `/api/feed?platform=${platform}`;
+  /** From the first press on, also before the page is drawn again: a second one starts nothing. */
+  const pressed = useRef(false);
   const force = useMutation({
     mutationFn: async (kind: SweepKind) => {
-      setActionError(null);
+      setCheckProblem(null);
       const body = platform === ALL_PLATFORMS ? { kind } : { kind, platform };
       // The runs to wait for: in the cloud, and self-hosted when one ran already. Else the answer comes when the check has ended.
       const answer = await withModel(() =>
@@ -96,10 +103,12 @@ export function MadisonDashboard({ cloud = false }: { cloud?: boolean }) {
           accounts?: { status: string; counts: { opened: number } | null }[];
         }>('/api/sweep', body, { limitMs: LONG_LIMIT_MS }),
       );
-      if (answer.since) return endOfChecks(kind, answer.since);
+      if (answer.since) return endOfChecks(kind, answer.since, { cloud });
       const checked = answer.accounts ?? [];
       if (checked.some(({ status }) => status === 'parked'))
-        throw new Error(`The ${kind} check could not read any data. The next one runs by itself.`);
+        throw new NoDataError(`The ${kind} check got no data from Zernio.${nextByItself(feed.data?.status.kinds[kind].nextAt ?? null)}`, {
+          again: true,
+        });
       // An account whose check ran already was skipped: its end is still to come.
       const opened = checked.some(({ status }) => status === 'skipped')
         ? null
@@ -107,16 +116,30 @@ export function MadisonDashboard({ cloud = false }: { cloud?: boolean }) {
       return { endedAt: new Date().toISOString(), opened };
     },
     onSuccess: (end: CheckEnd | null, kind) => {
-      if (end)
-        toast.success(`The ${kind} check ended ${localMoment(new Date(end.endedAt))}.`, {
-          description: end.opened === null ? undefined : `${end.opened || 'No'} new ${end.opened === 1 ? 'problem' : 'problems'}`,
-        });
+      if (!end) return;
+      const at = localMoment(new Date(end.endedAt));
+      const found = {
+        description: end.opened === null ? undefined : `${end.opened || 'No'} new ${end.opened === 1 ? 'problem' : 'problems'}`,
+      };
+      if (end.before) toast.info(`The ${kind} check ran already. It ended ${at}.`, found);
+      else toast.success(`The ${kind} check ended ${at}.`, found);
     },
-    onError: (err: Error) => {
-      if (!(err instanceof NoModelGiven)) setActionError(err.message);
+    onError: (err: Error, kind) => {
+      if (err instanceof NoModelGiven) return;
+      const problem = checkProblemOf(kind, err);
+      // Another press was first: its check runs, and the page says so.
+      if (problem.reason !== 'runs') setCheckProblem(problem);
     },
-    onSettled: () => void queryClient.invalidateQueries({ queryKey: MADISON_QUERY_KEY }),
+    onSettled: () => {
+      pressed.current = false;
+      void queryClient.invalidateQueries({ queryKey: MADISON_QUERY_KEY });
+    },
   });
+  const runCheck = (kind: SweepKind) => {
+    if (pressed.current) return;
+    pressed.current = true;
+    force.mutate(kind);
+  };
   const feed = useQuery({
     queryKey: [...FEED_KEY, platform],
     queryFn: async () => {
@@ -167,7 +190,7 @@ export function MadisonDashboard({ cloud = false }: { cloud?: boolean }) {
             <LoaderCircle className="size-3.5 animate-spin" aria-hidden />
           ) : (
             <span
-              className={`size-2 rounded-full ${notRun > 0 ? 'bg-danger' : ran ? 'bg-success' : 'bg-muted-foreground/30'}`}
+              className={`size-2 rounded-full ${notRun > 0 ? 'bg-foreground' : ran ? 'bg-muted-foreground' : 'bg-muted-foreground/30'}`}
               aria-hidden
             />
           )}
@@ -195,7 +218,7 @@ export function MadisonDashboard({ cloud = false }: { cloud?: boolean }) {
   return (
     <PlatformProvider value={platform}>
       <main className="flex flex-col gap-(--size-page-gutter) text-foreground">
-        {actionError ? <ErrorBanner message={actionError} /> : null}
+        {checkProblem ? <CheckProblemNotice problem={checkProblem} cloud={cloud} onRetry={() => runCheck(checkProblem.kind)} /> : null}
         {error ? <ErrorBanner message={error.message} /> : null}
         {feed.isPending ? (
           <Loading />
@@ -206,9 +229,11 @@ export function MadisonDashboard({ cloud = false }: { cloud?: boolean }) {
               cloud={cloud}
               tabs={tabs}
               controls={controls}
+              onRunCheck={force.isPending ? null : () => runCheck('hourly')}
               onOpenSignals={(severity) => listProblems({ severity })}
-              onOpenReport={() => {
+              onOpenReport={({ id }) => {
                 setFeedState({ ...DEFAULT_FEED, kind: 'brief' });
+                setAsked(({ press }) => ({ press: press + 1, itemId: id }));
                 showTab('feed');
               }}
             />
@@ -222,6 +247,9 @@ export function MadisonDashboard({ cloud = false }: { cloud?: boolean }) {
               <div className="mt-(--size-page-gutter) [&_[data-slot=data-table]>div]:[--data-table-stick-top:21px]!">
                 {tab === 'feed' ? (
                   <FeedTab
+                    key={asked.press}
+                    askedReport={asked.itemId}
+                    onAskedShown={() => setAsked(({ press }) => ({ press, itemId: null }))}
                     data={data}
                     state={feedState}
                     onChange={(patch) => setFeedState((state) => ({ ...state, ...patch }))}
@@ -245,10 +273,7 @@ export function MadisonDashboard({ cloud = false }: { cloud?: boolean }) {
                         status={data.status}
                         generatedAt={data.generatedAt}
                         forcing={force.isPending ? force.variables : null}
-                        onForce={(kind) => {
-                          setActionError(null);
-                          force.mutate(kind);
-                        }}
+                        onForce={runCheck}
                       />
                     }
                     onChange={(patch) => setMonitorState((state) => ({ ...state, ...patch }))}

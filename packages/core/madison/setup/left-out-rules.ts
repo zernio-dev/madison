@@ -83,23 +83,30 @@ export async function checksToAdd(db: MadisonDb, config: MadisonConfig): Promise
 }
 
 /**
- * A finished hourly check with its reasons as they are now. One that ran before Madison knew that it adds these rules itself stored them as
- * missing: the page says the truth at once, and not only after the next check.
+ * A finished hourly check with the words of now for the rules that Madison adds: a person can have given or taken the right to change rules
+ * since that check. A check that ran before Madison knew that it adds these rules itself stored them as missing: the page says the truth at
+ * once, and not only after the next check.
  */
 export async function withReasonsOfNow(db: MadisonDb, config: MadisonConfig, sweep: SweepRow): Promise<SweepRow> {
   const reasons = sweep.summary?.skipReasons ?? {};
-  const missing = config.ruleChecks.filter((check) => RULE_CHECK_KIND[check] === 'hourly' && reasons[check] === 'rule-missing');
-  if (!sweep.summary || missing.length === 0) return sweep;
-  const [toAdd, own] = await Promise.all([checksToAdd(db, config), findOwnRuleIds(db, config)]);
-  const made = new Set(Object.values(own ?? {}));
+  const hourly = config.ruleChecks.filter((check) => RULE_CHECK_KIND[check] === 'hourly');
+  const toAdd = hourly.filter((check) => reasons[check] === 'rule-comes' || reasons[check] === 'rule-waits');
+  const missing = hourly.filter((check) => reasons[check] === 'rule-missing');
+  if (!sweep.summary || toAdd.length + missing.length === 0) return sweep;
+  const [{ comes, waits }, own] = await Promise.all([checksToAdd(db, config), findOwnRuleIds(db, config)]);
+  const rulesOf = (check: CheckKey) => madisonRules(config).filter((rule) => rule.checkKey === check);
   const now: Partial<Record<CheckKey, 'not-made' | 'rule-comes' | 'rule-waits'>> = {};
+  // A rule that was made since then has no run yet: it comes.
+  for (const check of toAdd) now[check] = rulesOf(check).some((rule) => waits.has(checkOf(rule))) ? 'rule-waits' : 'rule-comes';
+  const made = new Set(Object.values(own ?? {}));
   for (const check of missing) {
     // A rule with an id was made: what happened to it, only a check can see.
-    const never = madisonRules(config).filter((rule) => rule.checkKey === check && !made.has(checkOf(rule)));
-    const allIn = (checks: ReadonlySet<string>) => never.length > 0 && never.every((rule) => checks.has(checkOf(rule)));
-    if (never.length > 0 && !makesNow(check)) now[check] = 'not-made';
-    else if (allIn(toAdd.comes)) now[check] = 'rule-comes';
-    else if (allIn(toAdd.waits)) now[check] = 'rule-waits';
+    const never = rulesOf(check).filter((rule) => !made.has(checkOf(rule)));
+    const allIn = (checks: ReadonlySet<string>) => never.every((rule) => checks.has(checkOf(rule)));
+    if (never.length === 0) continue;
+    if (!makesNow(check)) now[check] = 'not-made';
+    else if (allIn(comes)) now[check] = 'rule-comes';
+    else if (allIn(waits)) now[check] = 'rule-waits';
   }
   return { ...sweep, summary: { ...sweep.summary, skipReasons: { ...reasons, ...now } } };
 }

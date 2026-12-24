@@ -2,7 +2,8 @@
 
 import { useViewerTimeZone } from '@/hooks/use-viewer-time-zone';
 import { withLocalMoments } from '@madison/core/limits/retry-time';
-import { useEffect, useState } from 'react';
+import Link from 'next/link';
+import { useEffect, useRef, useState } from 'react';
 import { Play, TriangleAlert } from '@/components/ui/icons';
 import { LoaderCircle } from '@/components/shell/madison-icons';
 import type { CheckStatus, FeedResponse, SweepKind, SweepReviewJob } from '@madison/core/madison';
@@ -23,9 +24,9 @@ const SCHEDULES: Array<{ kind: SweepKind; label: string }> = [
   { kind: 'weekly', label: 'Weekly' },
 ];
 const DOT: Record<CheckStatus['state'], string> = {
-  ok: 'bg-success',
-  skipped: 'bg-danger',
-  'not-set-up': 'bg-warning',
+  ok: 'bg-muted-foreground',
+  skipped: 'bg-foreground',
+  'not-set-up': 'border border-foreground bg-transparent',
   'not-available': 'bg-muted-foreground/30',
   'not-used': 'bg-muted-foreground/30',
   'not-run': 'bg-muted-foreground/30',
@@ -64,7 +65,7 @@ function checkTooltip({ check, now, timeZone }: { check: CheckStatus; now: strin
 const failedReview = (job: SweepReviewJob | null): job is SweepReviewJob => job !== null && DID_NOT_DELIVER.includes(job.status);
 
 const REVIEW_DOT: Record<SweepReviewJob['status'], string> = {
-  requested: 'bg-info animate-pulse motion-reduce:animate-none',
+  requested: 'border-2 border-muted-foreground bg-transparent animate-pulse motion-reduce:animate-none',
   succeeded: DOT.ok,
   'not-accepted': DOT.skipped,
   failed: DOT.skipped,
@@ -115,6 +116,22 @@ function ScheduleRow({
 }) {
   const info = status.kinds[schedule.kind];
   const running = info.running || forcing === schedule.kind;
+  const notRun = status.checks.filter(
+    ({ kind, state }) => kind === schedule.kind && (state === 'skipped' || state === 'not-set-up'),
+  ).length;
+  // Why a review did not deliver is in Status.
+  const review = !failedReview(info.lastJob) ? null : info.lastJob.status === 'not-accepted' ? 'no review' : 'review failed';
+  const missing = [notRun > 0 && `${notRun} did not run`, review].filter(Boolean).join(', ');
+  // The pressed button goes away while its check runs: the keyboard waits on the line that says so, and gets the button back after.
+  const button = useRef<HTMLButtonElement>(null);
+  const line = useRef<HTMLSpanElement>(null);
+  const pressed = useRef(false);
+  useEffect(() => {
+    if (running) {
+      if (pressed.current && document.activeElement === document.body) line.current?.focus();
+      pressed.current = false;
+    } else if (document.activeElement === line.current) button.current?.focus();
+  }, [running]);
   const checks = sortRules(
     status.checks.filter((check) => check.kind === schedule.kind),
     (check) => ({ name: check.label }),
@@ -140,10 +157,22 @@ function ScheduleRow({
           );
         })}
         <ReviewDot job={info.lastJob} label={schedule.label} now={generatedAt} timeZone={timeZone} />
+        {/* A phone has no mouse for the words of a dot. A screen reader has them at each one. */}
+        {missing && !running ? (
+          <span aria-hidden className="text-xs text-foreground first-letter:uppercase @md:hidden">
+            {missing}
+          </span>
+        ) : null}
       </div>
       {/* Always there, so a screen reader hears its text change. */}
       <span
-        className={running ? 'col-span-2 flex h-7 items-center justify-end gap-1.5 text-xs font-medium text-foreground' : 'sr-only'}
+        ref={line}
+        tabIndex={-1}
+        className={
+          running
+            ? 'col-span-2 flex h-7 items-center justify-end gap-1.5 rounded-md text-xs font-medium text-foreground focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring'
+            : 'sr-only'
+        }
         role="status"
       >
         {running ? (
@@ -156,15 +185,19 @@ function ScheduleRow({
       {running ? null : (
         <>
           <span className="w-[4.5rem] shrink-0 text-right text-xs tabular-nums text-muted-foreground">
-            {info.nextAt ? `next ${formatClock({ iso: info.nextAt, timeZone })}` : 'off'}
+            {info.nextAt ? `next ${info.nextAt <= generatedAt ? 'soon' : formatClock({ iso: info.nextAt, timeZone })}` : 'off'}
           </span>
           <Tooltip content={`Run the ${schedule.label.toLowerCase()} checks now`}>
             <Button
+              ref={button}
               size="icon"
               variant="outline"
               className="h-7 w-7 shrink-0 disabled:opacity-100 @max-md:row-span-2"
               disabled={forcing !== null}
-              onClick={() => onForce(schedule.kind)}
+              onClick={() => {
+                pressed.current = true;
+                onForce(schedule.kind);
+              }}
               aria-label={`Run the ${schedule.kind} checks now`}
             >
               <Play className={`h-3.5 w-3.5 transition-opacity ${forcing ? 'opacity-40' : ''}`} />
@@ -263,18 +296,19 @@ export function HealthCard({
   const [view, setView] = useState<HealthView>('schedule');
   // Runs are moments, not days of the ad account: the card says them in the time of the person who looks, as the set-up does.
   const timeZone = useViewerTimeZone();
-  const labelsOf = (state: CheckStatus['state']) =>
+  const labelsOf = (state: CheckStatus['state'], { gone = false } = {}) =>
     status.checks
-      .filter((check) => check.state === state)
+      .filter((check) => check.state === state && (check.gone ?? false) === gone)
       .map(({ label }) => label)
       .join(', ');
   const notSetUp = labelsOf('not-set-up');
+  const gone = labelsOf('not-set-up', { gone: true });
   const notAvailable = labelsOf('not-available');
   return (
     <div className="h-full">
       <Widget
         title="Checks"
-        info="Schedule shows each check as a dot (green ran, red did not run, orange is not set up, grey is waiting for its first run, or not used or not available on this ad account), then Madison's review of that run after the bar, and lets you start a run now. Status sums up the last runs; hover the checks figure for what did not run and why."
+        info="Schedule shows each check as a dot (grey ran, black did not run, an empty ring is not set up, light grey is waiting for its first run, or not used or not available on this ad account), then Madison's review of that run after the bar (an empty ring while it runs), and lets you start a run now. Status sums up the last runs; hover the checks figure for what did not run and why."
         aside={<SubNav size="sm" items={HEALTH_VIEWS} value={view} onChange={setView} />}
       >
         {notSetUp ? (
@@ -282,6 +316,16 @@ export function HealthCard({
             tone="warning"
             className="mb-2"
           >{`Checks not set up at their last run: ${notSetUp}. Madison does not watch these. After you set them up, their next run updates this.`}</Callout>
+        ) : null}
+        {gone ? (
+          <Callout
+            className="mb-2"
+            action={
+              <Button asChild size="sm" variant="outline">
+                <Link href="/rules">Open Rules</Link>
+              </Button>
+            }
+          >{`Turned off or deleted in Zernio: ${gone}. Madison does not watch these. After a change there, their next run updates this.`}</Callout>
         ) : null}
         {notAvailable ? (
           <Callout className="mb-2">{`Not available: ${notAvailable}. Zernio does not keep hourly numbers for this ad account yet.`}</Callout>

@@ -29,6 +29,7 @@ vi.mock('@madison/core/madison', () => ({
   readAdsLogin: h.readAdsLogin,
 }));
 
+import { logger } from '@madison/core/logger';
 import { CLOUD_CONNECT_COOKIE, sealCloudConnect } from '@/libs/setup/pending-connects';
 import { GET, POST } from '../connect/route';
 
@@ -40,8 +41,8 @@ const STATE = 'f'.repeat(32);
 
 const post = (body: unknown, { origin = APP, host = 'app.example.org' }: { origin?: string; host?: string } = {}) =>
   new Request(`${APP}/api/setup/connect`, { method: 'POST', headers: { host, origin }, body: JSON.stringify(body) });
-const read = (state: string, cookie?: string) =>
-  new Request(`${APP}/api/setup/connect?state=${state}`, {
+const read = (state: string, cookie?: string, more = '') =>
+  new Request(`${APP}/api/setup/connect?state=${state}${more}`, {
     headers: { host: 'app.example.org', ...(cookie === undefined ? {} : { cookie: `other=1; ${CLOUD_CONNECT_COOKIE}=${cookie}` }) },
   });
 const sealed = (over: Partial<{ workspaceId: string; userId: string; state: string; connectionId: string }> = {}, secret = SECRET) =>
@@ -116,11 +117,37 @@ describe('GET /api/setup/connect in the cloud', () => {
     const response = await GET(read(STATE, sealed()));
     expect(response.status).toBe(200);
     expect(await response.json()).toEqual({ platform: 'google', status: 'connected', message: null });
-    expect(h.readAdsLogin).toHaveBeenCalledWith(ID, {});
+    expect(h.readAdsLogin).toHaveBeenCalledWith('google', ID, {});
     const cleared = setCookie(response);
     expect(cleared).toContain(`${CLOUD_CONNECT_COOKIE}=;`);
     expect(cleared).toContain('Max-Age=0');
     expect(cleared).toContain('Path=/api/setup/connect');
+  });
+
+  it('logs one line at the start and one at the return, with the platform and whether there was a result', async () => {
+    const lines = () => vi.mocked(logger.info).mock.calls;
+    await POST(post({ platform: 'google', from: 'setup' }));
+    expect(lines()).toEqual([['[setup/connect] the login of an ad platform starts', { platform: 'google' }]]);
+    vi.mocked(logger.info).mockClear();
+    // The page asks again: no line until its last question.
+    h.readAdsLogin.mockResolvedValue({ status: 'pending', message: null });
+    await GET(read(STATE, sealed()));
+    expect(lines()).toEqual([]);
+    await GET(read(STATE, sealed(), '&last=1'));
+    expect(lines()).toEqual([['[setup/connect] back from the login of an ad platform', { platform: 'google', outcome: 'no result' }]]);
+    for (const status of ['connected', 'failed']) {
+      vi.mocked(logger.info).mockClear();
+      h.readAdsLogin.mockResolvedValue({ status, message: 'Words of Zernio' });
+      await GET(read(STATE, sealed()));
+      expect(lines()).toEqual([['[setup/connect] back from the login of an ad platform', { platform: 'google', outcome: 'result' }]]);
+    }
+  });
+
+  it('a login that could not start, and one that Madison does not know, log no line', async () => {
+    h.startAdsLogin.mockRejectedValue(new Error('Zernio is down'));
+    await POST(post({ platform: 'google' }));
+    await GET(read(STATE, undefined, '&last=1'));
+    expect(logger.info).not.toHaveBeenCalled();
   });
 
   it('keeps the cookie while the login has no result, so the page can ask again', async () => {
@@ -161,7 +188,7 @@ describe('GET /api/setup/connect in the cloud', () => {
       headers: { host: 'app.example.org', cookie: `${CLOUD_CONNECT_COOKIE}=forged.value; ${CLOUD_CONNECT_COOKIE}=${sealed()}` },
     });
     expect((await GET(request)).status).toBe(200);
-    expect(h.readAdsLogin).toHaveBeenCalledWith(ID, {});
+    expect(h.readAdsLogin).toHaveBeenCalledWith('google', ID, {});
   });
 
   it('takes the state and two words of a fixed list from the address: what else Zernio adds is not read', async () => {
@@ -170,6 +197,6 @@ describe('GET /api/setup/connect in the cloud', () => {
       headers: { host: 'app.example.org', cookie: `${CLOUD_CONNECT_COOKIE}=${sealed()}` },
     });
     expect((await GET(request)).status).toBe(200);
-    expect(h.readAdsLogin).toHaveBeenCalledWith(ID, { reason: 'enterprise_required' });
+    expect(h.readAdsLogin).toHaveBeenCalledWith('google', ID, { reason: 'enterprise_required' });
   });
 });

@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { ZodType } from 'zod';
 import { madisonConfig } from '@madison/core/madison/config';
+import { madisonRules } from '@madison/core/madison/rules/definitions';
 import { accountClock } from '@madison/core/madison/schedule';
 import { fetchRuleChecks } from './fetch-rule-checks';
 import { fetchUserRules } from './fetch-user-rules';
@@ -119,6 +120,8 @@ describe('fetchRuleChecks', () => {
         checkKey: 'zero-delivery',
         variant: null,
         ruleId: 'r-zero',
+        madeAt: '2026-11-01T00:00:00.000Z',
+        asMade: false,
         lastRun: { ranAt: '2026-11-12T10:00:00.000Z', outcome: 'no_match', today: '2026-11-12', hourlyThrough: '2026-11-12T08:00:00.000Z' },
         openAlerts: [
           {
@@ -138,6 +141,19 @@ describe('fetchRuleChecks', () => {
     ]);
     expect(paths()).toEqual(['/api/v1/ads/rules', '/api/v1/ads/rules/alerts', '/api/v1/ads/rules/r-zero/runs']);
     expect(calls[1].params).toMatchObject({ accountId: madisonConfig().socialAccountId, adAccountId: madisonConfig().customerId });
+  });
+
+  it('says of each rule whether it still judges what Madison wrote', async () => {
+    const definition = madisonRules(madisonConfig()).find(({ checkKey }) => checkKey === 'zero-delivery')!;
+    const asWritten = { ...rule('r-zero', 'Any name'), ...definition.body, id: 'r-zero' };
+    const asMade = async (stored: object) => {
+      const { context } = contextWith({ rules: [stored], runs: [run], alertPages: [{ alerts: [], nextCursor: null }] });
+      return (await fetchRuleChecks.fetch(context, {}))[0]!.asMade;
+    };
+    expect(await asMade(asWritten)).toBe(true);
+    expect(await asMade({ ...asWritten, filters: [], cooldownMinutes: 60 })).toBe(true);
+    expect(await asMade({ ...asWritten, lifecycle: { confirmChecks: 3 } })).toBe(false);
+    expect(await asMade({ ...asWritten, conditions: { all: [] } })).toBe(false);
   });
 
   it('reads every page of the open alerts, and an alert its run did not match as held', async () => {
@@ -253,6 +269,8 @@ describe('fetchRuleChecks', () => {
         checkKey: 'keyword-waste',
         variant: null,
         ruleId: 'r-kw',
+        madeAt: '2026-11-01T00:00:00.000Z',
+        asMade: false,
         openAlerts: [],
         lastRun: { ranAt: '2026-11-12T10:00:00.000Z', outcome: 'triggered', today: '2026-11-12', hourlyThrough: null, matchedTotal: 230 },
         matches: [

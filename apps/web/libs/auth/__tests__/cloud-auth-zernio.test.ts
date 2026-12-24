@@ -13,6 +13,7 @@ import {
   madisonWorkspaces,
 } from '@madison/core/db';
 import { readCaps } from '@madison/core/limits/policy';
+import { logger } from '@madison/core/logger';
 import { adoptWorkspace } from '@madison/core/madison/cloud/adopt';
 import { checkInvite, createInvite, type MembersDb } from '@madison/core/madison/members/members';
 import { ZERNIO_IDENTITY_SCOPES } from '@madison/core/madison/zernio-login/client';
@@ -47,7 +48,11 @@ const base64url = (value: unknown) => Buffer.from(JSON.stringify(value)).toStrin
 const FULL = 'accounts:read accounts:write ads:read ads:write email';
 
 /** Cloudflare, Google and Zernio, for one person. `calls` holds each path at Zernio, and what was revoked. */
-function fakeServices(person: Person, zernio: { token?: number; userinfo?: number; scope?: string } = {}, hostname = 'localhost') {
+function fakeServices(
+  person: Person,
+  zernio: { token?: number; tokenError?: string; userinfo?: number; scope?: string } = {},
+  hostname = 'localhost',
+) {
   const calls: string[] = [];
   const revoked: string[] = [];
   vi.stubGlobal(
@@ -66,6 +71,7 @@ function fakeServices(person: Person, zernio: { token?: number; userinfo?: numbe
         });
       if (origin !== ZERNIO) return new Response('not found', { status: 404 });
       calls.push(pathname);
+      if (pathname === '/api/oauth/token' && zernio.tokenError) return Response.json({ error: zernio.tokenError }, { status: 401 });
       if (pathname === '/api/oauth/token')
         return Response.json(
           { access_token: 'z-access', refresh_token: 'z-refresh', token_type: 'Bearer', expires_in: 3600, scope: zernio.scope ?? FULL },
@@ -247,6 +253,43 @@ describe('a new person', () => {
     expect(await auth.api.getSession({ headers: new Headers({ Cookie: cookieHeader(callback) }) })).not.toBeNull();
   });
 
+  it('opens the set-up of a new person with the page that they asked for', async () => {
+    fakeServices(ANA);
+    const auth = authOf('zernio');
+    const started = await start(auth, { ...bodyOf('zernio'), newUserCallbackURL: '/setup?next=%2Frules' });
+    const asked = new URL(((await started.json()) as { url: string }).url);
+    const back = new URL(asked.searchParams.get('redirect_uri')!);
+    back.search = new URLSearchParams({ code: 'code-1', state: asked.searchParams.get('state')! }).toString();
+    const answer = await auth.handler(new Request(back, { headers: { Cookie: cookieHeader(started) } }));
+    expect(answer.headers.get('location')).toBe('/setup?next=%2Frules&welcome=new');
+  });
+
+  it('is refused in another browser than the one that began it, with no session, and the login page keeps where the person wanted to go', async () => {
+    const auth = authOf('zernio');
+    const wanted = '/?invite=abc&next=%2Frules';
+    const back = async (browser: 'the same' | 'another') => {
+      fakeServices(ANA);
+      const started = await start(auth, {
+        ...bodyOf('zernio'),
+        callbackURL: '/join?next=%2Frules',
+        newUserCallbackURL: '/join?next=%2Frules',
+        errorCallbackURL: wanted,
+      });
+      const asked = new URL(((await started.json()) as { url: string }).url);
+      const address = new URL(asked.searchParams.get('redirect_uri')!);
+      address.search = new URLSearchParams({ code: 'code-1', state: asked.searchParams.get('state')! }).toString();
+      return auth.handler(new Request(address, { headers: browser === 'the same' ? { Cookie: cookieHeader(started) } : {} }));
+    };
+    const refused = await back('another');
+    expect(refused.headers.get('location')).toBe(`${wanted}&error=state_mismatch`);
+    expect(refused.headers.getSetCookie().filter((cookie) => cookie.includes('session'))).toEqual([]);
+    expect(await db.select().from(madisonAuthSessions)).toEqual([]);
+    expect(await users()).toEqual([]);
+    // They press the button there: that login is a new one, of this browser.
+    expect((await back('the same')).headers.get('location')).toMatch(/^\/(setup|join)/);
+    expect(await db.select().from(madisonAuthSessions)).toHaveLength(1);
+  });
+
   it('has half an hour at Zernio, in the browser and in the database, and the cookie of an ended session changes nothing', async () => {
     const auth = authOf('zernio');
     const old = cookieHeader((await signIn(auth, 'zernio', BEN)).callback)
@@ -322,6 +365,13 @@ describe('a browser that another person used before', () => {
     expect(onward(callback)).toMatchObject({ zernio: true, holds: { workspaceId: 'adopted', login: { to: '/join?next=%2Frules' } } });
   });
 
+  it('one round: an owner whose full login gives no access to ads reads why in the set-up, which keeps the page they asked for', async () => {
+    await seed({ email: 'ana@example.org', zernio: ANA.sub });
+    connected.mockResolvedValue('no-ads');
+    const { landing } = await signIn(authOf('both'), 'zernio', ANA, { body: { callbackURL: '/join?next=%2Frules' } });
+    expect(landing).toBe('/setup?next=%2Frules&zernio=no-ads');
+  });
+
   it('one round: an owner whose workspace is connected, or was disconnected on purpose', async () => {
     await seed({ email: 'ana@example.org', zernio: ANA.sub });
     neverConnected.mockResolvedValue(false);
@@ -353,10 +403,10 @@ describe('a browser that another person used before', () => {
     });
     const { authorizeUrl, landing, callback } = await signIn(auth, 'zernio', ANA, {
       ...little,
-      body: { additionalData: { invite: 'i'.repeat(43) } },
+      body: { additionalData: { invite: 'i'.repeat(43) }, callbackURL: `/join?invite=${'i'.repeat(43)}` },
     });
     expect(authorizeUrl.searchParams.get('scope')).toBe(ZERNIO_IDENTITY_SCOPES);
-    expect([landing, onward(callback).holds]).toEqual(['/', null]);
+    expect([landing, onward(callback).holds]).toEqual([`/join?invite=${'i'.repeat(43)}`, null]);
   });
 
   it('is not known any more after a logout: the next person is asked for the full login at once', async () => {
@@ -391,7 +441,7 @@ describe('a browser that another person used before', () => {
 describe('a fresh browser, one round, when the login does not connect the workspace', () => {
   it.each([
     ['they left the right to ads out', () => connected.mockResolvedValue('no-ads'), 'no-ads'],
-    ['it could not be stored', () => connected.mockRejectedValue(new Error('no database')), 'failed'],
+    ['it could not be stored', () => connected.mockRejectedValue(new Error('no database')), 'not-saved'],
   ])('%s: the set-up says so, nothing goes on, and the next login asks for everything', async (_name, given, word) => {
     given();
     const { landing, callback } = await signIn(authOf('zernio'), 'zernio', ANA);
@@ -419,6 +469,18 @@ describe('a login that does not end in a workspace leaves no live login', () => 
     const auth = createCloudAuth({ ...config, caps: { ...config.caps, signUpsPerDay: 0 } }, db, partsOf());
     const { error, revoked } = await signIn(auth, 'zernio', ANA);
     expect([error, revoked]).toEqual(['waitlisted', ['z-refresh']]);
+  });
+
+  it('a failure of Zernio itself is no "no" of the person: the page says whose side it is on, and the log has the code', async () => {
+    const log = vi.spyOn(logger, 'warn').mockImplementation(() => {});
+    const { error } = await signIn(authOf('zernio'), 'zernio', ANA, { answer: { error: 'temporarily_unavailable' } });
+    expect(error).toBe('zernio_not_finished');
+    expect(log).toHaveBeenCalledWith(expect.any(String), { route: 'login', code: 'temporarily_unavailable' });
+    // Zernio did not take the way in which Madison asked: that is not Zernio's fault, and a minute changes nothing.
+    expect((await signIn(authOf('zernio'), 'zernio', ANA, { answer: { error: 'invalid_request' } })).error).toBe('login_refused');
+    expect((await signIn(authOf('zernio'), 'zernio', ANA, { answer: { error: 'invalid_scope' } })).error).toBe('login_refused');
+    expect((await signIn(authOf('zernio'), 'zernio', ANA, { zernio: { tokenError: 'invalid_client' } })).error).toBe('login_refused');
+    log.mockRestore();
   });
 
   it('a person who says no at Zernio: no token was made', async () => {

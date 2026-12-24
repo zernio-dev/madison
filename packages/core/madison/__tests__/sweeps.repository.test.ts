@@ -200,6 +200,13 @@ describe('events repository', () => {
     expect(sqlOf()).not.toContain('"at" >=');
     expect(statements[0].values).toEqual(['w', 'c', 'warn', 'change', '11', '22', 25, 50]);
   });
+  it('goes on after an event: the older ones, and at the same time the ones with a lower id', async () => {
+    await listEvents(fakeDb(), { workspaceId: 'w', customerId: 'c', since: null, limit: 5, after: { at: NOW, id: 'e9' } });
+    expect(sqlOf()).toContain(
+      'and ("madison_events"."at" < $3 or ("madison_events"."at" = $4 and "madison_events"."id" < $5))) order by "madison_events"."at" desc, "madison_events"."id" desc limit $6',
+    );
+    expect(statements[0].values).toEqual(['w', 'c', NOW.toISOString(), NOW.toISOString(), 'e9', 5]);
+  });
   it('records a broken run as critical and a parked one as warn', async () => {
     await recordRunFailure(fakeDb(), {
       workspaceId: 'w',

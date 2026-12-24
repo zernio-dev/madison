@@ -10,7 +10,7 @@ import { useShownWhileClosing } from '@/components/ui/drawer-swap';
 import { assetTypeLabel, isAssetPath } from '@madison/core/madison/brain/asset-files';
 import type { BrainEdge } from '@madison/core/madison/brain/contract';
 import { formatDay } from '@madison/core/madison/format';
-import { Tag } from '../tone';
+import { StatusPill } from '@/components/ui/status-pill';
 import { AssetPreview } from './AssetPreview';
 import { BrainFile } from './BrainFile';
 import { download, notServed, type AssetFile, type AssetFileOf } from './brain-assets';
@@ -50,7 +50,7 @@ function LinkList({
               <Icon className="shrink-0 text-muted-foreground" aria-hidden />
               <span className="truncate">{other?.title ?? id}</span>
               <span className="ml-auto flex shrink-0 items-center gap-1 text-muted-foreground">
-                {edge.broken ? <Tag tone="warning">Broken</Tag> : null}
+                {edge.broken ? <StatusPill size="sm" label="Broken" variant="warning" /> : null}
                 {edgeLabel(edge)}
               </span>
             </Button>

@@ -194,9 +194,24 @@ describe('checkProviderKey', () => {
     ]);
   });
 
-  it('is refused on 401 and 403 (and 400 of Google), unclear on anything else', async () => {
-    expect(await checkProviderKey('openai', OPENAI_KEY, { fetchImpl: fetchOf(401) })).toBe('refused');
-    expect(await checkProviderKey('openai', OPENAI_KEY, { fetchImpl: fetchOf(403) })).toBe('refused');
+  it('is refused only when the answer says that the key is wrong (and on 400 of Google), unclear on anything else', async () => {
+    const says = (status: number, error: unknown) => vi.fn(async () => Response.json({ error }, { status }));
+    const openai = (status: number, code: string | null) =>
+      checkProviderKey('openai', OPENAI_KEY, { fetchImpl: says(status, { message: 'Not for you.', type: 'invalid_request_error', code }) });
+    expect(await openai(401, 'invalid_api_key')).toBe('refused');
+    expect(await openai(403, 'unsupported_country_region_territory')).toBe('refused');
+    // A good key with limited rights, which may not read the list of models.
+    expect(await openai(401, null)).toBe('unclear');
+    expect(await openai(403, 'missing_scope')).toBe('unclear');
+    for (const status of [401, 403]) {
+      expect(await checkProviderKey('openai', OPENAI_KEY, { fetchImpl: fetchOf(status) })).toBe('unclear');
+      expect(await checkProviderKey('gemini', GEMINI_KEY, { fetchImpl: fetchOf(status) })).toBe('unclear');
+    }
+    const gemini = (status: number, error: unknown) => checkProviderKey('gemini', GEMINI_KEY, { fetchImpl: says(status, error) });
+    expect(await gemini(401, { status: 'UNAUTHENTICATED' })).toBe('unclear');
+    expect(await gemini(401, { status: 'UNAUTHENTICATED', details: [{ reason: 'API_KEY_INVALID' }] })).toBe('refused');
+    expect(await gemini(401, { status: 'UNAUTHENTICATED', details: [{ reason: 'ACCESS_TOKEN_TYPE_UNSUPPORTED' }] })).toBe('unclear');
+    expect(await gemini(403, { status: 'PERMISSION_DENIED' })).toBe('refused');
     expect(await checkProviderKey('openai', OPENAI_KEY, { fetchImpl: fetchOf(400) })).toBe('unclear');
     expect(await checkProviderKey('gemini', GEMINI_KEY, { fetchImpl: fetchOf(400) })).toBe('refused');
     expect(await checkProviderKey('gemini', GEMINI_KEY, { fetchImpl: fetchOf(429) })).toBe('unclear');
@@ -401,7 +416,14 @@ describe('changeProviderKey', () => {
   });
 
   it('refuses a key that the provider refuses, one of the wrong form, and never repeats it', async () => {
-    const refused = await caught(changeProviderKey(db, 'openai', { key: OPENAI_KEY }, { canStore: true, env, fetchImpl: fetchOf(401) }));
+    const refused = await caught(
+      changeProviderKey(
+        db,
+        'openai',
+        { key: OPENAI_KEY },
+        { canStore: true, env, fetchImpl: vi.fn(async () => Response.json({ error: { code: 'invalid_api_key' } }, { status: 401 })) },
+      ),
+    );
     expect(refused).toMatchObject({ status: 400, param: 'key' });
     for (const key of [GEMINI_KEY, 'sk-short', `${OPENAI_KEY} x`, 42]) {
       const error = await caught(changeProviderKey(db, 'openai', { key }, { canStore: true, env, fetchImpl: fetchOf(200) }));

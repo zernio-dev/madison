@@ -4,6 +4,7 @@ import { useState } from 'react';
 
 import { Button } from '@/components/ui/button';
 import { Copy, Eye, EyeOff, Globe } from '@/components/ui/icons';
+import { ErrorMark, WarningMark } from '@/components/ui/marks';
 import { toast } from '@/components/ui/sonner';
 import { cn } from '@/libs/utils/cn';
 
@@ -36,8 +37,8 @@ function copyText(text: string, what: string) {
 
 const TONE_TEXT: Record<LengthTone, string> = {
   ok: 'text-muted-foreground',
-  over: 'text-danger font-medium',
-  long: 'text-warning font-medium',
+  over: 'text-foreground font-medium',
+  long: 'text-foreground font-medium',
 };
 
 function LengthCount({ line, group, platform }: { line: CopyLine; group: CopyGroup; platform: CopyPlatform }) {
@@ -47,6 +48,8 @@ function LengthCount({ line, group, platform }: { line: CopyLine; group: CopyGro
   const note = tone === 'over' ? `, ${length - group.limit} over the limit` : tone === 'long' ? ', may be cut' : '';
   return (
     <span className={cn('shrink-0 text-xs tabular-nums', TONE_TEXT[tone])} title={`${length} of ${group.limit} characters${note}`}>
+      {tone === 'over' ? <ErrorMark /> : null}
+      {tone === 'long' ? <WarningMark /> : null}
       {length}/{group.limit}
       {tone === 'over' ? <span className="sr-only"> characters, over the limit</span> : null}
       {tone === 'long' ? <span className="sr-only"> characters, may be cut</span> : null}
@@ -59,14 +62,14 @@ function PinBadge({ line }: { line: CopyLine }) {
     const was = line.pinBefore ? `Pin ${line.pinBefore}` : 'no pin';
     const now = line.pin ? `Pin ${line.pin}` : 'no pin';
     return (
-      <span className="shrink-0 rounded-sm bg-info-subtle px-1 text-xs text-info" title="The pin moved">
+      <span className="shrink-0 rounded-sm bg-neutral-fill px-1 text-xs text-muted-foreground" title="The pin moved">
         {was} → {now}
       </span>
     );
   }
   if (!line.pin) return null;
   return (
-    <span className="shrink-0 rounded-sm bg-info-subtle px-1 text-xs text-info" title={`Pinned to position ${line.pin}`}>
+    <span className="shrink-0 rounded-sm bg-neutral-fill px-1 text-xs text-muted-foreground" title={`Pinned to position ${line.pin}`}>
       Pin {line.pin}
     </span>
   );
@@ -140,7 +143,12 @@ function Group({ group, platform }: { group: CopyGroup; platform: CopyPlatform }
       <div className="flex items-center gap-2">
         <h4 className="text-xs font-medium text-foreground">{group.label}</h4>
         <span className="text-xs text-muted-foreground tabular-nums">{live.length}</span>
-        {over > 0 ? <span className="text-xs font-medium text-danger">{over} over the limit</span> : null}
+        {over > 0 ? (
+          <span className="text-xs font-medium text-foreground">
+            <ErrorMark />
+            {over} over the limit
+          </span>
+        ) : null}
         {live.length > 1 ? (
           <Button
             variant="ghost"

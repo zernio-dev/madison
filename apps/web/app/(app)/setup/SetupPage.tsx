@@ -1,10 +1,12 @@
 'use client';
 
+import { useRouter } from 'next/navigation';
 import { useEffect, useState } from 'react';
 
 import { Button } from '@/components/ui/button';
 import { RetryCallout } from '@/components/ui/callout';
 import { Skeleton } from '@/components/ui/skeleton';
+import { WaitStatus } from '@/components/ui/wait-status';
 import { keepAskedPage, takeAskedPage } from '@/libs/setup/after-setup';
 import { skipSetupForNow } from '@/libs/setup/setup-skip';
 
@@ -37,6 +39,14 @@ export function SetupPage({ firstRun, asked = null }: { firstRun: boolean; asked
     leaveFor('/');
   };
   useEffect(() => keepAskedPage(asked), [asked]);
+  // Finished in another window: the server draws the frame of a set-up that can be closed, with the way into the app.
+  const router = useRouter();
+  useEffect(() => {
+    if (!firstRun) return;
+    const back = () => router.refresh();
+    window.addEventListener('focus', back);
+    return () => window.removeEventListener('focus', back);
+  }, [firstRun, router]);
   const openApp = firstRun ? (
     <Button type="button" size="sm" variant="outline" onClick={skip}>
       Open Monitoring
@@ -46,7 +56,7 @@ export function SetupPage({ firstRun, asked = null }: { firstRun: boolean; asked
   if (isPending) {
     return (
       <div className="mx-auto w-full max-w-lg space-y-3 py-4">
-        <LoginReturnStatus login={login} />
+        {login.returned ? <LoginReturnStatus login={login} /> : <WaitStatus text="Loading your set-up…" />}
         <Skeleton className="h-64 w-full" aria-label="Loading the set-up" />
       </div>
     );
@@ -56,7 +66,7 @@ export function SetupPage({ firstRun, asked = null }: { firstRun: boolean; asked
       <div className="mx-auto w-full max-w-lg space-y-3 py-4">
         {/* No list of ad accounts loads here: the retry says what to do. */}
         {login.returned?.kind === 'connected' ? null : <LoginReturnStatus login={login} />}
-        <RetryCallout onRetry={() => void refetch()}>Madison couldn&apos;t read its set-up.</RetryCallout>
+        <RetryCallout onRetry={() => void refetch()}>Madison could not load your set-up.</RetryCallout>
         {openApp}
       </div>
     );

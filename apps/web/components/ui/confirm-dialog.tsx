@@ -24,7 +24,7 @@ interface ConfirmDialogProps {
   consequences?: React.ReactNode[];
   confirmLabel?: string;
   cancelLabel?: string;
-  /** Red styling + destructive confirm button. Defaults to true. */
+  /** For a question that deletes, ends or risks something: the warning mark in the title. Defaults to true. */
   destructive?: boolean;
   /** For what cannot be undone: confirm stays disabled until this exact text (e.g. the workspace's name) is typed. */
   typeToConfirm?: string;
@@ -72,7 +72,7 @@ export default function ConfirmDialog({
       {consequences.map((c, i) => (
         // oxlint-disable-next-line react/no-array-index-key -- items have no stable id to key on
         <li key={i} className="flex gap-2">
-          <StatusDot tone="danger" className="mt-1.5" />
+          <StatusDot tone={destructive ? 'danger' : 'neutral'} className="mt-1.5" />
           <span className="min-w-0 wrap-anywhere">{c}</span>
         </li>
       ))}
@@ -84,7 +84,7 @@ export default function ConfirmDialog({
       <DialogContent className="sm:max-w-md" {...(!description && !hasConsequences && { 'aria-describedby': undefined })}>
         <DialogHeader>
           {/* A long name or email in the title wraps before the close X instead of running under it. */}
-          <DialogTitle className={destructive ? 'flex items-center gap-2 pr-6 text-danger' : 'flex items-center gap-2 pr-6'}>
+          <DialogTitle className="flex items-center gap-2 pr-6">
             {destructive && <AlertTriangle className="w-5 h-5 shrink-0" />}
             <span className="min-w-0 [overflow-wrap:anywhere]">{title}</span>
           </DialogTitle>
@@ -119,7 +119,7 @@ export default function ConfirmDialog({
         </DialogFooter>
         {secondaryAction && (
           <div className="flex sm:justify-end">
-            <Button variant="ghost-danger" size="sm" className="w-full sm:w-auto" disabled={blocked || loading} onClick={() => secondaryAction.onClick()}>
+            <Button variant="ghost" size="sm" className="w-full sm:w-auto" disabled={blocked || loading} onClick={() => secondaryAction.onClick()}>
               {secondaryAction.label}
             </Button>
           </div>

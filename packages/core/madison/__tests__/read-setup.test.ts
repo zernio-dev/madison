@@ -340,6 +340,13 @@ describe('readSetup', () => {
       expect(full.setup.ads[0]).toMatchObject({ state: 'connected', adAccountName: 'Example Shop' });
       expect(full.setup.later).toBeUndefined();
     });
+    it('opens the page after 3 seconds also when the model gives no answer, and says that more comes', async () => {
+      h.readAgentState.mockReturnValue(new Promise(() => {}));
+      const quick = await read('quick');
+      expect(quick.ms).toBe(3_000);
+      expect(quick.setup).toMatchObject({ later: true, zernio: 'connected', claude: null, agentDown: false });
+      expect(quick.setup).not.toHaveProperty('modelNone');
+    });
     it('waits for nobody after a full read with no answer', async () => {
       slowly(() => 60_000);
       const { setup, ms } = await read('all');

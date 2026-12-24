@@ -7,6 +7,7 @@ import { z } from 'zod';
 import type { Database } from '@madison/core/db';
 import { logger } from '@madison/core/logger';
 import { loadZernioKey, zernioKeyOfOtherWorkspace } from '@madison/core/madison';
+import { logRefusal } from '@madison/core/madison/setup/zernio-ask';
 import { activeWorkspaceId } from '@madison/core/madison/active-workspace';
 import {
   exchangeZernioCode,
@@ -35,6 +36,7 @@ import { loginAddress, returnAddress } from '@/libs/addresses';
 
 import { isOwnAddress } from './local-request';
 import {
+  codeOfRefusal,
   KEY_NOT_CHECKED,
   LOCAL_SIGN_IN_FAILED,
   LOGIN_KEPT,
@@ -51,6 +53,7 @@ import {
   STORED_KEY_REFUSED,
   ZERNIO_CANCELLED,
   ZERNIO_KEY_IN_SETTINGS,
+  ZERNIO_NOT_FINISHED,
 } from './sign-in-errors';
 
 /**
@@ -280,11 +283,20 @@ export function zernioLoginEndpoints({ db, alone, usedBefore, ownerOf, openSessi
         const seen = from === 'sign-in' ? null : await lookAtInstall(db);
         const session = from === 'sign-in' ? null : await getSessionFromCtx(ctx);
         if (from !== 'sign-in' && !session) throw ctx.redirect(failed({ from: 'sign-in', next: PLACES[from] }, SIGNED_OUT));
-        if (!code) throw ctx.redirect(failed(start, error === 'access_denied' ? ZERNIO_CANCELLED : LOCAL_SIGN_IN_FAILED));
+        if (!code) {
+          if (error === ZERNIO_CANCELLED) throw ctx.redirect(failed(start, ZERNIO_CANCELLED));
+          logRefusal({ route: 'login', code: error });
+          throw ctx.redirect(failed(start, codeOfRefusal(error)));
+        }
 
         const client = installClientOf(settings)(start.clientId);
         const answer = await exchangeZernioCode(client, { code, redirectUri: start.redirectUri, codeVerifier: start.verifier });
-        if (!answer.ok) throw ctx.redirect(failed(start, answer.why === 'unavailable' ? KEY_NOT_CHECKED : LOGIN_TIMED_OUT));
+        if (!answer.ok) {
+          // The next login registers this Madison at Zernio again (knownInstallClientId), so trying again helps.
+          if (answer.why === 'client') logRefusal({ route: 'login', code: 'invalid_client' });
+          const why = { unavailable: KEY_NOT_CHECKED, client: ZERNIO_NOT_FINISHED, refused: LOGIN_TIMED_OUT }[answer.why];
+          throw ctx.redirect(failed(start, why));
+        }
         const problem = await finish(ctx, start, answer.tokens, session && seen && { id: session.session.id, seen }).catch(() => {
           // Not the error: one of the database names the values of its query.
           logger.error('login: the Zernio login could not be finished');

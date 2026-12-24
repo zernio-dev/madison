@@ -20,7 +20,7 @@ const TYPE_LABELS: Record<Exclude<EventType, 'change'>, string> = {
 };
 const TYPE_OPTIONS = [{ value: ALL, label: 'All activity' }, ...Object.entries(TYPE_LABELS).map(([value, label]) => ({ value, label }))];
 
-const EVENT_TONE: Record<HistoryTone, Tone> = { critical: 'danger', warn: 'warning', info: 'info', good: 'success', muted: 'neutral' };
+const EVENT_TONE: Record<HistoryTone, Tone> = { critical: 'danger', warn: 'warning', info: 'info', good: 'neutral', muted: 'neutral' };
 
 export function HistoryFilters({
   severity,

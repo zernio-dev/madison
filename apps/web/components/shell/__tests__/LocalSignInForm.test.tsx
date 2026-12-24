@@ -61,7 +61,11 @@ describe('LocalSignInForm', () => {
     ],
     ['a session that is not the owner’s', { error: { status: 403, code: 'not_owner' } }, 'Not the owner. Log in with the owner’s key.'],
     ['too many tries', { error: { status: 429 } }, 'Too many tries. Wait a minute and try again.'],
-    ['a failure without a code', { error: { status: 500 } }, 'Login failed. Try again. The web app’s log has the reason.'],
+    [
+      'a failure without a code',
+      { error: { status: 500 } },
+      'Madison could not finish the login. Try again. If it fails again, docker compose logs web in Madison’s folder has the reason.',
+    ],
   ])(
     'says in the card, in one line, what is wrong after %s, keeps the key in the field and stays on the page',
     async (_name, answer, text) => {
@@ -125,6 +129,11 @@ describe('LocalSignInForm', () => {
     expect(JSON.stringify(h.assign.mock.calls)).not.toContain(KEY);
   });
 
+  it('puts the key in no address when the button is pressed before the page runs', () => {
+    render(<LocalSignInForm />);
+    expect(screen.getByLabelText('Zernio API key').closest('form')!.method).toBe('post');
+  });
+
   it('sends nothing when the field is empty', () => {
     vi.stubGlobal('location', { assign: h.assign, hash: '' });
     render(<LocalSignInForm />);
@@ -135,7 +144,7 @@ describe('LocalSignInForm', () => {
   it('does not stay stuck when Madison does not answer', async () => {
     h.fetch.mockRejectedValue(new TypeError('Failed to fetch'));
     submit();
-    expect((await screen.findByRole('alert')).textContent).toContain('Login failed');
+    expect((await screen.findByRole('alert')).textContent).toContain('Madison could not finish the login');
     expect(screen.getByRole('button', { name: 'Open Madison' }).hasAttribute('disabled')).toBe(false);
   });
 

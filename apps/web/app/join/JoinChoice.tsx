@@ -1,25 +1,17 @@
 'use client';
 
-import { useState, useSyncExternalStore } from 'react';
+import { useState } from 'react';
 
 import type { WorkspaceUse } from '@madison/core/madison/members/unused-workspace';
 import type { WaitingInvite } from '@madison/core/madison/members/waiting-invites';
 
 import { Button } from '@/components/ui/button';
 import { Callout } from '@/components/ui/callout';
+import { usePageRuns } from '@/hooks/use-page-runs';
 import { SIGN_OUT_FAILED, signOutHere } from '@/libs/auth/leave';
 import { useBackFromZernio } from '@/libs/auth/start-zernio-login';
 import { failedRequest } from '@/libs/failed-request';
 import { timedFetch } from '@/libs/timed-fetch';
-
-const noChange = () => () => {};
-/** Whether the page's own code runs. The server draws the buttons before that, and a click in that moment would be lost. */
-const usePageRuns = () =>
-  useSyncExternalStore(
-    noChange,
-    () => true,
-    () => false,
-  );
 
 type Own = { state: 'empty' | 'suspended' | 'unknown' | 'member' } | { state: 'used'; uses: WorkspaceUse[]; free: boolean };
 

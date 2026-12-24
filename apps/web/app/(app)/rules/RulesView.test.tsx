@@ -22,7 +22,7 @@ import type {
 } from '@madison/core/madison/user-rules/contract';
 import { diagramOf, type DiagramSource } from '@madison/core/madison/user-rules/rule-diagram';
 import { type ConditionValues, conditionsProblem, draftOf, fieldErrorOf, filtersProblem, initialForm } from './rule-form';
-import { everyLabel, limitsSentence, ruleSubject, scheduleLabel } from './rule-words';
+import { everyLabel, limitsSentence, reasonLabel, ruleSubject, scheduleLabel } from './rule-words';
 import { AccountsProvider, type WatchedAccount } from '../platform';
 import { RULES_ON_KEY } from '../settings/cloud-keys-api';
 import { RULES_KEY } from './rules-api';
@@ -212,6 +212,8 @@ let setupAnswer: Record<string, unknown> | null = null;
 let peopleAnswer: Record<string, unknown> = {};
 let keysAnswer: Record<string, unknown> = {};
 let suggested: RuleSuggestion[];
+/** Why no suggestion can be accepted, as Zernio said it for the suggestions. */
+let suggestedReadOnly: string | null;
 let outcome: ApprovalOutcome;
 let log: Record<string, { items: RuleLogEntry[]; nextCursor: string | null }>;
 let undone: UndoOutcome;
@@ -249,7 +251,8 @@ const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
   if (url === '/api/setup') return setupAnswer ? Response.json(setupAnswer) : Response.json({ error: 'not here' }, { status: 404 });
   if (url === '/api/workspace/members') return Response.json(peopleAnswer);
   if (url === '/api/settings/keys') return Response.json(keysAnswer);
-  if (url === '/api/rules/suggestions') return Response.json({ items: suggested, canWrite: true, readOnlyBecause: null });
+  if (url === '/api/rules/suggestions')
+    return Response.json({ items: suggested, canWrite: suggestedReadOnly === null, readOnlyBecause: suggestedReadOnly });
   if (url === '/api/rules/options' && optionsFail) return Response.json({ error: 'Zernio did not answer' }, { status: 502 });
   if (url.startsWith('/api/rules/scope?')) {
     const level = new URL(url, 'http://madison.test').searchParams.get('level') ?? '';
@@ -328,6 +331,7 @@ beforeEach(() => {
   peopleAnswer = {};
   keysAnswer = {};
   suggested = [];
+  suggestedReadOnly = null;
   outcome = { done: true, results: [{ name: 'Brand', status: 'applied', reason: null }] };
   log = { '/api/rules/changes': { items: [], nextCursor: null } };
   undone = { status: 'applied', reason: null };
@@ -339,19 +343,19 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
+const roasLow = (): RuleSuggestion => ({
+  id: `${rule().customerId}:roas-low`,
+  key: 'roas-low',
+  customerId: rule().customerId,
+  platform: 'google',
+  name: 'ROAS under break-even',
+  why: 'Alerts when ROAS over 7 days is under 1.',
+  draft: { ...rule().draft!, name: 'ROAS under break-even' },
+});
+
 describe('RulesView', () => {
   it('shows the rules first and the suggestions after them, folded under one line; open with no rules; none on a page that only reads', async () => {
-    suggested = [
-      {
-        id: `${rule().customerId}:roas-low`,
-        key: 'roas-low',
-        customerId: rule().customerId,
-        platform: 'google',
-        name: 'ROAS under break-even',
-        why: 'Alerts when ROAS over 7 days is under 1.',
-        draft: { ...rule().draft!, name: 'ROAS under break-even' },
-      },
-    ];
+    suggested = [roasLow()];
     show();
     const row = await screen.findByRole('button', { name: /Spend watch/ });
     const folded = await screen.findByRole('region', { name: 'Suggested for your account' });
@@ -374,6 +378,43 @@ describe('RulesView', () => {
     show(true);
     expect(await screen.findByRole('button', { name: /Spend watch/ })).toBeTruthy();
     expect(screen.queryByRole('region', { name: 'Suggested for your account' })).toBeNull();
+  });
+
+  it.each([
+    ['rules', [rule()]],
+    ['no rules', []],
+  ])('says one time why nothing can be accepted, with %s', async (_name, items) => {
+    const why = 'Madison can only read in Zernio.';
+    suggested = [roasLow()];
+    suggestedReadOnly = why;
+    page = { ...page, items, canWrite: false, canPause: false, readOnlyBecause: why };
+    show();
+    const list = await screen.findByRole('region', { name: 'Suggested for your account' });
+    if (items.length > 0) await userEvent.click(within(list).getByRole('button', { name: '1 suggestion' }));
+    expect(within(list).getByRole('button', { name: 'Deny' })).toBeTruthy();
+    expect(screen.getAllByText(why)).toHaveLength(1);
+    expect(within(list).queryByText(why)).toBeNull();
+  });
+
+  it('says it over the suggestions when the notice of the page names only an ad account that is not reached', async () => {
+    const why = 'Madison can only read in Zernio.';
+    const notReached = 'Madison cannot reach the Google Ads account 1234567890.';
+    suggested = [roasLow()];
+    suggestedReadOnly = why;
+    page = { ...page, items: [], canWrite: false, canPause: false, readOnlyBecause: notReached, notReached };
+    show();
+    const list = await screen.findByRole('region', { name: 'Suggested for your account' });
+    expect(within(list).getByText(why)).toBeTruthy();
+    expect(screen.getAllByText(why)).toHaveLength(1);
+  });
+
+  it('says it over the suggestions when the rules cannot be read', async () => {
+    rulesFail = true;
+    suggested = [roasLow()];
+    suggestedReadOnly = 'Madison can only read in Zernio.';
+    show();
+    const list = await screen.findByRole('region', { name: 'Suggested for your account' });
+    expect(within(list).getByText('Madison can only read in Zernio.')).toBeTruthy();
   });
 
   it('lists each rule in one row with no diagram, and opens its flow at a click', async () => {
@@ -685,12 +726,12 @@ describe('RulesView', () => {
       canWrite: false,
       canPause: false,
       readOnlyBecause:
-        'Madison can only read in Zernio. Use a read-write key, or connect Zernio again with “write” on, to make rules here.',
+        'Madison can only read in Zernio. To make rules here, use a read-write key, or connect Zernio again and set “Ads” and “Accounts and profiles” to “Read and write” there.',
     };
     show();
     expect(
       await screen.findByText(
-        'Madison can only read in Zernio. Use a read-write key, or connect Zernio again with “write” on, to make rules here.',
+        'Madison can only read in Zernio. To make rules here, use a read-write key, or connect Zernio again and set “Ads” and “Accounts and profiles” to “Read and write” there.',
       ),
     ).toBeTruthy();
     expect(screen.queryByRole('button', { name: 'New rule' })).toBeNull();
@@ -701,7 +742,7 @@ describe('RulesView', () => {
     expect((screen.getByRole('switch', { name: 'Madison follows this rule' }) as HTMLButtonElement).disabled).toBe(false);
     expect(
       screen.getByText(
-        'Madison can only read in Zernio. Use a read-write key, or connect Zernio again with “write” on, to make rules here.',
+        'Madison can only read in Zernio. To make rules here, use a read-write key, or connect Zernio again and set “Ads” and “Accounts and profiles” to “Read and write” there.',
       ),
     ).toBeTruthy();
   });
@@ -874,7 +915,7 @@ describe('RulesView on a self-hosted install', () => {
       canWrite: false,
       canPause: false,
       readOnlyBecause:
-        'Madison can only read in Zernio. Use a read-write key, or connect Zernio again with “write” on, to make rules here.',
+        'Madison can only read in Zernio. To make rules here, use a read-write key, or connect Zernio again and set “Ads” and “Accounts and profiles” to “Read and write” there.',
     };
     showRule('r1', true);
     expect(await screen.findByLabelText('Spend watch: diagram')).toBeTruthy();
@@ -1087,6 +1128,8 @@ describe('a rule that changes ads', () => {
   });
 
   it('asks first by default, needs the amount it stops at, and is saved off', async () => {
+    const success = vi.spyOn(toast, 'success');
+    page.items = [rule({ active: false })];
     const form = await openForm();
     await pick(form, 'When the conditions are true', 'Increase or decrease the daily budget');
     expect(form.queryByRole('switch', { name: /Turn on after saving/ })).toBeNull();
@@ -1107,6 +1150,11 @@ describe('a rule that changes ads', () => {
       },
     });
     expect(sent[0].body).not.toHaveProperty('automaticConfirmed');
+    // The list has no switch: it is in the rule.
+    await waitFor(() =>
+      expect(success.mock.calls.map(([text]) => text)).toContain('Rule saved, paused. Open it on the Rules page to turn it on.'),
+    );
+    success.mockRestore();
   });
 
   it('changes ads without asking only after a second confirmation', async () => {
@@ -1395,10 +1443,44 @@ describe('the changes that wait for a person', () => {
     approvals = [held({ changes: [{ ...change!, others }] })];
     show();
     const text =
-      'Brand: Set a fixed daily budget: 50 EUR to 40 EUR, bid amount: 1 EUR to 2.50 EUR, status: ACTIVE, bid strategy now: COST_CAP, strategy type stays TARGET_CPA';
+      'Brand: Set a fixed daily budget: 50 EUR to 40 EUR, bid amount: 1 EUR to 2.50 EUR, status: Active, bid strategy now: Maximize conversions with a target CPA, strategy type stays Target CPA';
     expect(await screen.findByText(text)).toBeTruthy();
     await userEvent.click(screen.getByRole('button', { name: 'Approve' }));
     expect(within(await screen.findByRole('dialog')).getByText(text)).toBeTruthy();
+  });
+
+  it('say the bid strategy of Meta in the words of Meta, and keep a name as it is written', async () => {
+    watched = [{ customerId: 'm1', platform: 'meta', currency: 'USD' }];
+    page.items = [acting('ask')];
+    const others = [
+      { name: 'bidStrategy', from: 'LOWEST_COST_WITH_BID_CAP', to: 'COST_CAP', money: false },
+      { name: 'name', from: 'SALES_2026', to: 'SALES_2027', money: false },
+    ];
+    approvals = [
+      held({
+        customerId: 'm1',
+        platform: 'meta',
+        changes: [{ id: 'c1-0', name: 'BRAND_ES', type: 'ads.set_bid', from: 1, to: 2, money: true, others }],
+      }),
+    ];
+    show();
+    expect(
+      await screen.findByText(
+        'BRAND_ES: Set a fixed bid cap: 1 USD to 2 USD, bid strategy: Bid cap to Cost per result goal, name: SALES_2026 to SALES_2027',
+      ),
+    ).toBeTruthy();
+  });
+
+  it('say in plain words why a change was not made', () => {
+    expect(
+      ['portfolio_bid_strategy', 'daily_limit_reached', 'no_target_cpa', 'a_new_code', 'The ad set is archived.'].map(reasonLabel),
+    ).toEqual([
+      'Its target is in a portfolio bid strategy',
+      'The rule reached its limit of changes for the day',
+      'It has no target CPA',
+      'a new code',
+      'The ad set is archived.',
+    ]);
   });
 
   it('show an amount with all its decimals, and the signs of a name that do not show', async () => {
@@ -1871,6 +1953,17 @@ describe('an ad account with no check of Madison', () => {
     expect(screen.queryByRole('button', { name: 'Allow changes' })).toBeNull();
   });
 
+  it.each([
+    ['rules wait for the right', { ...none, rules: 3 }, 'Rules'],
+    ['there are none', none, 'Rules0'],
+  ])('gives the tab no number while %s, and "0" only when that is so', async (_name, account, text) => {
+    cloud();
+    page = { ...page, ...reading, unchecked: [account] };
+    show();
+    await screen.findByText('Madison does not watch your ads yet');
+    expect(screen.getByRole('tab', { name: /^Rules/ }).textContent).toBe(text);
+  });
+
   it('keeps the bar over an open rule, and says it when rules are on another connection', async () => {
     cloud();
     page = { ...page, ...reading, items: [rule()], unchecked: [none] };
@@ -1891,6 +1984,9 @@ describe('an ad account with no check of Madison', () => {
     expect(await screen.findByText('Madison does not watch your ads yet.')).toBeTruthy();
     expect(screen.getByRole('button', { name: 'Allow changes' })).toBeTruthy();
     expect(screen.getByRole('button', { name: /Spend watch/ })).toBeTruthy();
+    expect(
+      screen.getByText(/For Madison’s alerts, set “Ads” and “Accounts and profiles” to “Read and write” on Zernio’s page\./),
+    ).toBeTruthy();
   });
 
   it('says why with the words of the server, where Madison works with a key', async () => {

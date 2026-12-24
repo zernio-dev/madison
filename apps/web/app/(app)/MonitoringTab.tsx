@@ -14,6 +14,7 @@ import { IMPORTANT, OPEN_ONLY, ProblemFilters, ProblemsPanel } from './ProblemsP
 import { DaysFilter, ScopeFields, type Scope } from './ScopeFilters';
 import { emptyOf } from './unwatched';
 import { useClearSignal } from './use-clear-signal';
+import { pollWhileSignalReviewed } from './use-signal-review';
 
 export type MonitorView = 'signals' | 'changes' | 'runs';
 
@@ -48,10 +49,6 @@ const CHANGES_PER_PAGE = 50;
 const JOBS_PER_PAGE = 25;
 const DEFAULT_SCOPE = { days: MONITOR_DEFAULT_DAYS };
 const WHOLE = { campaignId: ALL, adGroupId: ALL };
-const REVIEW_POLL_MS = 5000;
-
-const pollWhileSignalReviewed = (page: ProblemsPage | undefined) =>
-  page?.items.some((problem) => problem.reviewRequest?.status === 'running') ? REVIEW_POLL_MS : undefined;
 
 /** What the checks found (Signals), what changed in the account (Changes) or what Madison's jobs did (Runs), whichever the page's tab asks for. */
 export function MonitoringTab({
@@ -201,7 +198,7 @@ export function MonitoringTab({
               pager={problems.pager}
               filtered={narrowed}
               showingCleared={state.showCleared !== ALL}
-              empty={emptyOf(data.status)}
+              empty={emptyOf(data)}
               checks={data.status.checks}
               now={data.generatedAt}
             />

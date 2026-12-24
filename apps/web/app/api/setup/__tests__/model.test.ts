@@ -202,7 +202,9 @@ describe('a provider key that the owner pastes', () => {
   });
 
   it('is refused when the provider refuses it, or when the agent has one in .env, and nothing is stored', async () => {
-    h.provider.mockResolvedValue(new Response(`{"error":{"message":"Incorrect API key provided: ${OPENAI_KEY}"}}`, { status: 401 }));
+    h.provider.mockResolvedValue(
+      Response.json({ error: { message: `Incorrect API key provided: ${OPENAI_KEY}`, code: 'invalid_api_key' } }, { status: 401 }),
+    );
     const refused = await PUT_KEY(request('PUT', '/api/setup/model/keys/openai', { body: { key: OPENAI_KEY } }), segment('openai'));
     expect(refused.status).toBe(400);
     expect(await refused.text()).not.toContain(OPENAI_KEY);

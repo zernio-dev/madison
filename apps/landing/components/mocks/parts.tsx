@@ -49,7 +49,7 @@ export const COLORS = {
   critical: '#f1555a',
   warning: '#ffb833',
   info: '#3d98ff',
-  ok: '#2ec4a6',
+  ok: '#a3a3a3',
 };
 
 /*

@@ -86,6 +86,18 @@ describe('work that needs a model', () => {
     expect(work).toHaveBeenCalledOnce();
   });
 
+  it('opens nothing for a refusal that comes after the page is gone', async () => {
+    const page = show();
+    let refuse = (_: Error) => {};
+    work.mockReturnValueOnce(new Promise<string>((_, reject) => (refuse = reject)));
+    const ended = await start();
+    page.leave();
+    const late = needed();
+    await act(async () => refuse(late));
+    expect(h.panel.open).toBe(false);
+    expect(ended).toHaveBeenCalledWith(late);
+  });
+
   it('starts nothing once the page that asked is gone: its panel goes too', async () => {
     const page = show();
     work.mockRejectedValueOnce(needed());

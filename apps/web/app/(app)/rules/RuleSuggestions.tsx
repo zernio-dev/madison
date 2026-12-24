@@ -46,6 +46,7 @@ export function RuleSuggestions({
   quiet = false,
   onAccepted,
   shownError,
+  saysReadOnly = false,
 }: {
   hideWhenEmpty?: boolean;
   folded?: boolean;
@@ -55,6 +56,8 @@ export function RuleSuggestions({
   onAccepted?: () => void;
   /** An error that the page already shows, with its own Try again. */
   shownError?: string;
+  /** The page already says why Madison saves no rule now. */
+  saysReadOnly?: boolean;
 }) {
   const queryClient = useQueryClient();
   // A list that showed open stays open when the next accept gives the person a rule and the page asks for it folded: at the first
@@ -120,21 +123,24 @@ export function RuleSuggestions({
   if (items.length === 0)
     return hideWhenEmpty ? null : <Callout>No suggestions right now. Madison suggests rules that fit your ad accounts.</Callout>;
   const send = (chosen: RuleSuggestion[], decision: 'accept' | 'deny') => decide.mutate({ items: chosen, decision });
-  const acceptAll = (
+  // No button that cannot be pressed: the page or the line over the list says why Madison saves no rule now.
+  const acceptAll = canWrite ? (
     <Button
       size="sm"
       variant={quiet ? 'outline' : 'default'}
       className="ml-auto"
-      disabled={!canWrite || busy.size > 0}
+      disabled={busy.size > 0}
       onClick={() => send(items, 'accept')}
     >
       Accept all
     </Button>
-  );
+  ) : null;
   const groups = groupsOf(data);
   const list = (
     <>
-      {readOnlyBecause ? <p className="border-b border-border px-4 py-2 text-sm text-muted-foreground">{readOnlyBecause}</p> : null}
+      {readOnlyBecause && !saysReadOnly ? (
+        <p className="border-b border-border px-4 py-2 text-sm text-muted-foreground">{readOnlyBecause}</p>
+      ) : null}
       <div className="divide-y divide-border">
         {groups.map(({ account, title, suggestions }) => (
           <div key={account.customerId} role="group" aria-label={title}>
@@ -168,15 +174,17 @@ export function RuleSuggestions({
                     >
                       Deny
                     </Button>
-                    <Button
-                      size="sm"
-                      variant={quiet ? 'outline' : 'default'}
-                      disabled={!canWrite || busy.has(suggestion.id)}
-                      loading={busy.get(suggestion.id) === 'accept'}
-                      onClick={() => send([suggestion], 'accept')}
-                    >
-                      Accept
-                    </Button>
+                    {canWrite ? (
+                      <Button
+                        size="sm"
+                        variant={quiet ? 'outline' : 'default'}
+                        disabled={busy.has(suggestion.id)}
+                        loading={busy.get(suggestion.id) === 'accept'}
+                        onClick={() => send([suggestion], 'accept')}
+                      >
+                        Accept
+                      </Button>
+                    ) : null}
                   </div>
                 </li>
               ))}

@@ -3,7 +3,16 @@ import { join, sep } from 'node:path';
 
 import { describe, expect, it } from 'vitest';
 
-import { isAppPage, joinAddress, loginAddress, newAddressOf, returnAddress } from '../addresses';
+import {
+  firstSetupAddress,
+  isAppPage,
+  joinAddress,
+  loginAddress,
+  newAddressOf,
+  returnAddress,
+  setupAddress,
+  setupAfterLogin,
+} from '../addresses';
 
 const REPORT = '652f1c2e9b1e8a0012345678';
 
@@ -103,6 +112,13 @@ describe('the login page and where it leads', () => {
     expect(opened(loginAddress({ next: '/?demo=1' })).searchParams.get('next')).toBe('/?demo=1');
   });
 
+  it('keeps that a workspace is new when the page that the person asked for is too long', () => {
+    expect(setupAfterLogin('/setup?next=%2Frules&welcome=new', 'no-ads')).toBe('/setup?next=%2Frules&welcome=new&zernio=no-ads');
+    expect(setupAfterLogin(`/setup?next=%2Frules%3Fa%3D${'a'.repeat(2000)}&welcome=new`, 'no-ads')).toBe(
+      '/setup?welcome=new&zernio=no-ads',
+    );
+  });
+
   it('goes over the offer of an invite in a hosted Madison', () => {
     const over = opened(joinAddress({ invite: 'token', next: '/settings' }));
     expect([over.pathname, Object.fromEntries(over.searchParams)]).toEqual(['/join', { invite: 'token', next: '/settings' }]);
@@ -145,4 +161,24 @@ describe('newAddressOf, for a link from before the pages lost their /app', () =>
       expect(newAddressOf(path)).toBeNull();
     },
   );
+});
+
+describe('the set-up for a person who asked for a page', () => {
+  it.each([
+    // The page that they asked for, for a person who has a workspace, and for one who logs in for the first time.
+    [null, '/setup', '/setup'],
+    ['/', '/setup', '/setup'],
+    ['//other.site', '/setup', '/setup'],
+    ['/rules', '/setup?next=%2Frules', '/setup?next=%2Frules'],
+    ['/chat?conversation=1', '/setup?next=%2Fchat%3Fconversation%3D1', '/setup?next=%2Fchat%3Fconversation%3D1'],
+    ['/setup', '/setup', '/setup'],
+    ['/setup?step=rules', '/setup?step=rules', '/setup'],
+    // What a login brings back is for the set-up. Nothing came of a login yet for a new person: the address cannot say so.
+    ['/?zernio=stored', '/setup?zernio=stored', '/setup'],
+    ['/setup?zernio=stored', '/setup?zernio=stored', '/setup'],
+    ['/rules?error=x&welcome=new', '/setup?error=x&welcome=new', '/setup?next=%2Frules'],
+  ])('%s', (asked, address, first) => {
+    expect(setupAddress(asked)).toBe(address);
+    expect(firstSetupAddress(asked)).toBe(first);
+  });
 });

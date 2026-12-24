@@ -18,7 +18,7 @@ import { CheckAgain } from '../setup/CloudSteps';
 import { ConnectAds } from '../setup/ConnectAds';
 import { chosenPlatforms } from '../setup/Connections';
 import { LoginReturnStatus } from '../setup/LoginReturnStatus';
-import { useConnectReturn } from '../setup/use-connect-return';
+import { forPage, useConnectReturn } from '../setup/use-connect-return';
 import { useRulesStatus } from '../setup/use-rules-status';
 import { SETUP_KEY } from '../setup/use-setup';
 import { AccountFacts } from './AccountFacts';
@@ -100,7 +100,7 @@ export function AdAccountsView({ canChange }: { canChange: boolean }) {
   if (loading)
     return (
       <div className="space-y-3">
-        {login.returned ? <LoginReturnStatus login={login} /> : <WaitStatus text="Loading your ad accounts…" />}
+        {forPage(login.returned) ? <LoginReturnStatus login={login} /> : <WaitStatus text="Loading your ad accounts…" />}
         <Skeleton className="h-40 w-full" aria-label="Loading the ad accounts" />
       </div>
     );
@@ -108,7 +108,7 @@ export function AdAccountsView({ canChange }: { canChange: boolean }) {
     return (
       <div className="space-y-3">
         {login.returned?.kind === 'connected' ? null : <LoginReturnStatus login={login} />}
-        <WaitProblem onRetry={() => void refetch()}>{`Madison could not read your ad accounts. ${reasonOf(error)}`.trim()}</WaitProblem>
+        <WaitProblem onRetry={() => void refetch()}>{`Madison could not load your ad accounts. ${reasonOf(error)}`.trim()}</WaitProblem>
       </div>
     );
 
@@ -120,15 +120,17 @@ export function AdAccountsView({ canChange }: { canChange: boolean }) {
   const others = canChange && keyWorks ? connections.filter((connection) => !isConnected(connection)) : [];
   const chosen = connections.filter(({ customerId }) => customerId !== null).length;
   // As in the set-up: the page finds a new login by itself, and only a look that failed needs the button. ZernioProblem has the rest.
-  const unread = zernio === 'connected' && (error !== null || connections.some(({ state }) => state === 'unknown'));
+  // The first look did not wait for Zernio, and the full one is on its way: each row says that it is checked.
+  const checking = connections.some((connection) => connection.checking);
+  const unread = !checking && zernio === 'connected' && (error !== null || connections.some(({ state }) => state === 'unknown'));
   return (
     <div className="space-y-3 @container">
-      <ZernioProblem zernio={zernio} cloud={cloud} canChange={canChange} onRetry={refetch} />
+      {checking ? null : <ZernioProblem zernio={zernio} cloud={cloud} canChange={canChange} onRetry={refetch} />}
       {/* A login that this browser did not start: only Madison's server knows the platform. */}
       {login.returned?.platform === null ? <LoginReturnStatus login={login} /> : null}
       {detailsProblem && chosen > 0 ? (
         <WaitProblem onRetry={() => void details.refetch()}>
-          {`Madison could not read the last checks and the spend of your ad accounts. ${reasonOf(detailsProblem)}`.trim()}
+          {`The last checks and the spend are missing here now. ${reasonOf(detailsProblem)}`.trim()}
         </WaitProblem>
       ) : null}
       {connected.length === 0 && zernio === 'connected' ? (

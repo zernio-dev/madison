@@ -18,6 +18,8 @@ const RELOAD_MS = [1000, 2000, 5000];
 const ASK_WHY_FROM = 3;
 /** Shorter than the longest wait between two tries, so that a server that hangs gets an answer here too. */
 const ASK_WHY_LIMIT_MS = 10_000;
+/** The stream itself is asked this long: one that opens has no end, and says nothing about a refusal. */
+const ASK_STREAM_LIMIT_MS = 2_000;
 const NO_ANSWER = 'Madison does not answer. This chat goes on by itself when Madison is back.';
 /** `error` is left out: EventSource reports a dropped connection under that name too, so it gets its own listener. */
 const STREAMED_TYPES = [
@@ -136,9 +138,10 @@ export function useChatSession(
       if (event.seq !== null) lastSeq.current = Math.max(lastSeq.current, event.seq);
       dispatch({ type: 'event', event });
     };
+    const streamUrl = () => `${CHAT_API}/sessions/${sessionId}/stream?after=${lastSeq.current}`;
     const connect = () => {
       if (closed) return;
-      source = new EventSource(`${CHAT_API}/sessions/${sessionId}/stream?after=${lastSeq.current}`);
+      source = new EventSource(streamUrl());
       source.onopen = () => {
         attempt = 0;
         question += 1;
@@ -172,6 +175,7 @@ export function useChatSession(
     /**
      * Why the stream does not open. A signed-out person goes to the sign-in page. A refusal (the chat is deleted, or the person is no
      * member any more) ends the tries, in the route's words. No answer, or a failure of the server: Madison is away, and the tries go on.
+     * When the chat itself is there, the stream says whether the person has too many chats open.
      */
     const askWhy = async () => {
       const asked = (question += 1);
@@ -192,7 +196,13 @@ export function useChatSession(
         dispatch({ type: 'connection', connection: 'failed', error: words });
         return;
       }
-      problem = response?.ok ? undefined : NO_ANSWER;
+      let full: string | undefined;
+      if (response?.ok) {
+        const stream = await timedFetch(streamUrl(), { cache: 'no-store', limitMs: ASK_STREAM_LIMIT_MS }).catch(() => null);
+        if (stream?.status === 429) full = (await failedRequest(stream, { fallback: '' })).message || undefined;
+        if (closed || question !== asked) return;
+      }
+      problem = response?.ok ? full : NO_ANSWER;
       dispatch({ type: 'connection', connection: 'reconnecting', error: problem });
     };
 

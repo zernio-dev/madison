@@ -55,12 +55,16 @@ export async function exportChanges(query: MadisonChangesExportQuery & { workspa
   const lines = (records: string[][]) => stringifyCsvRecords(records, { guardFormulas: true });
   const names: KnownNames = new Map();
   let csv = BYTE_ORDER_MARK + lines([header]);
-  // Only the lines stay in memory: the changes of one read are gone when the next ones come.
-  for (let offset = 0; ; offset += EVENTS_PER_READ) {
-    const events = await listEvents(db, { ...filter, limit: EVENTS_PER_READ, offset });
+  // Only the lines stay in memory: the changes of one read are gone when the next ones come. Each read goes on after the last change of
+  // the one before it: a change that a check adds in between would move the rest by one, and a line would be in the file twice.
+  let after: { at: Date; id: string } | undefined;
+  for (;;) {
+    const events = await listEvents(db, { ...filter, limit: EVENTS_PER_READ, after });
     if (events.length === 0) return csv;
     const changes = await describeChanges(db, { workspaceId: query.workspaceId, events, names });
     csv += lines(changes.map((change) => toRecord({ change, timeZone })));
     if (events.length < EVENTS_PER_READ) return csv;
+    const { at, id } = events.at(-1)!;
+    after = { at, id };
   }
 }

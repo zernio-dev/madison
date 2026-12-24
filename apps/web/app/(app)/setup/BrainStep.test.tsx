@@ -24,9 +24,12 @@ let conflict: { version: string; files: object[] } | null;
 let started: unknown[];
 let stories: unknown[];
 /** What the run said last. */
-let end: { text: string; error: boolean } | null;
+let end: { text: string; error: boolean; failed?: boolean; stopped?: boolean } | null;
+/** What "Try again" answers: the chat of the run, or a refusal. */
+let again: () => Response;
+let agains: number;
 /** The key and the model that the form saved, in order. */
-const onFilesWait = vi.fn();
+const onBuild = vi.fn();
 const onPublished = vi.fn();
 const onModel = vi.fn();
 
@@ -51,7 +54,7 @@ const withRun = () => setup({ story: { steps: [], current: 'brain', brainRun: SE
 const open = (answer = setup(), client = new QueryClient()) =>
   render(
     <QueryClientProvider client={client}>
-      <BrainStep setup={answer} onFilesWait={onFilesWait} onPublished={onPublished} onModel={onModel} />
+      <BrainStep setup={answer} onBuild={onBuild} onPublished={onPublished} onModel={onModel} />
     </QueryClientProvider>,
   );
 /** The body of the step: the choice of Import or a website. */
@@ -67,8 +70,10 @@ beforeEach(() => {
   stories = [];
   end = null;
   sessionStorage.clear();
-  onFilesWait.mockReset();
+  onBuild.mockReset();
   onPublished.mockReset();
+  agains = 0;
+  again = () => Response.json({ sessionId: SESSION });
   onModel.mockReset();
   fetchMock.mockReset().mockImplementation(async (input, init) => {
     const url = String(input);
@@ -82,6 +87,10 @@ beforeEach(() => {
       return Response.json({ story: { steps: [], current: 'brain', brainRun: null } });
     }
     if (url === `/api/chat/sessions/${SESSION}/interrupt`) return Response.json({ ok: true });
+    if (url === `/api/setup/brain/${SESSION}` && init?.method === 'POST') {
+      agains += 1;
+      return again();
+    }
     if (url === `/api/setup/brain/${SESSION}`) return Response.json({ status: runStatus, staged, version: 'm1', end });
     if (url === `/api/chat/sessions/${SESSION}/staged`) {
       const decision = JSON.parse(String(init?.body)) as { seen: { files: object } };
@@ -200,11 +209,10 @@ describe('the Brain step of the set-up', () => {
     ).toEqual(['CLAUDE.mdchanged', 'knowledge/business/company.mdnew']);
     const reads = fetchMock.mock.calls.filter(([input]) => input === '/api/brain').length;
     fireEvent.click(screen.getByRole('button', { name: 'Publish to the brain' }));
-    expect(onFilesWait).toHaveBeenLastCalledWith(true);
+    expect(onBuild).toHaveBeenLastCalledWith('files');
     await vi.waitFor(() => expect(decisions).toEqual([SEEN_SET]));
     // The set-up goes on by itself: no second press.
     await vi.waitFor(() => expect(onPublished).toHaveBeenCalledTimes(1));
-    expect(onFilesWait).toHaveBeenLastCalledWith(false);
     // The brain is read again: it is no longer the example, so the step is done.
     await vi.waitFor(() => expect(fetchMock.mock.calls.filter(([input]) => input === '/api/brain').length).toBeGreaterThan(reads));
     expect(read.map((queryKey) => client.getQueryState(queryKey)?.isInvalidated)).toEqual([true, true, true, true]);
@@ -301,18 +309,84 @@ describe('the Brain step of the set-up', () => {
     expect(asked).toEqual([`/api/chat/sessions/${SESSION}/interrupt`, '/api/setup/story']);
   });
 
-  it('says in the step why a build has no file: the page that Madison could not read, or the account with no credit and the way to the key', async () => {
+  it('says in the step why a build has no file: the page that Madison could not read, or the refused key and the way to change it', async () => {
     runStatus = 'idle';
     end = { text: 'The page could not be fetched: the name points to a private network.', error: false };
     open(withRun());
     expect(await screen.findByText(end.text)).toBeTruthy();
     expect(screen.queryByRole('button', { name: 'Check the model' })).toBeNull();
     cleanup();
-    end = { text: "Madison's Anthropic account reached its limit or has no credit left.", error: true };
+    end = { text: 'Anthropic refused the key that Madison uses. The owner can change it in Settings.', error: true };
     open(withRun());
-    expect(await screen.findByText(end.text)).toBeTruthy();
+    expect(await screen.findByText('Anthropic refused your key. Change it.')).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: 'Check the model' }));
     expect(onModel).toHaveBeenCalledOnce();
+  });
+
+  const REASON = 'Google is busy now. This is not a problem with your key or with Madison: try again in a few minutes.';
+  const failedRun = () => {
+    runStatus = 'idle';
+    end = { text: REASON, error: true, failed: true };
+  };
+
+  it('a run that failed says so and why, and Try again has Madison go on in the same chat', async () => {
+    failedRun();
+    open(withRun());
+    expect(await screen.findByText('Madison could not finish your brain.')).toBeTruthy();
+    expect(screen.queryByText(/Madison has finished/)).toBeNull();
+    expect(screen.getByText(REASON)).toBeTruthy();
+    expect(onBuild).toHaveBeenLastCalledWith('ended');
+    fireEvent.click(screen.getByRole('button', { name: 'Check the model' }));
+    expect(onModel).toHaveBeenCalledOnce();
+    again = () => {
+      runStatus = 'running';
+      return Response.json({ sessionId: SESSION });
+    };
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+    expect(await screen.findByText('Madison is building your brain.')).toBeTruthy();
+    expect(screen.queryByText(REASON)).toBeNull();
+    expect(agains).toBe(1);
+    expect(onBuild).toHaveBeenLastCalledWith('works');
+  });
+
+  it('a run that failed after it wrote files says it too, and the files can still be published', async () => {
+    failedRun();
+    staged = [{ path: 'knowledge/a.md', status: 'added', additions: 1, deletions: 0, diff: '' }];
+    open(withRun());
+    expect(await screen.findByText('Madison could not finish your brain.')).toBeTruthy();
+    expect(screen.getByText(REASON)).toBeTruthy();
+    expect(screen.getByText('Madison wrote 1 brain file. Publish it to use it.')).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Publish to the brain' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Try again' })).toBeTruthy();
+  });
+
+  it('a run that a person stopped says it, with no reason beside it, and Try again has Madison go on', async () => {
+    runStatus = 'idle';
+    end = { text: 'The build was stopped.', error: false, failed: false, stopped: true };
+    open(withRun());
+    expect(await screen.findAllByText('The build was stopped.')).toHaveLength(1);
+    expect(screen.queryByRole('button', { name: 'Check the model' })).toBeNull();
+    expect(onBuild).toHaveBeenLastCalledWith('ended');
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+    await vi.waitFor(() => expect(agains).toBe(1));
+  });
+
+  it('Try again shows the new chat when the old one cannot go on, and says why it was refused', async () => {
+    failedRun();
+    again = () => Response.json({ error: 'Madison is not logged in to Gemini now.' }, { status: 409 });
+    open(withRun());
+    fireEvent.click(await screen.findByRole('button', { name: 'Try again' }));
+    expect(await screen.findByText('Madison is not logged in to Gemini now.')).toBeTruthy();
+    expect(screen.getByText(REASON)).toBeTruthy();
+    const next = '652f1c2e9b1e8a00123456ff';
+    const usual = fetchMock.getMockImplementation()!;
+    fetchMock.mockImplementation(async (input, init) =>
+      String(input) === `/api/setup/brain/${next}` ? Response.json({ status: 'running', staged: [], end: null }) : usual(input, init),
+    );
+    again = () => Response.json({ sessionId: next }, { status: 201 });
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+    expect(await screen.findByText('Madison is building your brain.')).toBeTruthy();
+    expect(screen.getByRole('link', { name: 'Open the chat' }).getAttribute('href')).toBe(`/chat?conversation=${next}`);
   });
 
   it('keeps the brand and the website when the person looks at Import, starts over, or reloads the page', async () => {
@@ -370,25 +444,15 @@ describe('the Brain step of the set-up', () => {
     expect(screen.getByRole('button', { name: 'Build my brain' })).toBeTruthy();
   });
 
-  it('on a Codex or a Gemini install with no login, says which one to log in to', async () => {
-    for (const [model, name] of [
-      [{ runtime: 'codex', needed: true, signedIn: false, how: null }, 'OpenAI (Codex)'],
-      [{ runtime: 'gemini', needed: true, signedIn: false, how: null }, 'Gemini'],
-    ] as const) {
-      open(setup({ model }));
-      fireEvent.click(within(await step()).getByRole('radio', { name: 'From a website' }));
-      expect(screen.getByText(`Log in to ${name} first, or skip this step.`)).toBeTruthy();
-      expect(screen.queryByRole('button', { name: 'Build my brain' })).toBeNull();
-      cleanup();
-    }
-  });
-
-  it('says in one line that Claude must log in first', async () => {
-    for (const answer of [setup({ claude: { state: 'needed', setup: 'docker', kind: null, setting: null } }), setup({ agentDown: true })]) {
+  it('offers the build with no login too: the press asks for the model', async () => {
+    for (const answer of [
+      setup({ model: { runtime: 'codex', needed: true, signedIn: false, how: null } }),
+      setup({ claude: { state: 'needed', setup: 'docker', kind: null, setting: null } }),
+      setup({ agentDown: true }),
+    ]) {
       open(answer);
       fireEvent.click(within(await step()).getByRole('radio', { name: 'From a website' }));
-      expect(screen.getByText('Log in to Claude first, or skip this step.')).toBeTruthy();
-      expect(screen.queryByRole('button', { name: 'Build my brain' })).toBeNull();
+      expect(screen.getByRole('button', { name: 'Build my brain' })).toBeTruthy();
       cleanup();
     }
   });

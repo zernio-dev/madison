@@ -104,8 +104,8 @@ function poolDatabase(): Database {
 }
 
 /** The pool of one request on Workers (request-database.ts), on Hyperdrive's connection string. */
-function requestPoolDatabase(connectionString: string): Database {
-  return drizzle(createPool(connectionString, REQUEST_POOL_MAX), { casing: 'snake_case' });
+function requestPoolDatabase(connectionString: string, connections = REQUEST_POOL_MAX): Database {
+  return drizzle(createPool(connectionString, connections), { casing: 'snake_case' });
 }
 
 /** One pool per process, or on Workers the pool of the current request (request-database.ts). */

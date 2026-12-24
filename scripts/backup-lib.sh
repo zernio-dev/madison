@@ -26,7 +26,12 @@ lock() {
     rm -f backups/.running/container
     rmdir backups/.running
   fi
-  mkdir backups/.running 2> /dev/null || die "another backup or restore runs. If that is not true, delete $root/backups/.running"
+  if ! mkdir backups/.running 2> /dev/null; then
+    # One that was cut off left Madison off, and after a swap that was cut only the restore makes its data whole.
+    left="and start Madison: docker compose up -d --wait"
+    [ ! -e backups/.half-way ] || left='and run the restore again with the same file.'
+    die "another backup or restore runs. If that is not true, one was cut off: delete $root/backups/.running $left"
+  fi
   locked=1
 }
 

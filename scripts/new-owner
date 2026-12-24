@@ -29,8 +29,8 @@ done
 if [ -n "$docker" ]; then
   [ -n "$(docker compose ps -q --status running postgres < /dev/null)" ] ||
     stop 'the database of Madison does not run. Start Madison first: docker compose up -d'
-  # Only whether there is one. In the web app ZERNIO_API_KEY has the name ZERNIO_STAFF_API_KEY (compose.yaml).
-  if [ -f .env ] && grep -qE '^[[:space:]]*(export[[:space:]]+)?ZERNIO_(API|STAFF_API|RULES_API)_KEY[[:space:]]*=[[:space:]]*[^[:space:]#]' .env; then
+  # Only whether there is one: a pair of quotes with nothing in it is none. In the web app ZERNIO_API_KEY has the name ZERNIO_STAFF_API_KEY (compose.yaml).
+  if [ -f .env ] && grep -qE '^[[:space:]]*(export[[:space:]]+)?ZERNIO_(API|STAFF_API|RULES_API)_KEY[[:space:]]*=[[:space:]]*([^[:space:]#"'\'']|"[^"]|'\''[^'\''])' .env; then
     stop 'your .env has a Zernio key, and that key logs in. Take every ZERNIO_..._KEY out of .env, run "docker compose up -d", and run this again. After this command you can put a key of the new owner there. Nothing changed.'
   fi
   # shellcheck disable=SC2016

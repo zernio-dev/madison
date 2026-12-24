@@ -2,7 +2,7 @@
 
 import { useSupportChat } from '@/components/shell/SupportChat';
 import { EmptyState } from '@/components/ui/empty-state';
-import { AlertCircle, RefreshCw } from '@/components/ui/icons';
+import { ErrorCircle, RefreshCw } from '@/components/ui/icons';
 import { ZERNIO_SUPPORT } from '@/libs/site-links';
 
 /**
@@ -15,7 +15,7 @@ export function BrokenPage({ error }: { error: { digest?: string } }) {
   return (
     <div role="alert">
       <EmptyState
-        icon={AlertCircle}
+        icon={ErrorCircle}
         tone="danger"
         title={errorId ? 'Madison could not show this page' : 'This page stopped working'}
         message={errorId ? `Something went wrong. Try again in a minute. (Error ID: ${errorId})` : 'Reload the page to go on.'}

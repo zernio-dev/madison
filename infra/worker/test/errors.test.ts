@@ -5,7 +5,9 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { FAKE_SECRETS, fakeProviderError, fakeSecretsIn, leaksIn } from '../../../packages/errors/src/leaks.ts';
 import { parseLine } from '../src/cli.ts';
-import { claudeLines, harness, type Program, runAddresses } from './fakes.ts';
+import { modelErrorKind } from '@madison/errors';
+import { SEARCHES_USED } from '../src/web-search.ts';
+import { claudeLines, harness, type Program, runAddresses, toolCall } from './fakes.ts';
 
 const SCHEMA = { type: 'object', properties: { said: { type: 'string' } }, required: ['said'], additionalProperties: false };
 const ERROR_ID = /\(Error ID: ([2-9A-Z]{8})\)$/;
@@ -46,6 +48,14 @@ function lastNotice(h: Harness): string {
   return text;
 }
 
+/** What the Brain step reads of the same chat: the text of its last error, and how its turn ended (packages/core/madison/chat/run-end.ts). */
+async function lastOfBuild(h: Harness): Promise<unknown[]> {
+  const run = await h.workspace.brainRun('chat-1');
+  const [error, end] = run.ok ? run.last.slice(-2) : [];
+  assert.deepEqual([error?.type, end?.type], ['error', 'turn.completed']);
+  return [error?.payload.message, end?.payload.status];
+}
+
 /** The log has one line with the id of the text, and it holds no key, token, login or email. */
 function logged(h: Harness, text: string): string {
   const id = ERROR_ID.exec(text)?.[1];
@@ -58,10 +68,10 @@ function logged(h: Harness, text: string): string {
 }
 
 for (const [status, type, says] of [
-  [401, 'authentication_error', /^Anthropic did not accept Madison's key/],
-  [400, 'invalid_request_error', /^Madison could not finish this answer\. Send your message again\./],
-  [429, 'rate_limit_error', /^Anthropic gets too many requests/],
-  [529, 'overloaded_error', /^Anthropic did not answer\. Wait a minute/],
+  [401, 'authentication_error', /^Anthropic refused the key that Madison uses/],
+  [400, 'invalid_request_error', /^This answer is not finished, and Madison does not know why\. Try again\./],
+  [429, 'rate_limit_error', /^Anthropic got too many calls from your key/],
+  [529, 'overloaded_error', /^Anthropic is busy now\. This is not a problem with your key or with Madison: try again/],
 ] as const)
   test(`a provider's ${status} full of private values reaches the chat as a plain text with an id`, async () => {
     const h = harness();
@@ -73,7 +83,11 @@ for (const [status, type, says] of [
     assert.match(logged(h, text), new RegExp(`${status}`));
     assert.equal(h.socket.of('assistant.message').length, 0, "the provider's answer is not Madison's");
     assert.equal(h.socket.of('error').length, 1);
+    // Beside the words: what the page can offer an owner to change.
+    const { kind, provider } = h.socket.of('error')[0]!.payload as { kind?: string; provider?: string };
+    assert.deepEqual([kind, provider], status === 400 ? [undefined, undefined] : [modelErrorKind({ status, type }), 'claude']);
     assert.equal(h.socket.turns().at(-1), 'error');
+    assert.deepEqual(await lastOfBuild(h), [text, 'error']);
   });
 
 test("the log gets the start of a provider's error, masked before the cut", async () => {
@@ -104,7 +118,7 @@ test('a job that the provider refuses ends with a plain text, kept for the page 
   assert.equal(answer.status, 'failed');
   const text = answer.status === 'failed' ? answer.error : '';
   assert.deepEqual([...leaksIn(text), ...fakeSecretsIn(text)], []);
-  assert.match(text, /^Anthropic did not accept Madison's key .* Later checks run as planned\./);
+  assert.match(text, /^Anthropic refused the key .* Later checks run as planned\./);
   logged(h, text);
 });
 
@@ -154,13 +168,13 @@ const asksModel: Program = async ({ exec, out, request }) => {
 };
 
 test("Madison's own limit is told as the limit, not as a refused key", async () => {
-  const message =
-    "Madison's daily limit is reached (1,000,000 model tokens per day), try again at 2026-12-22 00:00 UTC. This is not a problem with your key.";
+  const message = "You reached Madison's daily limit (1,000,000 model tokens). It starts again at 2026-12-22 00:00 UTC. Your key is fine.";
   const h = harness({ limiter: { allow: async () => ({ ok: true }), canCallModel: async () => ({ ok: false, message }) } });
   h.container.programs = [asksModel];
   await h.send('chat-1', 'Hi');
   await h.settle();
   assert.ok(lastNotice(h).startsWith(`${message} (Error ID: `), lastNotice(h));
+  assert.deepEqual(await lastOfBuild(h), [lastNotice(h), 'error']);
 });
 
 test('a key that is gone in the middle of a run is told as a missing key', async () => {
@@ -168,7 +182,8 @@ test('a key that is gone in the middle of a run is told as a missing key', async
   h.container.programs = [asksModel];
   await h.send('chat-1', 'Hi');
   await h.settle();
-  assert.match(lastNotice(h), /^Add your Anthropic API key in Settings\./);
+  assert.match(lastNotice(h), /^Madison has no Anthropic API key yet\. The owner can add it in Settings\./);
+  assert.equal((h.socket.of('error').at(-1)!.payload as { kind?: string }).kind, 'no-key', 'the page has its button from it');
 });
 
 test("a key that Madison cannot read now is Madison's own problem, not the provider's", async () => {
@@ -286,7 +301,7 @@ test("the gateway's refusal of Madison's own token is not told as a refused key 
   const ours = await told(() => answer(gatewayRefusal()));
   assert.match(
     ours.text,
-    /^Madison cannot reach the model right now\. This is not a problem with your key\. Try again later\. \(Error ID: /,
+    /^Madison cannot reach Anthropic now\. The problem is on Madison's side, not with your key\. Madison's team must repair it\. \(Error ID: /,
   );
   assert.equal(ours.alerts.length, 1);
   assert.match(ours.alerts[0]!, /AI Gateway itself refused the call: 401, code 2009/);
@@ -301,7 +316,7 @@ test("the gateway's refusal of Madison's own token is not told as a refused key 
   }
   // Busy: told the same, and no line for staff.
   const busy = await told(() => answer(gatewayRefusal(429), 429));
-  assert.match(busy.text, /^Madison cannot reach the model right now/);
+  assert.match(busy.text, /^Madison cannot reach Anthropic now\. .+: try again in a few minutes\./);
   assert.deepEqual(busy.alerts, []);
 });
 
@@ -315,4 +330,193 @@ test('only a result that says success ends an earlier error', () => {
   const end = (subtype: string) => parseLine('claude', JSON.stringify({ type: 'result', subtype, is_error: false, session_id: 's' }));
   assert.equal(end('success')?.succeeded, true);
   assert.equal(end('error_during_execution')?.succeeded, undefined);
+});
+
+test('the end of a failed turn says that nothing was done only when no call began', async () => {
+  const say = (content: unknown[]) => JSON.stringify({ type: 'assistant', message: { content } });
+  const failed = refusedLines(529, 'overloaded_error').slice(1);
+  const sent = toolCall('ad_campaigns_list_ad_campaigns', {});
+  for (const [name, didNothing, program] of [
+    ['only words', true, async ({ out }) => out(say([{ type: 'text', text: 'I look.' }]))],
+    ['a call with no result', undefined, async ({ out }) => out(say([{ type: 'tool_use', id: 't1', name: 'Bash', input: {} }]))],
+    [
+      'a call that the program did not say',
+      undefined,
+      async ({ exec, request }) =>
+        void (await request(runAddresses(exec).zernio, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: sent,
+        })),
+    ],
+    [
+      "a call of Madison's own tools that the program did not say",
+      undefined,
+      async ({ exec, request }) =>
+        void (await request(runAddresses(exec).madison!, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: toolCall('list_routines', {}),
+        })),
+    ],
+  ] as [string, true | undefined, (io: Parameters<Program>[0]) => Promise<void>][]) {
+    const h = harness();
+    h.container.programs = [
+      async (io) => {
+        io.out(claudeLines('sess-1', '')[0]!);
+        await program(io);
+        for (const line of failed) io.out(line);
+        return 1;
+      },
+    ];
+    await h.send('chat-1', 'Pause it');
+    await h.settle();
+    const end = h.socket.of('turn.completed').at(-1)!.payload as { status: string; didNothing?: true };
+    assert.deepEqual([end.status, end.didNothing], ['error', didNothing], name);
+  }
+  // Gemini can leave out the id of a call: the chat has no step for it, and it counts too.
+  const gemini = harness({ deps: { modelChoice: async () => ({ provider: 'gemini', model: null }) } });
+  gemini.container.programs = [
+    async ({ out }) => {
+      out(JSON.stringify({ type: 'init', session_id: 'g1' }));
+      out(JSON.stringify({ type: 'tool_use', tool_name: 'run_shell_command', parameters: {} }));
+      out(JSON.stringify({ type: 'result', status: 'error', error: { type: 'Error', message: 'x' } }));
+      return 1;
+    },
+  ];
+  await gemini.send('chat-1', 'Pause it');
+  await gemini.settle();
+  const ended = gemini.socket.of('turn.completed').at(-1)!.payload as { status: string; didNothing?: true };
+  assert.deepEqual([ended.status, ended.didNothing], ['error', undefined]);
+  // Codex names a call when it begins; an item that has no step in the chat counts too.
+  const codex = (type: string, item: string) => parseLine('codex', JSON.stringify({ type, item: { id: 'i1', type: item } }));
+  assert.equal(codex('item.started', 'mcp_tool_call')?.acts, true);
+  assert.equal(codex('item.completed', 'web_search')?.acts, true);
+  assert.equal(codex('item.started', 'agent_message')?.acts, undefined);
+});
+
+test('a chat that holds an answered card never says that a failed turn did nothing', async () => {
+  for (const [name, asks] of [
+    ['with an answered card', true],
+    ['with none', false],
+  ] as const) {
+    const h = harness();
+    const start = (io: Parameters<Program>[0]) => io.out(claudeLines('sess-1', '')[0]!);
+    h.container.programs = [
+      async (io) => {
+        start(io);
+        if (!asks) return 0;
+        const body = toolCall('account_groups_create_account_group', { name: 'T' });
+        await io.request(runAddresses(io.exec).zernio, { method: 'POST', body });
+        return io.killed;
+      },
+      async (io) => {
+        start(io);
+        for (const line of refusedLines(529, 'overloaded_error').slice(1)) io.out(line);
+        return 1;
+      },
+    ];
+    await h.send('chat-1', 'Make it');
+    await h.settle();
+    if (asks) assert.equal(h.answer(h.socket.cards()[0]!.id, true, undefined, 'user-1'), null);
+    else await h.send('chat-1', 'Again');
+    await h.settle();
+    const last = () => h.socket.of('turn.completed').at(-1)!.payload as { status: string; didNothing?: true };
+    assert.deepEqual([last().status, last().didNothing], ['error', asks ? undefined : true], name);
+  }
+});
+
+/** As the Brain step reads it. By a name in a variable: the file is of a package with other type settings. */
+const runEnd = '../../../packages/core/madison/chat/run-end.ts';
+const { runEndOf } = (await import(runEnd)) as { runEndOf: (events: unknown[]) => { text: string; failed: boolean } | null };
+
+test('the end of a build has the step that wrote its files, also with many steps after it', async () => {
+  const h = harness();
+  const step = (id: string, name: string) =>
+    [
+      { type: 'assistant', message: { content: [{ type: 'tool_use', id, name, input: { content: 'a long text' } }] } },
+      { type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: id, content: 'ok' }] } },
+    ].map((line) => JSON.stringify(line));
+  h.container.programs = [
+    async (io) => {
+      for (const line of refusedLines(529, 'overloaded_error')) io.out(line);
+      return 1;
+    },
+    async ({ out }) => {
+      const [start, ...end] = claudeLines('sess-1', 'Done.');
+      out(start!);
+      for (const line of [...step('w', 'Write'), ...Array.from({ length: 20 }, (_, i) => step(`r${i}`, 'Read')).flat(), ...end]) out(line);
+      return 0;
+    },
+  ];
+  await h.send('chat-1', '/company-brain https://example.com');
+  await h.settle();
+  const read = async () => {
+    const run = await h.workspace.brainRun('chat-1');
+    assert.ok(run.ok);
+    return run.last;
+  };
+  assert.equal(runEndOf(await read())?.failed, true);
+  await h.send('chat-1', 'Go on.');
+  await h.settle();
+  const last = await read();
+  assert.deepEqual([runEndOf(last)?.text, runEndOf(last)?.failed], ['Done.', false]);
+  assert.doesNotMatch(JSON.stringify(last), /a long text/);
+});
+
+test('a build that failed stays failed after many questions in the same chat, and keeps its reason', async () => {
+  const h = harness();
+  h.container.programs = [
+    async (io) => {
+      for (const line of refusedLines(529, 'overloaded_error')) io.out(line);
+      return 1;
+    },
+    ...Array.from({ length: 24 }, (): Program => async ({ out }) => {
+      for (const line of claudeLines('sess-1', 'An answer.')) out(line);
+      return 0;
+    }),
+  ];
+  await h.send('chat-1', '/company-brain https://example.com');
+  await h.settle();
+  const read = async () => {
+    const run = await h.workspace.brainRun('chat-1');
+    assert.ok(run.ok);
+    return runEndOf(run.last);
+  };
+  const first = await read();
+  assert.deepEqual([first?.failed, /busy/.test(first?.text ?? '')], [true, true]);
+  for (let i = 0; i < 24; i += 1) {
+    await h.send('chat-1', `Question ${i}`);
+    await h.settle();
+  }
+  assert.deepEqual(await read(), first);
+});
+
+test('a used up budget of web searches is no failed step, and a failed command gives the log its exit code only', async () => {
+  const step = (id: string, name: string, content: string) => [
+    JSON.stringify({ type: 'assistant', message: { content: [{ type: 'tool_use', id, name, input: {} }] } }),
+    JSON.stringify({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: id, is_error: true, content }] } }),
+  ];
+  const h = harness();
+  h.container.programs = [
+    async ({ out }) => {
+      const [start, ...end] = claudeLines('sess-1', 'Done.');
+      for (const line of [
+        start!,
+        ...step('t1', 'WebSearch', `API Error: 429 ${SEARCHES_USED}`),
+        ...step('t2', 'Bash', 'Exit code 2\nls: /made-up/secret-file: no such file'),
+        ...end,
+      ])
+        out(line);
+      return 0;
+    },
+  ];
+  await h.send('chat-1', 'Hi');
+  await h.settle();
+  const [search, command] = h.socket.of('tool.result').map(({ payload }) => payload as { content: string; isError: boolean });
+  assert.deepEqual([search!.isError, search!.content], [false, 'Madison used all the web searches that one answer has.']);
+  assert.equal(command!.isError, true);
+  const line = h.logs.find((l) => l.includes('Bash: '))!;
+  assert.match(line, /exit code 2, its output is not in the log/);
+  assert.doesNotMatch(h.logs.join(' '), /secret-file/);
 });

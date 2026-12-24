@@ -72,8 +72,13 @@ describe('createPreviewOf', () => {
         targetName: 'Search - Quotes',
         diff: [{ field: 'name', before: null, after, beforeAvailable: false }],
       });
-    expect(named('Search - Quotes')?.rest).toEqual([]);
-    expect(named('Another name')).toMatchObject({ name: 'Search - Quotes', rest: [{ key: 'name', after: 'Another name' }] });
+    expect(named('Search - Quotes')).toMatchObject({ rows: [], rest: [] });
+    // In the card itself: under "other values" nobody sees that the two differ.
+    expect(named('Another name')).toMatchObject({
+      name: 'Search - Quotes',
+      rows: [{ label: 'Name in the request', value: 'Another name' }],
+      rest: [],
+    });
   });
 
   it('a campaign a new ad makes with itself is not named as where the ad goes', () => {

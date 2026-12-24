@@ -15,7 +15,7 @@ import { PlatformTile } from '@/libs/platform-icons';
 
 import { MADISON_PLATFORM_ICONS, MADISON_PLATFORM_LABELS } from '../platform';
 import { ConnectionRow } from '../setup/ConnectionRow';
-import { adsText } from '../setup/connection-text';
+import { adsText, ZERNIO_CHECKING } from '../setup/connection-text';
 import { SETUP_KEY, useSetup } from '../setup/use-setup';
 import { CLOUD_KEYS_KEY, keyHref, useCloudKeys } from './cloud-keys-api';
 import { ProviderTile } from './CloudKeyRow';
@@ -41,7 +41,6 @@ function ModelRow({ keys }: { keys: CloudKeys }) {
   const text = KEY_TEXT[keys.keys[name].state];
   return (
     <ConnectionRow
-      mono
       icon={<ProviderTile provider={provider} />}
       title={CLOUD_PROVIDER_LABELS[provider]}
       detail={model ?? 'Default model'}
@@ -58,12 +57,12 @@ function ModelRow({ keys }: { keys: CloudKeys }) {
 }
 
 function AdsRow({ connection, canChange }: { connection: AdsConnection; canChange: boolean }) {
-  const { platform, customerId, adAccountName, name, state } = connection;
+  const { platform, customerId, adAccountName, name, state, checking } = connection;
   // The pill says the state, and the button beside it what to do.
-  const text = state === 'not_found' ? { ...adsText(connection), label: 'Not found' } : adsText(connection);
+  const known = state === 'not_found' ? { ...adsText(connection), label: 'Not found' } : adsText(connection);
+  const text = checking ? ZERNIO_CHECKING : known;
   return (
     <ConnectionRow
-      mono
       icon={<PlatformTile platform={MADISON_PLATFORM_ICONS[platform]} />}
       title={MADISON_PLATFORM_LABELS[platform]}
       name={adAccountName ?? name}
@@ -134,7 +133,6 @@ export function CloudConnectionsPanel() {
       ) : null}
       <div className="divide-y divide-border @container">
         <ConnectionRow
-          mono
           icon={<PlatformTile platform="zernio" glyph={Plug} />}
           title="Zernio"
           name={keys.zernioLogin?.workspaceName ?? null}
@@ -162,7 +160,6 @@ export function CloudConnectionsPanel() {
         ))}
         {chosen.length === 0 ? (
           <ConnectionRow
-            mono
             icon={<PlatformTile platform="ads" glyph={Megaphone} />}
             title="Ad accounts"
             text={{ label: 'None chosen', variant: 'warning', help: null }}

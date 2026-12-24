@@ -16,9 +16,11 @@ export interface GivenFeedback {
 }
 
 const VOTES = [
-  { feedback: 'agree', label: 'Useful', icon: ThumbsUp, given: 'bg-success-subtle text-success hover:bg-success-subtle' },
-  { feedback: 'disagree', label: 'Not useful', icon: ThumbsDown, given: 'bg-danger-subtle text-danger hover:bg-danger-subtle' },
+  { feedback: 'agree', label: 'Useful', icon: ThumbsUp },
+  { feedback: 'disagree', label: 'Not useful', icon: ThumbsDown },
 ] as const;
+/** The answer that a person gave: filled. */
+const GIVEN = 'bg-primary text-primary-foreground hover:bg-primary hover:text-primary-foreground look-v2:hover:bg-primary';
 
 /** Two thumbs: whether something Madison published was useful. */
 export function FeedbackButtons({
@@ -37,12 +39,12 @@ export function FeedbackButtons({
   const [sent, setSent] = useState<ReviewFeedback | null>(null);
   return (
     <div className="flex items-center gap-1" role="group" aria-label="Was this useful?">
-      {VOTES.map(({ feedback, label, icon: Icon, given: tone }) => (
+      {VOTES.map(({ feedback, label, icon: Icon }) => (
         <Tooltip key={feedback} content={label}>
           <Button
             size="icon-sm"
             variant="ghost"
-            className={given.feedback === feedback ? tone : 'text-muted-foreground'}
+            className={given.feedback === feedback ? GIVEN : 'text-muted-foreground'}
             aria-label={label}
             aria-pressed={given.feedback === feedback}
             disabled={busy}

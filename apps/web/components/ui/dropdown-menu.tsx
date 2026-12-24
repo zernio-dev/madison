@@ -141,14 +141,12 @@ const DropdownMenuItem = React.forwardRef<
   React.ElementRef<typeof DropdownMenuPrimitive.Item>,
   React.ComponentPropsWithoutRef<typeof DropdownMenuPrimitive.Item> & {
     inset?: boolean
-    variant?: "default" | "destructive"
   }
->(({ className, inset, variant = "default", ...props }, ref) => (
+>(({ className, inset, ...props }, ref) => (
   <DropdownMenuPrimitive.Item
     ref={ref}
     className={cn(
       "look-v2:min-h-(--size-control-md) look-v2:px-1.5 look-v2:py-1 relative flex cursor-default select-none items-center gap-2 rounded-sm px-2 py-1.5 text-sm outline-hidden transition-colors focus:bg-accent focus:text-accent-foreground data-disabled:pointer-events-none data-disabled:opacity-50 [&>svg]:size-4 [&>svg]:shrink-0",
-      variant === "destructive" && "text-danger focus:bg-danger-subtle focus:text-danger",
       inset && "pl-8",
       className
     )}

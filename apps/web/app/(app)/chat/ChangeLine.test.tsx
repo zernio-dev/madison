@@ -3,6 +3,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ConfirmProvider } from '@/components/ui/confirm-dialog';
+import { ErrorCircle } from '@/components/ui/icons';
 import type { StagedAdChange } from './ad-change-tree';
 import { AdChangesPanel } from './AdChangesPanel';
 import { DEMO_AD_CHANGES, DEMO_AD_CHANGE_LIST, demoDecide } from './demo-ad-changes';
@@ -195,7 +196,10 @@ describe('each change type shows every value it sets', () => {
     expect(values()).toEqual([['Status', 'Before: PausedAfter: Active']]);
     cleanup();
     show([DEMO_AD_CHANGES.groupDelete]);
-    expect(screen.getByText('Delete')).toBeTruthy();
+    // A bin, not the mark of an error: nothing went wrong.
+    const mark = screen.getByText('Delete').querySelector('svg')!.innerHTML;
+    render(<ErrorCircle data-testid="error" />);
+    expect(mark).not.toBe(screen.getByTestId('error').innerHTML);
     expect(screen.queryByText(/already holds/)).toBeNull();
     expect(screen.getByTitle('Ad Group ID 12002')).toBeTruthy();
   });

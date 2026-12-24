@@ -37,6 +37,8 @@ export async function shot(
   const count = (shots.get(spec) ?? 0) + 1;
   shots.set(spec, count);
   const number = `${spec}-${String(count).padStart(2, '0')}`;
+  // The ring of Monitoring starts to move after 0.4 seconds, and is whole 0.7 seconds later.
+  if (await page.getByTestId('ring-middle').count()) await page.waitForTimeout(1_300);
   // `only` keeps the looks of one size, for a screen whose state depends on the size (a panel beside the chat, or in a drawer).
   for (const { tag, width, height, scheme } of LOOKS.filter((look) => !only || look.tag.startsWith(only))) {
     await page.setViewportSize({ width, height });

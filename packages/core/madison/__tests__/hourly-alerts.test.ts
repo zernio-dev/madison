@@ -27,14 +27,22 @@ const SLOWER: Conditions = [
   { metric: 'spend', window: 'today_so_far', of: 'usual', actual: 50 },
 ];
 
+const resolvedOf = ({ events }: ReturnType<typeof reconcileFindings>, live: LiveFinding[]) =>
+  events.flatMap(({ type, findingId }) => (type === 'resolved' ? [live.find(({ id }) => id === findingId)!.key] : []));
+
 /** One hourly check with every rule there: `open` has the open alerts, rule -> campaigns. */
-function check(open: Record<string, { campaigns: string[]; conditions: Conditions; matched?: boolean }>, live: LiveFinding[] = []) {
+function check(
+  open: Record<string, { campaigns: string[]; conditions: Conditions; matched?: boolean }>,
+  live: LiveFinding[] = [],
+  over: (rule: string) => Partial<RuleCheckState> = () => ({}),
+) {
   const states = rules.map((rule): RuleCheckState => {
     const { campaigns = [], conditions = [], matched = true } = open[checkOf(rule)] ?? {};
     return {
       checkKey: rule.checkKey,
       variant: rule.variant,
       ruleId: checkOf(rule),
+      asMade: true,
       lastRun: { ranAt: ago(0.5), outcome: campaigns.length > 0 ? 'triggered' : 'no_match', today: '2026-10-08', hourlyThrough: ago(2) },
       openAlerts: campaigns.map((campaignId) => ({
         campaignId,
@@ -44,18 +52,19 @@ function check(open: Record<string, { campaigns: string[]; conditions: Condition
         matched,
         conditions,
       })),
+      ...over(checkOf(rule)),
     };
   });
-  const { findings, ran } = readRuleFindings({ kind: 'hourly', inputs: { 'rule-checks': states }, context: context() });
+  const { findings, ran, skipReasons } = readRuleFindings({ kind: 'hourly', inputs: { 'rule-checks': states }, context: context() });
   const plan = reconcileFindings({
     detected: findings,
     live,
     ranChecks: ran,
     now: NOW,
     eventTtlMs: 7 * 24 * HOUR_MS,
-    resolveAfterMisses: 2,
+    resolveAfterMisses: 1,
   });
-  return { ran, opened: plan.inserts.map(({ key }) => key), counts: plan.counts };
+  return { ran, skipReasons, opened: plan.inserts.map(({ key }) => key), resolved: resolvedOf(plan, live), counts: plan.counts };
 }
 const lives = (keys: string[]) =>
   keys.map((key, index) => {
@@ -91,9 +100,9 @@ describe('the hourly alerts', () => {
     // The other campaign is slow and did not stop: that is its own problem.
     expect(first.opened.sort()).toEqual(['spend-pace:campaign:c2', 'zero-delivery:campaign:c1']);
     expect(check(open, lives(first.opened)).opened).toEqual([]);
-    // Slower came first: it stays, and does not close and open again.
+    // Slower came first: it closes when the campaign is told as stopped, and the other campaign stays.
     const both = check(open, lives(['spend-pace:campaign:c1', 'spend-pace:campaign:c2']));
-    expect(both).toMatchObject({ opened: ['zero-delivery:campaign:c1'], counts: { resolved: 0 } });
+    expect(both).toMatchObject({ opened: ['zero-delivery:campaign:c1'], resolved: ['spend-pace:campaign:c1'] });
   });
 
   it('tell the slow pace when the impressions are back and it is still slow, and always when nothing else tells the campaign', () => {
@@ -101,6 +110,34 @@ describe('the hourly alerts', () => {
     expect(check(slower, lives(['zero-delivery:campaign:c1'])).opened).toEqual(['spend-pace:campaign:c1']);
     const unmatched = { campaigns: ['c1'], conditions: STOPPED, matched: false };
     expect(check({ ...slower, 'zero-delivery': unmatched }).opened).toEqual(['spend-pace:campaign:c1']);
+  });
+
+  it('always tell what a rule finds that a person changed, also beside a campaign that stopped', () => {
+    const open = {
+      'zero-delivery': { campaigns: ['c1'], conditions: STOPPED },
+      'spend-pace (under)': { campaigns: ['c1'], conditions: SLOWER },
+    };
+    const changed = check(open, [], (rule) => ({ asMade: rule !== 'spend-pace (under)' }));
+    expect(changed.opened.sort()).toEqual(['spend-pace:campaign:c1', 'zero-delivery:campaign:c1']);
+    // Past a budget limit that a person made lower, and slower than usual at the same time.
+    const main = { 'zero-delivery': open['zero-delivery'], 'spend-pace': { campaigns: ['c1'], conditions: SLOWER } };
+    expect(check(main).opened).toContain('spend-pace:campaign:c1');
+  });
+
+  it('keep a pace that was past its limit beside a campaign that stopped, also when the slower pace finds the campaign too', () => {
+    const open = {
+      'zero-delivery': { campaigns: ['c1'], conditions: STOPPED },
+      'spend-pace (under)': { campaigns: ['c1'], conditions: SLOWER },
+      // Its alert is still open, and the last run did not match.
+      'spend-pace': { campaigns: ['c1'], conditions: FASTER, matched: false },
+    };
+    expect(check(open, lives(['spend-pace:campaign:c1']))).toMatchObject({ opened: ['zero-delivery:campaign:c1'], resolved: [] });
+  });
+
+  it('say of a rule that Zernio just made that its first run comes, and only later that it missed one', () => {
+    const made = (hours: number) => check({}, [], () => ({ lastRun: null, madeAt: ago(hours) })).skipReasons;
+    expect(made(0.9)).toEqual({ 'zero-delivery': 'first-run', 'cpc-blowout': 'rule-missing', 'spend-pace': 'first-run' });
+    expect(made(2.1)).toEqual({ 'zero-delivery': 'run-stale', 'cpc-blowout': 'rule-missing', 'spend-pace': 'run-stale' });
   });
 
   it('always tell a pace that is faster than usual, or past its budget, beside a campaign that stopped', () => {

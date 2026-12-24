@@ -2,6 +2,8 @@
 
 import { useState, type ReactNode } from 'react';
 import { keepPreviousData, useQuery } from '@tanstack/react-query';
+import { Button } from '@/components/ui/button';
+import { ErrorMark } from '@/components/ui/marks';
 import { Pagination } from '@/components/ui/pagination';
 import { Skeleton } from '@/components/ui/skeleton';
 import { ContactSupport, ERROR_ID } from '@/components/ui/wait-status';
@@ -28,14 +30,24 @@ export interface Pager {
 }
 
 /** An error with an id is one that the person cannot solve alone: support gets the id. `leave`: closes the dialog that it is in. */
-export function ErrorBanner({ message, leave }: { message: string; leave?: () => void }) {
+export function ErrorBanner({ message, leave, onRetry }: { message: string; leave?: () => void; onRetry?: () => void }) {
   return (
     <div
       role="alert"
-      className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 rounded-md border border-danger-border bg-danger-subtle px-4 py-3 text-sm text-danger"
+      className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 rounded-md border border-border bg-muted/40 px-4 py-3 text-sm text-foreground"
     >
-      <span className="min-w-0">{message}</span>
-      {ERROR_ID.test(message) ? <ContactSupport problem={message} leave={leave} /> : null}
+      <span className="min-w-0">
+        <ErrorMark />
+        {message}
+      </span>
+      <div className="flex flex-wrap items-center gap-2 empty:hidden">
+        {onRetry ? (
+          <Button size="sm" variant="outline" onClick={onRetry}>
+            Try again
+          </Button>
+        ) : null}
+        {ERROR_ID.test(message) ? <ContactSupport problem={message} leave={leave} /> : null}
+      </div>
     </div>
   );
 }
@@ -206,7 +218,7 @@ function usePagedPage<TPage extends { total: number }>({
   const lastPage = query.data && !query.isPlaceholderData ? Math.max(1, Math.ceil(query.data.total / limit)) : page;
   if (page > lastPage) setPosition({ filterKey, page: lastPage });
   const pager: Pager = { page, limit, loading: query.isFetching, onPageChange: (next) => setPosition({ filterKey, page: next }) };
-  return { data: query.data, error: query.error, isPending: query.isPending, pager };
+  return { data: query.data, error: query.error, isPending: query.isPending, isPlaceholderData: query.isPlaceholderData, pager };
 }
 
 export function ListPager({ pager, total }: { pager: Pager; total: number }) {

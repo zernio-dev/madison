@@ -1,14 +1,15 @@
 'use client';
 
 import type { ReactNode } from 'react';
-import { Ban, Check, Loader2, X } from '@/components/ui/icons';
+import { Ban, Check, Loader2 } from '@/components/ui/icons';
+import { ErrorMark } from '@/components/ui/marks';
 import { cn } from '@/libs/utils/cn';
 import type { Subagent, Subagents } from './transcript';
 
 const STATUS: Record<Subagent['status'], { word: string; icon: ReactNode }> = {
   running: { word: 'running', icon: <Loader2 className="size-3.5 shrink-0 animate-spin text-muted-foreground" /> },
-  completed: { word: 'done', icon: <Check className="size-3.5 shrink-0 text-success" /> },
-  failed: { word: 'failed', icon: <X className="size-3.5 shrink-0 text-danger" /> },
+  completed: { word: 'done', icon: <Check className="size-3.5 shrink-0 text-foreground" /> },
+  failed: { word: 'failed', icon: <ErrorMark className="mr-0 size-3.5" /> },
   stopped: { word: 'stopped', icon: <Ban className="size-3.5 shrink-0 text-muted-foreground" /> },
 };
 
@@ -42,7 +43,7 @@ export function SubagentsMarker({
     <section aria-label="Subagents" className={cn('max-w-md rounded-lg border border-border/60 bg-muted/30 px-3 py-2 text-xs', className)}>
       {listOnly ? null : (
         <p className="mb-1.5 flex items-center gap-2 font-medium text-foreground" role="status">
-          {working ? null : <Check className="size-3.5 shrink-0 text-success" />}
+          {working ? null : <Check className="size-3.5 shrink-0 text-foreground" />}
           <span>{describeSubagents(subagents)}</span>
         </p>
       )}

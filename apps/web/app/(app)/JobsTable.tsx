@@ -9,7 +9,7 @@ import { Tooltip } from '@/components/ui/tooltip';
 import { DID_NOT_DELIVER, JOB_STATUS, JobError } from './job-status';
 import { LIST_TABLE } from './list-table';
 import { ALL, EmptyState, ListPager, type Pager } from './paged-list';
-import { Tag } from './tone';
+import { StatusPill } from '@/components/ui/status-pill';
 import { ALL_PLATFORMS, PlatformLogo, usePlatform, type PlatformView } from './platform';
 
 /** By kind; `proposals` names the old rows of the removed proposals job. */
@@ -90,7 +90,7 @@ function columns({ timeZone, platform }: { timeZone: string; platform: PlatformV
     {
       id: 'job',
       header: 'Job',
-      headerClassName: 'w-40 max-sm:w-[70%]',
+      headerClassName: 'w-34 max-sm:w-[57%]',
       className: 'font-medium text-foreground look-v2:max-sm:whitespace-normal',
       cell: (job) => (
         <span className="flex min-w-0 items-center gap-2">
@@ -108,15 +108,15 @@ function columns({ timeZone, platform }: { timeZone: string; platform: PlatformV
       id: 'why',
       header: 'Why',
       hideBelow: 'sm',
-      headerClassName: 'w-26',
-      className: 'text-muted-foreground',
+      headerClassName: 'w-25',
+      className: 'text-muted-foreground look-v2:whitespace-normal',
       cell: (job) => REASON[job.reason],
     },
     {
       id: 'findings',
       header: 'Findings',
       hideBelow: 'sm',
-      headerClassName: 'w-20',
+      headerClassName: 'w-19',
       align: 'right',
       className: 'tabular-nums',
       cell: (job) => job.candidates,
@@ -124,11 +124,12 @@ function columns({ timeZone, platform }: { timeZone: string; platform: PlatformV
     {
       id: 'status',
       header: 'Status',
-      headerClassName: 'w-28',
+      headerClassName: 'w-36',
       cell: (job) => (
         <Tooltip content={<StatusExplanation job={job} />} delay={100} className="max-w-md">
           <span tabIndex={0} className="inline-block cursor-help">
-            <Tag tone={JOB_STATUS[job.status].tone}>{JOB_STATUS[job.status].label}</Tag>
+            {/* The tooltip says more than the title of the label. */}
+            <StatusPill size="sm" title="" label={JOB_STATUS[job.status].label} variant={JOB_STATUS[job.status].tone} />
           </span>
         </Tooltip>
       ),

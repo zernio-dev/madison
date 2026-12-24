@@ -59,7 +59,7 @@ export function useSetup({
       // it closely (setup can stop with no delete, and the page then shows that the data stays).
       state.data?.earlierData && state.data.earlierData.choice !== 'keep'
         ? STEPS_POLL_MS
-        : !state.data?.attention && !(showsSteps && state.data?.modelNone) && Date.now() - followsSince.current > FOLLOW_MS
+        : !state.data?.attention && Date.now() - followsSince.current > FOLLOW_MS
           ? POLL_MS
           : showsSteps
             ? STEPS_POLL_MS

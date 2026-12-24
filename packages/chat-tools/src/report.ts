@@ -14,7 +14,25 @@ export const REPORT_EVENT = 'session.report'
 const REPORT_ID = /^[0-9a-f]{24}$/
 const MAX_BLOCKS = 60
 const MAX_TEXT = 50_000
-const MARKDOWN_IMAGE = /!\[[^\]]*\]\([^)]*\)/
+/** The expression of the app (chart-spec.ts): a report that the app would drop is refused here. */
+const APP_IMAGE = /!\[[^\]]*\]\([^)]*\)/
+/** `![x](…)` and `![x][name]`, with brackets in x too. */
+const PICTURE_MARK = /!\[(?:\\.|[^[\]\\]|\[(?:\\.|[^[\]\\]){0,200}\]){0,1000}\][([]/
+/** `![name]` alone is a picture when a line, also in a list or a quote, gives the address of a name. */
+const ADDRESS_LINE = /^[ \t>*+\-\d.]{0,20}\[(?!\^)[^\]\n]+\]:/m
+/** A tag that loads something. A tag that a text only names has no address. */
+const PICTURE_TAG = /<(?:img|image|picture|source|video)\b(?:[^>"']|"[^"]{0,2000}"|'[^']{0,2000}'){0,500}?\b(?:src|srcset|href|poster)\s*=/i
+
+/** The same tag with a quote that nothing closes, as in `alt=it's`, or with a very long value. */
+const LOOSE_PICTURE_TAG = /<(?:img|image|picture|source|video)\b[^<>]{0,5000}?\b(?:src|srcset|href|poster)\s*=/i
+
+/** Whether a markdown text loads a picture, in any form. In code marks it counts too: a copy of the text can lose them. */
+const hasPicture = (text: string): boolean =>
+  APP_IMAGE.test(text) ||
+  PICTURE_MARK.test(text) ||
+  PICTURE_TAG.test(text) ||
+  LOOSE_PICTURE_TAG.test(text) ||
+  (text.includes('![') && ADDRESS_LINE.test(text))
 
 const markdownBlock = z.object({
   type: z.literal('markdown'),
@@ -22,7 +40,7 @@ const markdownBlock = z.object({
     .string()
     .min(1)
     .max(MAX_TEXT)
-    .refine((t) => !MARKDOWN_IMAGE.test(t), 'markdown images are not allowed; put numbers in a chart block or a table'),
+    .refine((t) => !hasPicture(t), 'markdown images are not allowed, also not in code marks; put numbers in a chart block or a table'),
 })
 
 /** The tool's input schema, as the model sees it: charts use the plain chart shape. */

@@ -6,6 +6,7 @@ import { useState } from 'react';
 import { Button } from '@/components/ui/button';
 import { ConfirmDialog } from '@/components/ui/confirm-dialog';
 import { toast } from '@/components/ui/sonner';
+import { ErrorMark } from '@/components/ui/marks';
 import { MADISON_QUERY_KEY } from '../paged-list';
 import { RULES_ON_KEY } from '../settings/cloud-keys-api';
 import { stopAutomaticRules } from './rules-api';
@@ -105,7 +106,8 @@ export function StopAutomatic({ refresh }: { refresh: () => Promise<unknown> }) 
         description={
           <>
             {left ? (
-              <span role="alert" className="block text-danger">
+              <span role="alert" className="block text-foreground">
+                <ErrorMark />
                 <WhatIsLeft {...left} />
               </span>
             ) : (

@@ -196,7 +196,7 @@ test('both: the address of a login that ended, opened again: the app opens, and 
   // With no session the page says why, as before.
   await sessionEnds();
   await page.goto(callback);
-  await expect(page.getByText('This login took too long, or it began in another tab or browser.', { exact: false })).toBeVisible();
+  await expect(page.getByText('This login cannot be used any more, or it began in another browser.', { exact: false })).toBeVisible();
   await continueWithZernio(page, GINA_AT_ZERNIO);
   await inTheApp(page);
 });
@@ -219,7 +219,14 @@ test('both: a login that may only read gets the right to change ads in the set-u
   const picked = page.getByRole('group', { name: 'Zernio workspace' });
   const allow = picked.getByRole('button', { name: 'Allow changes' });
   await expect(allow).toBeVisible({ timeout: 60_000 });
-  await shot(page, 'allow-changes');
+  // Said at once after the way back, before an ad account is chosen, and one time.
+  const why =
+    'Madison can read your ads, but it cannot make alerts. Press “Allow changes” and set “Ads” and “Accounts and profiles” to “Read and write”.';
+  await expect(page.getByText(why)).toHaveCount(1);
+  await expect(page.getByText(/cannot make (its )?alerts/)).toHaveCount(1);
+  await expect(adsRow(page, 'Google Ads').getByRole('button', { name: 'Choose ad account' })).toBeEnabled();
+  await expectNoSideScroll(page);
+  await shot(page, 'came-back-read-only-nothing-chosen');
   await fake.scenario({ login: { person: LENA } });
   await allow.click();
   await page.waitForURL('**/setup?**zernio=renewed**', { timeout: 60_000 });
@@ -241,6 +248,13 @@ test('both: a wrong Zernio workspace is changed beside the ad accounts; a no at 
   await expect(adsRow(page, 'Google Ads').getByRole('button', { name: 'Choose ad account' })).toBeVisible({ timeout: 60_000 });
   await expect(page.getByText('Zernio is connected.')).toHaveCount(0);
   await shot(page, 'workspace-changed');
+  // The same workspace with no login of an ad platform.
+  await fake.scenario({ connections: [], adAccounts: {} });
+  await page.goto('/setup');
+  await expect(picked).toContainText('has no ad account in Zernio yet. Connect one below, or change the workspace.', { timeout: 60_000 });
+  await expect(adsRow(page, 'Google Ads').getByRole('button', { name: 'Connect Google Ads' })).toBeVisible();
+  await shot(page, 'workspace-no-ad-account');
+  await fake.scenario(usual());
   expect(loginsOf(LENA_EMAIL)).toBe(1);
 });
 
@@ -367,9 +381,24 @@ test('zernio: a person whose address at Zernio is another one gets a new workspa
   await inTheApp(page);
   await expect(page.getByText('Your team already uses Madison')).toHaveCount(0);
   expect(workspaceOf(IDA.email)).toBe(idas);
+  // With no connection yet, the set-up and Settings say what to choose on Zernio's page.
+  await page.goto('/setup');
+  await expect(page.getByText('On Zernio’s page, set “Ads” to “Read and write”.')).toBeVisible({ timeout: 60_000 });
+  await expectNoSideScroll(page);
+  await shot(page, 'set-up-first-connect');
+  // Zernio had said yes, and Madison could not store it: the page says whose side it is on.
+  const ours = page.getByText('This is on our side.');
+  await page.goto('/setup?zernio=not-saved');
+  await expect(ours).toBeVisible({ timeout: 60_000 });
+  await shot(page, 'set-up-not-saved');
   // There she connects that same Zernio account in Settings.
   finished(IDA.email);
   await page.goto('/settings');
+  await expect(card()).toContainText('set “Ads” to “Read and write”', { timeout: 60_000 });
+  await shot(page, 'settings-first-connect');
+  await page.goto('/settings?zernio=not-saved');
+  await expect(ours).toBeVisible({ timeout: 60_000 });
+  await shot(page, 'settings-not-saved');
   await card().getByRole('button', { name: 'Connect Zernio' }).click();
   await expect(page.getByText('Zernio is connected.')).toBeVisible({ timeout: 60_000 });
   await expect(card()).toContainText('Example workspace');
@@ -395,6 +424,13 @@ test('zernio: with nobody left, only that button, and the server refuses a start
   await expect(zernioButton(page)).toBeEnabled({ timeout: 30_000 });
   await expect(page.getByRole('button', { name: /Google/ })).toHaveCount(0);
   await shot(page, 'zernio-only');
+  await page.goto('/?error=sign_in_ours');
+  await expect(page.getByText('The login worked, but Madison could not finish it. This is on our side.')).toBeVisible({ timeout: 30_000 });
+  await expect(zernioButton(page)).toBeEnabled({ timeout: 30_000 });
+  await shot(page, 'login-ours');
+  await page.goto('/?error=sign_in_cut');
+  await expect(page.getByText('Madison could not finish the login.', { exact: false })).toBeVisible({ timeout: 30_000 });
+  await shot(page, 'login-cut');
   const answer = await page.request.post('/api/auth/sign-in/social', {
     data: { provider: 'google', callbackURL: '/join' },
     headers: { origin: CLOUD_URL, 'x-captcha-response': 'XXXX.DUMMY.TOKEN.XXXX' },
@@ -434,6 +470,19 @@ test('zernio: with a login that may only read, the set-up asks for the right, Mo
   await expect(page.getByRole('button', { name: 'Continue without alerts' })).toBeEnabled();
   await expectNoSideScroll(page);
   await shot(page, 'set-up-allow-changes');
+  // Without the right, the set-up goes on, and its end says what is missing.
+  await page.getByRole('button', { name: 'Continue without alerts' }).click();
+  const rules = page.getByRole('region', { name: /: Choose your starter alerts$/ });
+  await expect(rules).toBeVisible({ timeout: 60_000 });
+  await rules.getByRole('button', { name: /^Continue/ }).click();
+  const last = page.getByRole('region', { name: /: Your alerts are missing$/ });
+  await expect(last).toBeVisible({ timeout: 60_000 });
+  await expect(last.getByText('Madison has no alerts yet, because it may only read in Zernio.')).toBeVisible();
+  await expect(allow).toHaveCount(1);
+  await expect(last.getByRole('button', { name: 'Open Madison' })).toBeEnabled();
+  await expect(page.getByText(/^(Madison is ready|First check)$/)).toHaveCount(0);
+  await expectNoSideScroll(page);
+  await shot(page, 'set-up-end-without-alerts');
   finished(HUGO_EMAIL);
   // The Rules page says the same, before the first hourly check of the workspace and after it has looked for Madison's rules.
   const notWatched = page.getByText('Madison does not watch your ads yet', { exact: true });
@@ -484,6 +533,12 @@ test('zernio: with a login that may only read, the set-up asks for the right, Mo
   await expect(page.getByRole('heading', { level: 1, name: /^You have \d+ open problems$/ })).toBeVisible({ timeout: 60_000 });
   await expect(allow).toBeVisible();
   await shot(page, 'nothing-watched-with-problems');
+  await page.getByRole('tab', { name: 'Runs', exact: true }).click();
+  const lastRow = page.getByRole('button', { name: 'Run the weekly checks now' });
+  await expect(lastRow).toBeVisible();
+  await shot(page, 'runs', { show: lastRow });
+  await page.goto('/');
+  await expect(allow).toBeVisible({ timeout: 60_000 });
   cloudSql(`DELETE FROM madison_findings WHERE workspace_id = '${workspace}'`);
 
   await fake.scenario({ login: { person: HUGO } });

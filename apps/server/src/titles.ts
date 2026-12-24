@@ -89,12 +89,12 @@ export function titleWriter(
         if (!title) throw new HttpError(502, 'internal', 'the title call answered no title')
         return title
       }
-      const options: Options = {
+      const options = (): Options => ({
         ...smallTurnOptions(cfg, (line) => log(`titles: claude stderr: ${line.slice(0, 500)}`), log),
         cwd,
         systemPrompt: TITLE_PROMPT,
         abortController: abort,
-      }
+      })
       const q = shortTurn(run, { prompt: text, options }, log)
       for await (const m of q) {
         if (m.type !== 'result') continue

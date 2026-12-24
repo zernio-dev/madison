@@ -48,9 +48,9 @@ export const ANTHROPIC_CHECK_TEXT: Record<'refused' | 'unusable', string> = {
 
 /**
  * Asks Anthropic whether it accepts the key: the list of models, which costs nothing. `refused`: Anthropic says the key is
- * wrong or has no rights. `unusable`: Anthropic knows the key, but not for a request like Madison's (a 400). A key of the whole
+ * wrong (401). `unusable`: Anthropic knows the key, but not for a request like Madison's (a 400). A key of the whole
  * organization gives that: it needs a workspace named in each request, which Madison does not send, so each chat would fail too.
- * `unclear`: no clear answer (no network, a limit, a fault): the key is kept, and the agent's first use shows whether it works.
+ * `unclear`: no clear answer (no network, a limit, a fault, or a 403: the key may not read this list): the key is kept, and the agent's first use shows whether it works.
  * `MADISON_ANTHROPIC_URL` is for the tests (a fake Anthropic).
  */
 export async function checkAnthropicKey(
@@ -68,7 +68,7 @@ export async function checkAnthropicKey(
     // The body is not read: it is not needed, and an error text could repeat a part of the request.
     await response.body?.cancel().catch(() => {});
     if (response.ok) return 'works';
-    if (response.status === 401 || response.status === 403) return 'refused';
+    if (response.status === 401) return 'refused';
     if (response.status === 400) return 'unusable';
     return 'unclear';
   } catch {

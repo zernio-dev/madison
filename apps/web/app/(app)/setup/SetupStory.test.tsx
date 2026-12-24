@@ -1,10 +1,11 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AdsConnection, SetupAnswer, StoryOutcome, StoryStepId } from '@madison/core/madison';
 import { storyOf } from '@madison/core/madison/setup/story';
 
+import { Connections } from './Connections';
 import { SetupPage } from './SetupPage';
 
 const router = vi.hoisted(() => ({ push: vi.fn(), replace: vi.fn(), refresh: vi.fn() }));
@@ -13,7 +14,7 @@ const load = vi.hoisted(() => vi.fn());
 vi.mock('next/navigation', () => ({
   usePathname: () => '/setup',
   useRouter: () => router,
-  useSearchParams: () => new URLSearchParams(),
+  useSearchParams: () => new URLSearchParams(window.location.search),
 }));
 const toasts = vi.hoisted(() => ({ dismiss: vi.fn(), open: [] as { id: string; duration?: number }[] }));
 vi.mock('@/components/ui/sonner', () => ({
@@ -49,10 +50,14 @@ const live = (over: Partial<SetupAnswer> = {}): SetupAnswer => ({
 /** The fake server: it keeps the outcomes as the real one does, and answers the story from them. */
 let outcomes: Partial<Record<StoryStepId, StoryOutcome>>;
 let base: SetupAnswer;
+/** The chat of a brain build, and what its route answers. */
+let brainRun: string | null;
+let brainDown = false;
+let run: object;
 let posts: Array<{ url: string; body: unknown }>;
 const answer = (): SetupAnswer => ({
   ...base,
-  story: storyOf({ record: { outcomes, brainRun: null }, live: base }),
+  story: storyOf({ record: { outcomes, brainRun }, live: base }),
 });
 const suggestion = {
   id: '123:cpa-high',
@@ -77,6 +82,8 @@ const suggestion = {
   },
 };
 let suggestions: (typeof suggestion)[];
+/** What the server says of Madison's own alerts. */
+let alerts: object[];
 /** What a look at the set-up answers. */
 let setupAnswer: (url: string) => Response | Promise<Response>;
 let zernioDown: boolean;
@@ -93,9 +100,12 @@ let letStorySave: () => void;
 beforeEach(() => {
   window.history.replaceState(null, '', '/setup');
   outcomes = {};
+  brainRun = null;
+  brainDown = false;
   base = live();
   posts = [];
   suggestions = [suggestion];
+  alerts = [];
   setupAnswer = () => Response.json(answer());
   zernioDown = false;
   zernioLogin = null;
@@ -121,6 +131,8 @@ beforeEach(() => {
         return Response.json({ story: answer().story });
       }
       if (url === '/api/setup/done') return Response.json({ ok: true });
+      if (url === `/api/setup/brain/${brainRun}`) return Response.json(run);
+      if (url === '/api/brain' && brainDown) return Response.json({ error: 'Not now.' }, { status: 502 });
       if (url === '/api/brain') return Response.json({ starter: true, nodes: [], edges: [] });
       if (zernioDown && url.startsWith('/api/rules/'))
         return Response.json({ error: 'Zernio did not answer. Try again.' }, { status: 502 });
@@ -131,7 +143,7 @@ beforeEach(() => {
         }
         return Response.json({ items: suggestions, canWrite: true, readOnlyBecause: null });
       }
-      if (url.startsWith('/api/setup/rules')) return Response.json({ rules: [] });
+      if (url.startsWith('/api/setup/rules')) return Response.json({ rules: alerts });
       if (url === '/api/rules/options')
         return Response.json({
           accounts: [{ customerId: '123', platform: 'google', options: { every: ['1h'], filterOps: [], levels: [] } }],
@@ -219,6 +231,16 @@ describe('while Zernio has not answered yet', () => {
     expect(stored()).toEqual([{ step: 'connect', outcome: 'done' }]);
   });
 
+  it('brings the step of the brain when the answer about the model came late', async () => {
+    outcomes = { connect: 'done' };
+    base = live({ claude: null });
+    const quick = answer();
+    base = live();
+    setupAnswer = (url) => Response.json(url.includes('look=quick') ? { ...quick, later: true } : answer());
+    open();
+    expect(await at(2, 'Teach Madison your company')).toBeTruthy();
+  });
+
   it('does not go on after a press when the login has ended, and shows it', async () => {
     openSlow();
     const step = within(await at(1, 'Connect your ads'));
@@ -243,6 +265,15 @@ describe('while Zernio has not answered yet', () => {
     expect(await step.findByText('Zernio does not answer. Madison tries again.')).toBeTruthy();
     expect(step.queryByText('Checking…')).toBeNull();
   });
+
+  it('does not ask for a choice of an ad account while Zernio gives no answer', async () => {
+    const none = { state: 'unknown' as const, name: null, customerId: null };
+    base = live({ zernio: 'unknown', ads: [ads('google', none), ads('meta', none)] });
+    open();
+    const step = within(await at(1, 'Connect your ads'));
+    expect(await step.findByText('Wait for Zernio to answer.')).toBeTruthy();
+    expect(step.queryByText('Choose an ad account first.')).toBeNull();
+  });
 });
 
 describe('the set-up as a story', () => {
@@ -265,9 +296,9 @@ describe('the set-up as a story', () => {
       .getAllByRole('listitem')
       .map((row) => row.textContent);
     expect(rows[0]).toBe('First checkNow');
-    expect(rows[1]).toMatch(/^Daily report.*\d\d:\d\d/);
-    // A report that is off in the schedules says so.
-    expect(rows[2]).toBe('Weekly reportOff');
+    expect(rows[1]).toMatch(/^Daily check.*\d\d:\d\d/);
+    // One that is off in the schedules says so.
+    expect(rows[2]).toBe('Weekly checkOff');
     press('Open Madison');
     await vi.waitFor(() => expect(load).toHaveBeenCalledWith('/'));
     expect(stored()).toEqual([
@@ -292,6 +323,54 @@ describe('the set-up as a story', () => {
     fireEvent.click(within(step).getByRole('button', { name: 'Try again' }));
     expect(await screen.findByRole('dialog', { name: 'New rule' })).toBeTruthy();
     expect(await screen.findByText('Cost per conversion too high')).toBeTruthy();
+  });
+
+  it('a build that failed leaves the step undone: Skip in the place of Continue, and Try again as the main button', async () => {
+    outcomes = { connect: 'done' };
+    brainRun = '652f1c2e9b1e8a0012345678';
+    run = { status: 'idle', staged: [], end: { text: 'No credit left. Then try again.', error: true, failed: true } };
+    open();
+    const step = await at(2, 'Teach Madison your company');
+    expect(await within(step).findByText('Madison could not finish your brain.')).toBeTruthy();
+    expect(within(step).getByRole('button', { name: 'Try again' })).toBeTruthy();
+    expect(within(step).queryByRole('button', { name: 'Continue' })).toBeNull();
+    press('Skip');
+    await at(3, 'Choose your starter alerts');
+    expect(stored()).toEqual([{ step: 'brain', outcome: 'skipped' }]);
+  });
+
+  it.each([
+    ['works', { status: 'running', staged: [], end: null }, 'Continue'],
+    [
+      'was stopped',
+      { status: 'idle', staged: [], end: { text: 'The build was stopped.', error: false, failed: false, stopped: true } },
+      'Skip',
+    ],
+    ['wrote nothing', { status: 'idle', staged: [], end: { text: 'The page has no text.', error: false, failed: false } }, 'Skip'],
+    [
+      'has files to publish',
+      { status: 'idle', staged: [{ path: 'CLAUDE.md', status: 'modified', additions: 1, deletions: 0, diff: '' }], end: null },
+      'Continue without publishing',
+    ],
+  ])('a build that %s: the way on, and what it stores', async (_, state, label) => {
+    outcomes = { connect: 'done' };
+    brainRun = '652f1c2e9b1e8a0012345678';
+    run = state;
+    open();
+    const step = await at(2, 'Teach Madison your company');
+    fireEvent.click(await within(step).findByRole('button', { name: label }));
+    await at(3, 'Choose your starter alerts');
+    expect(stored()).toEqual([{ step: 'brain', outcome: label === 'Continue' ? 'done' : 'skipped' }]);
+  });
+
+  it('has the way on when a build is kept and the brain cannot be read', async () => {
+    outcomes = { connect: 'done' };
+    brainRun = '652f1c2e9b1e8a0012345678';
+    brainDown = true;
+    open();
+    const step = await at(2, 'Teach Madison your company');
+    fireEvent.click(await within(step).findByRole('button', { name: 'Skip' }));
+    await at(3, 'Choose your starter alerts');
   });
 
   it('closes the notices of a step when the step changes, not when the page opens; one that waits for the person stays', async () => {
@@ -627,7 +706,11 @@ describe('the set-up as a story', () => {
     const [allow, ...others] = await screen.findAllByRole('button', { name: 'Allow changes' });
     expect(others).toEqual([]);
     expect(allow!.className).toContain('bg-primary');
-    expect(screen.getByText(/^Madison makes its alerts in Zernio\. It changes your ads only when you approve/)).toBeTruthy();
+    expect(
+      screen.getByText(
+        /cannot make its alerts: press “Allow changes” and set “Ads” and “Accounts and profiles” to “Read and write” there\. It changes your ads only when you approve/,
+      ),
+    ).toBeTruthy();
     expect(screen.queryByRole('button', { name: 'Continue' })).toBeNull();
     expect(screen.queryByRole('group', { name: 'Zernio workspace' })).toBeNull();
     const saved = new Promise<void>((resolve) => (letStorySave = resolve));
@@ -661,6 +744,157 @@ describe('the set-up as a story', () => {
     open();
     await screen.findByRole('region', { name: 'Step 2 of 3: Teach Madison your company' });
   });
+
+  describe('a login that may only read is said once in the first step', () => {
+    const NO_RIGHT = 'Madison may not change ad rules in Zernio.';
+    const said = () =>
+      document.body.textContent!.match(/cannot make (its )?alerts|still may only read|may not change ad rules|For Madison’s alerts/g);
+    const none = (platform: 'google' | 'meta') => ads(platform, { state: 'missing', customerId: null, name: null });
+    const row =
+      'Madison can read your ads, but it cannot make alerts. Press “Allow changes” and set “Ads” and “Accounts and profiles” to “Read and write”.';
+    beforeEach(() => {
+      zernioLogin = { state: 'connected', workspaceName: 'Acme', mayWrite: false, connectedBy: 'u1' };
+      alerts = [{ platform: 'google', customerId: '123', state: 'failed', nextTryAt: null, problem: NO_RIGHT }];
+    });
+
+    it.each(['stored', 'still-read-only'])(
+      'at once after the way back (%s), with nothing chosen: a person can still choose',
+      async (result) => {
+        base = live({
+          cloud: true,
+          complete: false,
+          ads: [ads('google', { state: 'not_chosen', customerId: null, name: null }), none('meta')],
+        });
+        window.history.replaceState(null, '', `/setup?zernio=${result}`);
+        open();
+        expect(await screen.findByText(row)).toBeTruthy();
+        expect(said()).toHaveLength(1);
+        expect(screen.getAllByRole('button', { name: 'Allow changes' })).toHaveLength(1);
+        expect((screen.getByRole('button', { name: 'Choose ad account' }) as HTMLButtonElement).disabled).toBe(false);
+      },
+    );
+
+    it('to a person with no ad account, who goes on without one', async () => {
+      base = live({ cloud: true, complete: false, ads: [none('google'), none('meta')] });
+      open();
+      expect(await screen.findByText(row)).toBeTruthy();
+      expect(said()).toHaveLength(1);
+      expect(await screen.findByRole('button', { name: 'Continue without an ad account' })).toBeTruthy();
+    });
+
+    it('with an ad account chosen and a failed try of the alerts, also after a way back that changed nothing', async () => {
+      base = live({ cloud: true });
+      window.history.replaceState(null, '', '/setup?zernio=still-read-only');
+      open();
+      expect(await screen.findByRole('button', { name: 'Continue without alerts' })).toBeTruthy();
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      // "Ads" can be right already, and the other one not.
+      expect(screen.getByText(/set “Ads” and “Accounts and profiles” to “Read and write”/)).toBeTruthy();
+      expect(said()).toHaveLength(1);
+      expect(screen.getAllByRole('button', { name: 'Allow changes' })).toHaveLength(1);
+    });
+
+    it('while the next ad account is saved: the row says it, and the step does not', async () => {
+      render(
+        <QueryClientProvider client={new QueryClient()}>
+          <Connections setup={live({ cloud: true })} guided part="connect" />
+        </QueryClientProvider>,
+      );
+      expect(await screen.findByText(row)).toBeTruthy();
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      expect(said()).toHaveLength(1);
+      expect(screen.getAllByRole('button', { name: 'Allow changes' })).toHaveLength(1);
+    });
+  });
+
+  it('does not end as if all is ready while the login may only read: it asks for the right, and Madison opens without it too', async () => {
+    outcomes = { connect: 'done', brain: 'skipped', rules: 'done' };
+    base = live({ cloud: true });
+    zernioLogin = { state: 'connected', workspaceName: 'Acme', mayWrite: false, connectedBy: 'u1' };
+    open();
+    const last = await at(4, 'Your alerts are missing');
+    expect(within(last).getByText('Madison has no alerts yet, because it may only read in Zernio.')).toBeTruthy();
+    expect(within(last).getAllByRole('button', { name: 'Allow changes' })).toHaveLength(1);
+    expect(screen.queryByText('Madison is ready')).toBeNull();
+    expect(screen.queryByText('First check')).toBeNull();
+    press('Open Madison');
+    await vi.waitFor(() => expect(load).toHaveBeenCalledWith('/'));
+    expect(posts.some(({ url }) => url === '/api/setup/done')).toBe(true);
+    cleanup();
+    // The alerts were made before the login lost the right.
+    alerts = [{ platform: 'google', customerId: '123', state: 'ready', nextTryAt: null, problem: null }];
+    open();
+    await at(4, 'Madison is ready');
+    await vi.waitFor(() => expect(screen.queryByRole('button', { name: 'Allow changes' })).toBeNull());
+    cleanup();
+    alerts = [];
+    // Back from Zernio with the right: the first step, and one press to the usual end.
+    zernioLogin = { ...zernioLogin, mayWrite: true };
+    window.history.replaceState(null, '', '/setup?zernio=renewed');
+    open();
+    await at(1, 'Connect your ads');
+    press('Continue');
+    const ready = await at(4, 'Madison is ready');
+    expect(within(ready).getByText('First check')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Allow changes' })).toBeNull();
+  });
+
+  it.each([
+    ['what the login may do', '/api/settings/keys', 'Madison could not check what it may do in Zernio.'],
+    ['which alerts there are', '/api/setup/rules', 'Madison could not check its alerts.'],
+  ])('says neither ready nor missing at the end before it knows %s, and opens Madison without an answer too', async (_, asked, problem) => {
+    outcomes = { connect: 'done', brain: 'skipped', rules: 'done' };
+    base = live({ cloud: true });
+    zernioLogin = { state: 'connected', workspaceName: 'Acme', mayWrite: false, connectedBy: 'u1' };
+    const fetchNow = vi.mocked(fetch).getMockImplementation()!;
+    let fail = () => {};
+    const noAnswer = new Promise<Response>((resolve) => {
+      fail = () => resolve(Response.json({ error: 'Not now.' }, { status: 502 }));
+    });
+    vi.mocked(fetch).mockImplementation(async (input, init) => (String(input).startsWith(asked) ? noAnswer : fetchNow(input, init)));
+    const claims = () => screen.queryAllByText(/Madison is ready|First check|alerts are missing|no alerts yet/);
+    open();
+    const last = await at(4, 'The last step');
+    expect(await within(last).findByLabelText('Loading the last step')).toBeTruthy();
+    expect(claims()).toEqual([]);
+    fail();
+    expect(await screen.findByText(problem)).toBeTruthy();
+    expect(claims()).toEqual([]);
+    expect((screen.getByRole('button', { name: 'Open Madison' }) as HTMLButtonElement).disabled).toBe(false);
+    vi.mocked(fetch).mockImplementation(fetchNow);
+    press('Retry');
+    await at(4, 'Your alerts are missing');
+  });
+
+  it.each([
+    ['may only read', { mayWrite: false }, {}, 'Allow changes'],
+    ['may write, with no ad account chosen', { mayWrite: true }, {}, 'Change'],
+    ['may write, with an ad account chosen', { mayWrite: true }, { state: 'connected', customerId: '123', name: 'Acme Ads' }, null],
+  ] as const)(
+    'a refusal by rights names the button of the page that connects Zernio again: a login that %s',
+    async (_, login, google, button) => {
+      zernioLogin = { state: 'connected', workspaceName: 'Acme', connectedBy: 'u1', ...login };
+      outcomes = { connect: 'no_ad_account' };
+      const none = { state: 'missing', customerId: null, name: null } as const;
+      base = live({ cloud: true, complete: false, ads: [ads('google', { ...none, ...google }), ads('meta', none)] });
+      window.history.replaceState(null, '', '/setup?step=connect');
+      const fetchNow = vi.mocked(fetch).getMockImplementation()!;
+      vi.mocked(fetch).mockImplementation(async (input, init) =>
+        init?.method === 'POST' && String(input).endsWith('/connect')
+          ? Response.json({ error: 'Your login may not do this.', details: { zernioPage: 'rights' } }, { status: 409 })
+          : fetchNow(input, init),
+      );
+      open();
+      await vi.waitFor(() => expect(keysRead).toBeGreaterThan(0));
+      await new Promise((done) => setTimeout(done, 50));
+      if (button) await screen.findByText(button, { selector: 'button' });
+      press('Connect Meta Ads');
+      const says = await screen.findByText(/^Your login may not do this\./);
+      expect(says.textContent).toBe(
+        `Your login may not do this.${button ? ` Or press “${button}” and connect Zernio again with all rights.` : ''}`,
+      );
+    },
+  );
 
   it('self-hosted, shows on the first step what came of the way to Zernio, and opens there when it was skipped before', async () => {
     outcomes = { connect: 'skipped' };
@@ -752,6 +986,25 @@ describe('the set-up as a story', () => {
       expect(document.body.textContent).not.toMatch(/log in|key/i);
       press('Open Madison');
       await vi.waitFor(() => expect(load).toHaveBeenCalledWith('/'));
+    });
+
+    it('keeps a person on the step of the brain whose login goes meanwhile, until they skip it', async () => {
+      outcomes = { connect: 'done' };
+      open();
+      await at(2, 'Teach Madison your company');
+      let looks = 0;
+      setupAnswer = () => ((looks += 1), Response.json(answer()));
+      for (const over of [NO_MODEL, {}, NO_MODEL]) {
+        base = live(over);
+        looks = 0;
+        window.dispatchEvent(new Event('focus'));
+        await vi.waitFor(() => expect(looks).toBeGreaterThan(0));
+        await act(() => new Promise((shown) => setTimeout(shown, 20)));
+        await at(2, 'Teach Madison your company');
+      }
+      press('Skip');
+      await screen.findByRole('region', { name: /Choose your starter alerts$/ });
+      expect(outcomes.brain).toBe('skipped');
     });
 
     it('takes a person who stopped at the step of the model to the alerts, also from its old address', async () => {

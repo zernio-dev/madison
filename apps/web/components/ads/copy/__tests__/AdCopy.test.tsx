@@ -45,7 +45,7 @@ describe('AdCopy', () => {
     const headlines = within(screen.getByRole('group', { name: 'Headlines' }));
     expect(headlines.getByText('23/30')).toBeTruthy();
     const over = headlines.getByText('40/30');
-    expect(over.className).toContain('text-danger');
+    expect(over.querySelector('[data-mark="error"]')).toBeTruthy();
     expect(over.getAttribute('title')).toBe('40 of 30 characters, 10 over the limit');
     expect(headlines.getByText('1 over the limit')).toBeTruthy();
   });
@@ -136,7 +136,7 @@ describe('AdCopy', () => {
       ],
     };
     render(<AdCopy model={meta} />);
-    expect(screen.getByText('130/125').className).toContain('text-warning');
+    expect(screen.getByText('130/125').querySelector('[data-mark="warning"]')).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: /Preview feed ad/ }));
     expect(within(screen.getByRole('figure', { name: 'Feed ad preview' })).getByText('Sign up')).toBeTruthy();
   });

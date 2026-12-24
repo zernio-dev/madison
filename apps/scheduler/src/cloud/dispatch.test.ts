@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
-import { dispatchSweeps, sweepMessages, type CloudWorkspace } from './dispatch';
-import { sweepMessageSchema, type SweepMessage } from './queue';
+import { dispatchSweeps, planRound, sweepMessages, type CloudWorkspace } from './dispatch';
+import { sweepMessageSchema, type PlannedMessage } from './queue';
 import { dueKinds, hourStartOf } from './sweep-kinds';
 
 const DEFAULTS = { timeZone: 'UTC', hourly: '7 * * * *', daily: '20 6 * * *', weekly: '40 6 * * 1' };
@@ -59,32 +59,130 @@ const workspace = (id: string, overrides: Partial<CloudWorkspace> = {}): CloudWo
   id,
   schedules: DEFAULTS,
   accounts: [
-    { customerId: '111', enabled: true },
-    { customerId: 'act_222', enabled: true },
+    { customerId: '111', enabled: true, lastCheckAt: null },
+    { customerId: 'act_222', enabled: true, lastCheckAt: at('2026-12-21T04:07:00Z') },
   ],
   ...overrides,
 });
 
 describe('sweepMessages', () => {
-  it('makes one message per enabled ad account of each workspace with a sweep due, and each passes the check', () => {
+  it('makes a message for the hourly check of each enabled ad account, and one for its longer checks, and each passes the check', () => {
     const messages = sweepMessages(
       [
         workspace('acme'),
-        workspace('bikes', { accounts: [{ customerId: '333', enabled: false }] }),
+        workspace('bikes', { accounts: [{ customerId: '333', enabled: false, lastCheckAt: null }] }),
         workspace('quiet', { schedules: { ...DEFAULTS, hourly: null, daily: null, weekly: null } }),
       ],
       at('2026-12-21T06:00:00Z'),
     );
-    expect(messages).toEqual([
-      { v: 1, workspaceId: 'acme', customerId: '111', hour: '2026-12-21T06:00:00.000Z', kinds: ['hourly', 'daily', 'weekly'] },
-      { v: 1, workspaceId: 'acme', customerId: 'act_222', hour: '2026-12-21T06:00:00.000Z', kinds: ['hourly', 'daily', 'weekly'] },
+    const common = { v: 1, workspaceId: 'acme', hour: '2026-12-21T06:00:00.000Z' };
+    const both = (customerId: string, lastCheckAt: Date | null) => [
+      { message: { ...common, customerId, kinds: ['hourly'] }, lastCheckAt },
+      { message: { ...common, customerId, kinds: ['daily', 'weekly'] }, lastCheckAt },
+    ];
+    expect(messages).toEqual([...both('111', null), ...both('act_222', at('2026-12-21T04:07:00Z'))]);
+    for (const { message } of messages) expect(sweepMessageSchema.parse(message)).toEqual(message);
+  });
+});
+
+describe('planRound', () => {
+  const hour = at('2026-12-21T05:00:00Z');
+  const due = (workspaceId: string, lastCheckAt: Date | null, kinds: ('hourly' | 'daily' | 'weekly')[] = ['hourly']) => ({
+    message: { v: 1 as const, workspaceId, customerId: '1', hour: hour.toISOString(), kinds },
+    lastCheckAt,
+  });
+  const plan = (all: ReturnType<typeof due>[], now = hour, before?: number[]) =>
+    planRound(all, { hour, now, before }).messages.map(({ message, delaySeconds }) => [message.workspaceId, delaySeconds] as const);
+  const many = (count: number, kinds?: ('hourly' | 'daily' | 'weekly')[]) =>
+    Array.from({ length: count }, (_, index) => due(`w${index}`, null, kinds));
+
+  it('gives each hourly check its own delay, the longest wait first, and the daily ones after all of them', () => {
+    const all = [
+      due('a', at('2026-12-21T04:10:00Z')),
+      due('b', at('2026-12-21T03:10:00Z'), ['daily', 'weekly']),
+      due('b', at('2026-12-21T03:10:00Z')),
+      due('c', null),
+      due('d', at('2026-12-21T04:20:00Z'), ['daily']),
+    ];
+    expect(plan(all)).toEqual([
+      ['c', 0],
+      ['b', 10],
+      ['a', 20],
+      ['b', 30],
+      // The daily and the weekly check of `b` take two places.
+      ['d', 100],
     ]);
-    for (const message of messages) expect(sweepMessageSchema.parse(message)).toEqual(message);
+  });
+
+  it('goes on with the daily checks in the hours after, each time after the hourly ones, and behind those of the hours before', () => {
+    const daily = plan([...many(200), ...many(200, ['daily'])]).slice(200);
+    const minutesOf = (delay: number) => Math.floor(delay / 60) % 60;
+    // 200 hourly checks take the first 33 minutes of each hour.
+    for (const [, delay] of daily) expect([minutesOf(delay) >= 33, minutesOf(delay) < 55]).toEqual([true, true]);
+    expect(daily.at(-1)![1]).toBeLessThan(6 * 3600);
+    for (let index = 1; index < daily.length; index += 1) expect(daily[index]![1] - daily[index - 1]![1]).toBeGreaterThanOrEqual(35);
+    // An hour later the ones of a second time zone wait until the first ones are through.
+    const second = plan([...many(200), ...many(3, ['daily'])], hour, [0, 200]).slice(200);
+    expect(second[0]![1]).toBe(daily.at(-1)![1] + 35 - 3600);
+    // What was due long before is through.
+    expect(plan(many(1, ['daily']), hour, [90, 0, 0])).toEqual([['w0', 0]]);
+  });
+
+  it('holds no message back for longer than Cloudflare allows', () => {
+    const daily = plan([...many(900), ...many(900, ['daily', 'weekly'])])
+      .slice(900)
+      .map(([, delay]) => delay);
+    expect(Math.max(...daily)).toBeLessThanOrEqual(12 * 3600);
+    // They share the hours: no more of them come at one moment.
+    for (let index = 1; index < daily.length; index += 1) expect(daily[index]! - daily[index - 1]!).toBeGreaterThanOrEqual(40);
+  });
+
+  it('says when the daily checks of one hour need the place of the first checks', () => {
+    const fits = (count: number) => planRound([...many(count), ...many(count, ['daily'])], { hour, now: hour }).fits;
+    expect([fits(250), fits(260)]).toEqual([true, false]);
+    // Also a few of them, after so many hourly ones that these leave no time.
+    const few = (hourly: number) => planRound([...many(hourly), ...many(2, ['daily'])], { hour, now: hour }).fits;
+    expect([few(288), few(290)]).toEqual([true, false]);
+  });
+
+  it('leaves about 20 seconds between two ad accounts of one workspace, and gives the place between to others', () => {
+    expect(plan([due('a', null), due('a', null), due('b', null), due('a', null), due('c', null)])).toEqual([
+      ['a', 0],
+      ['b', 10],
+      ['a', 20],
+      ['c', 30],
+      ['a', 40],
+    ]);
+  });
+
+  it('leaves that space also at the end of the round, where the ad accounts of one workspace come last', () => {
+    const waited = (id: string, index: number) => due(id, new Date(hour.getTime() - 3_600_000 + index));
+    const all = [...many(250), ...Array.from({ length: 50 }, (_, index) => waited('big', index))];
+    const times = plan(all).flatMap(([id, delay]) => (id === 'big' ? [delay] : []));
+    expect(times.at(-1)).toBeLessThanOrEqual(55 * 60);
+    for (let index = 1; index < times.length; index += 1) expect(times[index]! - times[index - 1]!).toBeGreaterThanOrEqual(20);
+    // Each place has one check.
+    expect(new Set(plan(all).map(([, delay]) => delay)).size).toBe(300);
+    // More ad accounts than fit with this space: they share the hour.
+    const alone = plan(Array.from({ length: 330 }, () => due('big', null))).map(([, delay]) => delay);
+    expect(new Set(alone).size).toBe(330);
+    expect(Math.max(...alone)).toBeLessThanOrEqual(55 * 60);
+  });
+
+  it('ends 55 minutes after the start of the hour, also when it begins late', () => {
+    const last = (now?: Date) => Math.max(...plan(many(1000), now).map(([, delay]) => Number(delay)));
+    expect(last()).toBeLessThanOrEqual(55 * 60);
+    expect(last(at('2026-12-21T05:10:00Z'))).toBeLessThanOrEqual(45 * 60);
+    expect(last(at('2026-12-21T06:10:00Z'))).toBe(0);
+    // The daily checks keep their time too, also in the hours after: a cron that is ten minutes late takes ten minutes off each delay.
+    const daily = (now?: Date) => plan([...many(200), ...many(200, ['daily'])], now).slice(200);
+    const late = daily(at('2026-12-21T05:10:00Z'));
+    expect(late).toEqual(daily().map(([id, delay]) => [id, delay - 600]));
   });
 });
 
 describe('dispatchSweeps', () => {
-  const logger = () => ({ info: vi.fn(), error: vi.fn() });
+  const logger = () => ({ info: vi.fn(), warn: vi.fn(), error: vi.fn() });
   /** The two reads of a database with these workspaces. */
   const reads = (all: CloudWorkspace[]) => ({
     listIds: async () => all.map(({ id }) => id),
@@ -93,7 +191,7 @@ describe('dispatchSweeps', () => {
 
   it('sends the messages in batches of 100 at most', async () => {
     const many = Array.from({ length: 120 }, (_, index) => workspace(`w${index}`));
-    const batches: SweepMessage[][] = [];
+    const batches: PlannedMessage[][] = [];
     const result = await dispatchSweeps({
       ...reads(many),
       queue: { sendBatch: async (messages) => void batches.push([...messages]) },
@@ -102,7 +200,26 @@ describe('dispatchSweeps', () => {
     });
     expect(batches.map((batch) => batch.length)).toEqual([100, 100, 40]);
     expect(result).toEqual({ sent: 240, failed: 0 });
-    expect(new Set(batches.flat().map((message) => message.hour))).toEqual(new Set(['2026-12-21T05:00:00.000Z']));
+    expect(new Set(batches.flat().map(({ message }) => message.hour))).toEqual(new Set(['2026-12-21T05:00:00.000Z']));
+  });
+
+  it('says in one line that the hour is too short for the round, and only then', async () => {
+    const warned = async (accounts: number) => {
+      const log = logger();
+      const all = Array.from({ length: accounts / 2 }, (_, index) => workspace(`w${index}`));
+      const { sent } = await dispatchSweeps({
+        ...reads(all),
+        queue: { sendBatch: async () => undefined },
+        now: at('2026-12-21T05:00:00Z'),
+        logger: log,
+      });
+      expect(sent).toBe(accounts);
+      return log.warn.mock.calls;
+    };
+    expect(await warned(330)).toEqual([]);
+    expect(await warned(332)).toEqual([
+      [expect.stringContaining('The hour is too short'), { hour: '2026-12-21T05:00:00.000Z', hourly: 332, daily: 0 }],
+    ]);
   });
 
   it('tries a refused batch three times, then logs it and still sends the next one', async () => {
@@ -179,10 +296,10 @@ describe('dispatchSweeps', () => {
       return { result, steps, log };
     };
 
-    it('queues each page before it reads the next one', async () => {
+    it('reads all pages before it sends the first message: the order of the round needs all of them', async () => {
       const { result, steps } = run({});
       expect(await result).toEqual({ sent: 500, failed: 0 });
-      expect(steps).toEqual(['read 100', 'sent 100', 'sent 100', 'read 100', 'sent 100', 'sent 100', 'read 50', 'sent 100']);
+      expect(steps).toEqual(['read 100', 'read 100', 'read 50', ...Array(5).fill('sent 100')]);
     });
 
     it('queues the other pages when one cannot be read, and then fails', async () => {

@@ -76,7 +76,7 @@ export type { MadisonAccountChange as AccountChange, MadisonStateRow as StateRow
 export type { MadisonSweepKind as SweepKind, MadisonSweepTrigger as SweepTrigger, MadisonSweepStatus as SweepStatus };
 export type { MadisonSweepReport as SweepReport };
 
-/** Why a check was skipped on a sweep: a rule of the check, or the status automation, is not on the account or is off (`rule-missing`), Zernio cannot run any of its rules on this account (`not-available`), Madison does not make its rule now and none is there (`not-made`), Madison adds its rules by itself soon (`rule-comes`) or when it may change rules (`rule-waits`), its last run failed or missed its slot, or the check cannot be judged yet. */
+/** Why a check was skipped on a sweep: a rule of the check, or the status automation, is not on the account or is off (`rule-missing`), Zernio cannot run any of its rules on this account (`not-available`), Madison does not make its rule now and none is there (`not-made`), Madison adds its rules by itself soon (`rule-comes`) or when it may change rules (`rule-waits`), its rule is new and did not run yet (`first-run`), its last run failed or missed its slot, or the check cannot be judged yet. */
 export type RuleSkipReason =
   | 'read-failed'
   | 'rule-missing'
@@ -84,6 +84,7 @@ export type RuleSkipReason =
   | 'not-made'
   | 'rule-comes'
   | 'rule-waits'
+  | 'first-run'
   | 'run-failed'
   | 'run-stale';
 
@@ -324,6 +325,10 @@ export interface RuleCheckState {
   /** Which of the check's rules this is (`rank` for budget-limited's second); null for its main rule. */
   variant?: string | null;
   ruleId: string;
+  /** When Zernio made the rule: one that is new has no run yet. */
+  madeAt?: string;
+  /** What the rule judges is what Madison wrote for the settings of now. Missing or false: a person can have changed it. */
+  asMade?: boolean;
   /** The account time at which a daily rule first runs each day, as Zernio has it. Missing for a rule with no such time. */
   runsAt?: string;
   /**
@@ -572,6 +577,8 @@ export interface CheckStatus {
   /** Why the check did not run, in words; null when it ran. */
   reason: string | null;
   lastRunAt: string | null;
+  /** Of `not-set-up`: Madison made every alert of the check, so a person turned one off or deleted it in Zernio. */
+  gone?: true;
 }
 
 /** A source the latest finished run of `kind` could not read; `reason` is in words, for the Checks card. */

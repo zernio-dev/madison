@@ -31,12 +31,17 @@ const FEED_KINDS = 'alert,brief,weekly';
 export function FeedTab({
   data,
   state,
+  askedReport = null,
+  onAskedShown,
   onChange,
   onOpenCampaign,
   onCheck,
 }: {
   data: FeedResponse;
   state: FeedState;
+  /** The write-up of the report to open, in place of the newest one. */
+  askedReport?: string | null;
+  onAskedShown?: () => void;
   onChange: (patch: Partial<FeedState>) => void;
   onOpenCampaign: (campaignId: string, platform: MadisonPlatform) => void;
   /** Lists the open problems of a check in the Signals tab. */
@@ -82,6 +87,8 @@ export function FeedTab({
         {stream.data ? (
           <StreamList
             page={stream.data}
+            askedReport={askedReport}
+            onAskedShown={onAskedShown}
             problems={problems.data?.items}
             pager={stream.pager}
             filtered={isNarrowed(filters, { ...DEFAULT_FILTERS, kind: FEED_KINDS })}

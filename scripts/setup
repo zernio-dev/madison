@@ -1302,11 +1302,13 @@ typed_folder() {
 }
 
 # The command that the web app shows when there is a new version. {version} is the place of its tag. A clone has a tag or main; empty for
-# any other branch, and when setup does not know how this folder was made: the page then shows the guide.
+# any other branch, when setup does not know how this folder was made, and for a command that needs Node on a computer that has none
+# (`curl | sh` installs without it): the page then shows the guide.
 update_command() {
   local folder branch get code=0
   folder="$(typed_folder "$PWD")" || return 0
   if [ -f .madison-release ]; then
+    command -v npx > /dev/null 2>&1 || return 0
     if [ "$PWD" = "$HOME/madison" ]; then folder=''; else folder=" --dir $folder"; fi
     echo "npx @zernio/madison@latest update$folder"
   elif [ -e .git ]; then
@@ -1356,7 +1358,7 @@ if [ -z "$only_company" ]; then
       [ "${image_user:-1000}" = 1000 ] || [ "${MADISON_UID:-}" = "$image_user" ] || stop "the published images are for the user 1000, and you are the user $image_user. These files have no sources to build them: install from a clone (docs/user/self-hosting.md), or set MADISON_UID=$image_user when images for your user are on this computer."
     elif [ -f .madison-release ] && [ ! -f compose.build.yaml ]; then
       # The marker says: made by `npx @zernio/madison`. A marker of another version means that an update stopped halfway.
-      stop "the files of this folder are of two releases ($(cat .madison-release) and $version): an update stopped halfway. Run it again: npx @zernio/madison update$([ "$PWD" = "$HOME/madison" ] || printf " --dir '%s'" "$PWD")"
+      stop "the files of this folder are of two releases ($(cat .madison-release) and $version): an update stopped halfway. Run it again: npx @zernio/madison@latest update$([ "$PWD" = "$HOME/madison" ] || printf " --dir '%s'" "$PWD")"
     elif [ "${image_user:-1000}" != 1000 ]; then
       build='the published ones are for the user 1000'
     elif env -u GIT_DIR -u GIT_WORK_TREE git symbolic-ref -q HEAD > /dev/null 2>&1 ||
@@ -1471,6 +1473,10 @@ name_can_be_written() {
     [ ! -d "$company" ] || [ -z "$(find "$company" -mindepth 1 -maxdepth 1 ! -name .DS_Store)" ]
   fi
 }
+
+# Before the first question. Not only its name: a Mac without Apple's developer tools has a `git` that does nothing but ask to install them.
+git --version > /dev/null 2>&1 ||
+  stop 'the program `git` is missing. Madison keeps your company folder in a git repository. Install git (on a Mac: xcode-select --install), then run this again.'
 
 # ---- The questions: the Claude login, the company's name, the ports
 
@@ -1698,7 +1704,6 @@ if [ -e "$company/.git" ] || [ -L "$company/.git" ]; then
     folder_problems="${folder_problems}$company has no branch $main with a commit, and Madison does not start without it"$'\n'
   }
 else
-  command -v git > /dev/null || stop 'this needs git.'
   # The folder itself when $company is a link to it.
   if [ -d "$company" ]; then
     place="$(cd "$company" && pwd -P)"

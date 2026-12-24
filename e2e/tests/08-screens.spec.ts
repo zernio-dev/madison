@@ -1,7 +1,7 @@
 import { expect, test, type Locator, type Page } from '@playwright/test';
 
 import { openAccountMenu } from '../lib/account-menu';
-import { fake, GOOGLE_CONNECTION, META_CONNECTION, usual } from '../lib/fake';
+import { fake, GOOGLE_CONNECTION, META_CONNECTION, UNKNOWN_KEY, usual } from '../lib/fake';
 import { CONTINUE, ACCOUNTS_PAGE, adsRow, chooseAdAccount, openPicker, readOnBrainMap, step, storyStep } from '../lib/flow';
 import {
   BRAIN_CHAT,
@@ -14,6 +14,7 @@ import {
   seedManyProblems,
   seedMonitoring,
   seedOwnChecks,
+  seedReport,
 } from '../lib/seed';
 import { freshMadison, sql } from '../lib/stack';
 import { expectProfilePicture, shot, signInWith } from '../lib/ui';
@@ -59,6 +60,10 @@ test('sign-in', async () => {
   await page.goto('/');
   await expect(page.getByRole('heading', { name: 'Log in to Madison' })).toBeVisible();
   await shot(page, 'sign-in');
+  // A field that is wrong: its edge is black and twice as wide, with the words under it.
+  await signInWith(page, UNKNOWN_KEY);
+  await expect(page.locator('#sign-in-problem')).toContainText('This key was not accepted');
+  await shot(page, 'sign-in-wrong-key');
 });
 
 test('set-up: the first view, the picker, the ad account chosen, and each step of the story', async () => {
@@ -234,11 +239,28 @@ test('Monitoring, the lists Changes, Keywords, Runs and History', async () => {
   await page.getByRole('tab', { name: 'Changes' }).click();
   await expect(page.getByRole('row').filter({ hasText: 'marketing.team@example.com' })).toBeVisible({ timeout: 60_000 });
   await shot(page, 'monitoring-changes', { whole: true });
+  // Two more runs, with the longest name and the longest states: they fit in their columns.
+  await page.route('**/api/jobs?*', async (route) => {
+    const response = await route.fetch();
+    const { items, total } = await response.json();
+    const more = ['invalid-result', 'not-accepted'].map((status, index) => ({
+      ...items[0],
+      id: `${index}`.repeat(24),
+      kind: 'keyword-audit',
+      reason: 'stale',
+      candidates: 12,
+      status,
+      costUsd: 0.42,
+    }));
+    await route.fulfill({ response, json: { items: [...more, ...items], total: total + more.length } });
+  });
   for (const name of ['Keywords', 'Runs']) {
     await page.getByRole('tab', { name }).click();
     await page.waitForLoadState('networkidle');
+    if (name === 'Runs') await expect(page.getByText('Keyword audit').first()).toBeVisible();
     await shot(page, `monitoring-${name.toLowerCase()}`, { whole: true });
   }
+  await page.unrouteAll({ behavior: 'ignoreErrors' });
   await page.getByRole('tab', { name: 'Signals' }).click();
   await page.getByRole('button', { name: 'More on this list' }).click();
   await page.getByRole('menuitem', { name: 'History' }).click();
@@ -353,6 +375,34 @@ test('a chat with a question and an answer with a table', async () => {
   await page.waitForTimeout(5000);
   await expect(page.getByText(/Reconnecting to Madison/)).toHaveCount(0);
   await shot(page, 'chat-answer');
+  // The question before a delete. The keyboard does not start on its button.
+  // The menu of a row shows while the mouse is on the row.
+  const conversations = page.getByRole('complementary', { name: 'Conversations' });
+  await conversations.getByRole('button', { name: CHAT_TITLE, exact: true }).hover();
+  await conversations.getByRole('button', { name: `More for ${CHAT_TITLE}` }).click();
+  await expect(page.getByRole('menuitem', { name: 'Delete' })).toBeVisible();
+  await shot(page, 'chat-delete-menu', { only: 'desktop' });
+  await page.getByRole('menuitem', { name: 'Delete' }).click();
+  const question = page.getByRole('dialog');
+  await expect(question.getByRole('button', { name: 'Delete' })).toBeVisible();
+  await expect(question).toBeFocused();
+  await shot(page, 'chat-delete-question');
+  await question.getByRole('button', { name: 'Cancel' }).click();
+  await expect(question).toHaveCount(0);
+});
+
+test('a report, with its menu open', async () => {
+  const report = seedReport(await newSession('Click price'));
+  await page.goto(`/reports/${report}`);
+  await expect(page.getByText('Click price of the last 7 days').first()).toBeVisible({ timeout: 60_000 });
+  const entry = page.getByRole('menuitem', { name: 'Download PDF' });
+  // A click before the page's own code runs is lost: click again until the menu is there.
+  await expect(async () => {
+    if (!(await entry.isVisible())) await page.getByRole('button', { name: 'More actions' }).click({ timeout: 2_000 });
+    await expect(entry).toBeVisible({ timeout: 1_000 });
+  }).toPass({ timeout: 20_000 });
+  await shot(page, 'report-menu', { only: 'desktop' });
+  await page.keyboard.press('Escape');
 });
 
 test('the working mark: a conversation that loads, and a message on its way', async () => {
@@ -717,6 +767,44 @@ test('the Rules page', async () => {
   await expect(page.getByRole('link', { name: /Edit in Zernio/ }).first()).toBeVisible({ timeout: 60_000 });
   await page.waitForLoadState('networkidle');
   await shot(page, 'rules-checks-open');
+});
+
+test('the Rules page, with changes that wait for approval', async () => {
+  await page.route('**/api/rules', async (route) => {
+    const response = await route.fetch();
+    const rules = await response.json();
+    await route.fulfill({ response, json: { ...rules, items: rules.items.map((rule: object) => ({ ...rule, approval: 'ask' })) } });
+  });
+  const held = {
+    id: 'waits-1',
+    ruleId: RULES[0]!.id,
+    ruleName: 'Raise the budget of the best campaigns',
+    customerId: '1234567890',
+    platform: 'google',
+    approvers: ['owner@example.com'],
+    canDecide: true,
+    emailed: true,
+    expiresAt: '2026-12-31T09:00:00.000Z',
+    version: 'seen-1',
+    changes: [{ id: 'change-1', name: 'Example Brand Search', type: 'ads.set_budget', from: 50, to: 60, money: true, others: [] }],
+  };
+  await page.route('**/api/rules/approvals', (route) =>
+    route.fulfill({
+      json: {
+        items: [held, { ...held, id: 'waits-2', ruleName: 'Lower the budget of tired ads', canDecide: false, emailed: false }],
+        unread: [],
+        complete: true,
+      },
+    }),
+  );
+  await page.goto('/rules');
+  await expect(page.getByRole('region', { name: 'Waiting for approval' })).toBeVisible({ timeout: 60_000 });
+  await page.waitForLoadState('networkidle');
+  await shot(page, 'rules-waiting-for-approval');
+  await page.getByRole('button', { name: 'Approve' }).click();
+  await expect(page.getByRole('dialog')).toBeVisible();
+  await shot(page, 'rules-approve-question');
+  await page.unrouteAll({ behavior: 'ignoreErrors' });
 });
 
 test('Ad accounts', async () => {

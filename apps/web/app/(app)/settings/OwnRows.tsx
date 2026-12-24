@@ -21,7 +21,7 @@ import { KEY_TEXT } from './connection-states';
 import { Problem } from './Problem';
 
 /**
- * Settings is in black and white. The forms of the model and of the Claude login are the ones of the set-up, which keeps its colours, so
+ * Settings is in black and white. The forms of the model and of the Claude login are the ones of the set-up, which has a few colours, so
  * inside the rows of Settings the colours with a meaning are the ones of the text.
  */
 export const BLACK_AND_WHITE = {
@@ -181,7 +181,6 @@ export function OwnModel({
           icon={<ProviderTile provider={runs} />}
           title={PROVIDER_LABELS[runs]}
           label="Model in use"
-          mono
           tight
           // With no answer of the agent nobody knows whether its settings name a model.
           detail={id ?? (status?.agent ? 'Default model' : null)}
@@ -213,7 +212,6 @@ export function OwnModel({
         return (
           <ConnectionRow
             key={provider}
-            mono
             tight
             icon={<ProviderTile provider={provider} />}
             title={row?.title ?? `${PROVIDER_LABELS[provider]} login`}
@@ -227,7 +225,6 @@ export function OwnModel({
       })}
       <ConnectionRow
         key="claude"
-        mono
         tight
         icon={<ProviderTile provider="claude" />}
         title={claudeOnKey ? 'Anthropic API key' : 'Claude login'}
@@ -267,7 +264,6 @@ function ZernioState({
     <ConnectionRow
       icon={<PlatformTile platform="zernio" glyph={Plug} />}
       title="Zernio"
-      mono
       detail={describeKey(status)}
       // The pill says the state, and the button beside it what to do.
       text={status?.source === 'reconnect' ? { ...text, label: 'Login ended' } : text}
@@ -281,6 +277,8 @@ function ZernioState({
 function ZernioWays({ status, text }: { status: ZernioKeyStatus; text: StateText }) {
   const { problem, save, connect, words, fixed, typing, busy, leaving, startTyping, cancel } = useZernioKeyChange(status, 'settings');
   const stored = status.source === 'stored';
+  // What is in use works, so another login is only a way that is there.
+  const works = stored || status.source === 'login';
   const { part: field, button: keyButton } = useOpenFocus<HTMLInputElement>(typing && !fixed);
   const key = (
     <Button
@@ -297,7 +295,7 @@ function ZernioWays({ status, text }: { status: ZernioKeyStatus; text: StateText
     </Button>
   );
   const login = words ? (
-    <Button key="login" type="button" size="sm" variant={stored ? 'ghost' : 'outline'} loading={leaving} onClick={() => void connect()}>
+    <Button key="login" type="button" size="sm" variant={works ? 'ghost' : 'outline'} loading={leaving} onClick={() => void connect()}>
       {words}
     </Button>
   ) : null;

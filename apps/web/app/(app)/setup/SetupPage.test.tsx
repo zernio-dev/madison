@@ -604,21 +604,21 @@ describe('SetupPage', () => {
   it('offers to try again when the state cannot be read, and Monitoring on a first run only; it never leaves by itself', async () => {
     answer({ message: 'broken' }, 500);
     open();
-    expect(await screen.findByText("Madison couldn't read its set-up.")).toBeTruthy();
+    expect(await screen.findByText('Madison could not load your set-up.')).toBeTruthy();
     expect(leftFor()).toEqual([]);
     expect(skipCookie()).toBe(false);
     fireEvent.click(screen.getByRole('button', { name: 'Open Monitoring' }));
     expect(h.load).toHaveBeenCalledWith('/');
     cleanup();
     open(page({ firstRun: false }));
-    expect(await screen.findByText("Madison couldn't read its set-up.")).toBeTruthy();
+    expect(await screen.findByText('Madison could not load your set-up.')).toBeTruthy();
     expect(screen.queryByRole('button', { name: 'Open Monitoring' })).toBeNull();
   });
   it('stays on a first run reached through the tab after a failed look: the next look gets its chance', async () => {
     const client = new QueryClient();
     answer({ message: 'broken' }, 500);
     const { unmount } = open(undefined, client);
-    await screen.findByText("Madison couldn't read its set-up.");
+    await screen.findByText('Madison could not load your set-up.');
     unmount();
     answer(setup({ complete: false, attention: true, zernio: 'no_key' }));
     open(undefined, client);
@@ -650,6 +650,21 @@ describe('SettingsView', () => {
     expect(screen.queryByText(/Madison.s (checks|rules)/)).toBeNull();
     expect(screen.queryByLabelText('Claude token')).toBeNull();
     expect(fetchMock.mock.calls.some(([url]) => String(url).includes('/checks'))).toBe(false);
+  });
+});
+
+describe('a set-up that another window can finish', () => {
+  it('asks the server for its frame when the person comes back, only until it is finished', async () => {
+    answer(setup());
+    const { unmount } = open(page({ firstRun: true }));
+    await screen.findByRole('heading', { name: 'Set up Madison' });
+    h.router.refresh.mockClear();
+    fireEvent.focus(window);
+    expect(h.router.refresh).toHaveBeenCalledTimes(1);
+    unmount();
+    open(page({ firstRun: false }));
+    fireEvent.focus(window);
+    expect(h.router.refresh).toHaveBeenCalledTimes(1);
   });
 });
 

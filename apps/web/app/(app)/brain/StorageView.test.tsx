@@ -152,8 +152,16 @@ describe('the storage of a cloud brain', () => {
     expect(dialog.getByText(/Not every file was searched for links/)).toBeTruthy();
   });
 
+  it('says that an import of another person runs, with nothing to do', async () => {
+    storage = { ...ANSWER, bytes: MB, importing: [{ id: 'e'.repeat(64), done: 1500, total: 4200, running: true }] };
+    show();
+    expect(await screen.findByText('An import is running: 1,500 of 4,200 files are in the brain.')).toBeTruthy();
+    expect(screen.queryByText(/not finished|Import the same zip again/)).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Keep the brain as it is' })).toBeNull();
+  });
+
   it('says that an import is not finished, and lets a person keep the brain as it is', async () => {
-    storage = { ...ANSWER, bytes: MB, importing: [{ id: 'f'.repeat(64), done: 1500, total: 4200 }] };
+    storage = { ...ANSWER, bytes: MB, importing: [{ id: 'f'.repeat(64), done: 1500, total: 4200, running: false }] };
     show();
     expect(
       await screen.findByText(notice(/An import is not finished: 1,500 of 4,200 files are in the brain\. Import the same zip again/)),

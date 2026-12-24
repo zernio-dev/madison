@@ -8,8 +8,8 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
-  readdirSync,
   readFileSync,
+  readdirSync,
   realpathSync,
   renameSync,
   rmSync,
@@ -434,6 +434,30 @@ test('setup writes the command of the update that fits how the folder was made',
   assert.deepEqual(words.stdout.split('\n').slice(0, -1), ['@zernio/madison@latest', 'update', '--dir', c.dir]);
 });
 
+test('with no Node, the files of a release give no command of the update, which needs it: the page shows the guide', (t) => {
+  const c = install(t, { env: null });
+  // The published images are for the user 1000.
+  writeFileSync(join(c.root, 'bin/id'), '#!/bin/sh\necho 1000\n', { mode: 0o755 });
+  // Every program of this computer, but for the ones of Node.
+  const tools = join(c.root, 'tools');
+  mkdirSync(tools);
+  for (const folder of process.env.PATH.split(':').filter((one) => one && existsSync(one)))
+    for (const name of readdirSync(folder))
+      if (!/^(node|npm|npx|corepack)$/.test(name) && !existsSync(join(tools, name)))
+        try {
+          symlinkSync(join(folder, name), join(tools, name));
+        } catch {
+          // The name is there already, as a link to nothing.
+        }
+  writeFileSync(
+    join(c.dir, '.madison-release'),
+    `${/MADISON_VERSION:-([0-9.]+)/.exec(readFileSync(join(c.dir, 'compose.yaml'), 'utf8'))[1]}\n`,
+  );
+  const { status, said } = c.run(null, ['--yes', '--no-start'], { PATH: `${join(c.root, 'bin')}:${tools}` });
+  assert.equal(status, 0, said);
+  assert.equal(update(c), null);
+});
+
 // The published images are for the user 1000. Another user says in the environment that images for them are there.
 for (const user of [1000, 1001])
   test(`the default folder of a release needs no --dir, as the user ${user}`, (t) => {
@@ -443,7 +467,10 @@ for (const user of [1000, 1001])
       join(c.dir, '.madison-release'),
       `${/MADISON_VERSION:-([0-9.]+)/.exec(readFileSync(join(c.dir, 'compose.yaml'), 'utf8'))[1]}\n`,
     );
-    const { status, said } = c.run(null, ['--yes', '--no-start'], { HOME: c.root, MADISON_UID: String(user) });
+    const { status, said } = c.run(null, ['--yes', '--no-start'], {
+      HOME: c.root,
+      ...(user === 1000 ? {} : { MADISON_UID: String(user) }),
+    });
     assert.equal(status, 0, said);
     assert.equal(update(c), 'npx @zernio/madison@latest update');
   });

@@ -5,15 +5,9 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { childEnv } from '../src/guard.ts'
+import { GEMINI_DEFAULT_MODEL } from '../src/runtime/gemini-base.ts'
 import { geminiFromEnv } from '../src/runtime/gemini-env.ts'
-import {
-  GEMINI_CLI_VERSION,
-  GEMINI_DEFAULT_MODEL,
-  geminiEnv,
-  geminiSettings,
-  GEMINI_POLICY,
-  writeGeminiHome,
-} from '../src/runtime/gemini-config.ts'
+import { GEMINI_CLI_VERSION, geminiEnv, geminiSettings, GEMINI_POLICY, writeGeminiHome } from '../src/runtime/gemini-config.ts'
 import type { McpServerConfig } from '@anthropic-ai/claude-agent-sdk'
 import { type HeldCall, McpProxy, THREAD_HEADER } from '../src/mcp-proxy.ts'
 import { Store } from '../src/store.ts'
@@ -693,6 +687,18 @@ test("a CLI error's text: details first, an API error with its code and status, 
       /unregistered callers\. \{"code":403,"status":"PERMISSION_DENIED","reasons":\[\]\}$/,
       true,
     ],
+    [
+      {
+        error: {
+          code: 429,
+          status: 'RESOURCE_EXHAUSTED',
+          message: 'You exceeded your current quota. Please retry in 34s.',
+          details: [{ violations: [{ quotaId: 'GenerateRequestsPerDayPerProjectPerModel-FreeTier' }, { quotaId: 'not a name' }, null] }],
+        },
+      },
+      /"reasons":\[\],"limits":\["GenerateRequestsPerDayPerProjectPerModel-FreeTier"\]\}$/,
+      false,
+    ],
     [{}, /^the Gemini session did not start: Internal error$/, false],
     [[{ error: { code: 429 } }], /Internal error: \[\{"error":\{"code":429\}\}\]$/, false],
   ]
@@ -919,6 +925,7 @@ test('the Gemini runtime from the env: only on gemini, only with the proxy; GEMI
     return Response.json(answer)
   }) as unknown as typeof fetch
   const fromPage = geminiFromEnv({ MADISON_PROVIDER: 'gemini' }, cfg, log, fetchImpl)!
+  assert.equal(GEMINI_DEFAULT_MODEL, 'gemini-3.8-flash')
   assert.equal(fromPage.host.model, GEMINI_DEFAULT_MODEL)
   // The page's model, when GEMINI_MODEL is not set; GEMINI_MODEL wins.
   let chosen: string | null = 'gemini-page'

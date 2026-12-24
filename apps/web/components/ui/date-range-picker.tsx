@@ -7,6 +7,7 @@ import { DisabledReason } from '@/components/ui/disabled-reason';
 import { FilterRowTrigger } from '@/components/ui/filter-panel';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
 import { RangeCalendar, type DayRange } from '@/components/ui/range-calendar';
+import { ErrorMark } from '@/components/ui/marks';
 import { cn } from '@/libs/design-system';
 
 export interface DateRangePreset {
@@ -99,7 +100,7 @@ export function DateRangePicker({
               Apply
             </Button>
           </DisabledReason>
-          {picked && reason ? <p className="mt-2 text-center text-2xs text-danger">{reason}</p> : null}
+          {picked && reason ? <p className="mt-2 text-center text-2xs text-foreground"><ErrorMark />{reason}</p> : null}
           {caption ? <p className="mt-2 text-center text-2xs text-muted-foreground">{caption}</p> : null}
         </div>
       </PopoverContent>

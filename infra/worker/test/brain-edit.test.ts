@@ -158,9 +158,9 @@ test('a chat run edits a copy of the brain; the changes in the four folders are 
   assert.equal(run.status, 'idle');
   assert.equal(run.staged.length, 3);
   assert.equal(run.version, (staged[0]!.payload as { version: string }).version);
-  // Its last words go with it: the app shows them for a build that has no file.
-  assert.ok(run.last.every(({ type }) => type === 'error' || type === 'assistant.message'));
-  assert.ok(run.last.length <= 5);
+  // Its turns and its last words go with it: the app shows them for a build that has no file, or that failed.
+  assert.ok(run.last.every(({ type }) => ['user.message', 'error', 'assistant.message', 'turn.completed'].includes(type)));
+  assert.deepEqual(run.last.at(-1), { type: 'turn.completed', payload: { status: 'success', result: null } });
   const taken = await h.workspace.stagedBrain('chat-1');
   assert.ok(taken.ok);
   assert.deepEqual(new Map(taken.files).get('knowledge/new.md'), text('new\n'));
@@ -178,6 +178,13 @@ test('a chat run edits a copy of the brain; the changes in the four folders are 
   assert.equal(committed.sha, null, 'a version of the brain, not a git commit');
   assert.equal(committed.version, 'v-1');
   assert.equal((await h.workspace.stagedBrain('chat-1')).ok, false, 'nothing is left to publish');
+  // One line of the log says where the time went: numbers only.
+  const steps = ['sandbox asked', 'sandbox up', 'sandbox ready', 'brain copied', 'folder ready', 'agent started', 'first word'];
+  const line = new RegExp(
+    `^run [\\w-]+: ms from its start: ${steps.map((step) => `${step} \\d+`).join(', ')}; brain: \\d+ files, \\d+ bytes$`,
+  );
+  assert.equal(h.logs.filter((one) => line.test(one)).length, 1);
+  assert.equal(h.logs.filter((one) => one.includes('ms from its start')).length, 1);
 });
 
 test('a decision names the staged set of the card: for another one, the card gets the set as it is now', async () => {
@@ -430,6 +437,21 @@ test("a staged removal is laid on the next run's copy, and a copy or a read that
   await hung.h.settle();
   assert.ok(hung.h.logs.some((l) => /no writable brain copy \(brain copy took too long\)/.test(l)));
   assert.deepEqual(hung.h.socket.turns(), ['running', 'done'], 'the run goes on with the read-only brain');
+});
+
+test('a page that is not plain text is not kept, and the chat names it', async () => {
+  const { h, bucket, sandbox } = brainHarness();
+  await brainIn(bucket, { 'knowledge/a.md': 'one\n' });
+  h.container.programs = [edits(sandbox, { 'knowledge/a.md': 'two\n', 'knowledge/b.md': 'a\0b' })];
+  await h.send('chat-1', 'edit');
+  await h.settle();
+  const said = h.socket.texts().join('\n');
+  assert.match(said, /Not kept: knowledge\/b\.md\. A page of the brain must be plain UTF-8 text\./);
+  assert.doesNotMatch(said, /too many wait already/);
+  assert.deepEqual(
+    (await readChatStaged(bucket, WS, 'chat-1'))!.entries.map(({ path }) => path),
+    ['knowledge/a.md'],
+  );
 });
 
 test("a run's changed file that cannot be read in time is skipped; a staging that fails is the chat's notice", async () => {
@@ -750,12 +772,14 @@ test('the Brain step gets the paths and states, with no diff', async () => {
   await brainIn(bucket, { 'knowledge/a.md': 'one\n' });
   h.container.programs = [edits(sandbox, { 'knowledge/a.md': 'two\n' })];
   assert.deepEqual(await h.workspace.brainRun('chat-1'), { ok: true, status: 'queued', staged: [], version: null, last: [] });
-  await h.send('chat-1', 'edit');
+  // Of the message only its start: it says that the turn built the brain.
+  await h.send('chat-1', `/company-brain https://shop.example/ ${'x'.repeat(5_000)}`);
   await h.settle();
   const run = await h.workspace.brainRun('chat-1');
   assert.ok(run.ok);
   const { last, version, ...rest } = run;
   assert.ok(Array.isArray(last) && version);
+  assert.deepEqual(last[0], { type: 'user.message', payload: { text: '/company-brain https://shop.example/ xxx' } });
   assert.deepEqual(rest, {
     ok: true,
     status: 'idle',
@@ -768,9 +792,10 @@ test("the chat's card keeps its event under the row limit: past the budget, a no
   const shown = cardFiles([file('a.md', 1_500_000), file('b.md', 300_000), file('c.md', 200_000), file('d.md', 10)]);
   assert.deepEqual(
     shown.map((f) => f.diff.length),
-    [1_500_000, 300_000, shown[2]!.diff.length, 10],
+    [shown[0]!.diff.length, 300_000, 200_000, 10],
   );
-  assert.match(shown[2]!.diff, /diff left out/);
+  // The big one gives way, also when it comes first.
+  assert.match(shown[0]!.diff, /diff left out/);
   // A diff of quotes counts as JSON counts it (each one escaped).
   const quoted = cardFiles([file('a.md', 0), { ...file('q.md', 0), diff: '"'.repeat(1_000_000) }]);
   assert.match(quoted[1]!.diff, /diff left out/);

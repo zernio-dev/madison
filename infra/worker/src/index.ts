@@ -704,6 +704,10 @@ export class WorkspaceObject extends DurableObject<Env> implements WorkspaceLimi
   async scopeAgain(token: string) {
     return this.core.scopeAgain(token);
   }
+
+  async noteCall(token: string) {
+    return this.core.noteCall(token);
+  }
   async holdBody(token: string, bytes: number): Promise<number | 'no room' | null> {
     return this.core.holdBody(token, bytes);
   }
@@ -756,6 +760,9 @@ export class WorkspaceObject extends DurableObject<Env> implements WorkspaceLimi
   async noteModelRefusal(token: string, message: string | null): Promise<void> {
     return this.core.noteModelRefusal(token, message);
   }
+  async busyModel(token: string): Promise<string | null> {
+    return this.core.busyModel(token);
+  }
 }
 
 /** The Zernio MCP server of the sandboxes (and its API version, for the chats' staged ad changes). */
@@ -792,6 +799,7 @@ export class OutboundHook extends WorkerEntrypoint<Env, HookProps> {
       host: {
         scopeOf: (token) => host.scopeOf(token),
         scopeAgain: (token) => host.scopeAgain(token),
+        noteCall: (token) => host.noteCall(token),
         holdBody: (token, bytes) => host.holdBody(token, bytes),
         releaseBody: (token, id, kept) => host.releaseBody(token, id, kept),
         useApproval: (token, toolName, input) => host.useApproval(token, toolName, input),
@@ -809,6 +817,7 @@ export class OutboundHook extends WorkerEntrypoint<Env, HookProps> {
         releaseSearches: (token, held, used) => host.releaseSearches(token, held, used),
         noteStagedChange: (token, changeId) => host.noteStagedChange(token, changeId, staging),
         noteModelRefusal: (token, message) => host.noteModelRefusal(token, message),
+        busyModel: (token) => host.busyModel(token),
       },
       // The tokens of an answer (and its web searches) are counted when its body ends, after this request's response started.
       waitUntil: (promise) => this.ctx.waitUntil(promise),

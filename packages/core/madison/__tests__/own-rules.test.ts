@@ -25,7 +25,7 @@ vi.mock('../repositories/own-rules.repository', async (original) => ({
   },
 }));
 
-import { hasRuleWithMadisonName, ownRuleIdsForSweep, readOwnRuleIds } from '../services/read-own-rules';
+import { ruleWithMadisonName, ownRuleIdsForSweep, readOwnRuleIds } from '../services/read-own-rules';
 import { planAccountRules, syncAccountRules } from '../services/sync-rules';
 import { assertOnlyTells, newRule, newStatusAutomation } from '../services/create-own-rule';
 
@@ -177,12 +177,12 @@ describe("Madison's rules known by id", () => {
     const live = liveAccount(config);
     const { api } = fakeZernio(live);
     const all = new Set([...live.rules, ...live.automations].map(({ id }) => id));
-    expect(await hasRuleWithMadisonName({ config, client: api })).toBe(true);
-    expect(await hasRuleWithMadisonName({ config, client: api, known: all })).toBe(false);
+    expect(await ruleWithMadisonName({ config, client: api })).toEqual(expect.any(String));
+    expect(await ruleWithMadisonName({ config, client: api, known: all })).toBeNull();
     // A copy that a create made but Zernio never confirmed: Madison does not know its id.
     const copy = fakeZernio({ ...live, rules: [...live.rules, storedOf(madisonRules(config)[0].body, { id: 'unknown-copy' })] });
-    expect(await hasRuleWithMadisonName({ config, client: copy.api, known: all })).toBe(true);
-    expect(await hasRuleWithMadisonName({ config, client: fakeZernio({}).api, known: new Set() })).toBe(false);
+    expect(await ruleWithMadisonName({ config, client: copy.api, known: all })).toBe(madisonRules(config)[0].body.name);
+    expect(await ruleWithMadisonName({ config, client: fakeZernio({}).api, known: new Set() })).toBeNull();
   });
 
   it("adopts once: a rule that takes a Madison name later stays a person's, also when the first run found none", async () => {

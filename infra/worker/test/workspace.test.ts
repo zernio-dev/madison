@@ -1100,7 +1100,7 @@ test('with no key for its CLI, a chat says so at once: no sandbox, no CLI, the t
   assert.deepEqual(asked, [`${WS} codex`]);
   assert.equal(limited, 1, 'it is stored, so it takes a turn');
   assert.equal(h.socket.turns().at(-1), 'error');
-  assert.equal(h.socket.texts().at(-1), 'notice: Add your OpenAI API key in Settings.');
+  assert.equal(h.socket.texts().at(-1), 'notice: Madison has no OpenAI API key yet. The owner can add it in Settings.');
   assert.ok(!h.container.execs.some((e) => e.argv[0] === 'codex' || e.argv[0] === 'claude'), 'no CLI ran');
   assert.equal(h.container.running, false);
 });
@@ -1123,7 +1123,7 @@ test('a job of a workspace with no key says so: no sandbox starts, nothing is co
   const schema = { type: 'object', properties: {} };
   assert.deepEqual(await h.workspace.runJob('job-1', 'Check', schema), {
     status: 'failed',
-    error: 'Add your Gemini API key in Settings.',
+    error: 'Madison has no Gemini API key yet. The owner can add it in Settings.',
     plain: true,
   });
   assert.deepEqual([h.container.starts.length, h.limiterCalls.length], [0, 0]);
@@ -1531,6 +1531,7 @@ test("model calls: the run's own address only; the limiter's verdict; tokens cou
   assert.deepEqual(checks, [`${WS} 500`, `${WS} 500`], 'an address that is not the run is refused before the limiter');
   finish(0);
   await h.settle();
+  assert.equal(h.logs.filter((line) => /, first AI call \d+/.test(line)).length, 1, 'the log says when the first call was let through');
   await h.workspace.modelUsed(1234.4, { tokens: 5000, at: 9 });
   await h.workspace.modelUsed(0);
   await h.workspace.modelUsed(Number.NaN);

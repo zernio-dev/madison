@@ -1,6 +1,6 @@
 'use client';
 
-import { useRef } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useResizableWidth } from '@/components/ui/resize-handle';
 import { useMediaQuery } from '@/hooks/use-media-query';
 
@@ -20,6 +20,15 @@ const STAGED_SHOWN = '(min-width: 80rem)';
  */
 export function usePanelWidths() {
   const layoutRef = useRef<HTMLDivElement>(null);
+  // The menu that folds or opens gives the chat another width with no resize of the window: a new width draws the panels again.
+  const [, setLayoutWidth] = useState(0);
+  useEffect(() => {
+    const layout = layoutRef.current;
+    if (!layout) return;
+    const observer = new ResizeObserver(() => setLayoutWidth(layout.clientWidth));
+    observer.observe(layout);
+    return () => observer.disconnect();
+  }, []);
   const stagedShown = useMediaQuery(STAGED_SHOWN);
   const roomForPanels = () => (layoutRef.current?.clientWidth ?? Number.POSITIVE_INFINITY) - CHAT_MIN_WIDTH;
   const conversations = useResizableWidth({

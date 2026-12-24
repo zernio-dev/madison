@@ -8,6 +8,8 @@ import { SETUP_KEY } from '../setup/use-setup';
 import { ModelNotice } from './ModelNotice';
 import { ModelPanel } from './ModelPanel';
 
+const toast = vi.hoisted(() => Object.assign(vi.fn(), { getToasts: () => [], dismiss: vi.fn() }));
+vi.mock('sonner', () => ({ toast }));
 vi.mock('next/navigation', () => ({
   usePathname: () => '/',
   useRouter: () => ({ push: vi.fn(), replace: vi.fn(), refresh: vi.fn() }),
@@ -90,6 +92,7 @@ beforeEach(() => {
 });
 afterEach(() => {
   cleanup();
+  toast.mockClear();
   vi.unstubAllGlobals();
 });
 
@@ -125,6 +128,21 @@ describe('the panel of the model in a hosted workspace', () => {
     expect(outerSubmit).not.toHaveBeenCalled();
     await act(() => new Promise((done) => setTimeout(done, 30)));
     expect(onReady).toHaveBeenCalledOnce();
+    expect(toast).not.toHaveBeenCalled();
+  });
+
+  it('says that a key is saved and not checked, as the panel closes', async () => {
+    saveKey = () => {
+      setup = setupOf(READY);
+      return Response.json({ ...keys(), checked: false });
+    };
+    show();
+    await type();
+    await waitFor(() => expect(onReady).toHaveBeenCalledOnce());
+    expect(toast).toHaveBeenCalledExactlyOnceWith(
+      'Saved. Madison could not check this key. The first chat shows if it works.',
+      expect.anything(),
+    );
   });
 
   it('stays with the reason when the key is refused, and keeps nothing of the key', async () => {
@@ -254,6 +272,22 @@ describe('the bar over Monitoring', () => {
     await act(() => queryClient.refetchQueries({ queryKey: SETUP_KEY }));
     await waitFor(() => expect(screen.queryByText(TITLE)).toBeNull());
     expect((screen.getByLabelText('Anthropic API key') as HTMLInputElement).value).toBe('half-typed');
+  });
+
+  it.each([
+    ['that is refused', { zernio: 'wrong_key' }],
+    ['that a self-hosted Madison does not have', { cloud: undefined, zernio: 'no_key' }],
+  ] as const)('leaves the place to the bar of a Zernio key %s', async (_, over) => {
+    setup = setupOf(over);
+    const queryClient = client();
+    render(
+      <QueryClientProvider client={queryClient}>
+        <ModelNotice />
+      </QueryClientProvider>,
+    );
+    await waitFor(() => expect(queryClient.getQueryData(SETUP_KEY)).toBeTruthy());
+    await act(() => new Promise((done) => setTimeout(done, 20)));
+    expect(screen.queryByText(TITLE)).toBeNull();
   });
 
   it('tells a member who adds it, with no button', async () => {

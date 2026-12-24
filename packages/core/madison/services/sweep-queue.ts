@@ -1,5 +1,7 @@
 import { ApiError } from '@madison/core/api/errors';
 import { ErrorCodes } from '@madison/core/api/error-codes';
+import { logger } from '@madison/core/logger';
+import { reportError } from '@madison/errors';
 import { getDb } from '@madison/core/db';
 import { momentText } from '../../limits/retry-time';
 import { activeCompanyConfig, activeWorkspaceId } from '../active-workspace';
@@ -8,7 +10,9 @@ import { nextSweepByHand } from '../repositories/ended-sweeps';
 import { firstCheckKey, giveSweepOrderBack, orderKey, readSweepOrders, sweepTurn, takeSweepOrder } from '../repositories/sweep-orders';
 import { findLatestSweepsPerKind } from '../repositories/sweeps.repository';
 import { loginNeeded } from '../setup/contract';
+import { nextRunsNow } from '../setup/next-runs';
 import { readModelLogin } from '../setup/read-setup';
+import type { CheckRefusal } from './check-refusal';
 import { requireModel } from './require-model';
 import type { SweepKind } from '../types';
 import { requireActiveWorkspace } from '../workspace-active';
@@ -38,7 +42,25 @@ export function setCloudSweepQueue(queue: SendOrders | null): void {
 
 const HOUR_MS = 3_600_000;
 const KIND: Record<SweepKind, string> = { hourly: 'hourly', daily: 'daily', weekly: 'weekly' };
-const notNow = (message: string) => new ApiError({ code: ErrorCodes.INVALID_RESOURCE_STATE, status: 409, message });
+const ACCOUNT_LABEL: Record<MadisonPlatform, string> = { google: 'Google Ads', meta: 'Meta Ads' };
+const notNow = (message: string, reason?: CheckRefusal) =>
+  new ApiError({ code: ErrorCodes.INVALID_RESOURCE_STATE, status: 409, message, ...(reason && { details: { reason } }) });
+
+/** What a person can do while no check is planned. */
+const byHandAt = (places: Date[]): string => {
+  const [first] = [...places].sort((a, b) => a.getTime() - b.getTime());
+  return first ? ` You can start one again at ${momentText(first)}.` : '';
+};
+
+/** For a check of every ad account, or of those of `platform`, when nobody chose one. */
+export const noAccountToCheck = (platform?: MadisonPlatform): ApiError =>
+  notNow(`Madison has no ${platform ? ACCOUNT_LABEL[platform] : 'ad'} account to check. Choose one.`, 'no-account');
+
+/** The planned one is the only promise that is always true: with none (the schedule is off) nothing is said. */
+function nextByItself(kind: SweepKind, now: Date): string {
+  const at = nextRunsNow(now)[kind];
+  return at ? ` The next one starts by itself at ${momentText(new Date(at))}.` : '';
+}
 
 /** The runs that a page waits for: on each platform the one that started at `since` or later. */
 export interface SweepsToWaitFor {
@@ -64,30 +86,42 @@ export async function queueSweep({
   platform?: MadisonPlatform;
   now?: Date;
 }): Promise<SweepsToWaitFor> {
+  const accounts = (activeCompanyConfig().accounts ?? []).filter((account) => !platform || account.platform === platform);
+  if (accounts.length === 0) throw noAccountToCheck(platform);
+  const on = accounts.filter(({ enabled }) => enabled !== false);
+  if (on.length === 0)
+    throw notNow(
+      platform
+        ? `Your ${ACCOUNT_LABEL[platform]} account is switched off in Madison.`
+        : 'All your ad accounts are switched off in Madison.',
+      'off',
+    );
   if (!send)
     throw new ApiError({
       code: ErrorCodes.TEMPORARILY_UNAVAILABLE,
       status: 503,
-      message: 'No check can start by hand right now. The next one runs by itself.',
+      message: reportError({
+        where: 'run a check by hand',
+        error: 'no queue is bound',
+        text: `Madison could not start this check. This is on our side.${nextByItself(kind, now)}`,
+        log: (line) => logger.error(line),
+      }).text,
     });
-  const accounts = (activeCompanyConfig().accounts ?? []).filter((account) => !platform || account.platform === platform);
-  if (accounts.length === 0) throw notNow('Choose an ad account first.');
-  const on = accounts.filter(({ enabled }) => enabled !== false);
-  if (on.length === 0) throw notNow('No ad account is switched on.');
   // The consumer drops the order of a workspace that staff stopped: the person hears it here.
   await requireActiveWorkspace();
   // The daily and the weekly check end in Madison's review, which the workspace's own model writes.
   const workspaceId = activeWorkspaceId();
   if (kind !== 'hourly') {
     await requireModel({ workspaceId });
-    if (loginNeeded(await readModelLogin())) throw notNow(`The ${KIND[kind]} check needs the API key of your model. Add it in Settings.`);
+    if (loginNeeded(await readModelLogin()))
+      throw notNow(`The ${KIND[kind]} check needs an AI key: Madison writes a review with it.`, 'no-key');
   }
 
   const db = getDb();
   const orders = await readSweepOrders(db, workspaceId);
   const free: Array<{ customerId: string; platform: MadisonPlatform; since: Date; order: string }> = [];
+  const places: Date[] = [];
   const known: Array<{ platform: MadisonPlatform; since: Date }> = [];
-  const full: Date[] = [];
   for (const { customerId, platform: of } of on) {
     const { latest } = await findLatestSweepsPerKind(db, { workspaceId, customerId });
     const turn = sweepTurn({ last: latest[kind], order: orders[orderKey(kind, customerId)], now });
@@ -95,15 +129,16 @@ export async function queueSweep({
       known.push({ platform: of, since: turn.since });
       continue;
     }
-    const next = await nextSweepByHand(db, { workspaceId, customerId, kind, now });
-    if (next) full.push(next);
-    else free.push({ customerId, platform: of, since: turn.since, order: turn.order });
+    const place = await nextSweepByHand(db, { workspaceId, customerId, kind, now });
+    if (place) {
+      places.push(place);
+      continue;
+    }
+    free.push({ customerId, platform: of, since: turn.since, order: turn.order });
   }
   if (free.length === 0) {
     if (known.length > 0) return firstOf(known);
-    throw notNow(
-      `The ${KIND[kind]} check ran at least twice in the last 20 hours. You can start one again at ${momentText(full.sort((a, b) => a.getTime() - b.getTime())[0] ?? now)}, if no planned one runs before then.`,
-    );
+    throw notNow(`This check ran twice in the last 20 hours.${nextByItself(kind, now) || byHandAt(places)}`, 'ran-enough');
   }
   const hour = new Date(Math.floor(now.getTime() / HOUR_MS) * HOUR_MS);
   const taken: typeof free = [];

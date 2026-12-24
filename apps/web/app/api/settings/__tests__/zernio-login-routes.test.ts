@@ -262,15 +262,16 @@ describe('the way back', () => {
     expect(h.exchange).toHaveBeenCalledOnce();
   });
 
-  it('ends a login whose person Zernio does not name, and says failed after any error', async () => {
+  it('ends a login whose person Zernio does not name, and says whose side it was on', async () => {
     const { state, cookie } = await begin();
     const failed = '/settings?zernio=failed';
     h.identity.mockResolvedValue(null);
     expect((await back({ code: 'code-1', state }, cookie)).to).toBe(failed);
     expect(h.end).toHaveBeenCalledExactlyOnceWith(TOKENS, expect.anything());
     h.identity.mockResolvedValue(IDENTITY);
+    // Zernio had given the access.
     h.connect.mockRejectedValue(new Error('no database'));
-    expect((await back({ code: 'code-1', state }, cookie)).to).toBe(failed);
+    expect((await back({ code: 'code-1', state }, cookie)).to).toBe('/settings?zernio=not-saved');
     h.exchange.mockResolvedValue({ ok: false, why: 'refused' });
     expect((await back({ code: 'code-1', state }, cookie)).to).toBe(failed);
   });
@@ -313,10 +314,14 @@ describe('the way back of a login that went on to connect the workspace', () => 
   });
 
   it('a no at Zernio, no right to ads, or an error opens the set-up with the reason, and never goes to Zernio again', async () => {
-    // An owner of before is not told that the workspace is new; a new person still is.
+    // An owner of before is not told that the workspace is new; a new person still is. The page that they asked for stays, and an invite comes first.
     for (const [to, landing] of [
-      ['/join?next=%2Frules', '/setup?zernio=denied'],
+      ['/join', '/setup?zernio=denied'],
+      ['/join?next=%2Frules', '/setup?next=%2Frules&zernio=denied'],
+      ['/join?invite=abc&next=%2Frules', '/join?invite=abc&next=%2Frules'],
       ['/setup?welcome=new', '/setup?welcome=new&zernio=denied'],
+      // The page that they asked for stays in the address.
+      ['/setup?next=%2Frules&welcome=new', '/setup?next=%2Frules&welcome=new&zernio=denied'],
     ] as const) {
       const refused = goOn(to);
       expect((await back({ error: 'access_denied', state: refused.state }, refused.cookie)).to).toBe(landing);
@@ -330,7 +335,7 @@ describe('the way back of a login that went on to connect the workspace', () => 
     }
     h.connect.mockRejectedValue(new Error('no database'));
     const failed = goOn();
-    expect((await back({ code: 'code-1', state: failed.state }, failed.cookie)).to).toBe('/setup?welcome=new&zernio=failed');
+    expect((await back({ code: 'code-1', state: failed.state }, failed.cookie)).to).toBe('/setup?welcome=new&zernio=not-saved');
   });
 
   it('is of the person and the workspace of the login', async () => {
@@ -346,6 +351,8 @@ describe('the way back of a login that went on to connect the workspace', () => 
     for (const bad of ['//evil.example', '/\\evil.example', 'https://evil.example', '', `/${'a'.repeat(1600)}`])
       expect(landingOf(bad)).toBe('/');
     expect(landingOf('/join?next=%2Fchat')).toBe('/join?next=%2Fchat');
+    // Too long for the cookie: the page that the person asked for goes, and what the login says stays.
+    expect(landingOf(`/setup?next=${'a'.repeat(1600)}&welcome=new`)).toBe('/setup?welcome=new');
   });
 });
 

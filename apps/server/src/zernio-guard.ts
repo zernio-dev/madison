@@ -323,7 +323,13 @@ const SCOPED_RULES: readonly { write: RegExp; key: string; when: (value: unknown
 const plainKey = (key: string): string => key.replace(/[_-]/g, '').toLowerCase()
 
 /** `why` is null for a text with more JSON than is looked at. A server may read JSON out of a text, so what is in it counts as if it was sent plain. */
-function refusedArgument(name: string, value: unknown, at = ''): { key: string; why: keyof typeof REFUSED_REASON | null } | null {
+function refusedArgument(
+  name: string,
+  value: unknown,
+  at = '',
+  depth = 0,
+): { key: string; why: keyof typeof REFUSED_REASON | null } | null {
+  if (depth > MAX_DEPTH) return { key: at, why: null }
   if (typeof value === 'string' && /^\s*[[{"]/.test(value)) {
     if (hasMoreValues(value, MAX_VALUES)) return { key: at, why: null }
     let inner: unknown
@@ -337,11 +343,11 @@ function refusedArgument(name: string, value: unknown, at = ''): { key: string; 
       }
       return null
     }
-    return refusedArgument(name, inner, at)
+    return refusedArgument(name, inner, at, depth + 1)
   }
   if (Array.isArray(value)) {
     for (const item of value) {
-      const found = refusedArgument(name, item, at)
+      const found = refusedArgument(name, item, at, depth + 1)
       if (found) return found
     }
     return null
@@ -352,7 +358,7 @@ function refusedArgument(name: string, value: unknown, at = ''): { key: string; 
     const rule = Object.hasOwn(ARGUMENT_RULES, plain) ? ARGUMENT_RULES[plain] : undefined
     if (rule?.when(inner)) return { key, why: rule.why }
     if (SCOPED_RULES.some((scoped) => scoped.key === plain && scoped.write.test(name) && scoped.when(inner))) return { key, why: 'deletes' }
-    const found = refusedArgument(name, inner, key)
+    const found = refusedArgument(name, inner, key, depth + 1)
     if (found) return found
   }
   return null

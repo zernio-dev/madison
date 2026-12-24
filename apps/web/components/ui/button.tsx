@@ -17,10 +17,9 @@ const buttonVariants = cva(
         brand: "bg-coral text-white hover:bg-coral-hover not-disabled:active:brightness-90",
         outline: "border border-input bg-card text-foreground hover:bg-muted not-disabled:active:bg-foreground/10 aria-pressed:border-foreground aria-pressed:bg-secondary look-v2:hover:bg-accent look-v2:disabled:not-aria-busy:border-[hsl(var(--border-subtle))]",
         ghost: "text-foreground hover:bg-muted not-disabled:active:bg-foreground/10 look-v2:hover:bg-accent",
-        /** A remove or revoke action that should not shout: danger text, a danger tint on hover. */
-        "ghost-danger": "text-danger hover:bg-danger-subtle hover:text-danger not-disabled:active:bg-danger-subtle look-v2:hover:bg-accent",
         link: "text-coral-text underline-offset-4 hover:underline not-disabled:active:opacity-70 look-v2:text-brand-text look-v2:hover:text-brand-hover look-v2:underline look-v2:underline-offset-2",
-        destructive: "bg-danger-solid text-white hover:bg-danger-solid/90 not-disabled:active:brightness-90 look-v2:disabled:not-aria-busy:bg-[hsl(var(--fill-active))]",
+        /** A button that deletes or ends something: its words and its question say so, not a colour. */
+        destructive: "bg-coral-solid text-white hover:bg-coral-text not-disabled:active:brightness-90 look-v2:bg-primary look-v2:text-primary-foreground look-v2:hover:bg-brand-hover look-v2:disabled:not-aria-busy:bg-[hsl(var(--fill-active))]",
       },
       size: {
         sm: "h-8 px-3 text-xs [:where(&)_svg]:size-3.5 look-v2:h-(--size-control-sm) look-v2:px-2 look-v2:text-sm look-v2:[:where(&)_svg]:size-4",

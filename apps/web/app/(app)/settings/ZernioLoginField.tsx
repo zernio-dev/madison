@@ -10,13 +10,20 @@ import {
   ZERNIO_CONNECT_RESULTS,
   type ZernioConnectFrom,
   type ZernioConnectResult,
+  ZERNIO_ADS_WRITE,
+  ZERNIO_BOTH_FOR_ALERTS,
+  ZERNIO_BOTH_WRITE,
+  ZERNIO_FOR_ALERTS,
+  ZERNIO_KEEPS_ALL,
 } from '@madison/core/madison/setup/cloud-keys-contract';
 
 import { ZernioLogo } from '@/components/shell/ZernioLogo';
 import { Button } from '@/components/ui/button';
 import { Callout, type CalloutTone } from '@/components/ui/callout';
+import { AlertTriangle, ErrorCircle, Info } from '@/components/ui/icons';
 import { SavedMark } from '@/components/ui/saved-mark';
 import { WaitStatus } from '@/components/ui/wait-status';
+import { ErrorMark } from '@/components/ui/marks';
 import { useWait } from '@/hooks/use-wait';
 
 import { useStopsRules } from '../rules/StopAutomatic';
@@ -39,24 +46,28 @@ const RESULTS: Record<ZernioConnectResult, { tone: CalloutTone; text: string; in
   'kept-key': { tone: 'info', text: 'Nothing changed: Madison works with your API key.' },
   'no-ads': {
     tone: 'warning',
-    text: 'Nothing changed: Madison got no access to your accounts and ads. Try again, and leave “Ads” and “Accounts and profiles” on.',
+    text: `Nothing changed: Madison got no access to your accounts and ads. Try again, and ${ZERNIO_KEEPS_ALL}.`,
   },
   'other-workspace': {
     tone: 'warning',
     text: 'Nothing changed: this Madison works with the ad accounts and rules of another Zernio workspace. Connect again with that one, or contact support to change the workspace.',
   },
-  denied: { tone: 'info', text: 'You did not finish at Zernio. Nothing changed.' },
+  denied: { tone: 'info', text: 'You did not finish at Zernio. Nothing changed. Connect again when you are ready.' },
   expired: { tone: 'warning', text: 'That took too long, or it started in another browser. Nothing changed. Try again.' },
   failed: { tone: 'danger', text: 'Zernio did not answer as it should. Try again in a minute.' },
-  'not-owner': { tone: 'warning', text: 'Only an owner of the workspace can connect Zernio.' },
+  'not-saved': {
+    tone: 'danger',
+    text: 'Zernio gave the access, but Madison could not save it. This is on our side. Try again in a minute.',
+  },
+  'not-owner': { tone: 'warning', text: 'Only an owner of the workspace can connect Zernio. Ask an owner.' },
   'other-account': {
     tone: 'warning',
-    text: 'Zernio is not connected: you used another Zernio account than the one that you logged in with.',
+    text: 'Zernio is not connected: you used another Zernio account than the one that you logged in with. Connect again with that account.',
   },
   renewed: { tone: 'success', text: 'Zernio is connected.' },
   'still-read-only': {
     tone: 'warning',
-    text: 'Madison still cannot change your ads. Press “Allow changes”, and turn on the right to spend your ad budget on Zernio’s page.',
+    text: `Madison still may only read in Zernio. On Zernio’s page, ${ZERNIO_BOTH_WRITE}.`,
   },
 };
 
@@ -74,8 +85,8 @@ export function ZernioConnectNotice({ inSetup = false }: { inSetup?: boolean }) 
   const pathname = usePathname();
   const params = useSearchParams();
   const result = useResult();
-  // The set-up shows the connected workspace itself: only what did not work has a sentence there.
-  if (!result || (inSetup && (result === 'stored' || result === 'renewed'))) return null;
+  // The set-up shows the connected workspace itself, and says what a login that may only read cannot do: only the rest has a sentence there.
+  if (!result || (inSetup && (result === 'stored' || result === 'renewed' || result === 'still-read-only'))) return null;
   const close = () => {
     const rest = new URLSearchParams(params?.toString());
     rest.delete('zernio');
@@ -90,17 +101,31 @@ export function ZernioConnectNotice({ inSetup = false }: { inSetup?: boolean }) 
   // The set-up has a step around it; over the open app it is a bar.
   if (!inSetup) return <NoticeBar tone={tone} title={inSettings ? `${text} ${inSettings}` : text} action={action} />;
   return (
-    <Callout tone={tone} action={action}>
+    <Callout
+      icon={tone === 'info' ? Info : tone === 'warning' ? AlertTriangle : ErrorCircle}
+      role={tone === 'info' ? 'status' : 'alert'}
+      className="look-v2:text-foreground"
+      action={action}
+    >
       {text}
     </Callout>
   );
 }
 
+/** When Madison changes ads, for a person who is asked for the right to. */
+const ONLY_WHEN = 'only when you approve, or by a rule that you set to automatic.';
+
+/** For an owner who connects Zernio: what to choose there, and what it is for. */
+export const NOT_CONNECTED = `On Zernio’s page, ${ZERNIO_ADS_WRITE}. Madison changes your ads ${ONLY_WHEN}`;
+
 const STATE_TEXT: Record<Exclude<CloudZernioLogin['state'], 'connected'>, string> = {
-  none: 'Madison reads your Google Ads and Meta ads through Zernio. On the next page, log in or make a Zernio account, and leave “Ads” and “Accounts and profiles” on.',
-  reconnect: 'The connection has ended. Chats and checks cannot read your ads until you connect again.',
+  none: NOT_CONNECTED,
+  reconnect: `The connection has ended. Chats and checks cannot read your ads until you connect again. ${ZERNIO_FOR_ALERTS}`,
   unavailable: 'Madison cannot use the connection right now. It tries again by itself. If this stays for an hour, connect again.',
 };
+
+/** Zernio refuses a login that is stored here. */
+export const NOT_TAKEN = 'Zernio does not accept this connection now, so Madison cannot read your ads.';
 
 /** The same for a member, who has no button: the state, and who acts. */
 const MEMBER_TEXT: typeof STATE_TEXT = {
@@ -122,9 +147,8 @@ function useConnectZernio(from: ZernioConnectFrom) {
   return { ...wait, connect };
 }
 
-/** What the right to change ads is for, where a person is asked for it. */
-export const CHANGES_WAIT =
-  'Madison makes its alerts in Zernio. It changes your ads only when you approve, or by a rule that you set to automatic.';
+/** What the right to change ads is for, where a person is asked for it. They were at Zernio's page, and either right can be the missing one. */
+export const CHANGES_WAIT = `Madison may only read in Zernio, so it cannot make its alerts: press “Allow changes” and ${ZERNIO_BOTH_WRITE} there. It changes your ads ${ONLY_WHEN}`;
 
 /** The way to Zernio's page for a login that may only read. In a step of the set-up it is the main button (StoryAction). */
 export function AllowChanges({ from, size, disabled = false }: { from: ZernioConnectFrom; size: 'sm' | 'lg'; disabled?: boolean }) {
@@ -141,18 +165,25 @@ export function AllowChanges({ from, size, disabled = false }: { from: ZernioCon
   );
 }
 
+/** Of a login that may only read, before the person who can change it, or beside who can. */
+export const CANNOT_MAKE_ALERTS = 'Madison can read your ads, but it cannot make alerts.';
+
 /**
  * Over the ad accounts of the set-up: the Zernio workspace that they are of, which the person picked on Zernio's page, and the two ways
  * back there. `mayPick`: to pick another workspace, until an ad account is chosen, because then Madison works in that workspace.
- * "Allow changes": the login may only read, and the rules of a later step need more. `busy`: an ad account is being saved.
+ * "Allow changes": the login may only read, and Madison's alerts need more. It is the main button until an ad account is chosen: then the
+ * step has its own. `busy`: an ad account is being saved.
  */
 export function ZernioWorkspaceRow({
   login: { workspaceName, mayWrite },
   mayPick,
+  isEmpty,
   busy,
 }: {
   login: CloudZernioLogin;
   mayPick: boolean;
+  /** Zernio said that this workspace has no login of an ad platform. */
+  isEmpty: boolean;
   busy: boolean;
 }) {
   const { waiting, problem, connect } = useConnectZernio('setup');
@@ -176,8 +207,22 @@ export function ZernioWorkspaceRow({
             Change
           </Button>
         ) : null}
-        {mayWrite ? null : <Button {...way('allow')}>Allow changes</Button>}
+        {mayWrite ? null : (
+          <Button {...way('allow')} variant={mayPick ? 'default' : 'outline'}>
+            Allow changes
+          </Button>
+        )}
       </div>
+      {isEmpty ? (
+        <p className="text-sm text-muted-foreground">
+          {workspaceName ?? 'This workspace'} has no ad account in Zernio yet. Connect one below, or change the workspace.
+        </p>
+      ) : null}
+      {mayWrite ? null : (
+        <p className="text-sm text-foreground">
+          {CANNOT_MAKE_ALERTS} Press “Allow changes” and {ZERNIO_BOTH_WRITE}.
+        </p>
+      )}
       {problem ? <Callout tone="danger">{problem}</Callout> : null}
     </div>
   );
@@ -189,12 +234,17 @@ export function OwnersLoginGoes({ name }: { name: string }) {
   return (
     <span className="mt-3 block space-y-2 text-foreground">
       <span className="block">
-        Madison uses {name}&apos;s Zernio login. Connect yours, or checks stop when they remove Madison at Zernio.
+        Madison uses {name}&apos;s Zernio login. Connect yours, or checks stop when they remove Madison at Zernio. {ZERNIO_FOR_ALERTS}
       </span>
       <Button type="button" size="sm" variant="outline" loading={waiting} onClick={() => void connect()}>
         Connect my Zernio
       </Button>
-      {problem ? <span className="block text-danger">{problem}</span> : null}
+      {problem ? (
+        <span role="alert" className="block text-foreground">
+          <ErrorMark />
+          {problem}
+        </span>
+      ) : null}
     </span>
   );
 }
@@ -260,8 +310,6 @@ export function ZernioLoginField({
   const { busy, problem, connect, disconnect, asksDisconnect, setAsksDisconnect, note, setNote, orphan, hasKey, stopsRules } =
     useZernioConnection({ keys, login, from: 'setup', onChange });
   const connected = login.state === 'connected';
-  // The notice over the step says why it is not connected: one sentence is enough.
-  const told = useResult() !== null && login.state === 'none';
   const { canChange } = keys;
   const stateText =
     login.state === 'connected'
@@ -287,21 +335,20 @@ export function ZernioLoginField({
         ) : (
           <p className="text-sm font-medium text-foreground">Zernio</p>
         )}
-        {login.state !== 'connected' && !told ? (
-          <p className={login.state === 'reconnect' ? 'text-sm text-danger' : 'text-sm text-muted-foreground'}>{stateText}</p>
+        {login.state !== 'connected' ? (
+          <p className={login.state === 'reconnect' ? 'text-sm text-foreground' : 'text-sm text-muted-foreground'}>{stateText}</p>
         ) : null}
-        {connected && !login.mayWrite ? (
+        {connected && (refused || !login.mayWrite) ? (
           <p className="text-sm text-muted-foreground">
-            Madison can read your ads, and cannot change them.
-            {canChange
-              ? ' To let it change them after you approve, press “Allow changes” and turn on the right to spend your ad budget on Zernio’s page.'
-              : null}
+            {refused ? NOT_TAKEN : 'Madison can read your ads, and cannot change them.'}
+            {canChange && !login.mayWrite ? ` ${ZERNIO_BOTH_FOR_ALERTS}` : null}
           </p>
         ) : null}
         {orphan ? (
           <Callout tone="warning">
             The person who connected Zernio is no owner of this workspace any more.{' '}
             {canChange ? 'Connect yours' : 'An owner must connect theirs'}, or checks stop when that person removes Madison at Zernio.
+            {canChange && login.mayWrite ? ` ${ZERNIO_FOR_ALERTS}` : null}
           </Callout>
         ) : null}
         {login.state === 'none' && hasKey && canChange ? (
@@ -328,16 +375,16 @@ export function ZernioLoginField({
         ) : (
           <div className="flex flex-wrap gap-2">
             <Button type="button" size="sm" variant={connected ? 'outline' : 'default'} loading={busy} onClick={() => void connect()}>
-              {login.state === 'none' ? 'Connect Zernio' : connected && !login.mayWrite ? 'Allow changes' : 'Connect again'}
+              {login.state === 'none'
+                ? 'Connect Zernio'
+                : orphan
+                  ? 'Connect yours'
+                  : connected && !login.mayWrite && !refused
+                    ? 'Allow changes'
+                    : 'Connect again'}
             </Button>
             {login.state === 'none' ? null : (
-              <Button
-                type="button"
-                size="sm"
-                variant="ghost-danger"
-                disabled={busy}
-                onClick={() => (setNote(null), setAsksDisconnect(true))}
-              >
+              <Button type="button" size="sm" variant="ghost" disabled={busy} onClick={() => (setNote(null), setAsksDisconnect(true))}>
                 Disconnect
               </Button>
             )}

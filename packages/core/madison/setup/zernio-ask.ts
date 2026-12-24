@@ -1,9 +1,20 @@
-import { relayedText } from '@madison/errors';
+import { reportError } from '@madison/errors';
 import { ApiError } from '@madison/core/api/errors';
 import { ErrorCodes } from '@madison/core/api/error-codes';
 import { logger } from '@madison/core/logger';
 import { type ZernioApi, ZernioApiError, type ZernioApiRequest, zernioApiKey, zernioV2 } from '../../zernio-api';
+import { tryAgainText } from '../../zernio-api/client';
+import { cloudMode } from '../install-mode';
+import { workspaceContext } from '../workspace-context';
+import type { ZernioPage } from './connect-contract';
 import { needsZernio } from './zernio-billing';
+
+/**
+ * The right can be missing in the login of Madison, or the person has it not in their Zernio workspace: Zernio does not say which. The page adds
+ * the other way out, where the person can go it (`rightsAgain`).
+ */
+export const NO_RIGHT = 'Zernio did not allow this for your Zernio login. Ask an owner of your Zernio workspace.';
+const NOT_ACCEPTED = 'Zernio did not accept this. Reload the page and try again.';
 
 /** Zernio asks the ad platform before it answers. */
 const TIMEOUT_MS = 45_000;
@@ -13,14 +24,36 @@ export const CONNECT_MS = 50_000;
 const PAUSE_S = 1;
 const LONGEST_PAUSE_S = 5;
 
+/** Zernio does not take the login or the key. A self-hosted Madison can have a key of its owner: that one is changed, not connected. */
+const ended = () =>
+  cloudMode()
+    ? 'Madison’s connection with Zernio does not work any more. Connect Zernio again.'
+    : 'Zernio does not accept Madison’s connection any more. Connect Zernio again, or change its key.';
+const atConnection = (): { zernioPage: ZernioPage } => ({ zernioPage: cloudMode() ? 'connection' : 'settings' });
+/** The place for a refusal by rights (`NO_RIGHT`). */
+export const rightsPage = (): ZernioPage => (cloudMode() ? 'rights' : 'settingsRights');
+
+/** Madison has nothing to ask Zernio with. */
+function noKey(): ApiError {
+  const code = ErrorCodes.TEMPORARILY_UNAVAILABLE;
+  // A self-hosted Madison holds no reason beside the key that is not there: never connected, ended, or away for a moment.
+  if (!cloudMode())
+    return new ApiError({
+      code,
+      status: 503,
+      message: 'Madison cannot use its connection with Zernio now. Check the connection, then try again.',
+      details: atConnection(),
+    });
+  const login = workspaceContext()?.zernioLogin;
+  if (login === 'unavailable')
+    return new ApiError({ code, status: 503, message: 'Madison cannot use its connection with Zernio right now. Try again in a minute.' });
+  const message = login === 'reconnect' ? ended() : 'Madison is not connected to Zernio yet. Connect Zernio first.';
+  return new ApiError({ code, status: 503, message, details: atConnection() });
+}
+
 function client(allMs?: number): ZernioApi {
   const key = zernioApiKey(process.env);
-  if (!key)
-    throw new ApiError({
-      code: ErrorCodes.TEMPORARILY_UNAVAILABLE,
-      status: 503,
-      message: 'Madison has no access to Zernio now. Check Zernio in Settings',
-    });
+  if (!key) throw noKey();
   return patient(zernioV2(key, process.env, { timeoutMs: TIMEOUT_MS }), allMs);
 }
 
@@ -80,42 +113,48 @@ function patient(zernio: ZernioApi, allMs?: number): ZernioApi {
   };
 }
 
+const plainCode = (code: string | undefined) => (code && /^[a-z0-9_]{1,64}$/i.test(code) ? code : undefined);
+
 /** One line for each refusal that a person gets. It has no id, no name and no text of Zernio. */
 export function logRefusal(refusal: { route?: string; ms?: number; status?: number; code?: string; reason?: string }): void {
-  const code = refusal.code && /^[a-z0-9_]{1,64}$/i.test(refusal.code) ? refusal.code : undefined;
-  logger.warn('[madison/setup] Zernio did not do what a person asked', { ...refusal, code });
+  logger.warn('[madison/setup] Zernio did not do what a person asked', { ...refusal, code: plainCode(refusal.code) });
 }
 
-/** Zernio's refusal in its own words when they are a plain sentence (`relayedText`), for the signed-in owner, who made the request. */
+function whatFailed({ reason, details }: ZernioApiError): string {
+  if (reason === 'timeout') return 'Zernio did not answer in time.';
+  if (reason === 'network') return 'Madison did not reach Zernio.';
+  if (reason === 'http' && (details.status ?? 0) >= 500) return 'Zernio has a problem now.';
+  return "Madison did not understand Zernio's answer.";
+}
+
+/** The sentence for a refusal that Madison does not know: what is certain, and the id with which support finds the code in the log. */
+export const notKnown = (where: string, code: string | undefined, text: string): string =>
+  reportError({ where, error: `Zernio's code: ${plainCode(code) ?? 'none'}`, text, log: (line) => logger.error(line) }).text;
+
+/** Zernio's refusal in Madison's words, for the signed-in owner, who made the request. What Zernio said is no text for a person: its code is in the log. */
 function relayed(error: unknown): unknown {
   if (!(error instanceof ZernioApiError)) return error;
-  const { status, code, said } = error.details;
+  const { status, code, retryAfterSeconds } = error.details;
   logRefusal({ ...failedCalls.get(error), status, code, reason: error.reason });
   if (status === 401)
-    return new ApiError({
-      code: ErrorCodes.INVALID_RESOURCE_STATE,
-      status: 409,
-      message: 'Zernio does not accept this Madison. Check Zernio in Settings',
-    });
+    return new ApiError({ code: ErrorCodes.INVALID_RESOURCE_STATE, status: 409, message: ended(), details: atConnection() });
   if (status === 429)
-    return new ApiError({ code: ErrorCodes.TEMPORARILY_UNAVAILABLE, status: 503, message: 'Zernio is busy. Try again in a minute.' });
-  if (status && status >= 400 && status < 500 && said) {
+    return new ApiError({
+      code: ErrorCodes.TEMPORARILY_UNAVAILABLE,
+      status: 503,
+      message: `Zernio is busy. ${tryAgainText(retryAfterSeconds)}`,
+    });
+  if (status && status >= 400 && status < 500) {
     const needs = needsZernio(error.details);
+    const page = needs ? needs.page : status === 403 ? rightsPage() : undefined;
     return new ApiError({
       code: ErrorCodes.INVALID_RESOURCE_STATE,
       status: status === 404 ? 404 : 409,
-      message:
-        needs?.text ??
-        relayedText({
-          where: `Zernio set-up, answer ${status}`,
-          said,
-          text: 'Zernio did not accept this. Reload the page and try again.',
-          log: (line) => logger.error(line),
-        }),
-      ...(needs?.page ? { details: { zernioPage: needs.page } } : {}),
+      message: needs?.text ?? (status === 403 ? NO_RIGHT : notKnown(`Zernio set-up, answer ${status}`, code, NOT_ACCEPTED)),
+      ...(page ? { details: { zernioPage: page } } : {}),
     });
   }
-  return new ApiError({ code: ErrorCodes.TEMPORARILY_UNAVAILABLE, status: 502, message: 'Zernio did not answer as expected. Try again.' });
+  return new ApiError({ code: ErrorCodes.TEMPORARILY_UNAVAILABLE, status: 502, message: `${whatFailed(error)} Try again.` });
 }
 
 /**

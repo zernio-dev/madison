@@ -175,6 +175,15 @@ async function readAgent(): Promise<AgentPart> {
   }
 }
 
+/** The model's login for the first look: with no answer in time it says nothing about the model, and that a full look has more. */
+async function quickModelLogin(read: Promise<AgentPart>): Promise<AgentPart & Pick<SetupStatus, 'later'>> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const late = new Promise<AgentPart & Pick<SetupStatus, 'later'>>((resolve) => {
+    timer = setTimeout(() => resolve({ claude: null, claudeCode: null, agentDown: false, agentHasKey: null, later: true }), QUICK_MS);
+  });
+  return Promise.race([read, late]).finally(() => clearTimeout(timer));
+}
+
 /** Whether the row of an ad account that works still waits for its name. */
 function nameComesLater({ platform, state }: AdsConnection): boolean {
   const account = watchedAccount(platform);
@@ -213,7 +222,11 @@ export async function readSetup(env: Env = process.env, look: ZernioLook = 'all'
     ads: MADISON_PLATFORMS.map((platform) => adsConnection(platform, 'unknown')),
   };
   const client = key ? timed(zernioV2(key, env, { timeoutMs: look === 'quick' ? QUICK_MS : TIMEOUT_MS }), calls) : null;
-  const [agent, zernio] = await Promise.all([readModelLogin(env), client && look !== 'nothing' ? readZernio(client, look) : notAsked]);
+  const login = readModelLogin(env);
+  const [agent, zernio] = await Promise.all([
+    look === 'quick' ? quickModelLogin(login) : login,
+    client && look !== 'nothing' ? readZernio(client, look) : notAsked,
+  ]);
   if (calls.length > 0)
     logger.info('[madison/setup] the calls to Zernio', {
       look,

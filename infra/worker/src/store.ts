@@ -373,17 +373,42 @@ export class Store {
       .toArray()
       .map((r) => String((JSON.parse(s(r.payload)) as { message?: unknown }).message));
   }
-  /** The chat's last events of these types, oldest first, at most `limit`. */
-  lastEvents(chatId: string, types: readonly string[], limit: number): Array<{ type: string; payload: Record<string, unknown> }> {
+  /**
+   * The messages of a chat, each with its first signs only, and the ends of its turns, oldest first: from the last message that starts
+   * with `start`, or all when it has none. At most the last 1,000.
+   */
+  turnsFrom(chatId: string, start: string): Array<{ seq: number; type: string; payload: Record<string, unknown> }> {
     return this.sql
       .exec(
-        `SELECT type, payload FROM events WHERE chat_id = ? AND type IN (${types.map(() => '?').join(', ')}) ORDER BY seq DESC LIMIT ?`,
+        `SELECT seq, type, CASE type WHEN 'user.message' THEN json_object('text', substr(json_extract(payload, '$.text'), 1, 40)) ELSE payload END AS payload
+         FROM events WHERE chat_id = ? AND type IN ('user.message', 'turn.completed') AND seq >= COALESCE((SELECT MAX(seq) FROM events
+         WHERE chat_id = ? AND type = 'user.message' AND substr(json_extract(payload, '$.text'), 1, ?) = ?), 0) ORDER BY seq DESC LIMIT 1000`,
+        chatId,
+        chatId,
+        start.length,
+        start,
+      )
+      .toArray()
+      .map((r) => ({ seq: Number(r.seq), type: s(r.type), payload: JSON.parse(s(r.payload)) as Record<string, unknown> }))
+      .reverse();
+  }
+  /** The chat's last events of these types, oldest first, at most `limit`; with `upTo`, the last ones up to that place in the chat. */
+  lastEvents(
+    chatId: string,
+    types: readonly string[],
+    limit: number,
+    upTo: number = Number.MAX_SAFE_INTEGER,
+  ): Array<{ seq: number; type: string; payload: Record<string, unknown> }> {
+    return this.sql
+      .exec(
+        `SELECT seq, type, payload FROM events WHERE chat_id = ? AND type IN (${types.map(() => '?').join(', ')}) AND seq <= ? ORDER BY seq DESC LIMIT ?`,
         chatId,
         ...types,
+        upTo,
         limit,
       )
       .toArray()
-      .map((r) => ({ type: s(r.type), payload: JSON.parse(s(r.payload)) as Record<string, unknown> }))
+      .map((r) => ({ seq: Number(r.seq), type: s(r.type), payload: JSON.parse(s(r.payload)) as Record<string, unknown> }))
       .reverse();
   }
   /** Keeps a change the chat staged; one already kept stays as it is. */

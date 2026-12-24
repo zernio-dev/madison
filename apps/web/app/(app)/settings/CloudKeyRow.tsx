@@ -137,7 +137,6 @@ export function CloudKeyRow({
       <ConnectionRow
         icon={provider ? <ProviderTile provider={provider} /> : <PlatformTile platform="zernio" glyph={Plug} />}
         title={label}
-        mono
         tight={!canChange || typing || asks}
         text={canChange ? said : { ...said, help: null }}
         actions={
@@ -210,7 +209,7 @@ export function CloudKeyRow({
             className="outline-none flex flex-wrap items-center gap-2"
           >
             <p className="text-sm text-foreground">Remove the key?</p>
-            {lastWay ? <RulesStayOn ended={false} problemClass="text-foreground" /> : null}
+            {lastWay ? <RulesStayOn ended={false} /> : null}
             <Button type="button" size="sm" loading={busy} disabled={lastWay && stopsRules} onClick={() => void remove()}>
               {busy ? 'Removing…' : 'Remove'}
             </Button>

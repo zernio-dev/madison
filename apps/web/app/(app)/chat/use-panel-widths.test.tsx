@@ -30,8 +30,29 @@ const resizeWindow = (width: number) =>
     window.dispatchEvent(new Event('resize'));
   });
 
+/** The menu folds or opens: the layout has another width, and the window has not. */
+let observed: Array<() => void> = [];
+const resizeLayout = (width: number) =>
+  act(() => {
+    layoutWidth = width;
+    observed.forEach((changed) => changed());
+  });
+
 beforeEach(() => {
   window.localStorage.clear();
+  observed = [];
+  vi.stubGlobal(
+    'ResizeObserver',
+    class {
+      constructor(private readonly changed: () => void) {}
+      observe() {
+        observed.push(this.changed);
+      }
+      disconnect() {
+        observed = observed.filter((changed) => changed !== this.changed);
+      }
+    },
+  );
   layoutWidth = 1600;
   stagedShown = true;
   vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockImplementation(function (this: HTMLElement) {
@@ -86,6 +107,19 @@ describe('usePanelWidths', () => {
 
     resizeWindow(1600);
     expect(widths()).toEqual(['400px', '700px']);
+  });
+
+  it('gives a wide panel its room as soon as the menu beside the chat folds, and takes it back when the menu opens', () => {
+    window.localStorage.setItem('madison.chat.staged-width', '800');
+    layoutWidth = 1200;
+    render(<Layout />);
+    expect(widths()).toEqual(['256px', '624px']);
+
+    resizeLayout(1352);
+    expect(widths()).toEqual(['256px', '776px']);
+
+    resizeLayout(1200);
+    expect(widths()).toEqual(['256px', '624px']);
   });
 
   it("lets the conversations use the staged changes' room while that panel is hidden", () => {

@@ -1,7 +1,7 @@
 import type { SetupAnswer } from '@madison/core/madison';
 import type { CloudKeys, CloudKeyState } from '@madison/core/madison/setup/cloud-keys-contract';
 
-import { type StateText, zernioText } from '../setup/connection-text';
+import { type StateText, ZERNIO_CHECKING, zernioText } from '../setup/connection-text';
 
 /** What Madison knows of a stored key. Never that it works: nobody checks a key after it is saved. */
 export const KEY_TEXT: Record<CloudKeyState['state'], StateText> = {
@@ -23,8 +23,12 @@ export const usesZernioKey = ({ keys, zernioLogin }: CloudKeys): boolean =>
  */
 export function cloudZernioText(keys: CloudKeys, setup: SetupAnswer | undefined, reading = false): StateText {
   const login = keys.zernioLogin;
-  const live = (withLogin: boolean) =>
-    setup ? zernioText(setup.zernio, setup.zernioKey, setup.agentHasKey, { cloud: true, login: withLogin }) : null;
+  const live = (withLogin: boolean) => {
+    if (!setup) return null;
+    // The first look did not wait for Zernio, and the full one is on its way.
+    if (setup.zernio === 'unknown' && setup.ads.some(({ checking }) => checking)) return ZERNIO_CHECKING;
+    return zernioText(setup.zernio, setup.zernioKey, setup.agentHasKey, { cloud: true, login: withLogin });
+  };
   if (!login || usesZernioKey(keys)) {
     const { state } = keys.keys.zernio;
     // Zernio's answer counts only for the key that is there: after a save or a removal the last look at the set-up is of the key before.

@@ -1,4 +1,6 @@
 import { withLocalMoments } from '@madison/core/limits/retry-time';
+import { CLOUD_PROVIDERS, type CloudProvider } from '@madison/core/madison/setup/cloud-keys-contract';
+import { modelErrorFix } from '@madison/errors';
 import type { ChatContentBlock, ChatEvent, ChatRequest, ChatSession } from '@madison/core/madison';
 import { agentLoginSchema, LOGIN_NEEDED, type AgentLogin } from '@madison/core/madison/agent-login';
 import { answerBlocks, failedStepText, keepsResult, publishErrorText, turnErrorText } from '@madison/core/madison/chat/event-errors';
@@ -77,8 +79,10 @@ export type TranscriptItem =
       result: string | null;
       durationMs: number | null;
       costUsd: number | null;
+      /** A failed turn of a hosted chat that made no call. */
+      didNothing?: true;
     }
-  | { kind: 'error'; seq: number; message: string }
+  | { kind: 'error'; seq: number; message: string; fix?: ModelFix }
   /** A plain line of Madison's, for example that little agent time is left: nothing failed, and the turn goes on. */
   | { kind: 'info'; seq: number; message: string }
   /** The turn failed because the agent has no Claude login that works; shown as the sign-in card. */
@@ -221,6 +225,55 @@ export function loginFailure({
   return { seq: last.seq, login: last.login, message: message?.kind === 'user' ? message : null };
 }
 
+/** What an owner can change so that the provider takes the next message. `provider`: the one of the chat. */
+export type ModelFix = { what: 'add-key' | 'login' | 'key' | 'model'; provider: CloudProvider | null };
+function fixOf({ kind, provider }: Record<string, unknown>): { fix?: ModelFix } {
+  const what = kind === 'no-key' ? 'add-key' : kind === 'login' ? 'login' : modelErrorFix(kind);
+  return what ? { fix: { what, provider: CLOUD_PROVIDERS.find((id) => id === provider) ?? null } } : {};
+}
+/** The failure at the end of the chat that an owner can repair, and its entry; null when there is none. */
+export function openFix({ items }: Pick<Transcript, 'items'>): { seq: number; fix: ModelFix } | null {
+  const last = items.findLast((item) => item.kind !== 'turn');
+  return last?.kind === 'error' && last.fix ? { seq: last.seq, fix: last.fix } : null;
+}
+
+/** The entries that say why a turn failed: the last one before its end. */
+export const isReason = (item: TranscriptItem | undefined): boolean => item?.kind === 'login' || item?.kind === 'error';
+
+/** An error that a new try in this chat only meets again. */
+const MEETS_IT_AGAIN = /\bStart a new chat\b|\brefused Madison's request\b/;
+
+/** Whether the chat has no call and no card after this message: only words, and why the turn ended. */
+export function didNothingAfter(items: TranscriptItem[], message: TranscriptItem): boolean {
+  return items.slice(items.indexOf(message) + 1).every((item) => {
+    if (item.kind === 'assistant') return item.blocks.every(({ type }) => type === 'text' || type === 'thinking');
+    return item.kind === 'error' || item.kind === 'info' || item.kind === 'login' || item.kind === 'turn';
+  });
+}
+
+/**
+ * The message whose turn failed before Madison did anything, and the entry that says so, while nothing came after it; null otherwise. The
+ * chat can go back to before such a message and send it once more. After a tool call it cannot: what the call did would be done twice. A
+ * failure of the login has its own card. `hosted`: there a call is an entry of the chat only once its result came, so the end of the turn
+ * must say that nothing was done.
+ */
+export function failedMessage(
+  { items }: Pick<Transcript, 'items'>,
+  { hosted = false } = {},
+): { seq: number; message: Extract<TranscriptItem, { kind: 'user' }> } | null {
+  const at = items.findLastIndex((item) => item.kind === 'user');
+  const message = items[at];
+  const end = items.at(-1);
+  if (message?.kind !== 'user' || end?.kind !== 'turn' || end.status !== 'error') return null;
+  if (hosted && !end.didNothing) return null;
+  const after = items.slice(at + 1);
+  if (!didNothingAfter(items, message) || after.some((item) => item.kind === 'login' || (item.kind === 'turn' && item !== end)))
+    return null;
+  if (after.some((item) => item.kind === 'error' && MEETS_IT_AGAIN.test(item.message))) return null;
+  const reason = items.at(-2);
+  return { seq: reason && isReason(reason) ? reason.seq : end.seq, message };
+}
+
 /** The plan Madison is waiting on staff to approve, or null. */
 export function waitingPlan(transcript: Transcript): Extract<ChatRequest, { kind: 'plan' }> | null {
   for (let index = transcript.items.length - 1; index >= 0; index -= 1) {
@@ -361,6 +414,7 @@ function applyStored(
           result: keepsResult(payload.status) ? text(payload.result) || null : null,
           durationMs: amount(payload.durationMs),
           costUsd: amount(payload.costUsd),
+          ...(payload.didNothing === true ? { didNothing: true } : {}),
         }),
         streaming: {},
         subagents: null,
@@ -380,6 +434,7 @@ function applyStored(
         kind: payload.info === true ? 'info' : 'error',
         seq,
         message: withLocalMoments(turnErrorText({ code: payload.code, message: text(payload.message) })),
+        ...fixOf(payload),
       });
     default:
       return {};

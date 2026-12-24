@@ -255,7 +255,7 @@ describe('the brain routes in the cloud', () => {
       const { result } = await (await post(`mode=part&id=${id}&done=1&total=2&seen=${seen}`, zip)).json();
       expect(result).toMatchObject({ added: 1 });
       expect(bucket.text('ws/w1/brain/knowledge/new.md')).toBe('new');
-      expect((await (await readStorage()).json()).importing).toEqual([{ id, done: 1, total: 2 }]);
+      expect((await (await readStorage()).json()).importing).toEqual([{ id, done: 1, total: 2, running: true }]);
       expect((await post(`mode=end&id=${id}`, null)).status).toBe(200);
       expect((await (await readStorage()).json()).importing).toEqual([]);
       expect((await post(`mode=part&id=${id}&done=2&total=2&seen=${seen}`, zip)).status).toBe(409);

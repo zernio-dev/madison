@@ -63,7 +63,7 @@ export function StagedFileRow({ file, defaultOpen, note = null }: { file: Staged
           aria-expanded={open}
         >
           <span className="min-w-0 flex-1 truncate font-mono text-xs" title={file.path}>
-            {file.path}
+            <ShownText text={file.path} />
           </span>
           <span className="shrink-0 type-caption text-muted-foreground">{STATUS_LABEL[file.status]}</span>
           <span className="shrink-0 type-caption tabular-nums">

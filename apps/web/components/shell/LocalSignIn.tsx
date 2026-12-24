@@ -3,6 +3,7 @@
 import { useState } from 'react';
 
 import { Button } from '@/components/ui/button';
+import { usePageRuns } from '@/hooks/use-page-runs';
 import { SIGNED_OUT, signInErrorMessage } from '@/libs/auth/sign-in-errors';
 import { startZernioLogin, useBackFromZernio } from '@/libs/auth/start-zernio-login';
 
@@ -19,6 +20,7 @@ const KEYS_PAGE = 'https://zernio.com/dashboard/api-keys';
 export function LocalSignIn({ login, reason = null, next = null }: { login: boolean; reason?: string | null; next?: string | null }) {
   const [withKey, setWithKey] = useState(!login);
   const [pending, setPending] = useState(false);
+  const runs = usePageRuns();
   const [code, setCode] = useState<string | null>(reason);
   useBackFromZernio(() => setPending(false));
 
@@ -55,12 +57,20 @@ export function LocalSignIn({ login, reason = null, next = null }: { login: bool
       {message ? (
         <p
           role={code === SIGNED_OUT ? 'status' : 'alert'}
-          className={code === SIGNED_OUT ? 'text-sm text-muted-foreground' : 'text-sm text-danger'}
+          className={code === SIGNED_OUT ? 'text-sm text-muted-foreground' : 'text-sm text-foreground'}
         >
           {message}
         </p>
       ) : null}
-      <Button type="button" variant="ghost" size="sm" className="self-center" disabled={pending} onClick={() => setWithKey(true)}>
+      <Button
+        type="button"
+        variant="ghost"
+        size="sm"
+        className="self-center"
+        disabled={pending || !runs}
+        aria-busy={!runs || undefined}
+        onClick={() => setWithKey(true)}
+      >
         Use an API key
       </Button>
     </div>

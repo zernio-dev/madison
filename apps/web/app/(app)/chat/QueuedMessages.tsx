@@ -2,6 +2,7 @@
 
 import { Clock, X } from '@/components/ui/icons';
 import { Button } from '@/components/ui/button';
+import { ErrorMark } from '@/components/ui/marks';
 import { describeQueued, type QueuedMessage } from './message-queue';
 
 /**
@@ -20,11 +21,18 @@ export function QueuedMessages({
   onRemove: (id: string) => void;
 }) {
   if (messages.length === 0) return null;
+  const one = messages.length === 1;
   return (
     <section aria-label="Queued messages" className="rounded-lg border border-border bg-muted/40 px-3 py-2">
       <p className="flex items-center gap-1.5 text-[11px] text-muted-foreground">
         <Clock className="size-3" />
-        {messages.length === 1 ? 'Sends when Madison finishes' : `${messages.length} messages send in order when Madison finishes`}
+        {messages[0]!.id === refusedId
+          ? one
+            ? '1 message waits'
+            : `${messages.length} messages wait`
+          : one
+            ? 'Sends when Madison finishes'
+            : `${messages.length} messages send in order when Madison finishes`}
       </p>
       <ol className="mt-1 space-y-0.5">
         {messages.map((message, index) => {
@@ -37,7 +45,10 @@ export function QueuedMessages({
               </span>
               {message.id === refusedId ? (
                 <>
-                  <span className="shrink-0 text-xs text-danger">Not sent</span>
+                  <span className="shrink-0 text-xs text-foreground">
+                    <ErrorMark />
+                    Not sent
+                  </span>
                   <Button type="button" variant="ghost" size="sm" onClick={onRetry} className="shrink-0">
                     Send again
                   </Button>

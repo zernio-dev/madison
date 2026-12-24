@@ -55,7 +55,7 @@ for (const [name, viewport] of [
   ['desktop', DESKTOP],
   ['phone', PHONE],
 ] as const)
-  test(`refused at the start: Zernio billing opens beside Madison, and the same press connects after it: ${name}`, async () => {
+  test(`refused at the start: Zernio billing opens beside Madison, and one press connects after it: ${name}`, async () => {
     await page.setViewportSize(viewport);
     await openStep({ reason: 'free_tier_exceeded', mayChange: true, at: 'start' });
     await connect();
@@ -63,16 +63,17 @@ for (const [name, viewport] of [
     const way = problem().getByRole('link', { name: 'Open Zernio billing' });
     await expect(way).toHaveAttribute('href', `${BILLING}?add_payment_method=1`);
     await expect(way).toHaveAttribute('target', '_blank');
-    await expect(problem().getByRole('button')).toHaveCount(0);
+    await expect(problem().getByRole('button')).toHaveText(['Try again']);
     await expectNoSideScroll(page);
     if (name === 'desktop') await shot(page, 'start');
 
-    // With no card, Zernio gives the same answer. With one, the same press connects: the person never left this page.
+    // With no card, Zernio gives the same answer. With one, one press connects, of the notice or of the row: the person never left this page.
     await connect();
     await expect(problem()).toContainText(FREE, { timeout: 60_000 });
     await fake.scenario({ billing: null });
     const before = await starts();
-    await connect();
+    if (name === 'desktop') await problem().getByRole('button', { name: 'Try again' }).click();
+    else await connect();
     await expect((await openedPicker(page)).getByRole('option', { name: /Example New Shop/ })).toBeVisible({ timeout: 60_000 });
     expect(await starts()).toBe(before + 1);
     await expect(row().getByText(FREE)).toHaveCount(0);
@@ -90,7 +91,7 @@ test('a card that Zernio wants to check first: its own reason, and not the card 
     timeout: 60_000,
   });
   await expect(problem().getByRole('link')).toHaveAttribute('href', `${BILLING}?verify_card=1`);
-  await expect(problem().getByRole('button')).toHaveCount(0);
+  await expect(problem().getByRole('button')).toHaveText(['Try again']);
   await shot(page, 'card-check');
 });
 
@@ -132,7 +133,7 @@ const CASES: {
   {
     reason: 'workspace_billing_required',
     mayChange: true,
-    start: { text: 'Example workspace has no billing yet. Set up billing for it', way: `${BILLING}?set_up_billing=1` },
+    start: { text: 'Your Zernio workspace has no billing yet.', way: `${BILLING}?set_up_billing=1` },
     back: { text: 'Your Zernio workspace has no billing yet. Its owner sets it up in Zernio billing.', way: `${BILLING}?set_up_billing=1` },
   },
   {
@@ -145,13 +146,13 @@ const CASES: {
   {
     reason: 'enterprise_required',
     mayChange: true,
-    start: { text: 'reaches the 2-account limit on your contract. Contact us to raise it.', way: 'https://zernio.com/enterprise' },
+    start: { text: 'Your Zernio contract has no room for more accounts.', way: 'https://zernio.com/enterprise' },
     back: { text: 'Your Zernio contract has no room for more accounts.', way: 'https://zernio.com/enterprise' },
   },
 ];
 
 for (const at of ['start', 'return'] as const)
-  test(`each reason has its own sentence and one way on: ${at === 'start' ? 'at the start' : 'on the way back'}`, async () => {
+  test(`each reason has its own sentence, one page to open, and Try again for after it: ${at === 'start' ? 'at the start' : 'on the way back'}`, async () => {
     for (const { reason, mayChange, start, back } of CASES) {
       const { text, way } = at === 'start' ? start : back;
       await openStep({ reason, mayChange, at });
@@ -164,7 +165,7 @@ for (const at of ['start', 'return'] as const)
       if (way) {
         await expect(problem().getByRole('link')).toHaveCount(1);
         await expect(problem().getByRole('link')).toHaveAttribute('href', way);
-        await expect(problem().getByRole('button')).toHaveCount(0);
+        await expect(problem().getByRole('button')).toHaveText(['Try again']);
       } else await expect(problem().locator(`a[href^="${BILLING}"]`)).toHaveCount(0);
       if (reason !== 'card_verification_required')
         await shot(page, `${at}-${reason.replaceAll('_', '-')}-${mayChange ? 'may-change' : 'asks-owner'}`);

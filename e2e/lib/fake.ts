@@ -50,11 +50,11 @@ export interface Scenario {
   keys?: Record<string, string | { name: string; email?: string; image?: string } | null> | null;
   down?: boolean;
   delayMs?: number;
-  connections?: { id: string; platform: 'googleads' | 'metaads'; displayName?: string; needsReconnect?: boolean }[];
-  adAccounts?: Record<string, FakeAdAccount[]>;
+  connections?: { id: string; platform: 'googleads' | 'metaads'; displayName?: string; needsReconnect?: boolean }[] | null;
+  adAccounts?: Record<string, FakeAdAccount[]> | null;
   keep?: boolean;
-  /** How the fake's login page ends a login that Madison started: `denied` sends the person back with an error. Not set: connected. */
-  connectLogin?: 'connected' | 'denied';
+  /** How the fake's login page ends a login that Madison started: `denied`, or a code of Zernio, sends the person back with an error. Not set: connected. */
+  connectLogin?: 'connected' | 'denied' | { code: string; message: string };
   /** The next answers of `POST /v2/connections`, each used once: a refusal (`status`), or a wait before the login opens. */
   nextConnects?: { delayMs?: number; status?: number; code?: string; message?: string; details?: Record<string, unknown> }[];
   /** A Zernio account that has no profile yet. `refused`: and Zernio does not let Madison make one. */

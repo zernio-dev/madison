@@ -30,6 +30,7 @@ const h = vi.hoisted(() => ({
   restoreDeletedChatSession: vi.fn(),
   listDeletedChatSessions: vi.fn(),
   decideAgentStaged: vi.fn(),
+  brainPublished: vi.fn(),
   createChatRoutine: vi.fn(),
   updateChatRoutine: vi.fn(),
   setChatRoutineEnabled: vi.fn(),
@@ -531,12 +532,17 @@ describe('chat staged knowledge edits', () => {
   it("approves or rejects them in the staff member's name, and 400s anything else", async () => {
     const decide = (body: object) => decideStaged(json(`/sessions/${SESSION_ID}/staged`, body), segment());
     const about = { sessionId: SESSION_ID, userEmail: 'mia@example.com' };
+    // The set-up notes a publish. The files are published also when it cannot.
+    h.brainPublished.mockRejectedValueOnce(new Error('no database')).mockResolvedValue(undefined);
     expect((await decide({ decision: 'approve', seen: { version: 'v1', files: {} } })).status).toBe(200);
+    expect(h.brainPublished).toHaveBeenLastCalledWith(SESSION_ID, expect.any(Function));
     expect(h.decideAgentStaged).toHaveBeenLastCalledWith({ ...about, decision: 'approve', seen: 'v1' });
     // A card from before the versions: the agent service answers with the set as it is now.
     expect((await decide({ decision: 'approve', seen: { version: null, files: {} } })).status).toBe(200);
     expect(h.decideAgentStaged).toHaveBeenLastCalledWith({ ...about, decision: 'approve', seen: '' });
+    h.brainPublished.mockClear();
     expect((await decide({ decision: 'reject', seen: { version: 'v1', files: {} } })).status).toBe(200);
+    expect(h.brainPublished).not.toHaveBeenCalled();
     expect(h.decideAgentStaged).toHaveBeenLastCalledWith({ ...about, decision: 'reject' });
     // A page from before the versions sends none.
     h.decideAgentStaged.mockClear();

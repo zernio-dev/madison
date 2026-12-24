@@ -28,9 +28,10 @@ export function SetupFrame({
       <div className="relative flex min-w-0 flex-1 flex-col">
         <main id="app-content" className="min-h-0 flex-1 overflow-y-auto px-4 pt-12 pb-8 sm:px-6 sm:pt-[10vh] lg:px-8">
           <div className="mx-auto mb-6 flex w-full max-w-lg items-center justify-center gap-3 lg:justify-start">
-            <Link href="/" aria-label="Madison" className="shrink-0 rounded-sm">
+            {/* A full load: another window can have finished the set-up, and a move of the router would keep this frame. */}
+            <a href="/" aria-label="Madison" className="shrink-0 rounded-sm">
               <MadisonLogo className="h-4" />
-            </Link>
+            </a>
             {companyName ? (
               <p
                 data-testid="company-name"

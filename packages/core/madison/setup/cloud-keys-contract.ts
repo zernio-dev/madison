@@ -16,7 +16,7 @@ export const CLOUD_KEY_LABELS: Record<CloudKeyName, string> = {
   gemini: 'Gemini API key',
 };
 
-/** The provider's name, as the cloud's refusal without a key names it ("Add your Anthropic API key in Settings."). */
+/** The provider's name, as the cloud's refusal without a key names it ("Madison has no Anthropic API key yet."). */
 export const CLOUD_KEY_PROVIDERS: Record<CloudKeyName, string> = {
   zernio: 'Zernio',
   anthropic: 'Anthropic',
@@ -61,6 +61,19 @@ export interface CloudKeyState {
   last4: string | null;
 }
 
+/**
+ * The right that Madison needs for its alerts, in the words of Zernio's page: each area there has a switch, and Zernio starts "Ads" at
+ * "Read". Every text that names the right takes the words from here.
+ */
+export const ZERNIO_ADS_WRITE = 'set “Ads” to “Read and write”';
+/** For a person who was at that page and came back with too little: one of the two is still at "Read". */
+export const ZERNIO_BOTH_WRITE = 'set “Ads” and “Accounts and profiles” to “Read and write”';
+export const ZERNIO_KEEPS_ALL = 'leave “Ads” and “Accounts and profiles” on';
+/** Beside a button that opens Zernio's page, where the right starts at “Read”. */
+export const ZERNIO_FOR_ALERTS = `For Madison’s alerts, ${ZERNIO_ADS_WRITE} on Zernio’s page.`;
+/** The same for a login that works and may only read: that person was at the page already. */
+export const ZERNIO_BOTH_FOR_ALERTS = `For Madison’s alerts, ${ZERNIO_BOTH_WRITE} on Zernio’s page.`;
+
 /** Where "Connect Zernio" starts, and where the person lands after Zernio's page. */
 export const ZERNIO_CONNECT_PATHS = { setup: '/setup', settings: '/settings', monitoring: '/', rules: '/rules' } as const;
 export type ZernioConnectFrom = keyof typeof ZERNIO_CONNECT_PATHS;
@@ -81,6 +94,7 @@ export const ZERNIO_CONNECT_RESULTS = [
   'denied',
   'expired',
   'failed',
+  'not-saved',
   'not-owner',
   'other-account',
   'renewed',

@@ -2,6 +2,7 @@ import { withStaffWorkspace } from '@/libs/auth';
 import { hasCloudBrainStore } from '@madison/core/madison/brain/store';
 
 import { isCloudMode } from '@/libs/auth/cloud-staff';
+import { doesSetup } from '@/libs/setup/first-run';
 import { isSelfHosted } from '@/libs/setup/self-hosted';
 
 import { isDemo, type SearchParams } from '../legacy-view';
@@ -25,6 +26,7 @@ export default async function BrainPage(props: { searchParams: Promise<SearchPar
         transfer={!demo && (isSelfHosted() || hasCloudBrainStore())}
         cloud={isCloudMode() || hasCloudBrainStore()}
         openStorage={searchParams.view === 'storage'}
+        mayBuild={!demo && (await doesSetup(staff))}
       />
     );
   });

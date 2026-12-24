@@ -10,6 +10,7 @@ import type { WorkspaceLimitRpc } from '@madison/core/limits/workspace-rpc';
 import { MAX_WORDS_FILE_BYTES } from '@madison/core/madison/brain/search-words';
 import { BrainPathError } from '@madison/core/madison/brain/store/paths';
 import { R2BrainStore, type R2BucketLike } from '@madison/core/madison/brain/store/r2';
+import { anotherWorkspaceHasRule } from '@madison/core/madison/repositories/own-rules.repository';
 import { applyAgentJobOutcome } from '@madison/core/madison/services/apply-agent-job-result';
 import type { MadisonDb } from '@madison/core/madison/types';
 import type { WorkspaceChatRpc } from '@madison/core/madison/workspace-chat-rpc';
@@ -19,7 +20,8 @@ import { readModelState } from '@madison/core/madison/setup/model-state';
 import { workspaceContext } from '@madison/core/madison/workspace-context';
 import { runInWorkspaceContext } from '@madison/core/madison/workspace-context-store';
 import { madisonWorkspace, withMadisonWorkspace } from '@madison/core/madison/workspaces';
-import { registerZernioReads, type RunLogger, type SchedulerRuntime } from '../run-scheduled';
+import type { ZernioApi } from '@madison/core/zernio-api/client';
+import { type RunLogger, type SchedulerRuntime, sourcesClient } from '../run-scheduled';
 import type { ReadBrainFile } from '../run-sweep';
 import { startAskedJobs, type AskedJobStarter } from './asked-jobs';
 import type { QueueBinding } from './bindings';
@@ -29,8 +31,9 @@ import { prepareJobPrompt, readJobInput } from './job-prompt';
 import { hourlyKillSwitch } from './kill-switch';
 import { closeJobRow, workflowJobHandOff, type JobPorts } from './jobs';
 import type { LimitAnswer, WorkspaceLimiter } from './limits';
+import { timed } from './message-clock';
 import { allWorkspaceIds, removeOldUploads } from './old-uploads';
-import { poolPurge, PURGE_HOUR, purgeDeleted, purgesDeletedChats } from './purge-deleted';
+import { poolPurge, PURGE_HOUR, purgeDeleted, purgesDeletedChats, purgesPastFailedChats } from './purge-deleted';
 import { poolQuietLogins, QUIET_LOGINS_HOUR, renewQuietLogins } from './quiet-logins';
 import { bindingSweepQueue } from './bindings';
 import { runCloudRoutines } from './routines';
@@ -41,7 +44,7 @@ import { workspaceStatementDb, workspaceTransactions } from './workspace-db';
 export interface SchedulerBindings {
   /** Hyperdrive in front of the Postgres database, for the login madison_scheduler. */
   HYPERDRIVE: { connectionString: string };
-  /** Hyperdrive for the staff login madison_staff (as the app's): the hourly kill switch reads the spend of all workspaces. */
+  /** Hyperdrive for the staff login madison_staff (as the app's): the hourly kill switch reads the spend of all workspaces, and `lateRules` one yes or no across them. */
   HYPERDRIVE_STAFF?: { connectionString: string };
   /** The queue of the sweeps (producer and consumer). */
   SWEEPS: QueueBinding;
@@ -63,6 +66,10 @@ export interface SchedulerBindings {
   MADISON_MODE?: string;
   /** Only `on` lets the daily run purge what people deleted more than 30 days ago; else it only counts (purge-deleted.ts). */
   PURGE_DELETED_CHATS?: string;
+  /** Only `on` lets that run go on to the chats after the ones that failed; else it only counts them. */
+  PURGE_PAST_FAILED_CHATS?: string;
+  /** What to do with Madison's late rules, and on which ad accounts (setup/spike-rule.ts). A Worker secret, as it names ad accounts. Not set: nothing. */
+  LATE_RULES?: string;
   ZERNIO_URL?: string;
   /**
    * A Worker secret: opens each workspace's sealed Zernio key (madison/secrets/seal.ts). The scheduler passes it only to
@@ -153,14 +160,17 @@ export function durableObjectLimiter(bindings: Pick<SchedulerBindings, 'WORKSPAC
 export function inWorkspaceContext(settings: Record<string, string | undefined>, secretKeys: Record<string, string | undefined>) {
   const readSettings = { ...settings, ...secretKeys };
   return async <T>(workspaceId: string, run: () => Promise<T>): Promise<T> => {
-    const context = await withMadisonWorkspace(
-      workspaceId,
-      async () => {
-        const current = workspaceContext();
-        if (!current) throw new Error(`No workspace context for ${workspaceId}`);
-        return current;
-      },
-      readSettings,
+    const context = await timed('settings', () =>
+      withMadisonWorkspace(
+        workspaceId,
+        async () => {
+          const current = workspaceContext();
+          if (!current) throw new Error(`No workspace context for ${workspaceId}`);
+          return current;
+        },
+        readSettings,
+        { renewal: (renew) => timed('login', renew) },
+      ),
     );
     return runInWorkspaceContext(context, run);
   };
@@ -168,8 +178,8 @@ export function inWorkspaceContext(settings: Record<string, string | undefined>,
 
 /**
  * The account a message names, with the Zernio client of its workspace; null when the workspace has no such account
- * or no Zernio login or key that works. An error while the login gives no token for now. Runs in the workspace's context (`inWorkspaceContext`). The Zernio reads of core are one per
- * process (`registerZernioReads`): the consumer runs one message at a time (`max_concurrency` 1).
+ * or no Zernio login or key that works. An error while the login gives no token for now. Runs in the workspace's context (`inWorkspaceContext`).
+ * Several messages run at the same time, also of other workspaces, so it changes nothing that the process shares.
  */
 export function resolveInContext(settings: Record<string, string | undefined>, logger: Pick<RunLogger, 'warn'> = workerLogger()) {
   return async ({ workspaceId, customerId }: { workspaceId: string; customerId: string }): Promise<SweepTarget | null> => {
@@ -188,9 +198,22 @@ export function resolveInContext(settings: Record<string, string | undefined>, l
       });
       return null;
     }
-    const client = registerZernioReads({ ZERNIO_STAFF_API_KEY: context.zernioKey, ZERNIO_URL: settings.ZERNIO_URL });
-    return { config, client };
+    const client = sourcesClient({ ZERNIO_STAFF_API_KEY: context.zernioKey, ZERNIO_URL: settings.ZERNIO_URL });
+    return { config, client: timedClient(client) };
   };
+}
+
+/** The client, with its calls in the times of the message (message-clock.ts). */
+const timedClient = (client: ZernioApi): ZernioApi => ({
+  request: (request) => timed('zernio', () => client.request(request)),
+  get: (path, query, schema) => timed('zernio', () => client.get(path, query, schema)),
+  post: (path, body, schema) => timed('zernio', () => client.post(path, body, schema)),
+});
+
+/** The database of the workspace, with its transactions in the times of the message. */
+function messageDb(workspaceId: string, settings: Record<string, string | undefined>) {
+  const inWorkspace = workspaceTransactions(workspaceId, settings);
+  return workspaceStatementDb((run) => timed('database', () => inWorkspace(run)));
 }
 
 /** The consumer's dependencies in the Worker. Each message runs in its workspace, with a database of that workspace. */
@@ -209,11 +232,23 @@ export function cloudSweepDeps(bindings: SchedulerBindings, waitUntil: (work: Pr
   };
   return {
     runtime,
-    workspaceDb: (workspaceId) => workspaceStatementDb(workspaceTransactions(workspaceId, settings)),
+    workspaceDb: (workspaceId) => messageDb(workspaceId, settings),
     inWorkspace: inWorkspaceContext(settings, secretKeys),
     resolve: resolveInContext(settings),
     limiter: durableObjectLimiter(bindings),
     handOff: workflowJobHandOff({ workflow: bindings.JOBS, settings: { ...settings, ...sealing } }),
+    ...(bindings.LATE_RULES && {
+      lateRules: {
+        setting: bindings.LATE_RULES,
+        // A workspace's own login sees no row of another one. Asked only for an ad account that has such a rule.
+        anotherWorkspaceHas: (rule) =>
+          withRequestDatabase(
+            bindings.HYPERDRIVE.connectionString,
+            async () => anotherWorkspaceHasRule(await getStaffDb(), rule),
+            bindings.HYPERDRIVE_STAFF?.connectionString,
+          ),
+      },
+    }),
   };
 }
 
@@ -294,7 +329,7 @@ export function cloudJobPorts(bindings: SchedulerBindings, withDatabase: <T>(run
   };
 }
 
-/** The hourly cron: one message per (workspace, ad account) with a sweep due in the hour of `now`. */
+/** The hourly cron: the messages of the sweeps that are due in the hour of `now` (`sweepMessages`, dispatch.ts). */
 export function runCron(bindings: SchedulerBindings, now: Date): Promise<{ sent: number; failed: number }> {
   const settings = settingsOf(bindings);
   // No message for a consumer that cannot open a key: the cron's run fails where it shows.
@@ -351,7 +386,7 @@ export async function runHourly(bindings: SchedulerBindings, now: Date): Promise
         workerLogger().error('One more part of the hourly run failed', { error: error instanceof Error ? error.message : String(error) });
     }
   };
-  // A scope of its own: only the kill switch gets the staff login, which row-level security does not hold.
+  // A scope of its own: no other part of the cron gets the staff login, which row-level security does not hold.
   const killSwitch = (at: Date, dayEnded = false) =>
     withRequestDatabase(
       bindings.HYPERDRIVE.connectionString,
@@ -387,6 +422,8 @@ export async function runHourly(bindings: SchedulerBindings, now: Date): Promise
       purgeDeleted(
         poolPurge(settingsOf(bindings), bindings.BRAIN, (workspaceId) => bindings.WORKSPACE.getByName(workspaceId), workerLogger()),
         deletes,
+        Date.now,
+        purgesPastFailedChats(bindings.PURGE_PAST_FAILED_CHATS),
       ),
     );
     if (deletes) await attempt(() => removeOldUploads({ listIds: allWorkspaceIds, bucket: bindings.BRAIN, logger: workerLogger() }, now));

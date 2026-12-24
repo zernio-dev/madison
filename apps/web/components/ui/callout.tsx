@@ -1,17 +1,20 @@
 import type { ReactNode } from "react";
-import { AlertCircle, AlertTriangle, CheckCircle2, Info, type LucideIcon } from "@/components/ui/icons";
+import { AlertTriangle, CheckCircle2, ErrorCircle, Info, type LucideIcon } from "@/components/ui/icons";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/libs/design-system";
 import { reloadKeepingWayBack } from '@/components/dashboard/signed-out/signed-out';
 
 export type CalloutTone = "neutral" | "info" | "success" | "warning" | "danger";
 
+/** Every notice has one colour, black. The icon tells them apart: a full circle is an error, a check mark a success. */
+const PLAIN = "bg-muted/40 border-border text-foreground";
+
 const TONE_STYLES: Record<CalloutTone, { box: string; icon: string; defaultIcon: LucideIcon }> = {
   neutral: { box: "bg-muted/40 border-border text-foreground look-v2:text-muted-foreground", icon: "text-muted-foreground", defaultIcon: Info },
-  info: { box: "bg-info-subtle border-info-border text-info", icon: "text-info", defaultIcon: Info },
-  success: { box: "bg-success-subtle border-success-border text-success", icon: "text-success", defaultIcon: CheckCircle2 },
-  warning: { box: "bg-warning-subtle border-warning-border text-warning", icon: "text-warning", defaultIcon: AlertTriangle },
-  danger: { box: "bg-danger-subtle border-danger-border text-danger", icon: "text-danger", defaultIcon: AlertCircle },
+  info: { box: PLAIN, icon: "text-foreground", defaultIcon: Info },
+  success: { box: PLAIN, icon: "text-foreground", defaultIcon: CheckCircle2 },
+  warning: { box: PLAIN, icon: "text-foreground", defaultIcon: AlertTriangle },
+  danger: { box: PLAIN, icon: "text-foreground", defaultIcon: ErrorCircle },
 };
 
 // Callers pass `outline` buttons; under the new look the notice is bare text, so its action reads as a link.
@@ -33,7 +36,7 @@ interface CalloutProps {
   filled?: boolean;
 }
 
-/** A notice for inline info, success, warnings and errors: a tinted box today, bare coloured text under the new look. */
+/** A notice for inline info, success, warnings and errors: a box today, bare text under the new look. */
 export function Callout({ tone = "neutral", title, icon, action, actionBelow, children, className, role, filled = false }: CalloutProps) {
   const style = TONE_STYLES[tone];
   const Icon = icon === false ? null : (icon ?? style.defaultIcon);

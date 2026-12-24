@@ -23,7 +23,7 @@ describe('jobFailureWords', () => {
 
   it('never repeats an error that it does not know', () => {
     const words = jobFailureWords(`internal: ${fakeProviderError()}`);
-    expect(words).toBe('Something went wrong in Madison, so the job did not finish.');
+    expect(words).toBe('The job did not finish, and Madison does not know why. Later checks run as planned.');
     expect([...leaksIn(words), ...fakeSecretsIn(words)]).toEqual([]);
   });
 });

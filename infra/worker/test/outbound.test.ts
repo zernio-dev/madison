@@ -27,8 +27,8 @@ function setup(
     approved?: boolean;
     gatewayToken?: string;
     modelAllowed?: (token: string, reserve: number) => Promise<ModelVerdict>;
-    /** The run ended after its call went out. */
-    ended?: boolean;
+    /** The run ended after its call went out; `unread`: the look at it fails. */
+    ended?: true | 'unread';
   } = {},
 ) {
   const modelChecks: string[] = [];
@@ -53,7 +53,14 @@ function setup(
     host: {
       ...FREE,
       scopeOf: async (token) => (token === TOKEN ? scope : null),
-      ...(opts.ended ? { scopeAgain: async () => null } : {}),
+      ...(opts.ended
+        ? {
+            scopeAgain: async () => {
+              if (opts.ended === 'unread') throw new Error('no answer');
+              return null;
+            },
+          }
+        : {}),
       useApproval: async () => opts.approved === true,
       hold: async (_token, call) => {
         holds.push(call);
@@ -167,7 +174,7 @@ test('with no key of the workspace for the provider, the call is refused with wh
   ] as const) {
     const res = await ai(path, post({ model: 'x' }, { 'x-api-key': 'from-sandbox', authorization: 'Bearer from-sandbox' }));
     assert.equal(res.status, 403, path);
-    assert.equal(await res.text(), `Add your ${name} API key in Settings.\n`);
+    assert.equal(await res.text(), `Madison has no ${name} API key yet. The owner can add it in Settings.\n`);
     assert.equal(keyReads.at(-1), `${WSID}:${provider}`);
   }
   assert.equal(upstream.got.length, 0, 'no gateway call without a key');
@@ -258,7 +265,7 @@ test('a key read that fails answers 503 and logs only the error name; a stored v
     ),
   );
   assert.equal(bad.status, 403);
-  assert.equal(await bad.text(), 'Add your Anthropic API key in Settings.\n');
+  assert.equal(await bad.text(), 'Madison has no Anthropic API key yet. The owner can add it in Settings.\n');
 
   // Zernio: the token is read before the message check, so a call that cannot go on uses up no staff Allow.
   assert.equal((await mcp(deps(async () => 'k', thrown))).status, 503);
@@ -875,15 +882,18 @@ test('a call that the organization refuses for one field of Claude Code goes onc
     assert.equal(other.upstream.got.length, calls, names);
     assert.deepEqual(other.tokensUsed, [0]);
   }
-  // A run that ended meanwhile sends nothing more. A field that no Claude Code sends, of many kilobytes, is not taken out.
+  // A run that ended meanwhile sends nothing more, and neither does one of which nobody can say it. What is held goes back. A field that no Claude Code sends, of many kilobytes, is not taken out.
   const long = { ...sent, context_management: { note: 'x'.repeat(20_000) } };
   for (const [state, body] of [
     [setup({ ended: true }), sent],
+    [setup({ ended: 'unread' }), sent],
     [setup(), long],
   ] as const) {
     state.upstream.answer = () => refusal('context_management');
     assert.equal((await state.ai('/anthropic/v1/messages', call(body))).status, 400);
+    await state.settle();
     assert.equal(state.upstream.got.length, 1);
+    assert.deepEqual(state.tokensUsed, [0]);
   }
   // The second call can fail as any call: a gateway failure keeps what is held, once. With no other beta the header goes.
   const down = setup();

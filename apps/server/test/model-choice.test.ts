@@ -293,6 +293,7 @@ test('an expired ChatGPT sign-in: Codex refused it, so /health says refused unti
   assert.equal(watch.keyRefused(), false, 'a turn that works clears it')
   // A turn that started on another access (a key typed while it ran) says nothing of the one in use now: neither its
   // refusal nor its success. One that started on this access does.
+  assert.equal(watch.accessKind(), 'key')
   const old = watch.accessId()
   assert.equal(old, 'key-1')
   keyId = 'key-2'
@@ -307,6 +308,7 @@ test('an expired ChatGPT sign-in: Codex refused it, so /health says refused unti
   // The login's id has the stamp of its file: a turn that started before a sign-in, and fails after it, says nothing of it.
   access = 'login'
   stamp = 'file-4'
+  assert.equal(watch.accessKind(), 'login')
   const before = watch.accessId()
   assert.equal(before, 'chatgpt:file-4')
   stamp = 'file-5'

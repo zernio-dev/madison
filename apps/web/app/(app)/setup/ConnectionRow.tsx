@@ -1,29 +1,9 @@
 import type { ReactNode } from 'react';
 
-import { AlertCircle, Check } from '@/components/ui/icons';
 import { StatusPill } from '@/components/ui/status-pill';
 import { cn } from '@/libs/utils/cn';
 
 import type { StateText } from './connection-text';
-
-/**
- * The state in black and white, for Settings: a state that works has a check mark, and one that a person must do something about has a
- * dark edge, a heavier word and a warning mark. No meaning is in a colour.
- */
-function MonoPill({ label, variant }: Pick<StateText, 'label' | 'variant'>) {
-  const problem = variant === 'warning' || variant === 'danger';
-  return (
-    <StatusPill
-      label={label}
-      variant="neutral"
-      className={cn(
-        problem && 'border border-foreground bg-transparent font-semibold text-foreground look-v2:font-semibold look-v2:leading-[22px]',
-        variant === 'success' && 'text-foreground',
-      )}
-      suffix={problem ? <AlertCircle aria-hidden /> : variant === 'success' ? <Check aria-hidden /> : undefined}
-    />
-  );
-}
 
 /**
  * One connection on the set-up steps and in Settings: its tile and name on the left, its state and its one action on the right,
@@ -40,7 +20,6 @@ export function ConnectionRow({
   text = null,
   actions = null,
   pill = true,
-  mono = false,
   tight = false,
   children,
 }: {
@@ -58,8 +37,6 @@ export function ConnectionRow({
   text?: StateText | null;
   /** Show the state as a pill. Off when the button beside it says the same thing. */
   pill?: boolean;
-  /** The state in black and white, as Settings shows it. */
-  mono?: boolean;
   /** The buttons of the row, beside its state. */
   actions?: ReactNode;
   /** Only a name and one short button or state: they stay beside each other on a phone too. */
@@ -80,7 +57,7 @@ export function ConnectionRow({
         </div>
       </div>
       <div className="flex max-w-full shrink-0 flex-wrap items-center gap-2">
-        {!pill || !text ? null : mono ? <MonoPill {...text} /> : <StatusPill label={text.label} variant={text.variant} />}
+        {pill && text ? <StatusPill label={text.label} variant={text.variant} /> : null}
         {actions}
       </div>
       {children ? <div className="min-w-0 basis-full space-y-2 empty:hidden">{children}</div> : null}

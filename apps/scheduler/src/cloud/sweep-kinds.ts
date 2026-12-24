@@ -3,7 +3,7 @@ import type { SweepKind } from '@madison/core/madison/types';
 
 export type { SweepKind };
 
-/** The kinds in the order one message runs them: the hourly sweep first, so the daily one reads its fresh state. */
+/** The kinds in the order they run in: the hourly sweep first, in a message of its own. */
 export const SWEEP_KINDS_IN_ORDER = ['hourly', 'daily', 'weekly'] as const satisfies readonly SweepKind[];
 
 const HOUR_MS = 3_600_000;

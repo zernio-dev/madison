@@ -192,8 +192,25 @@ it('shows no error while Madison answers and only the stream is closed', async (
     await drop();
     await wait(ms);
   }
-  expect(ask.mock.lastCall?.[0]).toBe('/api/chat/sessions/s1?limit=1');
+  expect(ask.mock.calls.slice(-2).map(([url]) => url)).toEqual(['/api/chat/sessions/s1?limit=1', '/api/chat/sessions/s1/stream?after=0']);
   expect(result.current).toMatchObject({ connection: 'reconnecting', error: null });
+});
+
+it('says that too many chats are open, and goes on by itself when there is room', async () => {
+  const words = 'You have too many chats open in Madison. Close some of them, and this chat goes on by itself.';
+  ask.mockImplementation(async (url) => (url.includes('/stream') ? Response.json({ error: words }, { status: 429 }) : Response.json({})));
+  const { result } = renderHook(() => useChatSession('s1'));
+  await wait(0);
+  for (const ms of [1000, 2000]) {
+    await drop();
+    await wait(ms);
+  }
+  await drop();
+  await wait(0);
+  expect(result.current).toMatchObject({ connection: 'reconnecting', error: words });
+  await wait(5000);
+  act(() => FakeStream.last.onopen?.());
+  expect(result.current).toMatchObject({ connection: 'live', error: null });
 });
 
 it('ends the tries for a chat that is deleted meanwhile, and never says that Madison is away', async () => {

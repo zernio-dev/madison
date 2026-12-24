@@ -54,7 +54,8 @@ const RULE_SKIP_REASONS: Record<RuleSkipReason, string> = {
   'not-available': 'Zernio does not keep hourly numbers for this ad account yet.',
   'not-made': 'Madison does not make this alert now.',
   'rule-comes': 'Madison adds this alert by itself.',
-  'rule-waits': 'Madison may only read in Zernio. It adds this alert when it may change rules.',
+  'rule-waits': 'Madison may only read in Zernio. An owner can allow changes in Settings, then Madison adds this alert.',
+  'first-run': 'This alert is new. Its first run is still to come.',
   'run-failed': "Its ad rule's last run failed.",
   'run-stale': 'Its ad rule has not run when it was due.',
 };
@@ -65,6 +66,7 @@ const GAP_STATES: Partial<Record<RuleSkipReason, CheckStatus['state']>> = {
   'not-made': 'not-used',
   'rule-comes': 'not-run',
   'rule-waits': 'not-run',
+  'first-run': 'not-run',
 };
 
 /** What no later run can do by itself, unlike a read or a rule run that failed once. */

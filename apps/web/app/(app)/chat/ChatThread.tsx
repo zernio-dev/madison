@@ -2,6 +2,7 @@
 
 import 'streamdown/styles.css';
 import { useEffect, useState } from 'react';
+import Link from 'next/link';
 import type { LucideIcon } from 'lucide-react';
 import { AlertCircle, CircleStop, ListChecks, Pencil } from '@/components/ui/icons';
 import { MessageCircleQuestion } from '@/components/shell/madison-icons';
@@ -19,6 +20,7 @@ import { ErrorState } from '@/components/ui/empty-state';
 import type { OnSignedIn } from '../claude-login/claude-login-api';
 import { ClaudeLoginCard } from '../claude-login/ClaudeLoginCard';
 import { isScheduledCheck } from '@madison/core/madison/chat/routine-message';
+import { ownerText } from '@madison/errors';
 import { useLasting } from '@/hooks/use-lasting';
 import { cn } from '@/libs/utils/cn';
 import { useSteadyValue } from '../use-steady-value';
@@ -32,7 +34,10 @@ import { SubagentsMarker } from './SubagentsMarker';
 import { WorkingMark } from './WorkingMark';
 import {
   describeStep,
+  failedMessage,
+  isReason,
   loginFailure,
+  openFix,
   permissionStates,
   waitingOnBackground,
   type ChatImage,
@@ -148,18 +153,80 @@ function AssistantBlocks({
   );
 }
 
-/** `failed`: the turn ended with it, so it is the reason. */
-function ErrorNote({ failed, children }: { failed: boolean; children: string }) {
+type TryAgain = () => Promise<void>;
+/** A failure that an owner can repair: the field of the key opens here, or the model in Settings. */
+export type ChatFix = { label: string; onOpen: () => void } | { label: string; href: string };
+
+function FixButton({ fix }: { fix: ChatFix }) {
+  if ('href' in fix)
+    return (
+      <Button asChild size="sm" variant="outline">
+        <Link href={fix.href}>{fix.label}</Link>
+      </Button>
+    );
   return (
-    <Callout tone="danger" title={failed ? STATE_LABELS.failed : undefined}>
+    <Button type="button" size="sm" variant="outline" onClick={fix.onOpen}>
+      {fix.label}
+    </Button>
+  );
+}
+
+function TryAgainButton({ onTryAgain }: { onTryAgain: TryAgain }) {
+  const [waiting, setWaiting] = useState(false);
+  return (
+    <Button
+      type="button"
+      size="sm"
+      variant="outline"
+      loading={waiting}
+      disabled={waiting}
+      onClick={() => {
+        setWaiting(true);
+        void onTryAgain().finally(() => setWaiting(false));
+      }}
+    >
+      Try again
+    </Button>
+  );
+}
+
+/** `failed`: the turn ended with it, so it is the reason. */
+function ErrorNote({
+  failed,
+  fix = null,
+  onTryAgain = null,
+  children,
+}: {
+  failed: boolean;
+  fix?: ChatFix | null;
+  onTryAgain?: TryAgain | null;
+  children: string;
+}) {
+  return (
+    <Callout
+      tone="danger"
+      title={failed ? STATE_LABELS.failed : undefined}
+      action={
+        fix || onTryAgain ? (
+          <div className="flex flex-wrap gap-2">
+            {fix ? <FixButton fix={fix} /> : null}
+            {onTryAgain ? <TryAgainButton onTryAgain={onTryAgain} /> : null}
+          </div>
+        ) : undefined
+      }
+    >
       <MessageResponse>{children}</MessageResponse>
     </Callout>
   );
 }
 
-function TurnEnd({ item }: { item: Extract<TranscriptItem, { kind: 'turn' }> }) {
+function TurnEnd({ item, onTryAgain }: { item: Extract<TranscriptItem, { kind: 'turn' }>; onTryAgain: TryAgain | null }) {
   if (item.status === 'error')
-    return <ErrorNote failed>Madison stopped before the answer was complete. Send your message again.</ErrorNote>;
+    return (
+      <ErrorNote failed onTryAgain={onTryAgain}>
+        Madison stopped before the answer was complete. Send your message again.
+      </ErrorNote>
+    );
   return item.status === 'interrupted' ? <StateWord icon={CircleStop}>{STATE_LABELS.stopped}</StateWord> : null;
 }
 
@@ -244,6 +311,11 @@ function Entry({
   onRespond,
   edit,
   onSignedIn,
+  onTryAgain,
+  fix,
+  owner,
+  cloud,
+  ofSetup,
   sessionId,
   failed,
 }: {
@@ -255,6 +327,16 @@ function Entry({
   edit: MessageEdit | null;
   /** Sends the message that failed for the login again; null on a card that is not the newest entry. */
   onSignedIn: OnSignedIn | null;
+  /** Sends the message whose turn failed once more; null on every other entry. */
+  onTryAgain: TryAgain | null;
+  /** What an owner can change after the failure at the end of the chat; null on every other entry. */
+  fix: ChatFix | null;
+  /** The reader can change the key and the model. */
+  owner: boolean;
+  /** A hosted Madison: there the button of `fix` has the field of the key. */
+  cloud: boolean;
+  /** The set-up is not done: Settings is closed, and the button of `fix` offers the providers with their keys. */
+  ofSetup: boolean;
   sessionId: string | null;
   /** This entry is the reason why its turn failed. */
   failed: boolean;
@@ -297,9 +379,13 @@ function Entry({
         <ClaudeLoginCard login={item.login} past={onSignedIn === null} onSignedIn={onSignedIn ?? undefined} />
       </div>
     );
-  if (item.kind === 'turn') return <TurnEnd item={item} />;
+  if (item.kind === 'turn') return <TurnEnd item={item} onTryAgain={onTryAgain} />;
   if (item.kind === 'info') return <Callout tone="info">{item.message}</Callout>;
-  return <ErrorNote failed={failed}>{item.message}</ErrorNote>;
+  return (
+    <ErrorNote failed={failed} fix={fix} onTryAgain={onTryAgain}>
+      {owner ? ownerText(item.message, { at: ofSetup ? 'setup' : cloud && fix ? 'key' : 'page' }) : item.message}
+    </ErrorNote>
+  );
 }
 
 /** Stable across the step that turns a live message into a stored one, so React keeps its node instead of remounting it. */
@@ -323,8 +409,6 @@ function threadEntries({ transcript, outgoing }: { transcript: Transcript; outgo
   return mergeAssistantRuns([...shown, ...streamingOnly, ...sending]);
 }
 
-/** The entries that say why a turn failed: the last one before its end. */
-const isReason = (item: TranscriptItem | undefined) => item?.kind === 'login' || item?.kind === 'error';
 const reasons = ({ items }: Transcript): ReadonlySet<number> =>
   new Set(
     items.flatMap((item, index) =>
@@ -431,8 +515,12 @@ export function ChatThread({
   onRespond,
   edit = null,
   onSignedIn = null,
+  onTryAgain = null,
+  fix = null,
+  owner = false,
   sessionId = null,
   cloud = false,
+  ofSetup = false,
 }: {
   transcript: Transcript;
   /** What the chat does now: the same value as in the list of chats. */
@@ -451,10 +539,18 @@ export function ChatThread({
   edit?: MessageEdit | null;
   /** Sends the failed message again from the newest login card, once the login works. */
   onSignedIn?: OnSignedIn | null;
+  /** Sends the last message once more when its turn failed and did nothing (`failedMessage`). */
+  onTryAgain?: TryAgain | null;
+  /** What an owner can change after the failure at the end of the chat (`openFix`). */
+  fix?: ChatFix | null;
+  /** The reader can change the key and the model: an error says so. */
+  owner?: boolean;
   /** The chat shown: where its stored images are fetched from. */
   sessionId?: string | null;
   /** A hosted Madison: each answer starts the workspace's own computer first, which takes a while. */
   cloud?: boolean;
+  /** The set-up is not done: Settings is closed. */
+  ofSetup?: boolean;
 }) {
   const step = useSteadyValue(state === 'working' ? describeStep(transcript) : null, STEP_MIN_MS, sessionId);
   if (loading && !outgoing) return <ThreadLoading />;
@@ -468,6 +564,8 @@ export function ChatThread({
   const failures = reasons(transcript);
   const permissions = permissionStates(transcript.items);
   const openLogin = outgoing ? null : loginFailure(transcript);
+  const openFailure = outgoing ? null : failedMessage(transcript);
+  const toFix = outgoing ? null : openFix(transcript);
   // Only while the turn runs: a list the log left behind (a turn that never ended) is not shown on an idle chat.
   const subagents = state === 'working' || state === 'waiting' ? transcript.subagents : null;
   if (entries.length === 0 && !state) {
@@ -493,6 +591,11 @@ export function ChatThread({
               onRespond={onRespond}
               edit={edit}
               onSignedIn={openLogin?.seq === item.seq ? onSignedIn : null}
+              onTryAgain={openFailure?.seq === item.seq ? onTryAgain : null}
+              fix={toFix?.seq === item.seq ? fix : null}
+              owner={owner}
+              cloud={cloud}
+              ofSetup={ofSetup}
               sessionId={sessionId}
               failed={failures.has(item.seq)}
             />

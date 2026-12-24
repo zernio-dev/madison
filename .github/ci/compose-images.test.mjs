@@ -41,3 +41,8 @@ for (const path of ['.github/compose-check/images.yaml', 'compose.build.yaml']) 
     );
   });
 }
+
+test('a command of a chat cannot start processes without end: the agent container has a limit', () => {
+  const agent = services('compose.yaml').find(([name]) => name === 'agent')[1];
+  assert.match(agent, /^ {4}pids_limit: 4096$/m);
+});

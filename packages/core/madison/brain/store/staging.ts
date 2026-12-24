@@ -24,7 +24,8 @@ const clip = (diff: string): string => (diff.length > DIFF_MAX ? `${diff.slice(0
 export const isWholeDiff = (diff: string): boolean => diff.startsWith('--- ') && !diff.endsWith(CUT);
 const sameBytes = (a: Uint8Array, b: Uint8Array): boolean => a.length === b.length && a.every((byte, i) => byte === b[i]);
 
-function textOf(bytes: Uint8Array): string | null {
+/** The text of a file, or null for one that is not plain UTF-8 text. */
+export function textOf(bytes: Uint8Array): string | null {
   if (bytes.includes(0)) return null;
   try {
     return new TextDecoder('utf-8', { fatal: true }).decode(bytes);

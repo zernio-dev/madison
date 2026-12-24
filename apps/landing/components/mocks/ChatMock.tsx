@@ -251,7 +251,7 @@ export const ChatMock = memo(function ChatMock({ t }: { t: number }) {
                 <div className="c-staged__head">
                   <span className="c-t-chart-title">Staged change</span>
                   <span className="c-staged__state">
-                    <Dot color={COLORS.warning} size={5} />
+                    <Dot color={COLORS.ok} size={5} />
                     Waiting for your yes
                   </span>
                 </div>
@@ -268,8 +268,8 @@ export const ChatMock = memo(function ChatMock({ t }: { t: number }) {
                   <span className="c-t-chart">frequency 1.20</span>
                 </div>
                 <div className="c-staged__actions" style={reveal(t, 10.1)}>
-                  <span className="c-staged__approve">Approve</span>
-                  <span className="c-staged__decline">Discard</span>
+                  <span className="c-staged__approve">Confirm 2 changes</span>
+                  <span className="c-staged__decline">Discard 2</span>
                 </div>
               </div>
             ) : null}
@@ -305,7 +305,7 @@ export const ChatMock = memo(function ChatMock({ t }: { t: number }) {
               <span className="c-t-meta">Opus 5.5</span>
               <span className="c-t-meta c-mcps">
                 <Dot color={COLORS.ok} size={4.26} />
-                8/8 MCPs
+                1/1 MCPs
               </span>
               <span className="m-spacer" />
               <IconButton>

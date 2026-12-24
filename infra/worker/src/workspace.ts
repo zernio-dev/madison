@@ -58,8 +58,17 @@ import {
   STEP_FAILED,
 } from '@madison/chat-tools';
 import { messageNote } from './message-note.ts';
-import { errorForLog, type ModelErrorSignal, modelErrorKind, modelErrorText, reportError } from '@madison/errors';
-import { cardFiles, copyBrain, copyHashes, layDefaults, overlayStaged, readCopyFile } from './brain-copy.ts';
+import {
+  errorForLog,
+  type ModelErrorSignal,
+  type ModelErrorKind,
+  modelErrorKind,
+  modelErrorText,
+  noKeyText,
+  reportError,
+} from '@madison/errors';
+import { cardFiles, copyBrain, copyHashes, layDefaults, overlayStaged, readCopyFile, readUpTo } from './brain-copy.ts';
+import { GEMINI_SECOND_MODEL } from '../../../apps/server/src/runtime/gemini-base.ts';
 import { jsonAnswer, jsonInstructions } from '../../../apps/server/src/runtime/job-answer.ts';
 import { type CliEvent, type CliImage, cliRun, INSTRUCTIONS, jobAnswer, jobMessage, parseLine } from './cli.ts';
 import {
@@ -128,6 +137,7 @@ import type {
   StoredCopy,
   WebVerdict,
 } from './ports.ts';
+import { wrongArguments } from './wrong-arguments.ts';
 import { allowedCall, currentEvents, earlierConversation, forHistory, noMark, type OldImage, oldImages, shortTool } from './replay.ts';
 import { hasPlace } from './run-limits.ts';
 import type { SandboxLane as SandboxLaneName } from './sandbox-host.ts';
@@ -136,6 +146,7 @@ import type { LastStart } from './sandbox-remote.ts';
 import { type SmallTurn, smallTurnCall, smallTurnText } from './small-turn.ts';
 import { Steps } from './steps.ts';
 import { type Card, type ChatEvent, type RunStatus, Store } from './store.ts';
+import { SEARCHES_USED } from './web-search.ts';
 
 /** Why the object closes a chat's socket that has more stored events than one gets. */
 const MORE: WorkspaceChatMore = 'more';
@@ -325,6 +336,8 @@ type Run = {
   imageBytes: number;
   /** The model answered on what its CLI sent, the images too. */
   accepted: boolean;
+  /** Its CLI began a tool call, also one whose result never came: what it did would be done twice by the same message. */
+  called: boolean;
   /** Its turn failed, maybe for an image it had (`mayRefuseImages`). */
   imagesRefused: boolean;
   /** Set when the CLI ended: from then on the run's addresses serve nobody (a process it left behind is refused). */
@@ -350,8 +363,18 @@ type Run = {
   modelError: ModelErrorSignal | null;
   /** Madison's own refusal of the run's last model call (the hook's); its `message` is the person's text, when there is one. */
   refusal: { message: string | null } | null;
+  /** Its model calls that the limiter let through, and how many of them found Gemini's first model busy (busyModel). */
+  modelCalls: number;
+  busyCalls: number;
+  /** A person chose the model of this run. */
+  modelChosen: boolean;
+  /** The model that it goes on with, and whether the chat says so already. */
+  secondModel: string | null;
+  secondModelSaid: boolean;
   /** What the person reads when the run failed, with its error id. */
   failure: string | null;
+  /** What went wrong at the provider, when it did: the page offers the owner what can be changed. */
+  failureKind: ModelErrorKind | null;
   /** Set once the CLI's process started. */
   cliStarted: boolean;
   /** The CLI session of before that this run goes on in; null: a new one. */
@@ -381,6 +404,9 @@ type Run = {
   bodies: BodyRoom;
   /** The log says once that it sent too many. */
   tooMany: boolean;
+  /** When each step of its start ended, in milliseconds from `startedAt`, and what was copied: one line of the log (logTimes). */
+  times: Map<string, number>;
+  copied: { files: number; bytes: number } | null;
   /** The units of brain reads that it may still take (takeBrainReads). */
   brainReadsLeft: number;
   /** Why it was refused more reads of the brain mount (takeBrainReads): the chat says so also when the run ends well. */
@@ -408,6 +434,8 @@ type Run = {
 
 /** The CLI's text comes on its output and a card by the hook: a card waits this long, so that the words before it are stored first. */
 const TEXT_FIRST_MS = 200;
+/** Above the answer of the second model (busyModel). */
+const SECOND_MODEL = 'Google is busy with Gemini 3.8 Flash. Gemini 3.5 Flash-Lite answers this message.';
 /** The most of one thought in the chat. */
 const MAX_THINKING = 8_000;
 /** A report is saved in this time, or the model hears that it was not (less than the tools host waits, SHOW_MS). */
@@ -462,6 +490,8 @@ const HOMES_FULL = `Madison's own files of all chats together reached their limi
 const CARD_EVENTS = ['session.staged', 'session.committed', 'session.discarded'];
 const BRAIN_NOT_KEPT =
   'Not all changes to the brain were kept: too many wait already (at most 1,000 files and 24 MB in a chat, and 200 MB in all chats), or a file could not be read. Publish or discard some, then ask again.';
+const notTextLine = (paths: string[]) =>
+  `Not kept: ${paths.slice(0, 3).join(', ')}${paths.length > 3 ? ` and ${paths.length - 3} more` : ''}. A page of the brain must be plain UTF-8 text. Ask Madison to write it again as UTF-8.`;
 const MASTER_KEPT = 'CLAUDE.md stays in the brain: Madison reads it in every chat, so a chat can change it, not remove it.';
 const NOT_GONE_ON = `Madison could not go on from your answer. ${ANSWER_KEPT}`;
 const NOT_RUN_JOB = 'Madison could not run the job.';
@@ -503,9 +533,6 @@ const OTHERS_RETRY_MS = 60_000;
 const IMAGE_TRIES = 3;
 const IMAGE_LOST = 'Madison could not read the image of this message. Send the message again.';
 const BUSY_HERE = 'Madison is busy with another turn in this chat. Try again when it ends.';
-/** The provider whose key each CLI needs, by its name in Settings (as outbound.ts names it in its refusal). */
-const KEY_NAME: Record<Provider, string> = { claude: 'Anthropic', codex: 'OpenAI', gemini: 'Gemini' };
-const noKey = (provider: Provider): string => `Add your ${KEY_NAME[provider]} API key in Settings.`;
 const refused = (status: 400 | 404 | 409 | 429 | 503, message: string): ChatAnswer<never> => ({ ok: false, status, message });
 
 /** How long the object waits for R2 to keep a message's images. */
@@ -1045,7 +1072,7 @@ export class Workspace implements HookHost {
     });
     if (keyMissing) {
       // As the hook's refusal says it (outbound.ts), in the chat: the turn ends here.
-      this.refuseMessage(chatId, stored.seq, noKey(this.store.chat(chatId)?.provider ?? provider));
+      this.refuseMessage(chatId, stored.seq, noKeyText(this.store.chat(chatId)?.provider ?? provider), 'no-key');
     } else if (waits) {
       this.store.joinLine(chatId, { seq: stored.seq, counted });
       this.showPlaces();
@@ -1142,7 +1169,7 @@ export class Workspace implements HookHost {
     const keyOf = this.store.chat(chatId)?.provider ?? provider;
     const hasKey = await inTime('the check of the key', () => this.hasKey(keyOf));
     if (gone()) return !this.closed;
-    if (!hasKey) return this.refuseWaiting(chatId, seq, noKey(keyOf));
+    if (!hasKey) return this.refuseWaiting(chatId, seq, noKeyText(keyOf), 'no-key');
     const images = await this.imagesOf(chatId, seq, message);
     if (gone()) return !this.closed;
     if (!images) return this.refuseWaiting(chatId, seq, IMAGE_LOST);
@@ -1182,9 +1209,9 @@ export class Workspace implements HookHost {
   }
 
   /** A waiting message does not run after all: the chat says why, as for a turn that a cap refuses. */
-  private refuseWaiting(chatId: string, seq: number, why: string): true {
+  private refuseWaiting(chatId: string, seq: number, why: string, kind?: ModelErrorKind): true {
     this.store.leaveLine(chatId, true);
-    this.refuseMessage(chatId, seq, why);
+    this.refuseMessage(chatId, seq, why, kind);
     this.showPlaces();
     return true;
   }
@@ -1384,7 +1411,7 @@ export class Workspace implements HookHost {
     const turn = await this.smallTurn({ instructions, text: ruleDraftMessage({ text, customerId, context }), small: false }, RULE_DRAFT_MS);
     if (!turn.ok)
       return turn.message !== null
-        ? refused(409, `${turn.message} The form works without it.`)
+        ? refused(409, `${turn.message} You can also fill in the form.`)
         : refused(503, turn.late ? RULE_DRAFT_LATE : RULE_DRAFT_FAILED);
     const output = jsonAnswer(turn.text);
     if (output === null) return refused(503, RULE_DRAFT_FAILED);
@@ -1417,11 +1444,11 @@ export class Workspace implements HookHost {
         });
         const response = await this.deps.hook({ workspaceId: this.workspaceId, route: 'ai' }).fetch(request);
         if (!response.ok) {
-          await response.body?.cancel().catch(() => {});
+          // The start of the answer only picks the text: it is not shown, and not in the log.
+          const text = new TextDecoder().decode(await readUpTo(response.body, 4_000).catch(() => undefined));
           this.log(`workspace ${this.workspaceId}: short model call: answer ${response.status}`);
-          // A key or a model that the provider refuses does not get better with another try: the person reads that.
-          const kind = entry.refused ? 'other' : modelErrorKind({ status: response.status });
-          const why = kind === 'key' || kind === 'model' ? modelErrorText({ provider, kind, run: 'draft' }) : null;
+          const kind = entry.refused ? 'other' : modelErrorKind({ status: response.status, text });
+          const why = kind === 'other' || kind === 'too-long' ? null : modelErrorText({ provider, kind, run: 'draft' });
           return { ok: false as const, message: entry.refusal ?? why, late: false };
         }
         return { ok: true as const, text: smallTurnText(provider, await response.json()) };
@@ -1678,7 +1705,7 @@ export class Workspace implements HookHost {
     const keyed = await this.hasKey(provider);
     if (this.closed) return { status: 'not-started', error: DELETED, plain: true };
     // `failed`, not `not-started`: the hourly sweep would ask again each hour for a job that nobody looked at.
-    if (!keyed) return this.knownJob(jobId) ?? { status: 'failed', error: noKey(provider), plain: true };
+    if (!keyed) return this.knownJob(jobId) ?? { status: 'failed', error: noKeyText(provider), plain: true };
     const limit = await this.asked(this.jobLane, () => this.deps.limiter.allow(this.workspaceId, 'job', this.runsBefore('job')));
     if (this.closed) return { status: 'not-started', error: DELETED, plain: true };
     // The limiter waited: the same job may have started meanwhile (a retried step), and then that run's
@@ -1755,6 +1782,7 @@ export class Workspace implements HookHost {
       session: null,
       imageBytes: 0,
       accepted: false,
+      called: false,
       imagesRefused: false,
       stoppedFor: null,
       interrupted: false,
@@ -1768,7 +1796,13 @@ export class Workspace implements HookHost {
       structured: undefined,
       modelError: null,
       refusal: null,
+      modelCalls: 0,
+      busyCalls: 0,
+      modelChosen: true,
+      secondModel: null,
+      secondModelSaid: false,
       failure: null,
+      failureKind: null,
       cliStarted: false,
       resumes: null,
       resumed: false,
@@ -1792,12 +1826,32 @@ export class Workspace implements HookHost {
       leftOut: new Set(),
       bodies: new BodyRoom(() => this.now(), this.deps.bodyWaitMs),
       tooMany: false,
+      times: new Map(),
+      copied: null,
       brainReadsLeft: 0,
       readsFull: null,
     };
     lane.run = run;
     this.store.addRun(run.id, scope.kind, scope.kind === 'chat' ? scope.chatId : scope.jobId, this.now());
     return run;
+  }
+
+  /** The first time only: a step can come again. */
+  private mark(run: Run, step: string): void {
+    if (!run.times.has(step)) run.times.set(step, this.now() - run.startedAt);
+  }
+
+  /** Where the start of a run spent its time: numbers only, never a text or a path. */
+  private logTimes(run: Run): void {
+    if (run.times.size === 0) return;
+    const steps = [...run.times].map(([step, ms]) => `${step} ${ms}`).join(', ');
+    const brain = run.copied ? `; brain: ${run.copied.files} files, ${run.copied.bytes} bytes` : '';
+    this.log(`run ${run.id}: ms from its start: ${steps}${brain}`);
+  }
+
+  private async copyBrain(run: Run, assets?: 'link'): Promise<void> {
+    run.copied = await copyBrain(run.lane.container, assets);
+    this.mark(run, 'brain copied');
   }
 
   /** `executeRun`, kept in its lane for `destroy`. */
@@ -1843,7 +1897,9 @@ export class Workspace implements HookHost {
         run.deadline = limit?.deadline ?? null;
         if (limit?.held) run.lane.hold(limit.held);
         if (chatId && limit?.lowTime) this.tellLowTime(chatId, limit.lowTime);
+        this.mark(run, 'sandbox asked');
         await withDeadline(this.deps.setUpMs ?? SET_UP_MS, 'the set-up of the sandbox', (signal) => this.prepare(run, signal));
+        this.mark(run, 'sandbox ready');
         status = await this.runCli(run, prompt);
       }
       if (run.parkedBy) status = 'parked';
@@ -1865,6 +1921,7 @@ export class Workspace implements HookHost {
       // A CLI that starts after its deadline must not act: its addresses are closed before the sandbox stops.
       run.cliDone = true;
     } finally {
+      this.logTimes(run);
       await this.finish(run, status).catch((err) => {
         this.log(`workspace ${this.workspaceId}: tidy-up after run ${run.id} failed: ${(err as Error).message}`);
       });
@@ -1918,6 +1975,7 @@ export class Workspace implements HookHost {
     // Only a chat's HOME is saved: a job's sandbox has no way to the saved sessions.
     if (kind === 'chat') await step(lane.homes.intercept());
     await step(this.exec(container, ['mkdir', '-p', WORK_DIR, BRAIN_DIR, HOME_DIR]));
+    this.mark(run, 'sandbox up');
     await step(lane.mounts.mountBrain(this.workspaceId));
     const ws = this.workspaceId;
     await step(container.interceptOutboundHttp(AI_HOST, lane.hook({ workspaceId: ws, route: 'ai' })));
@@ -2050,16 +2108,19 @@ export class Workspace implements HookHost {
       return 'stopped';
     }
     const kept = await this.buildFolder(run);
+    this.mark(run, 'folder ready');
     // After the folder: it can say that the session is gone.
     const resume = chatId ? (this.store.chat(chatId)?.cliSession ?? null) : null;
     const again = chatId && !resume ? await this.imagesAgain(chatId, run) : [];
+    // The model goes with the provider it was chosen for: a chat that keeps an older provider runs its default model.
+    const model = run.provider === this.provider() ? (this.store.meta('model') ?? undefined) : undefined;
+    run.modelChosen = model !== undefined;
     const cli = cliRun({
       provider: run.provider,
       runPath: `/t/${run.token}`,
       resume,
       newSessionId: this.randomUUID(),
-      // The model goes with the provider it was chosen for: a chat that keeps an older provider runs its default model.
-      model: run.provider === this.provider() ? (this.store.meta('model') ?? undefined) : undefined,
+      model,
       // Madison's own tools (web_fetch) are a chat's: a job has none, as a self-hosted job.
       tools: run.scope.kind === 'chat',
       readsOnly: !kept,
@@ -2112,6 +2173,7 @@ export class Workspace implements HookHost {
     });
     const proc = await withDeadline(this.deps.startCliMs ?? START_CLI_MS, 'the start of the CLI', () => starting);
     run.process = proc;
+    this.mark(run, 'agent started');
     // A process can hold the CLI's output open after a kill or after the CLI ends. Past a grace time the sandbox is stopped,
     // so a run always ends and the workspace never stays busy.
     let forceStop: () => void = () => {};
@@ -2178,10 +2240,13 @@ export class Workspace implements HookHost {
           if (over) return;
           if (line.length > SMALL_BODY && countValues(new TextEncoder().encode(line)) > MAX_BODY_VALUES) {
             this.log(`workspace ${this.workspaceId}: run ${run.id}: a line of its output has too many values and is left out`);
+            // It can be the call, or its result.
+            run.called = true;
             return;
           }
           const event = parseLine(run.provider, line);
           if (!event) return;
+          if (event.calls || event.acts || event.toolCall) run.called = true;
           if (event.sessionId && chatId && !run.parkedBy) run.session = event.sessionId;
           // Not for Gemini: it reads an image with a tool, after its first words.
           if (run.provider !== 'gemini' && (event.text || event.thinking || event.calls)) run.accepted = true;
@@ -2189,6 +2254,7 @@ export class Workspace implements HookHost {
           if (event.toolCall && run.scope.kind === 'job') run.texts = [];
           if (event.text && run.scope.kind === 'job') run.texts.push(event.text);
           if (chatId) this.showLine(run, chatId, event);
+          if (event.text || event.calls) this.mark(run, 'first word');
           // The end of the turn stores nothing more: a finished answer is not stopped.
           if (chatId && !event.done && this.dayIsFull()) stopRun(DAY_FULL);
           if (event.structured !== undefined && !run.parkedBy) run.structured = event.structured;
@@ -2242,6 +2308,10 @@ export class Workspace implements HookHost {
   private showLine(run: Run, chatId: string, event: CliEvent): void {
     // Parked: the card stands for the call, and what the CLI says about its answer is not for the person.
     if (run.parkedBy) return;
+    if (run.secondModel && !run.secondModelSaid && (event.thinking || event.text || event.calls)) {
+      run.secondModelSaid = true;
+      this.emit(chatId, 'error', { code: 'cloud_notice', message: SECOND_MODEL, info: true });
+    }
     if (event.thinking)
       this.emit(chatId, 'assistant.message', {
         messageId: this.randomUUID(),
@@ -2256,10 +2326,16 @@ export class Workspace implements HookHost {
     for (const { name, input, content, isError } of run.steps.ended(event.results)) {
       const id = this.randomUUID();
       this.emit(chatId, 'assistant.message', { messageId: this.randomUUID(), content: [{ type: 'tool_use', id, name, input }] });
+      // The budget of the searches is no fault: the answer goes on without more of them.
+      const used = isError && name === 'WebSearch' && content.includes(SEARCHES_USED);
       this.emit(chatId, 'tool.result', {
         toolUseId: id,
-        content: isError ? this.failedStep(run, chatId, name, content) : content,
-        isError,
+        content: used
+          ? 'Madison used all the web searches that one answer has.'
+          : isError
+            ? this.failedStep(run, chatId, { name, input, content })
+            : content,
+        isError: isError && !used,
       });
     }
   }
@@ -2268,10 +2344,14 @@ export class Workspace implements HookHost {
    * What the person reads of a step that failed. What went wrong is for Madison, who reads it from her tool. The log has it for Madison's own
    * tools and Zernio's only: a command that fails can print the workspace's files.
    */
-  private failedStep(run: Run, chatId: string, name: string, content: string): string {
+  private failedStep(run: Run, chatId: string, { name, input, content }: { name: string; input: unknown; content: string }): string {
     if (run.stoppedFor) return 'Stopped.';
     const where = `workspace ${this.workspaceId}: chat ${chatId}: a step failed`;
-    const why = /^mcp__(?:madison|zernio)__/.test(name) ? errorForLog(content, 300) : 'its output is not in the log';
+    // A command says how it ended on its first line.
+    const code = /^\s*(?:exit code|exit status|process exited with code):? {0,2}(\d{1,3})\b/i.exec(content)?.[1];
+    const why = /^mcp__(?:madison|zernio)__/.test(name)
+      ? (wrongArguments(input, content) ?? errorForLog(content, 300))
+      : `${code ? `exit code ${code}, ` : ''}its output is not in the log`;
     return reportError({ where, error: `${name}: ${why}`, text: STEP_FAILED, log: this.log }).text;
   }
 
@@ -2425,6 +2505,12 @@ export class Workspace implements HookHost {
     return run && this.holds(token) ? this.scopeNow(run) : null;
   }
 
+  /** From the outbound hook, before a tool call goes on: the call counts also when the CLI is cut off before it says so. */
+  async noteCall(token: string): Promise<void> {
+    const run = this.runOf(token);
+    if (run) run.called = true;
+  }
+
   /** Room for a large request body of the run that holds `token` (request-body.ts). It waits its turn; `no room`: none came free. */
   async holdBody(token: string, bytes: number): Promise<number | 'no room' | null> {
     // The object itself wrote the body of a short model call: it is small, and their number has a limit (MAX_SMALL_TURNS).
@@ -2456,8 +2542,28 @@ export class Workspace implements HookHost {
     if (this.closed) return { ok: false, message: DELETED };
     // A call that passes ends an older refusal: what fails now is another error.
     const run = this.runOf(token);
-    if (verdict.ok && run) run.refusal = null;
+    if (verdict.ok && run) {
+      run.refusal = null;
+      this.mark(run, 'first AI call');
+      run.modelCalls++;
+      if (run.secondModel) return { ...verdict, model: run.secondModel };
+    }
     return verdict;
+  }
+
+  /**
+   * From the outbound hook: Google is busy with Gemini's first model. At the second time a chat's run goes on with another model, once, when
+   * nobody chose a model and nothing was done or said yet: each call of the run found the model busy, and it is not one that goes on from a
+   * card or after a call that was let through.
+   */
+  async busyModel(token: string): Promise<string | null> {
+    const run = this.runOf(token);
+    if (!run || !this.holds(token) || run.provider !== 'gemini' || run.scope.kind !== 'chat') return null;
+    run.busyCalls++;
+    if (run.modelChosen || run.secondModel || run.resumed || this.callSent(run)) return null;
+    if (run.busyCalls < 2 || run.busyCalls !== run.modelCalls) return null;
+    run.secondModel = GEMINI_SECOND_MODEL;
+    return run.secondModel;
   }
 
   /** From the outbound hook: it refused a model call of the run that holds `token`, before any provider saw it. */
@@ -2914,7 +3020,7 @@ export class Workspace implements HookHost {
           const staged = await edits.staged(this.workspaceId, scope.chatId);
           signal.throwIfAborted();
           if (!staged) return false;
-          await copyBrain(container);
+          await this.copyBrain(run);
           await overlayStaged(container, staged, signal);
           signal.throwIfAborted();
           await layDefaults(container, { ...lay, kind: 'chat-plan' });
@@ -2931,7 +3037,7 @@ export class Workspace implements HookHost {
           const base = await edits.base(this.workspaceId);
           // Past the deadline the folder is built again below, and the CLI starts in it: nothing of this may still change it, or HOME.
           signal.throwIfAborted();
-          await copyBrain(container);
+          await this.copyBrain(run);
           const staged = await edits.staged(this.workspaceId, scope.chatId);
           if (staged) await overlayStaged(container, staged, signal);
           signal.throwIfAborted();
@@ -2948,7 +3054,7 @@ export class Workspace implements HookHost {
       }
     }
     await withDeadline(ms, 'brain read', async () => {
-      await copyBrain(container, 'link');
+      await this.copyBrain(run, 'link');
       await layDefaults(container, { ...lay, kind: scope.kind !== 'chat' ? 'job' : run.plan ? 'chat-plan' : 'chat-reads-only' });
     });
     if (scope.kind === 'chat' && edits && !run.plan)
@@ -2979,6 +3085,7 @@ export class Workspace implements HookHost {
       if (result.skipped.length > 0)
         this.log(`workspace ${this.workspaceId}: chat ${chatId}: ${result.skipped.length} changed brain file(s) not staged`);
       if (result.lost) this.notice(chatId, `${BRAIN_NOT_KEPT}${result.files.length > 0 ? ' The card shows what was kept.' : ''}`);
+      if (result.notText?.length) this.notice(chatId, notTextLine(result.notText));
       if (result.masterKept) this.notice(chatId, MASTER_KEPT);
       if (result.changed) this.emit(chatId, 'session.staged', { files: cardFiles(result.files), version: result.version ?? null });
     } catch (err) {
@@ -3006,6 +3113,35 @@ export class Workspace implements HookHost {
     );
   }
 
+  /**
+   * The turns of a chat and its last words and steps, oldest first. Of a message only its start: it says whether the turn built the brain.
+   * Of a step only its name. The last turn that built is always in it, also with many questions after it.
+   */
+  private lastOfBuild(chatId: string): ChatLastEvents {
+    const turns = this.store.turnsFrom(chatId, '/company-brain');
+    const built = turns.find(({ type }) => type === 'turn.completed');
+    const ofBuild = built ? this.store.lastEvents(chatId, ['error', 'assistant.message'], 8, built.seq) : [];
+    // Apart: a long answer to a later question leaves the error of the build in.
+    const errors = this.store.lastEvents(chatId, ['error'], 8);
+    // Each step of a turn is one, and each thought too: the one that wrote a file can be far before the end.
+    const words = this.store.lastEvents(chatId, ['assistant.message'], 200);
+    return [...new Map([...turns, ...ofBuild, ...errors, ...words].map((event) => [event.seq, event])).values()]
+      .sort((a, b) => a.seq - b.seq)
+      .map(({ type, payload }) => ({
+        type,
+        payload:
+          type === 'user.message'
+            ? { text: String(payload.text ?? '') }
+            : type === 'assistant.message' && Array.isArray(payload.content)
+              ? {
+                  content: payload.content.map((block: { type?: unknown; name?: unknown }) =>
+                    block?.type === 'tool_use' ? { type: block.type, name: block.name } : block,
+                  ),
+                }
+              : payload,
+      }));
+  }
+
   /** A chat's state for the set-up's Brain step: whether its turn runs or waits on a card, and the paths it staged. */
   async brainRun(chatId: string): Promise<
     ChatAnswer<{
@@ -3025,8 +3161,8 @@ export class Workspace implements HookHost {
     const edits = this.deps.brainEdits;
     // The step lists the paths: no bytes are read for it (the chat's card has the diffs).
     const { files, version } = edits && known ? await edits.paths(this.workspaceId, chatId) : { files: [], version: null };
-    // What it said last: the app reads there why a build that is over has no file (chat/run-end.ts).
-    const last = known && status === 'idle' ? this.store.lastEvents(chatId, ['error', 'assistant.message'], 5) : [];
+    // What it said last, and how its turn ended: the app reads there why a build that is over has no file (chat/run-end.ts).
+    const last = known && status === 'idle' ? this.lastOfBuild(chatId) : [];
     return { ok: true, status, staged: files.map((file) => ({ ...file, additions: 0, deletions: 0, diff: '' })), version, last };
   }
 
@@ -3518,12 +3654,14 @@ export class Workspace implements HookHost {
   private modelFailure(run: Run, exit: number | null): string {
     const signal = run.modelError ?? { text: `the CLI ended with ${exit ?? 'no exit code'}` };
     const kind = run.refusal ? 'other' : modelErrorKind(signal);
+    const noKey = run.refusal?.message === noKeyText(run.provider);
+    run.failureKind = noKey ? 'no-key' : run.refusal || run.imagesRefused || kind === 'other' ? null : kind;
     // No "send it again" as the whole advice when an allowed call was let through: endTurn says to check it first.
     const text =
       run.refusal?.message ??
       (run.imagesRefused
         ? `${IMAGE_REFUSED}${this.callSent(run) ? '' : ' Send your message again, with each image that she still needs.'}`
-        : kind === 'other' && this.callSent(run)
+        : (kind === 'other' || kind === 'request') && this.callSent(run)
           ? NOT_FINISHED
           : modelErrorText({ provider: run.provider, kind, run: run.scope.kind }));
     return reportError({
@@ -3566,25 +3704,40 @@ export class Workspace implements HookHost {
         ((status === 'stopped' ? run.stoppedFor && `${run.stoppedFor}${kept}` : run.failure) ??
           (this.callSent(run) ? 'The turn was stopped.' : 'The turn was stopped. Send your message again.')) +
           (this.callSent(run) ? ` ${CALL_SENT}` : ''),
+        status === 'failed' ? run.failureKind : null,
       );
-    this.closeTurn(chatId, status === 'done' ? 'success' : run.interrupted ? 'interrupted' : 'error');
+    const outcome = status === 'done' ? 'success' : run.interrupted ? 'interrupted' : 'error';
+    this.closeTurn(chatId, outcome, { didNothing: outcome === 'error' && !run.called && !this.carries(chatId) });
   }
 
-  /** The turn of a chat is over: the browser sends its next message. */
-  private closeTurn(chatId: string, outcome: 'success' | 'interrupted' | 'error'): void {
-    this.emit(chatId, 'turn.completed', { status: outcome, result: null });
+  /** The chat holds something of an earlier turn that a new session would lose: an answer on a card, or an Allow. */
+  private carries(chatId: string): boolean {
+    return this.store.carry(chatId) !== null || this.store.openAllows(chatId, this.now() - APPROVAL_MS).length > 0;
+  }
+
+  /**
+   * The turn of a chat is over: the browser sends its next message. `didNothing`: no call was made, so the page can offer to send the same
+   * message once more. Left out when that is not sure, as after a restart.
+   */
+  private closeTurn(chatId: string, outcome: 'success' | 'interrupted' | 'error', { didNothing = false } = {}): void {
+    this.emit(chatId, 'turn.completed', { status: outcome, result: null, ...(didNothing ? { didNothing } : {}) });
     this.emit(chatId, 'session.status', { status: 'idle' });
   }
 
-  /** A notice in the chat, as madison-agentd's `error` event: the thread shows it as Madison's error. */
-  private notice(chatId: string, text: string): void {
-    this.emit(chatId, 'error', { code: 'cloud_notice', message: text });
+  /** What went wrong at the chat's provider, beside the words of the notice. */
+  private problem(chatId: string, kind?: ModelErrorKind | null): { kind?: ModelErrorKind; provider?: Provider } {
+    return kind ? { kind, provider: this.store.chat(chatId)?.provider ?? this.provider() } : {};
+  }
+
+  /** A notice in the chat, as madison-agentd's `error` event: the thread shows it as Madison's error. `kind`: of an error of the provider. */
+  private notice(chatId: string, text: string, kind?: ModelErrorKind | null): void {
+    this.emit(chatId, 'error', { code: 'cloud_notice', message: text, ...this.problem(chatId, kind) });
   }
 
   /** The chat's message `seq` starts no turn, and the chat says why. A turn that starts later, from a card, does not answer it. */
-  private refuseMessage(chatId: string, seq: number, why: string): void {
-    this.emit(chatId, 'error', { code: 'cloud_notice', message: why, refused: seq });
-    this.closeTurn(chatId, 'error');
+  private refuseMessage(chatId: string, seq: number, why: string, kind?: ModelErrorKind): void {
+    this.emit(chatId, 'error', { code: 'cloud_notice', message: why, refused: seq, ...this.problem(chatId, kind) });
+    this.closeTurn(chatId, 'error', { didNothing: !this.carries(chatId) });
   }
 
   /**

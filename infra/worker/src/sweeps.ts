@@ -1,5 +1,5 @@
 // The workspace's side of the limits for the sweeps (apps/scheduler/src/cloud/limits.ts, `startSweep`). The queue sends
-// one message per ad account and UTC hour; the cap counts one sweep run per workspace and hour. So the first call of an
+// one or two messages per ad account and UTC hour; the cap counts one sweep run per workspace and hour. So the first call of an
 // hour runs the limits' `startSweep` for that hour and marks the hour when it is allowed; a later call of a marked hour
 // (another account, a retry, a second delivery) counts nothing and checks only the workspace's status.
 //

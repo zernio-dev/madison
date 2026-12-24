@@ -419,6 +419,7 @@ jobs:
             exit 1
           fi
           echo "New workspaces per day: $VAR_MADISON_CAP_SIGNUPS_PER_DAY"
+          if [ -n "$VAR_CRISP_WEBSITE_ID" ]; then echo "Support chat: set"; else echo "Support chat: not set (CRISP_WEBSITE_ID)"; fi
           vars=()
           var_names=()
           for name in BETTER_AUTH_URL TURNSTILE_SITE_KEY CRISP_WEBSITE_ID MADISON_CAP_SIGNUPS_PER_DAY MADISON_DEPLOYED_FROM; do
@@ -662,16 +663,9 @@ jobs:
       # The last line of a run that got red or was cancelled after the app Worker. The run ends with it, so the way back waits for nothing.
       - name: The new version is live
         if: ${{ (failure() || cancelled()) && steps.app.outcome == 'success' }}
-        env:
-          REPOSITORY: ${{ github.repository }}
-          IS_DEV: ${{ github.repository_owner == 'zernio-dev' && github.repository != 'zernio-dev/madison' && vars.CLOUD_DEV_REPOSITORY == 'true' }}
         run: |
-          if [ "$IS_DEV" = "true" ]; then
-            back="push a revert to main"
-          else
-            back="gh workflow run cloud-deploy.yml -R $REPOSITORY --ref <older tag> -f replaces=$GITHUB_SHA"
-          fi
-          echo "::error::The new version of the app IS live, and a later step is red or was cancelled (above). To go back: $back"
+          # No command here: an older scheduler must not go live in one step, before the queue gives it one message at a time.
+          echo "::error::The new version of the app IS live, and a later step is red or was cancelled (above). To go back, do not deploy an older version or a revert in one step: read \"The way back of the hosted app\" in docs/operations/release.md. Live now: $GITHUB_SHA"
 
   # A public repository keeps no built app as a file of its runs: it is there only until the deploy has ended, in any way (green, red,
   # cancelled or refused). So after a red deploy use "Re-run all jobs": "Re-run failed jobs" does not find the built app, and stops before it

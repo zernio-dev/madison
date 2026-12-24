@@ -637,6 +637,28 @@ test('start does not start Madison while a backup or restore runs, or after a re
   assert.equal(ups(), before + 1)
 })
 
+test('an update stops before the backup and the new files, while a backup or restore runs, or after a restore that stopped half way', async (t) => {
+  const c = computer(t)
+  assert.equal(await main(base(c, ['--yes', '--company', 'Acme Co']), c.ctx), 0)
+  const compose = readFileSync(join(c.dir, 'compose.yaml'), 'utf8')
+  const newer = makeArchive(c.root, {
+    files: { 'compose.yaml': compose.replaceAll(`MADISON_VERSION:-${VERSION}`, `MADISON_VERSION:-${NEWER}`) },
+  })
+  writeFileSync(join(c.dir, 'scripts', 'backup'), '#!/bin/sh\n: > backed-up\n')
+  for (const [name, says] of [
+    ['.running', /A backup or restore runs, so Madison was not updated\./],
+    ['.half-way', /A restore stopped half way, so Madison stays off: .* Run scripts\/restore in \S.* again/],
+  ]) {
+    mkdirSync(join(c.dir, 'backups', name), { recursive: true })
+    c.said.length = 0
+    assert.equal(await main(['update', '--dir', c.dir, '--from', newer, '--no-open'], c.ctx), 1)
+    assert.match(text(c), says)
+    rmSync(join(c.dir, 'backups', name), { recursive: true })
+  }
+  assert.equal(existsSync(join(c.dir, 'backed-up')), false)
+  assert.equal(readFileSync(join(c.dir, 'compose.yaml'), 'utf8'), compose)
+})
+
 test('a set-up that a person stopped (Ctrl-C) says how to go on, and names no lines with a reason', async (t) => {
   const c = computer(t)
   assert.equal(await main(base(c, ['--yes', '--company', 'Acme Co']), c.ctx), 0)

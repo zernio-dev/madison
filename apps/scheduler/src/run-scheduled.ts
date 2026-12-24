@@ -10,6 +10,7 @@ import { madisonWorkspaces } from '@madison/core/madison/workspaces';
 import { createZernioApi, zernioApiFromEnv, type ZernioApi } from '@madison/core/zernio-api/client';
 import { agentEndpoint, requestAgentJob, type AgentEnv, type JobRequest } from './request-agent-job';
 import { agentdRoutines, runDueRoutines } from './run-routines';
+import type { SweepTurn } from '@madison/core/madison/repositories/sweep-turns.repository';
 import { type ReadBrainFile, runSweep, type SweepLogger } from './run-sweep';
 import { runSweeps, type AccountSweepOutcome } from './run-sweeps';
 import { clientUntil } from './time-limit';
@@ -67,20 +68,22 @@ function agentOf(env: SchedulerEnv, logger: RunLogger): ReturnType<typeof agentE
 /** Per call of a sweep's source: Zernio's ads routes ask Google or Meta live, and Zernio's old Worker waited with no limit. */
 const SOURCE_TIMEOUT_MS = 300_000;
 
+type ZernioEnv = Pick<SchedulerEnv, 'ZERNIO_STAFF_API_KEY' | 'ZERNIO_URL'>;
+
+/** The client that a sweep's sources read with: a longer timeout per call than Madison's other reads. It changes nothing for the process. */
+export const sourcesClient = ({ ZERNIO_STAFF_API_KEY, ZERNIO_URL }: ZernioEnv): ZernioApi =>
+  createZernioApi({ baseUrl: ZERNIO_URL || 'https://zernio.com', apiKey: ZERNIO_STAFF_API_KEY, timeoutMs: SOURCE_TIMEOUT_MS });
+
 /**
- * Runs before any job. The entry passes the settings in, because not every runtime has a `process.env`: core's Zernio
- * reads (the Meta objects of the sweeps) are registered from them. Returns the client
- * the sweep's sources read with: the same key and URL, with a longer timeout per call.
+ * Runs before any job of an install with one workspace. The entry passes the settings in, because not every runtime has a `process.env`:
+ * core's Zernio reads (the Meta objects of the sweeps) are registered from them, one for the process. Returns the sweeps' client. A hosted
+ * Madison must not call it: there core reads with the key of the workspace that it runs in (ads/zernio-reads.ts).
  */
-export function registerZernioReads(env: Pick<SchedulerEnv, 'ZERNIO_STAFF_API_KEY' | 'ZERNIO_URL'>): ZernioApi {
+export function registerZernioReads(env: ZernioEnv): ZernioApi {
   const keys = { ZERNIO_STAFF_API_KEY: env.ZERNIO_STAFF_API_KEY, ZERNIO_URL: env.ZERNIO_URL };
   // zernioApiFromEnv refuses a missing key or a URL that is not http(s), before anything runs.
   setZernioReads(zernioApiReads(zernioApiFromEnv(keys)));
-  return createZernioApi({
-    baseUrl: keys.ZERNIO_URL || 'https://zernio.com',
-    apiKey: keys.ZERNIO_STAFF_API_KEY,
-    timeoutMs: SOURCE_TIMEOUT_MS,
-  });
+  return sourcesClient(keys);
 }
 
 /** Every account of every workspace, in order. */
@@ -117,6 +120,7 @@ export async function sweep({
   handOff,
   stop,
   slowReadsEnd,
+  turn,
 }: {
   runtime: SchedulerRuntime;
   client: ZernioApi;
@@ -129,6 +133,8 @@ export async function sweep({
   /** Set once the sweeps have no time left (cloud/consume.ts). Absent: they take the time that they need. */
   stop?: AbortSignal;
   slowReadsEnd?: Date;
+  /** The queue message that the sweep runs for (cloud/consume.ts). Absent: the sweeps run one after the other. */
+  turn?: SweepTurn;
 }): Promise<AccountSweepOutcome[]> {
   const { env } = runtime;
   const logger = runtime.createLogger();
@@ -198,6 +204,7 @@ export async function sweep({
             requestJob,
             classifier: { apiKey: env.CLASSIFIER_API_KEY || undefined, log: logger },
             readBrainFile: runtime.readBrainFile,
+            turn,
           });
         }),
     });

@@ -1,14 +1,14 @@
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
-import { relayedText } from '@madison/errors';
 import { ApiError } from '@madison/core/api/errors';
 import { ErrorCodes } from '@madison/core/api/error-codes';
 import { logger } from '@madison/core/logger';
 import type { MadisonPlatform } from '../config';
 import { type ZernioApi, ZernioApiError } from '../../zernio-api';
 import { pagination } from './ad-account-list';
-import type { ConnectOutcome, PaymentWords, ZernioPage } from './connect-contract';
-import { ask, CONNECT_MS, logRefusal } from './zernio-ask';
+import type { ConnectOutcome, RefusalWords, ZernioPage } from './connect-contract';
+import { LOGIN_NOT_FINISHED, loginRefusal } from './login-refusals';
+import { ask, CONNECT_MS, logRefusal, notKnown } from './zernio-ask';
 import { needsAfterLogin } from './zernio-billing';
 
 /**
@@ -29,6 +29,8 @@ const LOGIN: Record<MadisonPlatform, { platform: 'googleads' | 'metaads'; loginM
  * for other failures, and then Google's own `access_denied` is in the message.
  */
 const DENIED = /\b(?:[a-z]+_)*(?:access|authorization)_denied\b/;
+/** Zernio's own refusals, for a person who may not connect accounts there. */
+const NOT_BY_THE_PERSON = new Set(['access_denied', 'google_ads_access_denied']);
 
 const connectionSchema = z.object({
   id: z.string().regex(/^[0-9a-f]{24}$/),
@@ -119,7 +121,7 @@ export function startAdsLogin(platform: MadisonPlatform, returnUrl: string): Pro
         throw new ApiError({
           code: ErrorCodes.TEMPORARILY_UNAVAILABLE,
           status: 502,
-          message: 'Zernio did not give a link to log in. Try again',
+          message: 'Zernio gave no page to log in on. Try again.',
         });
       }
       return { url: connection.authUrl, connectionId: connection.id };
@@ -130,40 +132,30 @@ export function startAdsLogin(platform: MadisonPlatform, returnUrl: string): Pro
 
 /**
  * How the login that `startAdsLogin` opened has ended, from Zernio and never from the address the person came back to. `words`: the reason
- * that the address brings, which counts only when Zernio says that its billing refused the login.
+ * that the address brings, which counts only beside the code of Zernio that it belongs to.
  */
-export function readAdsLogin(connectionId: string, words: PaymentWords = {}): Promise<ConnectOutcome> {
+export function readAdsLogin(platform: MadisonPlatform, connectionId: string, words: RefusalWords = {}): Promise<ConnectOutcome> {
   return ask(async (zernio) => {
     const connection = await zernio.get(`/connections/${connectionId}`, {}, connectionSchema);
     switch (connection.status) {
       case 'connected':
         return { status: 'connected', message: null };
       case 'failed': {
-        if (DENIED.test(`${connection.error?.code} ${connection.error?.message}`)) {
+        const code = connection.error?.code ?? undefined;
+        if (!NOT_BY_THE_PERSON.has(code ?? '') && DENIED.test(`${code} ${connection.error?.message}`)) {
           logger.warn('[madison/setup] a person did not allow access to an ad platform', { connectionId });
           return { status: 'failed', message: 'Access was not allowed.', denied: true };
         }
-        const needs = needsAfterLogin(connection.error?.code, words);
-        if (needs) logRefusal({ route: 'GET /connections/{id}', code: connection.error?.code ?? undefined, reason: words.reason });
+        logRefusal({ route: 'GET /connections/{id}', code, reason: words.reason ?? words.loginReason });
+        const known = needsAfterLogin(code, words) ?? loginRefusal(code, words);
         return {
           status: 'failed',
-          message:
-            needs?.text ??
-            (connection.error
-              ? relayedText({
-                  where: 'ad platform login',
-                  said: connection.error.message,
-                  text: needs
-                    ? 'Zernio needs something in its billing first. Look there, then connect again.'
-                    : 'Zernio could not finish the login. Connect again.',
-                  log: (line) => logger.error(line),
-                })
-              : 'Zernio could not finish the login.'),
-          ...(needs?.page ? { zernioPage: needs.page } : {}),
+          message: known?.text ?? notKnown('ad platform login', code, LOGIN_NOT_FINISHED[platform]),
+          ...(known?.page ? { zernioPage: known.page } : {}),
         };
       }
       case 'expired':
-        return { status: 'failed', message: 'The login took too long. Connect again.' };
+        return { status: 'failed', message: 'The login took too long. Try again.' };
       default:
         return { status: 'pending', message: null };
     }

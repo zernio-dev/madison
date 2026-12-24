@@ -39,18 +39,21 @@ export function noteRefusedFeature(error: string, start: FeatureStart, log: (msg
 export const resultError = (m: Extract<SDKMessage, { type: 'result' }>): string =>
   m.subtype === 'success' ? (m.is_error ? (m.result ?? '') : '') : m.errors.join('; ')
 
-/** The messages of one short turn. When that feature is refused, the turn runs once more without it, and only the second result is told. */
+/**
+ * The messages of one short turn. When that feature is refused, the turn runs once more without it, and only the second result is told.
+ * `options` is asked at each try: the key can be another one by then.
+ */
 export async function* shortTurn(
   run: typeof query,
-  { prompt, options }: { prompt: string; options: Options },
+  { prompt, options }: { prompt: string; options: () => Options },
   log: (msg: string) => void,
 ): AsyncGenerator<SDKMessage, void> {
   let refused = false
   const start = featureStart()
-  for await (const m of run({ prompt, options })) {
+  for await (const m of run({ prompt, options: options() })) {
     refused = m.type === 'result' && noteRefusedFeature(resultError(m), start, log)
     if (refused) break
     yield m
   }
-  if (refused) yield* run({ prompt, options: { ...options, env: { ...options.env, ...refusedFeatureEnv() } } })
+  if (refused) yield* run({ prompt, options: options() })
 }

@@ -9,7 +9,9 @@
 //
 // Run: node .github/ci/live-version.mjs   (CLOUDFLARE_API_TOKEN, CLOUDFLARE_ACCOUNT_ID, GITHUB_REPOSITORY, GITHUB_SHA, REPLACES)
 //      node .github/ci/live-version.mjs --owner   only: `other=true` in GITHUB_OUTPUT when the live version is of another repository, else
-//      `other=false` (cloud-db-setup.yml)
+//      `other=false`, and its `repository` and `commit` when it says them (cloud-db-setup.yml)
+//
+// The log can be public, so it does not name another repository.
 import { spawnSync } from 'node:child_process';
 import { appendFileSync } from 'node:fs';
 import { setTimeout as sleep } from 'node:timers/promises';
@@ -53,7 +55,7 @@ export function mayDeploy({ live, repository, commit, replaces, contains }) {
       ok: false,
       why: `the live version does not say where it came from: ${MARKER} of the app Worker must be <repository>@<commit> first`,
     };
-  const now = `live now is ${live.repository}@${live.commit}`;
+  const now = `live now is ${live.commit} of ${live.repository === repository ? 'this' : 'another'} repository`;
   // Before `replaces`: a run that got red after the app Worker is live itself, and a re-run keeps its `replaces`.
   if (live.repository === repository && live.commit === commit) return { ok: true, why: `${now}, the same commit` };
   if (replaces)
@@ -63,7 +65,7 @@ export function mayDeploy({ live, repository, commit, replaces, contains }) {
   if (isOfAnother(live, repository))
     return {
       ok: false,
-      why: `${now}: another repository deploys the app. To change that, start a run by hand with replaces=${live.commit}`,
+      why: `${now}. To change that, start a run by hand with replaces=${live.commit}`,
     };
   return contains(live.commit)
     ? { ok: true, why: `${now}, which is in the history of this commit` }
@@ -85,8 +87,9 @@ if (import.meta.main) {
     const live = await readLiveVersion(cloudflareApi({ token, accountId, fetchImpl }));
     if (process.argv[2] === '--owner') {
       const other = isOfAnother(live, repository);
-      appendFileSync(process.env.GITHUB_OUTPUT, `other=${other}\n`);
-      console.log(other ? `${live?.repository ?? 'An unknown repository'} deploys the app` : 'No other repository deploys the app');
+      const from = live ? `repository=${live.repository}\ncommit=${live.commit}\n` : '';
+      appendFileSync(process.env.GITHUB_OUTPUT, `other=${other}\n${from}`);
+      console.log(other ? 'Another repository deploys the app' : 'No other repository deploys the app');
     } else {
       const replaces = process.env.REPLACES?.trim() ?? '';
       const { ok, why } = mayDeploy({ live, repository, commit, replaces, contains: inHistory(commit) });

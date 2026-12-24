@@ -6,10 +6,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AdsConnection } from '@madison/core/madison';
 
 const h = vi.hoisted(() => ({
+  path: '/ad-accounts',
   refresh: vi.fn(),
   toast: { success: vi.fn(), error: vi.fn(), warning: vi.fn(), info: vi.fn() },
 }));
-vi.mock('next/navigation', () => ({ useRouter: () => ({ refresh: h.refresh }) }));
+vi.mock('next/navigation', () => ({ usePathname: () => h.path, useRouter: () => ({ refresh: h.refresh }) }));
 vi.mock('@/components/ui/sonner', () => ({ toast: h.toast }));
 
 import { ConnectAds } from './ConnectAds';
@@ -38,10 +39,10 @@ const account = (over: object = {}) => ({
 type Call = { method: string; path: string; body: unknown };
 let calls: Call[];
 let answers: Record<string, (body: never) => unknown>;
-const open = (over?: Partial<AdsConnection>, canRemove = false, from: 'setup' | 'accounts' = 'setup') =>
+const open = (over?: Partial<AdsConnection>, canRemove = false, from: 'setup' | 'accounts' = 'setup', zernioAgain?: string) =>
   render(
     <QueryClientProvider client={new QueryClient()}>
-      <ConnectAds connection={ads(over)} canRemove={canRemove} canChoose from={from} />
+      <ConnectAds connection={ads(over)} canRemove={canRemove} canChoose from={from} zernioAgain={zernioAgain} />
     </QueryClientProvider>,
   );
 const press = async (name: string | RegExp) => fireEvent.click(await screen.findByRole('button', { name }));
@@ -57,6 +58,7 @@ const menuItems = async () => {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  h.path = '/ad-accounts';
   calls = [];
   answers = {
     'GET /ad-accounts': () => ({ adAccounts: [account(), account({ customerId: '456', name: 'New', currency: null })] }),
@@ -164,6 +166,18 @@ describe('connect ads: one state for each row, never two equal buttons', () => {
     rerender(row('google'));
     expect(screen.queryByRole('status', { name: 'Alert rules of Google Ads' })).toBeNull();
   });
+  it('says "Checking…" after a login that worked, until Zernio answers', () => {
+    const login = { ...NO_LOGIN, returned: { platform: 'google' as const, kind: 'connected' as const, again: false } };
+    const row = (connection: Partial<AdsConnection>, canChoose: boolean) => (
+      <QueryClientProvider client={new QueryClient()}>
+        <ConnectAds connection={ads(connection)} canRemove={false} canChoose={canChoose} from="setup" login={login} />
+      </QueryClientProvider>
+    );
+    const { rerender } = render(row({ state: 'unknown', checking: true }, false));
+    expect(screen.getByText('Checking…')).toBeTruthy();
+    rerender(row({ state: 'not_chosen' }, true));
+    expect(screen.queryByText('Checking…')).toBeNull();
+  });
   it('does not say that the login ended while it connects the account again', () => {
     const row = (login = NO_LOGIN) => (
       <QueryClientProvider client={new QueryClient()}>
@@ -171,10 +185,10 @@ describe('connect ads: one state for each row, never two equal buttons', () => {
       </QueryClientProvider>
     );
     const { rerender } = render(row());
-    expect(screen.getByText('The ad platform ended this login.')).toBeTruthy();
+    expect(screen.getByText('Your Google Ads login has ended.')).toBeTruthy();
     rerender(row({ ...NO_LOGIN, returned: { platform: 'google', kind: 'checking', text: 'Connecting your account…' } }));
     expect(screen.getByText('Connecting your account…')).toBeTruthy();
-    expect(screen.queryByText('The ad platform ended this login.')).toBeNull();
+    expect(screen.queryByText('Your Google Ads login has ended.')).toBeNull();
   });
   it('has no buttons while the Zernio key does not work', () => {
     render(
@@ -249,6 +263,27 @@ describe('connect ads: the steps', () => {
     expect(button.disabled).toBe(true);
     expect(button.getAttribute('aria-busy')).toBe('true');
   });
+  it('two presses at once start one login, and after a start that failed the next press starts again', async () => {
+    const assign = vi.fn();
+    vi.stubGlobal('location', { ...window.location, assign });
+    answers['POST /connect'] = () => Response.json({ error: 'Ads add-on required' }, { status: 409 });
+    open({ state: 'missing' });
+    const twice = async (name: string) => {
+      const button = await screen.findByRole('button', { name });
+      // In one go, as a double press before the page has turned the button off.
+      act(() => {
+        button.click();
+        button.click();
+      });
+    };
+    await twice('Connect Google Ads');
+    await screen.findByRole('alert');
+    expect(calls).toHaveLength(1);
+    answers['POST /connect'] = () => ({ url: 'https://login.example/start', state: 'a'.repeat(32) });
+    await twice('Try again: connect Google Ads');
+    await vi.waitFor(() => expect(assign).toHaveBeenCalledOnce());
+    expect(calls).toHaveLength(2);
+  });
   it('connects another login from the small link, and from the menu of a chosen account', async () => {
     const assign = vi.fn();
     vi.stubGlobal('location', { ...window.location, assign });
@@ -270,23 +305,34 @@ describe('connect ads: the steps', () => {
     await press('Connect Google Ads');
     expect((await screen.findByRole('alert')).textContent).toContain('Ads add-on required');
     expect(assign).not.toHaveBeenCalled();
-    expect(screen.getByRole('button', { name: 'Connect Google Ads' })).toBeTruthy();
+    // One button: the one that started the login.
+    expect(screen.getAllByRole('button').map((button) => button.textContent)).toEqual(['Try again']);
     expect(screen.getByRole('link', { name: 'Contact support' })).toBeTruthy();
     answers['POST /connect'] = () => ({ url: 'https://login.example/start', state: 'a'.repeat(32) });
-    await press('Try again');
+    await press('Try again: connect Google Ads');
     await vi.waitFor(() => expect(assign).toHaveBeenCalledOnce());
     expect(screen.queryByRole('alert')).toBeNull();
+  });
+  it('names the button that connects Zernio again where the set-up shows one', async () => {
+    h.path = '/setup';
+    const [text, details] = ['Your login may not do this.', { zernioPage: 'rights' }];
+    answers['POST /connect'] = () => Response.json({ error: text, details }, { status: 409 });
+    open({ state: 'missing' }, false, 'setup', 'Allow changes');
+    await press('Connect Google Ads');
+    const problem = within(await screen.findByRole('alert'));
+    expect(await problem.findByText(`${text} Or press “Allow changes” and connect Zernio again with all rights.`)).toBeTruthy();
+    expect(problem.queryByRole('link', { name: 'Connect Zernio' })).toBeNull();
   });
   it('sends the person to the one page of Zernio that solves it, and the button of the row connects again', async () => {
     const assign = vi.fn();
     vi.stubGlobal('location', { ...window.location, assign });
     const refusal = (zernioPage: string) => () =>
-      Response.json({ error: 'Your Zernio plan does not include Ads.', details: { zernioPage } }, { status: 409 });
+      Response.json({ error: 'This Zernio workspace has no ads in its plan.', details: { zernioPage } }, { status: 409 });
     answers['POST /connect'] = refusal('billing');
     open({ state: 'missing' });
     await press('Connect Google Ads');
     const problem = within(await screen.findByRole('alert'));
-    expect(problem.getByText('Your Zernio plan does not include Ads.')).toBeTruthy();
+    expect(problem.getByText('This Zernio workspace has no ads in its plan.')).toBeTruthy();
     expect(problem.queryAllByRole('button')).toEqual([]);
     const links = problem.getAllByRole('link');
     expect(links.map((link) => [link.textContent, link.getAttribute('href'), link.getAttribute('target')])).toEqual([
@@ -294,12 +340,45 @@ describe('connect ads: the steps', () => {
     ]);
     // Never an address that the answer brings.
     answers['POST /connect'] = refusal('https://other.example');
-    await press('Connect Google Ads');
+    await press('Try again: connect Google Ads');
     expect((await screen.findByRole('link', { name: 'Contact support' })).getAttribute('href')).not.toContain('other.example');
+    // A page of Madison opens in this tab.
+    answers['POST /connect'] = refusal('connection');
+    await press('Try again: connect Google Ads');
+    const again = await screen.findByRole('link', { name: 'Connect Zernio' });
+    expect([again.getAttribute('href'), again.getAttribute('target')]).toEqual(['/settings#zernio-login', null]);
+    // Settings is closed until the set-up is done: the set-up page has the connection.
+    h.path = '/setup';
+    await press('Try again: connect Google Ads');
+    await vi.waitFor(() => expect(screen.getByRole('link', { name: 'Connect Zernio' }).getAttribute('href')).toBe('/setup'));
+    // A refusal by rights: the connection works, so the set-up page would open again with nothing to connect. The person can try again.
+    for (const page of ['rights', 'settingsRights']) {
+      answers['POST /connect'] = refusal(page);
+      await press('Try again: connect Google Ads');
+      const problem = within(await screen.findByRole('alert'));
+      expect(await problem.findByRole('link', { name: 'Contact support' })).toBeTruthy();
+      expect(problem.queryByRole('link', { name: /Connect Zernio|Open Settings/ })).toBeNull();
+      expect(problem.queryByText(/connect Zernio again/i)).toBeNull();
+    }
+    h.path = '/ad-accounts';
+    await press('Try again: connect Google Ads');
+    expect((await screen.findByRole('link', { name: 'Open Settings' })).getAttribute('href')).toBe('/settings');
+    expect(screen.getByRole('alert').textContent).toContain('Or connect Zernio again with all rights.');
+    h.path = '/ad-accounts';
     answers['POST /connect'] = () => ({ url: 'https://login.example/start', state: 'a'.repeat(32) });
-    await press('Connect Google Ads');
+    await press('Try again: connect Google Ads');
     await vi.waitFor(() => expect(assign).toHaveBeenCalledOnce());
     expect(screen.queryByRole('alert')).toBeNull();
+  });
+  it('has Try again beside the page of Zernio where the row has no such button: another account for a platform that works', async () => {
+    answers['POST /connect'] = () =>
+      Response.json({ error: 'Zernio needs a card check first.', details: { zernioPage: 'cardCheck' } }, { status: 409 });
+    open({ state: 'connected', customerId: '123' });
+    await pressInMenu('Connect another account');
+    const problem = within(await screen.findByRole('alert'));
+    expect(problem.getByRole('link', { name: 'Open Zernio billing' })).toBeTruthy();
+    fireEvent.click(problem.getByRole('button', { name: 'Try again' }));
+    await vi.waitFor(() => expect(calls).toHaveLength(2));
   });
   it('a second press while the login opens starts no second login', async () => {
     answers['POST /connect'] = () => new Promise(() => {});
@@ -317,7 +396,7 @@ describe('connect ads: the steps', () => {
     await act(() => vi.advanceTimersByTimeAsync(100));
     await act(() => vi.advanceTimersByTimeAsync(31_000));
     expect(screen.getByRole('alert').textContent).toContain('The Google Ads login did not open. Try again.');
-    expect((screen.getByRole('button', { name: 'Connect Google Ads' }) as HTMLButtonElement).disabled).toBe(false);
+    expect((screen.getByRole('button', { name: 'Try again: connect Google Ads' }) as HTMLButtonElement).disabled).toBe(false);
   });
   it('ends the wait for a server that never answers', async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
@@ -336,7 +415,7 @@ describe('connect ads: the steps', () => {
     const dialog = within(await screen.findByRole('dialog', { name: 'Choose a Google Ads account' }));
     expect((await dialog.findByRole('alert')).textContent).toContain('Zernio did not answer');
     answers['GET /ad-accounts'] = () => ({ adAccounts: [account()] });
-    fireEvent.click(dialog.getByRole('button', { name: 'Try again' }));
+    fireEvent.click(dialog.getByRole('button', { name: /^Try again/ }));
     expect(await dialog.findByRole('option', { name: /Acme/ })).toBeTruthy();
     expect(dialog.queryByRole('alert')).toBeNull();
   });

@@ -1,3 +1,5 @@
+import { ZERNIO_BOTH_WRITE, ZERNIO_KEEPS_ALL } from '@madison/core/madison/setup/cloud-keys-contract';
+
 // Codes the sign-in can end with (`/?error=<code>`), and what the login page says for each.
 export const NOT_STAFF = 'not_staff';
 export const EMAIL_NOT_VERIFIED = 'email_not_verified';
@@ -50,6 +52,8 @@ export const ZERNIO_EMAIL_NOT_SHARED = 'zernio_email_not_shared';
 export const OTHER_ZERNIO_ACCOUNT = 'other_zernio_account';
 /** A Zernio login met the address of a user who is there already: one sign-in with Google joins them (`joinHeld`). */
 export const ADDRESS_IN_USE = 'address_in_use';
+/** The same page, opened again with Back while that sign-in was open: a person who finished it goes on to the app. */
+export const JOIN_AGAIN = 'join_again';
 /** For that sign-in: another Google account than the user's, and a join that is over. */
 export const JOIN_OTHER_GOOGLE = 'join_other_google';
 export const JOIN_ENDED = 'join_ended';
@@ -72,9 +76,28 @@ export const TURNSTILE_BLOCKED = 'turnstile_blocked';
 export const INVITE_NOT_VALID = 'invite_not_valid';
 export const INVITE_OTHER_EMAIL = 'invite_other_email';
 
+/** Google or Zernio had let the person in, and Madison's own part failed. */
+export const SIGN_IN_OURS = 'sign_in_ours';
+/** Google or Zernio had let the person in, and what failed after it is not known. The way back has lost the invite that the person can have. */
+export const SIGN_IN_CUT = 'sign_in_cut';
+/**
+ * What the page says for a code that Zernio's login page sent back: only these two are a fault at Zernio that can be over in a minute. Each
+ * other one, but a "no" of the person, means that Madison's own request was wrong.
+ */
+export const codeOfRefusal = (error: string | null | undefined): string =>
+  error === 'server_error' || error === 'temporarily_unavailable' ? ZERNIO_NOT_FINISHED : LOGIN_REFUSED;
+/** Zernio did not take Madison's own request: no second try and no other account changes that. */
+export const LOGIN_REFUSED = 'login_refused';
+/** The start of a login got a refusal, or no answer. */
+export const SIGN_IN_NOT_STARTED = 'sign_in_not_started';
+/** Zernio sent the person back with an error, or did not answer Madison's questions about them. */
+export const ZERNIO_NOT_FINISHED = 'zernio_not_finished';
+
 /** Also for better-auth's own codes when it cannot read the state of a sign-in on the way back, or finds none. */
-const BROKE = 'Login failed. Try again in a minute.';
-const CLOUD_BROKE = `${BROKE} If you have an invite link, open it again first.`;
+const BROKE = 'Madison could not finish the login. Try again in a minute.';
+const OPEN_INVITE = 'If you have an invite link, open it again first.';
+const OURS = 'The login worked, but Madison could not finish it. This is on our side. Try again in a minute.';
+const NOT_FINISHED = 'The login was not finished. Try again.';
 
 /** A restart in Docker keeps the old settings, so the texts about .env name the command that reads them again. */
 const READ_ENV = 'restart Madison (docker compose up -d in its folder)';
@@ -101,7 +124,8 @@ const MESSAGES: Record<string, string> = {
   [OTHER_COMPANY_FOLDER]: `Madison’s data is of another company folder. Copy the company folder of the Madison that made it here, or set MADISON_COMPANY_DIR in .env to it. Then ${READ_ENV}.`,
   [KEY_NOT_CHECKED]: 'Madison cannot reach Zernio. Try again in a moment.',
   [NOT_OWNER]: 'Not the owner. Log in with the owner’s key.',
-  [LOCAL_SIGN_IN_FAILED]: 'Login failed. Try again. The web app’s log has the reason.',
+  [LOCAL_SIGN_IN_FAILED]:
+    'Madison could not finish the login. Try again. If it fails again, docker compose logs web in Madison’s folder has the reason.',
   [NOT_OWNER_ACCOUNT]:
     'This Madison belongs to another Zernio account. Log in with that account. To change the owner, run scripts/new-owner in Madison’s folder.',
   [OTHER_LOCAL_ADDRESS]:
@@ -112,14 +136,18 @@ const MESSAGES: Record<string, string> = {
   [OWNER_NOT_KNOWN]: `Madison has data, and cannot tell who owns it. Set ZERNIO_API_KEY in .env, and ${READ_ENV}.`,
   [STORED_KEY_REFUSED]: `Zernio no longer accepts this Madison’s API key. Log in with that key once more, then connect Zernio in Settings. If you do not have it any more, put a new one in .env as ZERNIO_API_KEY, and ${READ_ENV}.`,
   [LOGIN_TIMED_OUT]: 'This login was not finished in time. Try again.',
-  [LOGIN_KEPT]: 'Zernio gave read only access, so nothing changed. Try again, and turn on “write” for Ads on Zernio’s page.',
-  [LOGIN_NO_ADS]:
-    'Zernio gave no access to your ads, so nothing changed. Try again, and allow “read” for Accounts and Ads on Zernio’s page.',
+  [LOGIN_KEPT]: `Zernio gave read only access, so nothing changed. Try again, and on Zernio’s page ${ZERNIO_BOTH_WRITE}.`,
+  [LOGIN_NO_ADS]: `Zernio gave no access to your ads, so nothing changed. Try again, and on Zernio’s page ${ZERNIO_KEEPS_ALL}.`,
   [LOGIN_NOT_STORED]: `Madison cannot store a login: set MADISON_SECRET_KEY in .env (64 characters, 0-9 and a-f), and ${READ_ENV}.`,
   [ZERNIO_KEY_IN_SETTINGS]: 'Madison uses the Zernio key in .env. Log in with that key.',
-  [ZERNIO_CANCELLED]: 'The login was cancelled in Zernio.',
-  [SIGN_IN_FAILED]: 'Login failed. Try again.',
+  [ZERNIO_CANCELLED]: 'You did not finish at Zernio. Nothing changed. Try again when you are ready.',
+  [SIGN_IN_FAILED]: NOT_FINISHED,
+  [SIGN_IN_NOT_STARTED]: 'Madison could not start the login. Reload this page, then log in again.',
+  [ZERNIO_NOT_FINISHED]: 'Zernio did not finish the login. Try again in a minute.',
+  [LOGIN_REFUSED]: 'Madison could not finish the login. docker compose logs web in Madison’s folder has the reason.',
   [SIGN_IN_BROKE]: BROKE,
+  [SIGN_IN_OURS]: BROKE,
+  [SIGN_IN_CUT]: BROKE,
   internal_server_error: BROKE,
   [STATE_MISMATCH]: BROKE,
   [GOOGLE_EMAIL_NOT_VERIFIED]: 'Google has not verified the email of this account. Verify it in Google, then log in again.',
@@ -141,17 +169,22 @@ const MESSAGES: Record<string, string> = {
 
 /** What a hosted Madison (Log in with Google) says differently, for codes that the other sign-ins can give too. */
 const CLOUD_MESSAGES: Record<string, string> = {
-  [SIGN_IN_BROKE]: CLOUD_BROKE,
-  internal_server_error: CLOUD_BROKE,
+  [LOGIN_REFUSED]: 'Madison could not finish the login. Contact support.',
+  [SIGN_IN_BROKE]: `${BROKE} ${OPEN_INVITE}`,
+  internal_server_error: `${BROKE} ${OPEN_INVITE}`,
+  [SIGN_IN_OURS]: OURS,
+  [SIGN_IN_CUT]: `Madison could not finish the login. Try again in a minute. ${OPEN_INVITE}`,
   // This browser has no start for the login: it took too long, a later press on the button replaced it, or it began in another browser.
-  [STATE_MISMATCH]:
-    'This login took too long, or it began in another tab or browser. Log in again here. If you have an invite link, open it again first.',
+  [STATE_MISMATCH]: `This login cannot be used any more, or it began in another browser. Log in again here. ${OPEN_INVITE}`,
   // better-auth: the address is a user's already, through another Google account. Account linking is off.
   account_not_linked: 'This email belongs to another Google account in Madison. Log in with that account.',
 };
 
 const OTHER_ACCOUNT =
   'This email is in use in Madison with another account. Log in with the account that you used before. If you cannot, contact support.';
+
+const JOIN_WITH_GOOGLE =
+  'This address already uses Madison. Log in with Google once to connect your Zernio login. If you did not use Google here before, log in with the Zernio account that you used then, or contact support.';
 
 /** The words of a hosted Madison where people sign in with Zernio, alone or beside Google (`MADISON_SIGN_IN`). */
 const CLOUD_ZERNIO_MESSAGES: Record<string, string> = {
@@ -160,8 +193,8 @@ const CLOUD_ZERNIO_MESSAGES: Record<string, string> = {
   [ZERNIO_EMAIL_NOT_SHARED]:
     'Zernio did not share your email, so Madison cannot tell who you are. Log in with Zernio again, and leave the email on.',
   [OTHER_ZERNIO_ACCOUNT]: OTHER_ACCOUNT,
-  [ADDRESS_IN_USE]:
-    'This address already uses Madison. Log in with Google once to connect your Zernio login. If you did not use Google here before, log in with the Zernio account that you used then, or contact support.',
+  [ADDRESS_IN_USE]: JOIN_WITH_GOOGLE,
+  [JOIN_AGAIN]: JOIN_WITH_GOOGLE,
   [JOIN_OTHER_GOOGLE]:
     'That is another Google account than the one that uses Madison with this address. Nothing changed. Log in with the right one, or contact support.',
   [JOIN_ENDED]: 'That took more than 10 minutes, so nothing changed. Log in with Zernio again.',
@@ -173,30 +206,59 @@ const CLOUD_ZERNIO_MESSAGES: Record<string, string> = {
 };
 
 /** The codes after which one sign-in with Google joins the Zernio login of this browser: the page shows that button alone. */
-export const asksGoogleOnce = (code: string | null | undefined): boolean => code === ADDRESS_IN_USE || code === JOIN_OTHER_GOOGLE;
+export const asksGoogleOnce = (code: string | null | undefined): boolean =>
+  code === ADDRESS_IN_USE || code === JOIN_AGAIN || code === JOIN_OTHER_GOOGLE;
 
 /** The codes whose text sends the person to support: the page shows the way there beside it. */
-const SUPPORT_CODES = new Set([OTHER_ZERNIO_ACCOUNT, ACCOUNT_NOT_LINKED, ADDRESS_IN_USE, JOIN_OTHER_GOOGLE, GOOGLE_NOT_KNOWN]);
+const SUPPORT_CODES = new Set([
+  LOGIN_REFUSED,
+  OTHER_ZERNIO_ACCOUNT,
+  ACCOUNT_NOT_LINKED,
+  ADDRESS_IN_USE,
+  JOIN_AGAIN,
+  JOIN_OTHER_GOOGLE,
+  GOOGLE_NOT_KNOWN,
+]);
 export const asksSupport = (code: string | null | undefined): boolean => Boolean(code && SUPPORT_CODES.has(code));
 
 /** The code of an account that may not have its next free workspace now. */
 export const noNewWorkspaceCode = (why: 'tomorrow' | 'next-month' | 'suspended' | 'still-there'): string =>
   why === 'next-month' ? WORKSPACE_USED_MONTH : why === 'suspended' ? WORKSPACE_SUSPENDED : WORKSPACE_USED;
 
-const FALLBACK = 'The login with Zernio failed. Try again.';
+/** Fixed codes of better-auth that have no text of their own here: the page says that the login failed, and the log says which one it was. */
+const LIBRARY_CODES: ReadonlySet<string> = new Set([
+  'state_not_found',
+  'state_mismatch',
+  'state_security_mismatch',
+  'state_invalid',
+  'no_code',
+  'invalid_code',
+  'issuer_missing',
+  'issuer_mismatch',
+  'oauth_provider_not_found',
+  'unable_to_get_user_info',
+  'unable_to_link_account',
+]);
+/** A code for the log: one that Madison or its login library knows, and `other` for any other text of the address. */
+export const loggedCode = (code: string): string =>
+  LIBRARY_CODES.has(code) || [MESSAGES, CLOUD_MESSAGES, CLOUD_ZERNIO_MESSAGES].some((texts) => Object.hasOwn(texts, code)) ? code : 'other';
 
 /**
  * The text of a code on a hosted Madison's sign-in page: its own words first, and its own text for a code with none. `zernio`:
- * people sign in with Zernio there.
+ * people sign in with Zernio there. `invited`: the page still has the invite, so nobody has to open its link again.
  */
-export function cloudSignInErrorMessage(code: string | null | undefined, { zernio = false }: { zernio?: boolean } = {}): string | null {
+export function cloudSignInErrorMessage(
+  code: string | null | undefined,
+  { zernio = false, invited = false }: { zernio?: boolean; invited?: boolean } = {},
+): string | null {
   if (zernio && code && Object.hasOwn(CLOUD_ZERNIO_MESSAGES, code)) return CLOUD_ZERNIO_MESSAGES[code]!;
-  if (code && Object.hasOwn(CLOUD_MESSAGES, code)) return CLOUD_MESSAGES[code]!;
-  return signInErrorMessage(code, MESSAGES[SIGN_IN_FAILED]);
+  if (code && Object.hasOwn(CLOUD_MESSAGES, code))
+    return invited ? CLOUD_MESSAGES[code]!.replace(` ${OPEN_INVITE}`, '') : CLOUD_MESSAGES[code]!;
+  return signInErrorMessage(code);
 }
 
-/** The text of a code, or `fallback` for a code with none (Log in with Zernio's, unless the caller names its own). */
-export function signInErrorMessage(code: string | null | undefined, fallback: string = FALLBACK): string | null {
+/** The text of a code, or `fallback` for a code with none . */
+export function signInErrorMessage(code: string | null | undefined, fallback: string = NOT_FINISHED): string | null {
   if (!code) return null;
   // Own keys only: `/?error=__proto__` must not give an object to the page.
   return Object.hasOwn(MESSAGES, code) ? MESSAGES[code]! : fallback;

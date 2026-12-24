@@ -118,6 +118,7 @@ const SUBJECTS: ReadonlyArray<[RegExp, string]> = [
   [/\bconversions?\b/, 'conversions'],
   [/\bkeywords?\b/, 'keywords'],
   [/\baudiences?\b/, 'audiences'],
+  [/\blead forms?\b/, 'lead forms'],
   [/\bcreatives?\b/, 'ad creatives'],
   [/\bad sets?\b/, 'ad sets'],
   [/\bad groups?\b/, 'ad groups'],
@@ -125,6 +126,7 @@ const SUBJECTS: ReadonlyArray<[RegExp, string]> = [
   [/\bautomations?\b/, 'automations'],
   [/\b(?<!value |forwarding )rules?\b/, 'rules'],
   [/\bcampaigns?\b/, 'campaigns'],
+  [/\b(callout|sitelink|structured snippet)s?\b/, 'ad accounts'],
   [/\bcomments?\b/, 'comments'],
   [/\b(message|conversation)s?\b/, 'messages'],
   [/\bposts?\b/, 'posts'],
@@ -132,6 +134,24 @@ const SUBJECTS: ReadonlyArray<[RegExp, string]> = [
   [/\bads?\b(?! accounts?)/, 'ads'],
   [/\bad accounts?\b/, 'ad accounts'],
   [/\baccounts?\b/, 'accounts'],
+];
+/** Madison prepares a change of one of these, and a person confirms it later. Any other change is made while its call runs. */
+const PREPARED = new Set([
+  'conversions',
+  'keywords',
+  'audiences',
+  'ad creatives',
+  'ad sets',
+  'ad groups',
+  'campaigns',
+  'lead forms',
+  'ads',
+  'ad accounts',
+]);
+/** A change of these is made as soon as a person allows it, although their names have a word of the ones above. */
+const AT_ONCE: ReadonlyArray<[RegExp, string]> = [
+  [/\bcreator campaigns?\b/, 'creator campaigns'],
+  [/\btest leads?\b/, 'test leads'],
 ];
 const subjectOf = (name: string) => SUBJECTS.find(([pattern]) => pattern.test(name))?.[1];
 
@@ -149,10 +169,10 @@ export function toolStep(call: ToolCallish): string | null {
   const at = parts.findIndex((word, index) => VERBS.has(word) && !(word === 'set' && parts[index - 1] === 'ad'));
   if (at < 0 || OTHERS.has(parts[at])) return null;
   // After the verb first: `ad_campaigns_update_ad` is about an ad.
-  const subject = subjectOf(parts.slice(at + 1).join(' ')) ?? subjectOf(name);
+  const subject = AT_ONCE.find(([pattern]) => pattern.test(name))?.[1] ?? subjectOf(parts.slice(at + 1).join(' ')) ?? subjectOf(name);
   if (!subject) return null;
-  // A change of ads is only prepared until a person approves it, so no change is told as made.
-  return READS.has(parts[at]) ? `Reading your ${subject}` : `Preparing a change to your ${subject}`;
+  if (READS.has(parts[at])) return `Reading your ${subject}`;
+  return `${PREPARED.has(subject) ? 'Preparing' : 'Making'} a change to your ${subject}`;
 }
 
 /** The `{"reportId","revision"}` a `publish_report` result opens with, before its sentence for Madison. */
@@ -167,7 +187,11 @@ export function publishedReport(content: string): { reportId: string; revision: 
   }
 }
 
-/** What the tool is called with: a gateway's inner arguments, otherwise its whole input. */
+const GATEWAY_FIELDS: ReadonlySet<string> = new Set(['name', 'operation_id', 'arguments']);
+
+/** What the tool is called with: a gateway's inner arguments when it is called with nothing else, otherwise its whole input. */
 export function toolArguments({ name, input }: ToolCallish): Record<string, unknown> {
-  return gatewayCall({ name, input })?.arguments ?? input;
+  const inner = gatewayCall({ name, input })?.arguments;
+  const plain = Object.keys(input).every((key) => GATEWAY_FIELDS.has(key)) && !('name' in input && 'operation_id' in input);
+  return inner && plain && (input.arguments === undefined || isRecord(input.arguments)) ? inner : input;
 }

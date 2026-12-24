@@ -17,6 +17,8 @@ import type { MadisonQueries } from './types';
  *   the decision and Zernio's status; app/api/ad-changes). A confirm that was sent also has its `outcome`, and the name, the ids and the
  *   old and new values of the change, up to a limit (chat/pushed-changes.ts). It is the record of what changed in the ad account, so it
  *   stays when the chat is deleted for good.
+ * - `rules.stopped`: a person pressed "Stop all automatic rules" (how many rules are paused and still on, with their ids up to a limit, and
+ *   `sure`: whether Madison knows that it saw all rules).
  * - `limits.*`: what staff, the CPU guard or the kill switch did to a workspace's limits (packages/core/limits, its admin page).
  *   The kill switch's rows have the workspace id `_global`, which no workspace has.
  */
@@ -41,6 +43,7 @@ export const AUDIT_ACTIONS = [
   'limits.flag_cleared',
   'limits.kill_switch_on',
   'ad_change.decided',
+  'rules.stopped',
 ] as const;
 export type AuditAction = (typeof AUDIT_ACTIONS)[number];
 

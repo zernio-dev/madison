@@ -12,7 +12,7 @@ it('adds the headers to an answer, also one whose headers cannot be changed, and
   expect(answer.headers.get('content-security-policy')).toBe("frame-ancestors 'none'");
   expect(answer.headers.get('strict-transport-security')).toBe('max-age=31536000');
   expect(answer.headers.get('x-content-type-options')).toBe('nosniff');
-  expect(answer.headers.get('referrer-policy')).toBe('strict-origin-when-cross-origin');
+  expect(answer.headers.get('referrer-policy')).toBe('strict-origin');
 
   const redirect = withSecurityHeaders(Response.redirect('https://app.example/app', 303));
   expect([redirect.status, redirect.headers.get('location')]).toEqual([303, 'https://app.example/app']);

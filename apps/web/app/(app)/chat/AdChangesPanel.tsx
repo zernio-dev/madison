@@ -2,7 +2,7 @@
 
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { ChevronDown } from '@/components/ui/icons';
+import { ChevronDown, Trash2 } from '@/components/ui/icons';
 import { Button } from '@/components/ui/button';
 import { Callout } from '@/components/ui/callout';
 import { Checkbox } from '@/components/ui/checkbox';
@@ -14,6 +14,7 @@ import { Spinner } from '@/components/ui/spinner';
 import { StatusDot } from '@/components/ui/status-dot';
 import { StatusPill, type PillVariant } from '@/components/ui/status-pill';
 import { SubNav, type SubNavItem } from '@/components/ui/sub-nav';
+import { WarningText } from '@/components/ui/marks';
 import type { AdChangeParent } from '@madison/core/ads/zernio-reads';
 import { getHierarchyLabel } from '@/libs/ads/config';
 import { PlatformTile, adNetworkKey } from '@/libs/platform-icons';
@@ -113,7 +114,7 @@ function objectName({ parent, word }: { parent: AdChangeParent | null; word: str
 const STATUS_TONES: Record<string, 'success' | 'warning' | 'danger' | 'neutral'> = {
   active: 'success',
   enabled: 'success',
-  paused: 'warning',
+  paused: 'neutral',
   pending_review: 'warning',
   removed: 'danger',
   deleted: 'danger',
@@ -157,7 +158,7 @@ function ObjectMeta({ status, word, id }: { status: string | null; word: string;
 }
 
 const TAGS: Record<ObjectTag, { label: string; variant: PillVariant; title: string }> = {
-  new: { label: 'New', variant: 'success', title: 'This batch creates it' },
+  new: { label: 'New', variant: 'info', title: 'This batch creates it' },
   changed: { label: 'Changed', variant: 'info', title: 'This batch changes it' },
   removed: { label: 'Removed', variant: 'danger', title: 'This batch deletes it' },
 };
@@ -190,7 +191,15 @@ function ObjectRow({
         <span className="min-w-0 break-words type-label-14 text-foreground" title={name}>
           {name}
         </span>
-        {tag ? <StatusPill label={TAGS[tag].label} variant={TAGS[tag].variant} title={TAGS[tag].title} className="shrink-0" /> : null}
+        {tag ? (
+          <StatusPill
+            label={TAGS[tag].label}
+            variant={TAGS[tag].variant}
+            suffix={tag === 'removed' ? <Trash2 aria-hidden /> : undefined}
+            title={TAGS[tag].title}
+            className="shrink-0"
+          />
+        ) : null}
       </span>
       <ObjectMeta status={parent?.status ?? null} word={word} id={parent?.id ?? null} />
       {children && !open && inside > 0 ? (
@@ -518,9 +527,7 @@ function BatchList({ changes }: { changes: StagedAdChange[] }) {
               </p>
               <p className="break-words text-foreground">{changeSummaryLine(change)}</p>
               {warningsOf(change).map((note) => (
-                <p key={note} className="break-words text-warning">
-                  {note}
-                </p>
+                <WarningText key={note}>{note}</WarningText>
               ))}
             </li>
           );

@@ -10,7 +10,7 @@ export interface StartedLogin {
   platform: MadisonPlatform;
   /** A Reconnect of a login whose ad account is chosen already: nothing to choose after it. */
   again: boolean;
-  /** The page has said that it was not finished. It is kept: another tab can still finish it. */
+  /** The page has asked, and it had no result. It is kept: the row says so also after a reload, and another tab can still finish it. */
   told?: boolean;
 }
 
@@ -33,11 +33,23 @@ export function forgetLogin(state: string): void {
   if (startedLogin()?.state === state) put({});
 }
 
-/** The page says once that the login was not finished. */
+/** The page has asked how the login ended, and it had no result. */
 export function markTold(state: string): void {
   const login = startedLogin();
   if (login?.state === state) rememberLogin({ ...login, told: true });
 }
+
+/** Runs `then` when another tab changes what this browser knows of the login: it finished it, or it started another one. */
+export function onLoginElsewhere(then: () => void): () => void {
+  const changed = ({ key }: StorageEvent) => {
+    if (key === KEY || key === null) then();
+  };
+  window.addEventListener('storage', changed);
+  return () => window.removeEventListener('storage', changed);
+}
+
+/** At the logout: the next person who logs in here did not start it. */
+export const forgetStartedLogin = (): void => put({});
 
 export function startedLogin(): StartedLogin | null {
   try {

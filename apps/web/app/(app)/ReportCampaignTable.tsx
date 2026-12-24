@@ -23,7 +23,7 @@ function MadisonSays({ campaignId, writeup }: { campaignId: string; writeup: Wri
   const read = writeup.campaigns.find((entry) => entry.campaignId === campaignId)?.read;
   return (
     <>
-      {watch ? <Tag tone={watch.level === 'act' ? 'warning' : 'neutral'}>{watch.level === 'act' ? 'Act' : 'Watch'}</Tag> : null}
+      {watch ? <Tag tone={watch.level === 'act' ? 'strong' : 'neutral'}>{watch.level === 'act' ? 'Act' : 'Watch'}</Tag> : null}
       {read ? <span className="block text-sm text-muted-foreground">{read}</span> : null}
     </>
   );

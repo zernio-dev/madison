@@ -333,6 +333,19 @@ test('done says whether the final usage was read, and the usage read', async () 
   ]);
 });
 
+test('an answer cut after a compaction counts the input of that step too', async () => {
+  const start = { type: 'message_start', message: { usage: { input_tokens: 23_000, output_tokens: 1 } } };
+  const block = { type: 'content_block_start', index: 0, content_block: { type: 'compaction', content: null } };
+  const cut = sse(start, block);
+  assert.deepEqual((await through(cut, 7, 180_000)).tokens, [after(203_001, cut)]);
+  const iterations = [
+    { type: 'compaction', input_tokens: 150_000, output_tokens: 3_000 },
+    { type: 'message', input_tokens: 23_000, output_tokens: 1_000 },
+  ];
+  const whole = sse(start, block, { type: 'message_delta', usage: { output_tokens: 1_000, iterations } });
+  assert.deepEqual((await through(whole, 7, 180_000)).tokens, [177_000]);
+});
+
 test('with a compaction, the usage is the sum of the steps at the provider', () => {
   const meter = new UsageMeter();
   const iterations = [

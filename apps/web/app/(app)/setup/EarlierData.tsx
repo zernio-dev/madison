@@ -145,7 +145,7 @@ export function EarlierData({ earlierData, guided = false }: { earlierData: NonN
             <Button type="button" size="sm" disabled={keeping} onClick={() => void keep()}>
               {keeping ? 'Saving…' : 'Keep it'}
             </Button>
-            <Button type="button" size="sm" variant="ghost-danger" disabled={keeping} onClick={() => setAsksFresh(true)}>
+            <Button type="button" size="sm" variant="ghost" disabled={keeping} onClick={() => setAsksFresh(true)}>
               Start fresh
             </Button>
             <FreshConfirm

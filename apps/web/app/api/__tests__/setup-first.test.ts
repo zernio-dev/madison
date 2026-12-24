@@ -65,6 +65,7 @@ const OPEN = [
   'settings/model',
   'setup/ad-accounts',
   'setup/brain',
+  'setup/brain/[id]',
   'setup/connect',
   'setup/done',
   'setup/earlier-data',

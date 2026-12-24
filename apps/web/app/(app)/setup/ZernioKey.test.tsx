@@ -110,7 +110,7 @@ describe('the Zernio key in the page', () => {
     expect(describeKey(null)).toBeNull();
   });
   it.each([
-    ['login', ['Use an API key']],
+    ['login', ['Connect again', 'Use an API key']],
     ['stored', ['Use your Zernio login', 'Change']],
     ['reconnect', ['Reconnect Zernio', 'Use an API key']],
     ['none', ['Log in with Zernio', 'Use an API key']],
@@ -135,6 +135,13 @@ describe('the Zernio key in the page', () => {
     expect(button().disabled).toBe(true);
     shown(true);
     expect(button().disabled).toBe(false);
+  });
+  it('lets the owner of a login that works connect again, for example to give the right to write', async () => {
+    fetchMock.mockImplementation(async () => Response.json({ url: '#zernio' }));
+    open(key({ source: 'login' }));
+    await press('Connect again');
+    await vi.waitFor(() => expect(window.location.hash).toBe('#zernio'));
+    expect(String(fetchMock.mock.calls[0]![1]?.body)).toBe(JSON.stringify({ from: 'settings' }));
   });
   it('goes to Zernio from here, and says why when it cannot', async () => {
     fetchMock.mockImplementation(async () => Response.json({ code: 'key_not_checked', message: 'x' }, { status: 503 }));

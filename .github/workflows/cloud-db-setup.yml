@@ -7,7 +7,8 @@
 #    (CLOUD_SETUP_ID) from an earlier run; it prints the rows of each table. Then it marks it (cloud-setup.ts mark);
 # 2. applies the migrations (packages/core/db/migrate.ts). When the live app was deployed from the other repository
 #    (.github/ci/live-version.mjs --owner), it applies none, and stops here if the database lacks one: that one comes with its release. With
-#    none missing it goes on, so the passwords can be changed;
+#    none missing it goes on, so the passwords can be changed. Before all this it stops when packages/core/db/roles.ts is not the one of
+#    that live version: its rights would go live with the passwords;
 # 3. makes a new password for each login role of packages/core/db/roles.ts and sets them (roles.ts, with MADISON_MODE=cloud
 #    so the roles join madison_tenant, as roles.ts says);
 # 4. creates or updates the Hyperdrive configs with those passwords (scripts/cloud/hyperdrive.mjs), all on port 5432:
@@ -130,6 +131,28 @@ jobs:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
         run: node .github/ci/live-version.mjs --owner
+      # The rights of roles.ts go live with this run. While another repository deploys the app, only the ones of its live version may.
+      - name: Compare the login roles with the live version
+        if: steps.live.outputs.other != 'false'
+        env:
+          LIVE_REPOSITORY: ${{ steps.live.outputs.repository }}
+          LIVE_COMMIT: ${{ steps.live.outputs.commit }}
+        run: |
+          set -euo pipefail
+          roles=packages/core/db/roles.ts
+          if [ -z "$LIVE_COMMIT" ]; then
+            echo "::error::Nothing was changed: the live version does not say where it came from (MADISON_DEPLOYED_FROM of the app Worker)"
+            exit 1
+          fi
+          if ! git fetch --quiet --depth 1 "https://github.com/$LIVE_REPOSITORY" "$LIVE_COMMIT" ||
+            ! git show "$LIVE_COMMIT:$roles" > "$RUNNER_TEMP/live-roles.ts"; then
+            echo "::error::Nothing was changed: the login roles of the live version could not be read"
+            exit 1
+          fi
+          if ! cmp -s "$RUNNER_TEMP/live-roles.ts" "$roles"; then
+            echo "::error::Nothing was changed: $roles is not the one of the live version. Run this again once that version is live"
+            exit 1
+          fi
       # Names only: the password variables of roles.ts and the Hyperdrive configs to set with them.
       - name: Plan the login roles and the Hyperdrive configs
         id: plan

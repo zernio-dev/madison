@@ -70,10 +70,14 @@ export function useConnectAds({
   if (holds && step.kind === 'idle') setHolds(false);
   useEffect(() => (holds ? holdPage?.() : undefined), [holds, holdPage]);
 
+  /** From the press until the login could not open: a second press, before the button is off, starts no second login. */
+  const starts = useRef(false);
   // The page comes back from the browser's cache when the person presses Back from the login: it must not still say that it opens it.
   useEffect(() => {
     const back = (event: PageTransitionEvent) => {
-      if (event.persisted) setStep((now) => (now.kind === 'opening' ? { kind: 'idle' } : now));
+      if (!event.persisted) return;
+      starts.current = false;
+      setStep((now) => (now.kind === 'opening' ? { kind: 'idle' } : now));
     };
     window.addEventListener('pageshow', back);
     return () => window.removeEventListener('pageshow', back);
@@ -85,6 +89,8 @@ export function useConnectAds({
 
   /** Opens Zernio's login page in this tab. `again`: a new sign-in for the ad account that is chosen already. */
   const connect = async (again = false) => {
+    if (starts.current) return;
+    starts.current = true;
     setProblem(null);
     setStep({ kind: 'opening' });
     try {
@@ -92,6 +98,7 @@ export function useConnectAds({
       rememberLogin({ state, platform, again });
       window.location.assign(url);
     } catch (error) {
+      starts.current = false;
       setStep({ kind: 'idle' });
       const page = error instanceof DoInZernioFirst ? error.page : undefined;
       setProblem({ text: reasonOf(error), retry: () => void connect(again), overWith: 'login', page });
@@ -109,6 +116,7 @@ export function useConnectAds({
   useEffect(() => {
     if (!leaving) return undefined;
     const timer = setTimeout(() => {
+      starts.current = false;
       setStep({ kind: 'idle' });
       setProblem({
         text: `The ${label} login did not open. Try again.`,
@@ -145,6 +153,28 @@ export function useConnectAds({
     }
   };
 
+  /** The picker opens at once, with its list loading; a failed read says so in the picker. */
+  const showAccounts = async () => {
+    // Only the last look counts: a slow answer of an earlier look, after the person cancelled and opened the picker again, is dropped.
+    const look = ++looks.current;
+    setProblem(null);
+    setStep({ kind: 'accounts', accounts: null, problem: null, missing: null });
+    const show = (accounts: AdAccountChoice[] | null, failed: string | null, missing: MissingAdAccounts = null) => {
+      if (look === looks.current)
+        setStep((now) => (now.kind === 'accounts' ? { kind: 'accounts', accounts, problem: failed, missing } : now));
+    };
+    try {
+      const { adAccounts, missing } = await listAdAccounts(platform);
+      show(adAccounts, null, missing);
+    } catch (error) {
+      if (!(error instanceof DoInZernioFirst)) return show(null, reasonOf(error));
+      // No list will come before the person did something elsewhere: the row says it, with the button to that page.
+      if (look !== looks.current) return;
+      setStep({ kind: 'idle' });
+      setProblem({ text: error.message, retry: () => void showAccounts(), overWith: null, page: error.page });
+    }
+  };
+
   return {
     step,
     problem,
@@ -153,23 +183,7 @@ export function useConnectAds({
       looks.current++;
       setStep({ kind: 'idle' });
     },
-    /** The picker opens at once, with its list loading; a failed read says so in the picker. */
-    showAccounts: async () => {
-      // Only the last look counts: a slow answer of an earlier look, after the person cancelled and opened the picker again, is dropped.
-      const look = ++looks.current;
-      setProblem(null);
-      setStep({ kind: 'accounts', accounts: null, problem: null, missing: null });
-      const show = (accounts: AdAccountChoice[] | null, failed: string | null, missing: MissingAdAccounts = null) => {
-        if (look === looks.current)
-          setStep((now) => (now.kind === 'accounts' ? { kind: 'accounts', accounts, problem: failed, missing } : now));
-      };
-      try {
-        const { adAccounts, missing } = await listAdAccounts(platform);
-        show(adAccounts, null, missing);
-      } catch (error) {
-        show(null, reasonOf(error));
-      }
-    },
+    showAccounts,
     connect,
     choose: (account: AdAccountChoice) =>
       save(() => chooseAdAccount(platform, account), `${label}: ${account.name ?? account.customerId} is chosen.`),

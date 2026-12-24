@@ -4,6 +4,7 @@ import { getDb } from '@madison/core/db';
 import { ErrorCodes } from '../../api/error-codes';
 import { ApiError } from '../../api/errors';
 import { logger } from '../../logger';
+import { recordAudit } from '../audit-log';
 import type { MadisonConfig } from '../config';
 import { findAllOwnRuleIds, findOwnRuleIds, isMissingTable } from '../repositories/own-rules.repository';
 import { listRuleFollows } from '../repositories/rule-follows.repository';
@@ -83,7 +84,7 @@ const isOn = (automation: OnAccounts, { customerId, socialAccountId }: MadisonCo
   automation.subjects.adAccounts.some(({ accountId, adAccountId }) => adAccountId === customerId && accountId === socialAccountId);
 
 /** The accounts the sweeps read. One that is switched off has no stored rule ids, so its rules cannot be told apart. */
-const accountsOf = (workspaceId: string) => madisonWorkspace(workspaceId).accounts.filter(({ enabled }) => enabled);
+export const accountsOf = (workspaceId: string) => madisonWorkspace(workspaceId).accounts.filter(({ enabled }) => enabled);
 
 /** Madison's own rules must never look like a person's: while their ids are not stored yet, nobody changes a rule of the account here. */
 export async function ownIdsOf({ workspaceId, customerId }: MadisonConfig): Promise<ReadonlySet<string>> {
@@ -590,51 +591,110 @@ const ONE_PAUSE_MS = 10_000;
 const COUNT_MS = 20_000;
 const pausedSchema = z.object({ status: z.literal('paused') });
 const UNREAD = 'Madison could not read all rules in Zernio: rules that it did not read can still change your ads.';
+const NOT_LOOKED_AGAIN = 'Madison could not look again after the pauses: a rule that was turned on in that time can still change your ads.';
+/** Only a rule that is turned on again after each pause needs more: the stop then says that it is on. */
+const MAX_LOOKS = 4;
+/** One line of the audit log stays small. */
+const MAX_AUDIT_IDS = 500;
 
 /**
  * The one switch: pauses every rule that changes ads without asking, on every ad account of the workspace. It is wider than the list
  * on purpose: an account that is switched off in Madison, and a rule on another connection of the same ad account, count too. It does
  * not need to know Madison's own rules, because those only alert. One pause that fails does not stop the others. It does not ask first
  * what the key may do, so that no other read of Zernio can hold it back. A rule that Madison cannot read, or not in time, holds back
- * none of the others: `failed` names it, and `unsure` says when there can be more. A second press goes on with the rest.
+ * none of the others: `failed` names it, and `unsure` says when there can be more. A second press goes on with the rest. The audit log keeps
+ * who pressed it, and which rules are off and still on.
  */
-export async function stopAutomaticRules({ caller }: { caller: Caller }): Promise<StoppedRules> {
+export async function stopAutomaticRules({ caller }: { caller: Caller & { userId: string } }): Promise<StoppedRules> {
   const start = Date.now();
   const { accounts } = madisonWorkspace(caller.workspaceId);
-  const { api, rules, complete } = await readForStop(start + READ_MS);
-  const { running, unclear: notRead } = automaticOn(rules, accounts);
-  const done = await pauseEach({
-    rules: running,
-    until: start + PAUSE_MS,
-    pause: async ({ id, customerId }) => {
-      const action = 'stop all automatic rules';
-      asked({ caller, action, customerId, ruleId: id });
-      try {
-        await api({ method: 'POST', path: `/automations/${encodeURIComponent(id)}/pause`, timeoutMs: ONE_PAUSE_MS, schema: pausedSchema });
-      } catch (error) {
-        logger.error('[user-rules] an automatic rule could not be paused', { ruleId: id, customerId, by: caller.email, error });
-        throw error;
-      }
-      written({ action, rule: { id, customerId, approval: 'automatic' }, caller });
-    },
-  });
-  const stopped = running.filter((_, index) => done[index]).map(({ name }) => name);
-  const failed = [...running.filter((_, index) => !done[index]).map(({ name }) => name), ...namesOf(notRead)];
+  const { api, ...first } = await readForStop(start + READ_MS);
+  /** Each automatic rule that was on in one of the looks, and whether it is off now. */
+  const found = new Map<string, { name: string; off: boolean }>();
+  let last = first;
+  let notRead: RuleForStop[] = [];
+  let lookedAgain = true;
+  // A person can turn a rule on while the pauses run, so the stop ends only after a look that finds nothing more to pause.
+  for (let look = 1; ; look++) {
+    for (const { id, on } of last.rules) if (!on && id && found.has(id)) found.get(id)!.off = true;
+    const { running, unclear } = automaticOn(last.rules, accounts);
+    // A look that is not complete can miss a rule that the one before it named.
+    if (last.complete || notRead.length === 0) notRead = unclear;
+    // One that could not be paused before is not tried again here: a second press does it.
+    const more = running.filter(({ id }) => found.get(id)?.off !== false);
+    for (const { id, name } of more) found.set(id, { name, off: false });
+    if (more.length === 0 || look === MAX_LOOKS) break;
+    const done = await pauseEach({
+      rules: more,
+      until: start + PAUSE_MS,
+      pause: ({ id, customerId }) => pauseForStop({ api, caller, id, customerId }),
+    });
+    more.forEach(({ id }, index) => (found.get(id)!.off = done[index]!));
+    const next =
+      Date.now() < start + PAUSE_MS
+        ? await readRulesForStop({ api, until: start + PAUSE_MS }).catch((error: unknown) => {
+            // Rules are paused already: whatever failed here, the person must hear what is off.
+            logger.error('[user-rules] a stop could not look again after its pauses', { error });
+            return null;
+          })
+        : null;
+    lookedAgain = next !== null;
+    if (!next) break;
+    last = next;
+  }
+  const rules = [...found].map(([id, rule]) => ({ id, ...rule }));
+  const [paused, stillOn] = [rules.filter(({ off }) => off), rules.filter(({ off }) => !off)];
+  const stopped = paused.map(({ name }) => name);
+  const failed = [...stillOn.map(({ name }) => name), ...namesOf(notRead)];
+  // After the pauses, so that it holds none of them back.
+  const [{ gone, unclear }, profiles] = await Promise.all([accountsNotSeen(api, accounts, last.rules.map(placeOf)), profilesNotSeen()]);
+  const unsure =
+    [
+      last.complete ? null : UNREAD,
+      lookedAgain ? null : NOT_LOOKED_AGAIN,
+      profiles,
+      unclear && `Madison is not sure that all automatic rules are off: Zernio gave no clear answer about the ${unclear}.`,
+      gone && notReachedText(gone),
+    ]
+      .filter(Boolean)
+      .join(' ') || null;
   logger.info('[user-rules] a person stopped all automatic rules', {
     paused: stopped.length,
     failed: failed.length,
-    complete,
+    sure: unsure === null,
     by: caller.email,
   });
-  // After the pauses, so that it holds none of them back.
-  const [{ gone, unclear }, profiles] = await Promise.all([accountsNotSeen(api, accounts, rules.map(placeOf)), profilesNotSeen()]);
-  const unsure = [
-    complete ? null : UNREAD,
-    profiles,
-    unclear && `Madison is not sure that all automatic rules are off: Zernio gave no clear answer about the ${unclear}.`,
-    gone && notReachedText(gone),
-  ].filter(Boolean);
-  return { stopped, failed, unsure: unsure.join(' ') || null };
+  const idsOf = (some: typeof rules) => some.slice(0, MAX_AUDIT_IDS).map(({ id }) => id);
+  // The rules are paused already: a line that cannot be written does not hide that from the person.
+  try {
+    await recordAudit(getDb(), {
+      workspaceId: caller.workspaceId,
+      action: 'rules.stopped',
+      actorUserId: caller.userId,
+      detail: {
+        paused: paused.length,
+        stillOn: failed.length,
+        ids: { paused: idsOf(paused), stillOn: idsOf(stillOn) },
+        sure: unsure === null,
+      },
+    });
+  } catch (error) {
+    logger.error('[user-rules] the audit row of a stop was not written', { error });
+  }
+  return { stopped, failed, unsure };
+}
+
+/** One pause of the stop. It counts only with an answer that says that the rule is paused. */
+async function pauseForStop({ api, caller, id, customerId }: { api: ZernioRulesApi; caller: Caller; id: string; customerId: string }) {
+  const action = 'stop all automatic rules';
+  asked({ caller, action, customerId, ruleId: id });
+  try {
+    await api({ method: 'POST', path: `/automations/${encodeURIComponent(id)}/pause`, timeoutMs: ONE_PAUSE_MS, schema: pausedSchema });
+  } catch (error) {
+    logger.error('[user-rules] an automatic rule could not be paused', { ruleId: id, customerId, by: caller.email, error });
+    throw error;
+  }
+  written({ action, rule: { id, customerId, approval: 'automatic' }, caller });
 }
 
 /**

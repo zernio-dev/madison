@@ -25,6 +25,7 @@ import {
 } from './contract';
 import {
   accountOf,
+  accountsOf,
   createUserRule,
   readAccess,
   readKnownRulesByAccount,
@@ -367,9 +368,11 @@ async function readSuggestions({ workspaceId }: { workspaceId: string }) {
 
 /** The suggestions of every account the sweeps read whose own checks Madison knows, and whether the key can save them. */
 export async function listRuleSuggestions({ workspaceId }: { workspaceId: string }): Promise<RuleSuggestions> {
+  // The names are asked for next to the rules, not after them. This never fails.
+  const asked = adAccountNames(accountsOf(workspaceId));
   const { page, accounts } = await readSuggestions({ workspaceId });
   const shown = accounts.filter(({ customerId }) => page.items.some((item) => item.customerId === customerId));
-  const names = await adAccountNames(shown);
+  const names = await asked;
   return {
     ...page,
     accounts: shown.map(({ customerId, platform }) => ({ customerId, platform, name: names.get(customerId) ?? null })),

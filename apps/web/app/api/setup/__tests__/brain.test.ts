@@ -93,16 +93,31 @@ describe('POST /api/setup/brain', () => {
     expect(h.create).not.toHaveBeenCalled();
   });
 
-  it('says in one line that Claude is not logged in yet, when the agent needs a login or does not answer', async () => {
+  it('asks for the model when Claude is not logged in', async () => {
+    h.readAgentState.mockResolvedValueOnce({ ...signedIn, login: { state: 'needed' } });
+    const response = await POST(request({ brand: 'Dani', website: 'danibikes.com' }));
+    expect(response.status).toBe(409);
+    const body = JSON.stringify(await response.json());
+    expect(body).toContain('not logged in to Claude now');
+    expect(body).toContain('model_needed');
+    expect(h.create).not.toHaveBeenCalled();
+  });
+
+  it('does not speak of a login when the agent service does not answer', async () => {
+    const claude = { runtime: 'claude', needed: false, signedIn: false };
     for (const state of [
-      Promise.resolve({ ...signedIn, login: { state: 'needed' } }),
       Promise.resolve({ ...signedIn, login: null }),
+      Promise.resolve({ ...signedIn, login: null, model: claude }),
+      Promise.resolve({ ...signedIn, login: { state: 'unknown' }, model: claude }),
+      Promise.resolve({ ...signedIn, model: { runtime: 'codex', needed: false, signedIn: false, how: null } }),
       Promise.reject(new Error('down')),
     ]) {
       h.readAgentState.mockReturnValueOnce(state);
       const response = await POST(request({ brand: 'Dani', website: 'danibikes.com' }));
-      expect(response.status).toBe(409);
-      expect(JSON.stringify(await response.json())).toContain('not logged in to Claude now');
+      expect(response.status).toBe(503);
+      const body = JSON.stringify(await response.json());
+      expect(body).toContain('could not read which model it has');
+      expect(body).not.toContain('model_needed');
     }
     expect(h.create).not.toHaveBeenCalled();
   });

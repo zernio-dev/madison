@@ -16,7 +16,7 @@ export const startConnectSchema = z.strictObject({ platform, from: z.enum(['setu
 /** The way back carries only this value (`?connect=`): it names the request that the page started, and nothing that Zernio says. */
 export const connectStateSchema = z.string().regex(/^[0-9a-f]{32}$/, { error: 'must be a connect state' });
 
-/** The pages of Zernio where a person does what a login of an ad platform needs first. The answer of a refusal names one (`details.zernioPage`). */
+/** The pages where a person does what a login of an ad platform needs first, most of them of Zernio. The answer of a refusal names one (`details.zernioPage`). */
 export const ZERNIO_PAGES = {
   billing: { text: 'Open Zernio billing', href: 'https://zernio.com/dashboard/billing' },
   addCard: { text: 'Open Zernio billing', href: 'https://zernio.com/dashboard/billing?add_payment_method=1' },
@@ -24,30 +24,41 @@ export const ZERNIO_PAGES = {
   cardCheck: { text: 'Open Zernio billing', href: 'https://zernio.com/dashboard/billing?verify_card=1' },
   contact: { text: 'Contact Zernio', href: 'https://zernio.com/enterprise' },
   profiles: { text: 'Open Zernio profiles', href: 'https://zernio.com/dashboard/console-profiles' },
+  /** Madison's own places where the connection with Zernio is made again. During the set-up it is the set-up page (setup/zernio-way.ts). */
+  connection: { text: 'Connect Zernio', href: '/settings#zernio-login' },
+  settings: { text: 'Open Settings', href: '/settings' },
+  /** The same after a refusal by rights: the connection works, so the set-up page has nothing to connect again. */
+  rights: { text: 'Connect Zernio', href: '/settings#zernio-login' },
+  settingsRights: { text: 'Open Settings', href: '/settings' },
 } as const;
 export type ZernioPage = keyof typeof ZERNIO_PAGES;
+/** After a refusal by rights, beside the button to the place where the connection is made again. `press`: the button above it in the set-up. */
+export const rightsAgain = (press?: string): string => `Or ${press ? `press “${press}” and ` : ''}connect Zernio again with all rights.`;
 /** A page that an answer names, when it is one of these: a link never comes from an answer. */
 export const zernioPageOf = (name: unknown): ZernioPage | undefined =>
   typeof name === 'string' && Object.hasOwn(ZERNIO_PAGES, name) ? (name as ZernioPage) : undefined;
 
 /**
- * What Zernio's way back says of a login that it refused for its billing. The person's address brings it, so it is only two words of a
- * fixed list, and it counts only when Zernio itself says that the login failed for its billing (`readAdsLogin`).
+ * What Zernio's way back says of a login that failed. The person's address brings it, so it is only words of a fixed list, and each
+ * counts only when Zernio itself says that the login failed with the code that the word belongs to (`readAdsLogin`).
  */
-const paymentWordsSchema = z.object({
+const refusalWordsSchema = z.object({
   reason: z
     .enum(['free_tier_exceeded', 'card_verification_required', 'workspace_billing_required', 'enterprise_required'])
     .optional()
     .catch(undefined),
   can_add_card: z.enum(['true', 'false']).optional().catch(undefined),
+  error_reason: z.enum(['google_ads_account_not_enabled', 'ad_accounts_not_granted', 'no_pages_granted']).optional().catch(undefined),
 });
-export interface PaymentWords {
-  reason?: z.infer<typeof paymentWordsSchema>['reason'];
+export interface RefusalWords {
+  reason?: z.infer<typeof refusalWordsSchema>['reason'];
   canAddCard?: boolean;
+  /** Why the ad platform's part of the login failed. */
+  loginReason?: z.infer<typeof refusalWordsSchema>['error_reason'];
 }
-export function paymentWordsOf(params: URLSearchParams): PaymentWords {
-  const { reason, can_add_card: may } = paymentWordsSchema.parse(Object.fromEntries(params));
-  return { ...(reason ? { reason } : {}), ...(may ? { canAddCard: may === 'true' } : {}) };
+export function refusalWordsOf(params: URLSearchParams): RefusalWords {
+  const { reason, can_add_card: may, error_reason: loginReason } = refusalWordsSchema.parse(Object.fromEntries(params));
+  return { ...(reason ? { reason } : {}), ...(may ? { canAddCard: may === 'true' } : {}), ...(loginReason ? { loginReason } : {}) };
 }
 
 /** How a login in Zernio ended: `pending` while the person has not finished it. */

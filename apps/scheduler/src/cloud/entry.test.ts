@@ -5,7 +5,7 @@ import { runInWorkspaceContext } from '@madison/core/madison/workspace-context-s
 const h = vi.hoisted(() => ({
   withMadisonWorkspace: vi.fn(),
   madisonWorkspace: vi.fn(),
-  registerZernioReads: vi.fn(),
+  sourcesClient: vi.fn(),
   dispatchSweeps: vi.fn(),
   applyAgentJobOutcome: vi.fn(),
   prepareJobPrompt: vi.fn(),
@@ -17,7 +17,7 @@ const h = vi.hoisted(() => ({
   removeOldUploads: vi.fn(),
 }));
 vi.mock('@madison/core/madison/workspaces', () => ({ withMadisonWorkspace: h.withMadisonWorkspace, madisonWorkspace: h.madisonWorkspace }));
-vi.mock('../run-scheduled', () => ({ registerZernioReads: h.registerZernioReads }));
+vi.mock('../run-scheduled', () => ({ sourcesClient: h.sourcesClient }));
 vi.mock('./dispatch', () => ({ dispatchSweeps: h.dispatchSweeps }));
 vi.mock('@madison/core/madison/services/apply-agent-job-result', () => ({ applyAgentJobOutcome: h.applyAgentJobOutcome }));
 vi.mock('./job-prompt', () => ({ prepareJobPrompt: h.prepareJobPrompt, readJobInput: h.readJobInput }));
@@ -151,7 +151,12 @@ describe('the scheduler Worker entry', () => {
     const seen = await inWorkspaceContext(CLOUD, keys)('acme', async () => workspaceContext()?.workspaceId);
     expect(seen).toBe('acme');
     // The read of the settings gets the keys that open the stored Zernio key.
-    expect(h.withMadisonWorkspace).toHaveBeenCalledWith('acme', expect.any(Function), { ...CLOUD, ...keys });
+    expect(h.withMadisonWorkspace).toHaveBeenCalledWith(
+      'acme',
+      expect.any(Function),
+      { ...CLOUD, ...keys },
+      { renewal: expect.any(Function) },
+    );
   });
 
   it("runs a workspace's routines in its context, and reads that with no key that opens a Zernio key", async () => {
@@ -167,20 +172,20 @@ describe('the scheduler Worker entry', () => {
     );
     await runRoutineCron(bindings() as never, new Date('2026-12-21T14:01:00Z'));
     expect(seen).toBe('acme');
-    expect(h.withMadisonWorkspace).toHaveBeenCalledWith('acme', expect.any(Function), CLOUD);
+    expect(h.withMadisonWorkspace).toHaveBeenCalledWith('acme', expect.any(Function), CLOUD, { renewal: expect.any(Function) });
   });
 
   it("resolves the account in the workspace's context, with a Zernio client of the workspace's key", async () => {
     const account = { workspaceId: 'acme', customerId: '111', enabled: true };
     h.madisonWorkspace.mockReturnValue({ accounts: [account] });
-    h.registerZernioReads.mockReturnValue({ get: vi.fn() });
+    h.sourcesClient.mockReturnValue({ get: vi.fn(), post: vi.fn(), request: vi.fn() });
     const warn = vi.fn();
     const resolve = resolveInContext(CLOUD, { warn });
     expect(await runInWorkspaceContext(context('acme'), () => resolve({ workspaceId: 'acme', customerId: '111' }))).toEqual({
       config: account,
       client: expect.anything(),
     });
-    expect(h.registerZernioReads).toHaveBeenCalledWith({ ZERNIO_STAFF_API_KEY: 'zk', ZERNIO_URL: 'https://zernio.test' });
+    expect(h.sourcesClient).toHaveBeenCalledWith({ ZERNIO_STAFF_API_KEY: 'zk', ZERNIO_URL: 'https://zernio.test' });
     // An account the workspace does not have, or no Zernio key yet: nothing to sweep.
     expect(await runInWorkspaceContext(context('acme'), () => resolve({ workspaceId: 'acme', customerId: '999' }))).toBeNull();
     expect(await runInWorkspaceContext(context('acme', null), () => resolve({ workspaceId: 'acme', customerId: '111' }))).toBeNull();
@@ -203,6 +208,20 @@ describe('the scheduler Worker entry', () => {
     // Shadow mode off, with the Workflow's hand-off: a sweep's job request starts a Workflow, never a call to madison-agentd.
     expect(deps.runtime.env.MADISON_SHADOW).toBe('off');
     expect(deps.handOff).toEqual(expect.any(Function));
+    // Nothing happens to a rule at Zernio without the secret.
+    expect(deps.lateRules).toBeUndefined();
+    const withLate = { ...bindings(), LATE_RULES: 'count:all', HYPERDRIVE_STAFF: { connectionString: 'postgres://staff' } };
+    const { lateRules } = cloudSweepDeps(withLate as never, waitUntil);
+    expect(lateRules?.setting).toBe('count:all');
+    // Another workspace's rows are read with the staff login alone. Without an answer it throws: that is not a no.
+    const { requestStaffDatabase } = await import('@madison/core/db/request-database');
+    h.getStaffDb.mockImplementationOnce(async () => {
+      expect(requestStaffDatabase((connectionString) => connectionString as never)?.connectionString).toBe('postgres://staff');
+      throw new Error('no staff database');
+    });
+    await expect(lateRules?.anotherWorkspaceHas({ workspaceId: 'acme', customerId: '1', checks: ['a'] })).rejects.toThrow(
+      'no staff database',
+    );
     await expect(deps.runtime.withDb(async () => 1)).rejects.toThrow('database of their workspace');
     // The secret stays out of the runtime's settings.
     expect(JSON.stringify(deps.runtime.env)).not.toContain(SECRET);
@@ -215,11 +234,12 @@ describe('the scheduler Worker entry', () => {
     const notAKey: Record<string, string> = { MADISON_SECRET_KEY_X: 'not a key' };
     const rotating = cloudSweepDeps({ ...bindings(), ...notAKey, MADISON_SECRET_KEY_V1: OLDER }, waitUntil);
     await rotating.inWorkspace?.('acme', async () => undefined);
-    expect(h.withMadisonWorkspace).toHaveBeenLastCalledWith('acme', expect.any(Function), {
-      ...CLOUD,
-      MADISON_SECRET_KEY: SECRET,
-      MADISON_SECRET_KEY_V1: OLDER,
-    });
+    expect(h.withMadisonWorkspace).toHaveBeenLastCalledWith(
+      'acme',
+      expect.any(Function),
+      { ...CLOUD, MADISON_SECRET_KEY: SECRET, MADISON_SECRET_KEY_V1: OLDER },
+      { renewal: expect.any(Function) },
+    );
     expect(JSON.stringify(rotating.runtime.env)).not.toContain(OLDER);
     expect(typeof deps.workspaceDb('acme')).toBe('function');
     expect(deps.inWorkspace).toBeTypeOf('function');
@@ -307,7 +327,7 @@ describe('the scheduler Worker entry', () => {
     expect(h.purgeDeleted).not.toHaveBeenCalled();
     const now = new Date('2026-12-21T04:00:01Z');
     await runHourly(b, now);
-    expect(h.purgeDeleted).toHaveBeenCalledExactlyOnceWith(expect.anything(), false);
+    expect(h.purgeDeleted).toHaveBeenCalledExactlyOnceWith(expect.anything(), false, Date.now, false);
     const ports = h.purgeDeleted.mock.calls[0]![0] as { purgeChat(workspaceId: string, chatId: string): Promise<unknown> };
     expect(await ports.purgeChat('acme', 'chat-1')).toEqual({ ok: true });
     expect(b.WORKSPACE.getByName).toHaveBeenCalledWith('acme');
@@ -317,8 +337,11 @@ describe('the scheduler Worker entry', () => {
     expect(h.purgeDeleted.mock.calls.every(([, deletes]) => deletes === false)).toBe(true);
     expect(h.removeOldUploads).not.toHaveBeenCalled();
     await runHourly({ ...b, PURGE_DELETED_CHATS: 'on' }, now);
-    expect(h.purgeDeleted).toHaveBeenLastCalledWith(expect.anything(), true);
-    expect(h.removeOldUploads).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ bucket: b.BRAIN }), now);
+    expect(h.purgeDeleted).toHaveBeenLastCalledWith(expect.anything(), true, Date.now, false);
+    await runHourly({ ...b, PURGE_DELETED_CHATS: 'on', PURGE_PAST_FAILED_CHATS: 'on' }, now);
+    expect(h.purgeDeleted).toHaveBeenLastCalledWith(expect.anything(), true, Date.now, true);
+    expect(h.removeOldUploads).toHaveBeenCalledTimes(2);
+    expect(h.removeOldUploads).toHaveBeenLastCalledWith(expect.objectContaining({ bucket: b.BRAIN }), now);
   });
 
   it('the cron of the routines is one of the crons of the Worker', async () => {

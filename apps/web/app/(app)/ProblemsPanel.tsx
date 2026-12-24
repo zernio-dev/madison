@@ -9,13 +9,14 @@ import { age, withoutSubject } from './focus-rows';
 import { LIST_TABLE } from './list-table';
 import { ALL, EmptyState, ListPager, type Pager } from './paged-list';
 import { ALL_PLATFORMS, PlatformLogo, usePlatform } from './platform';
-import { ruledOut, stateNote } from './problem-notes';
+import { endedLabel, ruledOut, stateNote } from './problem-notes';
 import { problemWords } from './problem-words';
 import { ProblemDrawer } from './ProblemDrawer';
 import { sortRules } from './rules/rule-order';
 import { SEVERITY_TAG } from './severity-tag';
 import { Dot, Tag } from './tone';
 import { useMoment } from './use-moment';
+import { useOpenedProblem } from './use-opened-problem';
 
 /** The Signals list only ever holds what Madison's review did not rule out. */
 export const IMPORTANT = 'true';
@@ -96,7 +97,7 @@ export function ProblemRow({ problem, onSelect }: { problem: Problem; onSelect: 
 
 /** How long it has been going on, or how it ended. */
 const sinceOf = (problem: Problem, now: string) =>
-  problem.state === 'resolved' ? 'Back to normal' : problem.state === 'acked' ? 'Cleared' : age({ iso: problem.firstSeenAt, now });
+  problem.state === 'resolved' ? endedLabel(problem) : problem.state === 'acked' ? 'Cleared' : age({ iso: problem.firstSeenAt, now });
 
 function problemColumns({
   numbers,
@@ -180,21 +181,13 @@ function problemColumns({
 function AllClear({ children }: { children: ReactNode }) {
   return (
     <span className="flex flex-col items-center gap-2">
-      <CheckCircle2 className="h-6 w-6 text-success" aria-hidden />
+      <CheckCircle2 className="h-6 w-6 text-foreground" aria-hidden />
       {children}
     </span>
   );
 }
 
-export function ProblemsPanel({
-  page,
-  pager,
-  filtered,
-  showingCleared = false,
-  empty,
-  checks,
-  now,
-}: {
+interface ProblemsListProps {
   page: ProblemsPage;
   pager: Pager;
   filtered: boolean;
@@ -205,9 +198,20 @@ export function ProblemsPanel({
   checks: CheckStatus[];
   /** When the page was read, for how long a problem has been going on. */
   now: string;
-}) {
+}
+
+function ProblemsList({
+  page,
+  pager,
+  filtered,
+  showingCleared = false,
+  empty,
+  checks,
+  now,
+  openId,
+  onOpen,
+}: ProblemsListProps & { openId: string | null; onOpen: (id: string) => void }) {
   const moment = useMoment();
-  const [openId, setOpenId] = useState<string | null>(null);
   // What Madison ruled out goes last, whatever the check rated it, so the list starts with something to fix.
   const problems = page.items.toSorted((a, b) => Number(ruledOut(a) !== null) - Number(ruledOut(b) !== null));
   if (problems.length === 0 && showingCleared) {
@@ -238,7 +242,7 @@ export function ProblemsPanel({
         columns={problemColumns({ numbers, labels, now, moment })}
         rows={problems}
         rowKey={(problem) => problem.id}
-        onRowClick={(problem) => setOpenId(problem.id)}
+        onRowClick={(problem) => onOpen(problem.id)}
         activeRowKey={openId}
         fitsPhone
         rowClassName={(problem) => (problem.state === 'resolved' || problem.state === 'acked' ? 'opacity-70' : undefined)}
@@ -246,7 +250,18 @@ export function ProblemsPanel({
         className={LIST_TABLE}
       />
       <ListPager pager={pager} total={page.total} />
-      <ProblemDrawer problem={problems.find(({ id }) => id === openId) ?? null} checks={checks} onClose={() => setOpenId(null)} />
     </div>
+  );
+}
+
+export function ProblemsPanel(list: ProblemsListProps) {
+  const [openId, setOpenId] = useState<string | null>(null);
+  const open = useOpenedProblem({ items: list.page.items, openId });
+  return (
+    <>
+      <ProblemsList {...list} openId={openId} onOpen={setOpenId} />
+      {/* Also over an empty list: the review of the last problem on it can take that one off. */}
+      <ProblemDrawer problem={open} checks={list.checks} onClose={() => setOpenId(null)} />
+    </>
   );
 }

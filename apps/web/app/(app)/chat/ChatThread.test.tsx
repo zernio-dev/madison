@@ -316,9 +316,10 @@ describe('ChatThread with a missing Claude login', () => {
 });
 
 describe('ChatThread with a failed turn', () => {
-  const showEvents = (events: ChatEvent[]) =>
+  const showEvents = (events: ChatEvent[], props: Partial<ComponentProps<typeof Thread>> = {}) =>
     render(
       <Thread
+        {...props}
         transcript={events.reduce(applyEvent, emptyTranscript({ status: 'idle', permissionMode: 'default' }))}
         loading={false}
         liveSince={0}
@@ -329,9 +330,29 @@ describe('ChatThread with a failed turn', () => {
     );
   const ended = (seq: number) => stored(seq, 'turn.completed', { status: 'error', result: 'RAW ERROR', durationMs: 10, costUsd: 0 });
   it('says once what happened: the end of the turn adds no second line', () => {
-    showEvents([stored(1, 'error', { code: 'cloud_notice', message: 'Add your OpenAI API key in Settings.' }), ended(2)]);
-    expect(screen.getByRole('alert').textContent).toBe('FailedAdd your OpenAI API key in Settings.');
+    showEvents([
+      stored(1, 'error', { code: 'cloud_notice', message: 'Madison has no OpenAI API key yet. The owner can add it in Settings.' }),
+      ended(2),
+    ]);
+    expect(screen.getByRole('alert').textContent).toBe('FailedMadison has no OpenAI API key yet. The owner can add it in Settings.');
     expect(screen.queryByText(/stopped before the answer/)).toBeNull();
+  });
+  it('says to an owner what to do, and to a member who can do it', () => {
+    const message = 'Anthropic refused the key that Madison uses. The owner can change it in Settings.';
+    const events = [stored(1, 'error', { code: 'cloud_notice', kind: 'key', provider: 'claude', message }), ended(2)];
+    const said = (props: Partial<ComponentProps<typeof Thread>>) => {
+      showEvents(events, props);
+      const text = screen.getByRole('alert').textContent;
+      cleanup();
+      return text;
+    };
+    expect(said({})).toBe(`Failed${message}`);
+    expect(said({ owner: true })).toBe('FailedAnthropic refused your key. Change it in Settings.');
+    const fix = { label: 'Change key', onOpen: vi.fn() };
+    // Self-hosted, the key of Claude is only in Settings.
+    expect(said({ owner: true, fix })).toBe('FailedAnthropic refused your key. Change it in Settings.Change key');
+    expect(said({ owner: true, ofSetup: true, fix })).toBe('FailedAnthropic refused your key. Change it.Change key');
+    expect(said({ owner: true, cloud: true, fix })).toBe('FailedAnthropic refused your key. Change it.Change key');
   });
   it('shows a plain line of Madison as information, in the time of the reader, and no alert', () => {
     const line = 'About 30 minutes of agent time are left today for this workspace. It starts again at 2027-01-01 00:00 UTC.';

@@ -57,7 +57,7 @@ const inWorkspace = <T>(workspaceId: string, userId: string, run: (tx: MadisonDb
 
 /** The providers' checks: each accepts the key, or refuses all (401). */
 let answer = 200;
-const fakeFetch = (async () => new Response('{}', { status: answer })) as unknown as typeof fetch;
+const fakeFetch = (async () => Response.json({ error: { code: 'invalid_api_key' } }, { status: answer })) as unknown as typeof fetch;
 
 const rows = () =>
   asOwner(

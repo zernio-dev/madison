@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, render, screen } from '@testing-library/react';
+import { useState } from 'react';
+import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import type { CheckStatus, FeedResponse, SweepKind, SweepReviewJob } from '@madison/core/madison';
 import { HealthCard } from './HealthCard';
@@ -70,6 +71,12 @@ describe('HealthCard', () => {
     expect(screen.queryByText(/^next /)).toBeNull();
   });
 
+  it('says that a check comes soon while it waits for its turn after its hour', () => {
+    show([check({})], { nextAt: '2026-10-13T18:00:00.000Z' });
+
+    expect(screen.getAllByText('next soon')).toHaveLength(3);
+  });
+
   it("says every time in the clock of the person who looks, not in the ad account's", () => {
     vi.stubEnv('TZ', 'America/New_York');
     show([check({})]);
@@ -118,6 +125,15 @@ describe('HealthCard', () => {
     expect(screen.queryByRole('group')).toBeNull();
   });
 
+  it('asks for nothing and counts no failure while a new alert waits for its first check', async () => {
+    const reason = 'This alert is new. The next check reads it.';
+    show([check({ state: 'not-run', reason, lastRunAt: null })]);
+    expect(screen.getByRole('img', { name: `Spend pace: ${reason}` })).toBeTruthy();
+    expect(screen.queryByText(/not set up|did not run/i)).toBeNull();
+    await userEvent.click(screen.getByRole('tab', { name: 'Status' }));
+    expect(screen.queryByText(/not set up|did not run/i)).toBeNull();
+  });
+
   it('names the checks that are not set up, in both views, and none when every check is', async () => {
     const missing = check({ state: 'not-set-up', reason: 'Not set up: what it needs in Zernio is missing or turned off.' });
     show([missing, check({ key: 'zero-delivery', label: 'Ads showing' })]);
@@ -131,6 +147,19 @@ describe('HealthCard', () => {
     cleanup();
     show([check({}), check({ key: 'zero-delivery', label: 'Ads showing', state: 'skipped', reason: 'Could not read its ad rules.' })]);
     expect(screen.queryByText(/not set up/)).toBeNull();
+  });
+
+  it('says apart what a person turned off or deleted in Zernio, with the way to the rules', () => {
+    show([
+      check({ state: 'not-set-up', reason: 'Turned off or deleted in Zernio.', gone: true }),
+      check({ key: 'cpc-blowout', label: 'Click price', state: 'not-set-up', reason: 'Not set up.' }),
+    ]);
+
+    expect(
+      screen.getByText(/^Turned off or deleted in Zernio: Spend pace\. Madison does not watch these\. After a change there,/),
+    ).toBeTruthy();
+    expect(screen.getByText(/^Checks not set up at their last run: Click price\./)).toBeTruthy();
+    expect(screen.getByRole('link', { name: 'Open Rules' }).getAttribute('href')).toBe('/rules');
   });
 
   it('names the checks that Zernio cannot run on this ad account, and calls them no problem', async () => {
@@ -171,7 +200,7 @@ describe('HealthCard', () => {
     ]);
   });
 
-  it("ends each schedule with Madison's review of its last run: green done, red failed with why in words, grey before her first", () => {
+  it("ends each schedule with Madison's review of its last run: grey done, black failed with why in words, light grey before her first", () => {
     show([check({})], {
       dailyJob: {
         kind: 'daily-review',
@@ -182,11 +211,31 @@ describe('HealthCard', () => {
     });
 
     const failed = screen.getByRole('img', { name: "Madison's review: Invalid result, 07:30" });
-    expect(failed.className).toContain('bg-danger');
+    expect(failed.className).toMatch(/ bg-foreground( |$)/);
     expect(screen.getByRole('img', { name: 'Madison has not reviewed the hourly checks yet' }).className).toContain(
       'bg-muted-foreground/30',
     );
   });
+
+  it.each([
+    ['failed', false, 'review failed', 'bg-foreground'],
+    ['not-accepted', false, 'no review', 'bg-foreground'],
+    ['requested', false, null, 'bg-transparent'],
+    ['succeeded', false, null, 'bg-muted-foreground'],
+    ['failed', true, null, 'bg-foreground'],
+  ] as const)(
+    'says on a phone what did not come of the last run: a review that is %s, a run now: %s',
+    (status, dailyRunning, words, dot) => {
+      show([check({ kind: 'daily' }), check({ key: 'zero-delivery', label: 'Ads showing', kind: 'daily', state: 'skipped' })], {
+        dailyRunning,
+        dailyJob: { kind: 'daily-review', status, error: null, finishedAt: null },
+      });
+
+      const said = screen.queryByText(/did not run|review/, { selector: 'span[aria-hidden]' });
+      expect(said?.textContent ?? null).toBe(dailyRunning ? null : ['1 did not run', words].filter(Boolean).join(', '));
+      expect(screen.getByRole('img', { name: /^Madison's review: / }).classList).toContain(dot);
+    },
+  );
 
   it('keeps the status to its three figures and puts a warning sign at the checks figure when a review failed', async () => {
     show([check({})], {
@@ -220,5 +269,36 @@ describe('HealthCard', () => {
     expect(figure.className).not.toContain('danger');
     expect(figure.querySelector('svg')?.getAttribute('aria-hidden')).toBe('true');
     expect(screen.getByRole('group', { name: '1 of 1 checks ran: Daily run: Could not read the weekly impression share.' })).toBeTruthy();
+  });
+
+  it('keeps the keyboard on the row while the check that it started runs, and gives the button back after', async () => {
+    const kind = { last: null, nextAt: NEXT, running: false, lastJob: null };
+    const status = {
+      campaignsWatched: 1,
+      checks: [check({})],
+      failedSources: [],
+      firstCheck: 'done',
+      hadResults: true,
+      unwatched: null,
+      kinds: { hourly: kind, daily: kind, weekly: kind },
+      jobs: { last24h: { count: 0, costUsd: 0 }, last30d: { count: 0, costUsd: 0 }, lastFailed: null },
+    } as FeedResponse['status'];
+    function Page() {
+      const [forcing, setForcing] = useState<SweepKind | null>(null);
+      return (
+        <>
+          <HealthCard status={status} generatedAt="2026-10-13T18:20:00.000Z" forcing={forcing} onForce={setForcing} />
+          <button type="button" onClick={() => setForcing(null)} onMouseDown={(event) => event.preventDefault()}>
+            End
+          </button>
+        </>
+      );
+    }
+    render(<Page />);
+    screen.getByRole('button', { name: 'Run the daily checks now' }).focus();
+    await userEvent.keyboard('{Enter}');
+    expect(document.activeElement).toBe(screen.getByText('The check is running'));
+    fireEvent.click(screen.getByRole('button', { name: 'End' }));
+    expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Run the daily checks now' }));
   });
 });

@@ -116,7 +116,10 @@ export type Reservation = { tokens: number; at: number };
  * May a model call go on (with its reservation), or a refusal for the CLI. `unchecked` (a 503, which the CLIs try again):
  * the limits could not be read, or (`wait`) other calls' open reservations hold the cap for a moment.
  */
-export type ModelVerdict = { ok: true; reserved?: Reservation } | { ok: false; message: string; unchecked?: true; wait?: true };
+/** `model`: the one that the run goes on with, in place of Gemini's first one (busyModel). */
+export type ModelVerdict =
+  | { ok: true; reserved?: Reservation; model?: string }
+  | { ok: false; message: string; unchecked?: true; wait?: true };
 
 export type HookHost = {
   /**
@@ -126,6 +129,8 @@ export type HookHost = {
   scopeOf(token: string): Promise<Scope | 'too many' | null>;
   /** The same, for a request that waited after its first question: not counted again. */
   scopeAgain?(token: string): Promise<Scope | null>;
+  /** Before a tool call of the run that holds `token` goes on: from now on its turn did something. */
+  noteCall?(token: string): Promise<void>;
   /** Room in the memory of the hook for a large body of the run that holds `token` (request-body.ts); null: no run holds it. */
   holdBody(token: string, bytes: number): Promise<number | 'no room' | null>;
   releaseBody(token: string, id: number, kept?: number): Promise<void>;
@@ -168,6 +173,8 @@ export type HookHost = {
    * fails of it; null: a call that no person can act on.
    */
   noteModelRefusal?(token: string, message: string | null): Promise<void>;
+  /** Google is busy with Gemini's first model: the model that this call, and the rest of the run, goes on with. Null: none, it stays. */
+  busyModel?(token: string): Promise<string | null>;
 };
 
 /** A process that `exec` started (a subset of the Workers `ExecProcess`). */
@@ -309,6 +316,8 @@ export type BrainEditsLike = {
     skipped: string[];
     changed: boolean;
     lost?: boolean;
+    /** Changed pages that were not kept because they are not plain text. */
+    notText?: string[];
   }>;
   /** Each staged path and what was done to it, with no bytes read, and the version of the set. */
   paths(

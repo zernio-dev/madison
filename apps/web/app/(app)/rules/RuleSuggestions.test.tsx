@@ -186,13 +186,13 @@ describe('RuleSuggestions', () => {
     expect(await screen.findByText(/No suggestions right now/)).toBeTruthy();
   });
 
-  it('accepts nothing when the key may not make rules, and says why; a deny still works', async () => {
+  it('shows no button to accept when the key may not make rules, and says why; a deny still works', async () => {
     page = { ...page, canWrite: false, readOnlyBecause: 'The Zernio key may only read rules.' };
     show();
     expect(await screen.findByText('The Zernio key may only read rules.')).toBeTruthy();
-    expect((screen.getByRole('button', { name: 'Accept all' }) as HTMLButtonElement).disabled).toBe(true);
+    expect(screen.queryByRole('button', { name: 'Accept all' })).toBeNull();
     const row = screen.getByRole('listitem', { name: CPA.name });
-    expect((within(row).getByRole('button', { name: 'Accept' }) as HTMLButtonElement).disabled).toBe(true);
+    expect(within(row).queryByRole('button', { name: 'Accept' })).toBeNull();
     expect((within(row).getByRole('button', { name: 'Deny' }) as HTMLButtonElement).disabled).toBe(false);
   });
 });

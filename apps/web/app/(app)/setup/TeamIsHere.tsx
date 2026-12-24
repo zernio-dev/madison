@@ -26,7 +26,7 @@ export function TeamIsHere() {
     setClosed(true);
   };
   return (
-    <div className="mx-auto w-full max-w-lg pt-4">
+    <div className="mx-auto w-full max-w-lg pt-4 pb-6">
       <Card padding="md" role="group" aria-label="Your team already uses Madison">
         <h2 className="type-section-title">Your team already uses Madison</h2>
         <div className="mt-3 flex flex-wrap gap-2">

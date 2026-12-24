@@ -17,7 +17,7 @@ import { test } from 'node:test';
 import { CHAT_TOOLS } from '@madison/chat-tools';
 import { AI_HOST, BRAIN_DIR, FOLDER_SCRIPT, HOME_DIR, TOOLS_HOST, WORK_DIR, ZERNIO_HOST } from '../src/config.ts';
 import type { Provider } from '../src/ports.ts';
-import { type FakeContainer, harness, type Program } from './fakes.ts';
+import { type FakeContainer, type Harness, harness, type Program } from './fakes.ts';
 import { IMAGE_DIR, inTest, makeImage } from './image.ts';
 
 const ANSWER = 'Hello from the model.';
@@ -338,8 +338,28 @@ for (const provider of ['claude', 'codex', 'gemini'] as const) {
   test(`${provider}: a key that the provider refuses is told as that, not as a CLI that did not start`, { skip: !bin }, async () => {
     const { h, calls } = await turn(model.refusal);
     assert.ok(calls.length > 0);
-    assert.match(h.socket.texts().at(-1)!, new RegExp(`^notice: ${model.name} did not accept Madison's key`));
+    assert.match(h.socket.texts().at(-1)!, new RegExp(`^notice: ${model.name} refused the key that Madison uses`));
   });
+
+  if (provider === 'gemini')
+    test(
+      'gemini: with no chosen model it calls only the first model and then the second, never a Pro model or one that picks a model',
+      { skip: !bin },
+      async () => {
+        const busy = () =>
+          Response.json({ error: { code: 503, message: 'The model is overloaded.', status: 'UNAVAILABLE' } }, { status: 503 });
+        const models = (h: Harness) => h.upstream.got.flatMap(({ url }) => /\/models\/([^/:]+):/.exec(url)?.[1] ?? []);
+        const well = await turn((url) => model.answer(url));
+        assert.deepEqual(new Set(models(well.h)), new Set(['gemini-3.8-flash']));
+        let refused = 0;
+        const switched = await turn((url) => (refused++ < 2 ? busy() : model.answer(url)));
+        assert.deepEqual(models(switched.h).slice(0, 3), ['gemini-3.8-flash', 'gemini-3.8-flash', 'gemini-3.5-flash-lite']);
+        assert.equal(switched.h.socket.texts().at(-1), `assistant: ${ANSWER}`);
+        const never = await turn(busy);
+        assert.deepEqual(models(never.h), ['gemini-3.8-flash', 'gemini-3.8-flash', 'gemini-3.5-flash-lite', 'gemini-3.5-flash-lite']);
+        assert.match(never.h.socket.texts().at(-1)!, /^notice: Google is busy with this model\. Try again in a minute/);
+      },
+    );
 
   if (provider === 'claude')
     test(

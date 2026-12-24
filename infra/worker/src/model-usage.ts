@@ -14,6 +14,8 @@
 // Fail-closed: an answer whose final usage is not read (cut off, a line or a body too long to read, a format not known)
 // counts at least an estimate: the usage read so far (an Anthropic stream's input, at its start) and the answer's bytes,
 // 4 bytes a token; with no usage read at all, the request's bytes too.
+// A summary of older turns that the provider wrote on the way (a `compaction` block) read the whole request once more. Only the final
+// usage has it, in `iterations`: an answer cut before that counts the most that the request's input can be for it.
 // Before the call goes, its check counts its most (`reserveFor`): the request's bytes and its largest output. The
 // answer's count takes its place at the end; a call cut off before any answer keeps it.
 
@@ -42,6 +44,8 @@ export class UsageMeter {
   private ended = false;
   private anthropicIn = 0;
   private anthropicOut = 0;
+  /** The `compaction` blocks of a stream. */
+  compactions = 0;
   /** The provider sent the usage of the whole answer. */
   final = false;
 
@@ -63,6 +67,8 @@ export class UsageMeter {
       this.cached = Math.max(this.cached, count(gemini.cachedContentTokenCount));
       if (this.ended && all > 0) this.final = true;
     }
+    if (value.type === 'content_block_start' && isRecord(value.content_block) && value.content_block.type === 'compaction')
+      this.compactions += 1;
     const response = value.response;
     const message = value.message;
     const places: [unknown, boolean][] = [
@@ -116,7 +122,7 @@ export class UsageMeter {
 /**
  * The same bytes as `body`, and `done(tokens)` once when the body ends, fails or is cancelled: the final usage read, or
  * at least the estimate when there is none (also 0: the call's reservation is then given back). `final` says whether the
- * provider's own count of the whole answer was read; `read` is the usage read, final or not; `bytes` is the answer's size.
+ * provider's own count of the whole answer was read; `read` is the usage read, final or not, with a compaction's input; `bytes` is the answer's size.
  */
 export function meterBody(
   body: ReadableStream<Uint8Array>,
@@ -181,7 +187,7 @@ export function meterBody(
     else if (!tooLong) parse(text);
     if (whole) meter.close();
     text = '';
-    const read = meter.tokens;
+    const read = meter.tokens + (meter.final ? 0 : meter.compactions * inputTokens);
     const estimate = meter.final
       ? 0
       : read > 0

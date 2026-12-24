@@ -3,7 +3,7 @@
 // on the way out. The base URL and resume flags of each CLI are set here only.
 
 import { cloudNote, type RunKind } from '../../../apps/server/src/agent-texts.ts';
-import { GEMINI_BASE_SETTINGS } from '../../../apps/server/src/runtime/gemini-base.ts';
+import { GEMINI_BASE_SETTINGS, GEMINI_DEFAULT_MODEL } from '../../../apps/server/src/runtime/gemini-base.ts';
 import { CODEX_JOB_NOTE, GEMINI_JOB_NOTE, jsonAnswer, jsonInstructions } from '../../../apps/server/src/runtime/job-answer.ts';
 import { CHAT_TOOLS } from '@madison/chat-tools';
 import type { ModelErrorSignal } from '@madison/errors';
@@ -171,7 +171,7 @@ export function cliRun(input: CliInput): CliRun {
           `model_providers.madison={name="Madison",base_url=${JSON.stringify(`${ai}/openai/v1`)},env_key="OPENAI_API_KEY",wire_api="responses"}`,
           '-c',
           `mcp_servers.zernio.url=${JSON.stringify(zernio)}`,
-          // A held call answers at once (the run parks); the longest is launch_chat (LAUNCH_SHOW_MS, 55 s).
+          // A held call answers at once (the run parks); the longest is launch_chat (LAUNCH_SHOW_MS, 57 s).
           ...(tools ? ['-c', `mcp_servers.madison.url=${JSON.stringify(madison)}`, '-c', 'mcp_servers.madison.tool_timeout_sec=60'] : []),
           // The provider's web search is refused by the hook (model-body.ts): Codex must not declare it.
           '-c',
@@ -201,7 +201,8 @@ export function cliRun(input: CliInput): CliRun {
           'stream-json',
           '--yolo',
           ...(input.resume ? ['--resume', input.resume] : []),
-          ...model,
+          '--model',
+          input.model ?? GEMINI_DEFAULT_MODEL,
           '-p',
           '',
         ],
@@ -224,6 +225,8 @@ export function cliRun(input: CliInput): CliRun {
               {
                 // As madison-agentd's: the sign-in by key, no folder trust, no scan of the working folder.
                 ...GEMINI_BASE_SETTINGS,
+                // A person waits for a chat: 3 tries of a call take about 15 seconds, the usual 10 more than 3 minutes. A job can wait.
+                ...(tools ? { general: { ...GEMINI_BASE_SETTINGS.general, maxAttempts: 3 } } : {}),
                 mcpServers: { zernio: { httpUrl: zernio }, ...(tools ? { madison: { httpUrl: madison } } : {}) },
                 // Gemini's own web tools reach the Internet from the sandbox or through the provider, and both are refused:
                 // a chat reads pages with Madison's web_fetch. Its fetch goes by its class name: the CLI (0.74.1) checks an MCP
@@ -279,6 +282,8 @@ export type CliEvent = {
   structured?: unknown;
   /** Gemini called a tool: the answer is the text after the last call, as madison-agentd reads it. */
   toolCall?: boolean;
+  /** Codex began a call, or ended one that has no step in the chat: the line says that something was done, and nothing else. */
+  acts?: true;
   /** What the model thought before its text or its calls, when the provider gives it. */
   thinking?: string;
   /** The tool calls of this line, and the results of calls: `id` is the CLI's own, good inside one run only. */
@@ -401,6 +406,7 @@ export function parseLine(provider: Provider, line: string): CliEvent | null {
       out.calls = [step.call];
       out.results = [step.result];
     }
+    if (item && item.type !== 'agent_message' && item.type !== 'reasoning') out.acts = true;
     if (e.type === 'turn.completed') out.done = out.succeeded = true;
     if (e.type === 'turn.failed' || e.type === 'error') {
       out.done = true;

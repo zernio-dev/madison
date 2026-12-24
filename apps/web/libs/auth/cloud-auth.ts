@@ -52,6 +52,7 @@ import {
   OTHER_ZERNIO_ACCOUNT,
   signInErrorMessage,
   SIGN_IN_FAILED,
+  SIGN_IN_OURS,
   WAITLISTED,
 } from './sign-in-errors';
 import type { EmailRule } from './staff';
@@ -452,14 +453,14 @@ export function createCloudAuth(
                 (error: unknown) => {
                   if (error instanceof MembersError) throw refuse(INVITE_CODES[error.problem]);
                   console.error('[cloud-auth] the invite failed:', errorForLog(error));
-                  throw refuse(SIGN_IN_FAILED);
+                  throw refuse(SIGN_IN_OURS);
                 },
               );
             const admitted = async () => admit(await membershipDb(), person, { caps: config.caps, killSwitchOn, opensInvite });
             const admission = await admitted().catch((error: unknown) => {
               // A membership database or a kill switch that cannot be read lets nobody in. The reason goes to the log, not the page.
               console.error('[cloud-auth] the sign-up check failed:', errorForLog(error));
-              throw refuse(SIGN_IN_FAILED);
+              throw refuse(SIGN_IN_OURS);
             });
             if (admission.kind === 'waitlist') throw refuse(WAITLISTED);
             if (admission.kind === 'used') throw refuse(noNewWorkspaceCode(admission.why));

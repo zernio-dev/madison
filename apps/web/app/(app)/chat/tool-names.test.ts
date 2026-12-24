@@ -51,6 +51,13 @@ describe('tool names', () => {
     const bare = { name: 'mcp__zernio__call_operation', input: { operation_id: 'list_posts' } };
     expect(toolLabel(bare)).toBe('Zernio · List posts');
     expect(toolArguments(bare)).toEqual({});
+    // Anything beside the call that it runs is shown too.
+    for (const input of [
+      { operation_id: 'list_posts', arguments: {}, account: 'prod' },
+      { operation_id: 'list_posts', arguments: '{"a":1}' },
+      { operation_id: 'list_posts', name: 'x' },
+    ])
+      expect(toolArguments({ name: 'mcp__other__call_operation', input })).toEqual(input);
     expect(toolLabel({ name: 'mcp__zernio__search_operations', input: { query: 'x' } })).toBe('Zernio · Search operations');
   });
 
@@ -91,11 +98,14 @@ describe('tool names', () => {
     expect(zernio('posts_list_post_comments')).toBe('Reading your comments');
     expect(step('mcp__zernio__call_operation', { operation_id: 'getAdSet' })).toBe('Reading your ad sets');
     expect(step('mcp__madison__list_routines')).toBe('Reading your routines');
-    expect(step('mcp__madison__edit_alert')).toBe('Preparing a change to your alerts');
+    expect(step('mcp__madison__edit_alert')).toBe('Making a change to your alerts');
+    expect(zernio('posts_update_post')).toBe('Making a change to your posts');
     const names: [string, string | null][] = [
       ['metrics_get_ad_set_metrics', 'Reading your results'],
       ['ad_accounts_replace_ad_negative_keyword_list_keywords', 'Preparing a change to your keywords'],
       ['ad_campaigns_update_ad_set', 'Preparing a change to your ad sets'],
+      ['ad_accounts_add_account_callouts', 'Preparing a change to your ad accounts'],
+      ['creator_campaigns_pause_creator_campaign', 'Making a change to your creator campaigns'],
       ['ad_campaigns_update_ad_status', 'Preparing a change to your ads'],
       ['messages_mark_conversation_read', null],
       ['ad_campaigns_boost_post', null],
@@ -141,7 +151,11 @@ describe('tool names', () => {
     ]);
     for (const { list, names } of lists) {
       expect(names.length, list).toBeGreaterThan(80);
-      const wrong = list.endsWith('READS') ? 'Preparing' : 'Reading';
+      const wrong = list.endsWith('READS')
+        ? /^(Preparing|Making)/
+        : list.includes('STAGEABLE')
+          ? /^(Reading|Making)/
+          : /^(Reading|Preparing)/;
       const said = names.map((name) => [
         name,
         toolStep(
@@ -151,7 +165,7 @@ describe('tool names', () => {
         ),
       ]);
       expect(
-        said.filter(([, step]) => step?.startsWith(wrong)),
+        said.filter(([, step]) => step !== null && wrong.test(step)),
         list,
       ).toEqual([]);
       expect(

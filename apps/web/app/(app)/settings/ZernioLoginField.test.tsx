@@ -99,7 +99,7 @@ beforeEach(() => {
   answers.start = () => Response.json({ url: 'https://zernio.test/oauth/authorize?state=s' });
   answers.disconnect = () => Response.json({ ...keysWith(login()), ended: true });
   answers.keys = keysWith(login());
-  answers.setup = { zernio: 'connected', zernioKey: null, agentHasKey: null };
+  answers.setup = { zernio: 'connected', zernioKey: null, agentHasKey: null, ads: [] };
   answers.rulesOn = () => Response.json({ on: 0, automatic: 0, complete: true });
   answers.stop = () => Response.json({ stopped: [], failed: [] });
   vi.stubGlobal('location', { ...window.location, assign });
@@ -148,15 +148,22 @@ describe('the Zernio connection of a workspace', () => {
   });
 
   it.each([
-    ['no login', login(), {}, 'Not connected', ['Connect'], /^On Zernio’s page, leave “Ads”/],
-    ['an ended login', login({ state: 'reconnect' }), {}, 'Login ended', ['Connect again', 'Disconnect'], /cannot read your ads/],
+    ['no login', login(), {}, 'Not connected', ['Connect'], /^On Zernio’s page, set “Ads” to “Read and write”/],
+    [
+      'an ended login',
+      login({ state: 'reconnect' }),
+      {},
+      'Login ended',
+      ['Connect again', 'Disconnect'],
+      /cannot read your ads.*For Madison’s alerts, set “Ads” to “Read and write”/,
+    ],
     [
       'a login that may only read',
       { ...CONNECTED, mayWrite: false },
       {},
       'Can only read',
       ['Allow changes', 'Disconnect'],
-      /cannot change your ads/,
+      /cannot make its alerts\. On Zernio’s page, set “Ads” and “Accounts and profiles” to “Read and write”\./,
     ],
     [
       'a login that does not work now',
@@ -189,6 +196,21 @@ describe('the Zernio connection of a workspace', () => {
     card(login(), { onUseKey });
     await press('Use an API key instead');
     expect(onUseKey).toHaveBeenCalledTimes(1);
+  });
+
+  it('of a login that may only read and has another problem: the button does what the text says, and the text names the right', async () => {
+    const readOnly = { ...CONNECTED, mayWrite: false };
+    const waits = within(await rowWhen('unknown', readOnly));
+    expect(await waits.findByText(/for an hour, connect again/)).toBeTruthy();
+    expect(names()).toEqual(['Connect again', 'Disconnect']);
+    cleanup();
+    const refused = within(await rowWhen('wrong_key', readOnly));
+    expect(
+      await refused.findByText(/For Madison’s alerts, set “Ads” and “Accounts and profiles” to “Read and write” on Zernio’s page\./),
+    ).toBeTruthy();
+    // It is refused: that comes before the right to change.
+    expect(refused.getByText(/does not accept this connection now, so Madison cannot read your ads/)).toBeTruthy();
+    expect(names()).toEqual(['Connect again', 'Disconnect']);
   });
 
   it('names the Zernio workspace it works with, and has nothing that must be done', async () => {
@@ -364,6 +386,27 @@ describe('the Zernio connection of a workspace', () => {
     }
   });
 
+  it('does not say any more that the key works, once the key is gone or Zernio refuses it', async () => {
+    const stored = keysWith(login(), { key: true });
+    answers.keys = { ...stored, checked: true } as CloudKeys;
+    const client = new QueryClient();
+    const at = (keys: CloudKeys, refused = false) => (
+      <QueryClientProvider client={client}>
+        <CloudKeyField name="zernio" keys={keys} refused={refused} onChange={vi.fn()} />
+      </QueryClientProvider>
+    );
+    const { rerender } = render(at(keysWith(login())));
+    await userEvent.type(document.querySelector('input')!, 'made-up-key');
+    await press('Save key');
+    await waitFor(() => expect(calls.some(({ method }) => method === 'PUT')).toBe(true));
+    rerender(at(stored));
+    expect(await screen.findByText('Saved. The key works.')).toBeTruthy();
+    rerender(at(stored, true));
+    expect(screen.queryByText('Saved. The key works.')).toBeNull();
+    rerender(at(keysWith(login())));
+    expect(screen.queryByText('Saved. The key works.')).toBeNull();
+  });
+
   it('keeps what is left on the screen when a second try gets no answer', async () => {
     answers.rulesOn = () => Response.json({ on: 1, automatic: 1, complete: true });
     answers.stop = () => Response.json({ stopped: [], failed: ['Night budget'], unsure: null });
@@ -441,7 +484,10 @@ describe('the Zernio connection of a workspace', () => {
   ])('says it when the person who connected it %s: %#', async (_name, members, warns) => {
     people.members = members;
     card(CONNECTED);
-    if (warns) expect(await screen.findByText(/checks stop when that person removes Madison at Zernio/)).toBeTruthy();
+    if (warns)
+      expect(
+        await screen.findByText(/checks stop when that person removes Madison at Zernio\. For Madison’s alerts, set “Ads”/),
+      ).toBeTruthy();
     else {
       await waitFor(() => expect(calls.some(({ url }) => url === '/api/workspace/members')).toBe(true));
       await new Promise((done) => setTimeout(done, 30));
@@ -474,9 +520,10 @@ describe('the Zernio connection of a workspace', () => {
 
 describe('the set-up of a workspace that is not connected', () => {
   const inSetup = () => show(<ZernioLoginField keys={keysWith(login())} login={login()} refused={false} onChange={vi.fn()} />);
-  const why = /Madison reads your Google Ads and Meta ads through Zernio/;
+  const why =
+    'On Zernio’s page, set “Ads” to “Read and write”. Madison changes your ads only when you approve, or by a rule that you set to automatic.';
 
-  it('has one sentence and one button; after a login that did not connect it, the notice is that sentence', () => {
+  it('says what to choose at Zernio and has one button, also after a login that did not connect it', () => {
     inSetup();
     expect(screen.getByText(why)).toBeTruthy();
     // "Save key" is behind "Use an API key instead", which is closed.
@@ -485,16 +532,16 @@ describe('the set-up of a workspace that is not connected', () => {
     cleanup();
     nav.search = 'zernio=denied';
     inSetup();
-    expect(screen.queryByText(why)).toBeNull();
+    expect(screen.getByText(why)).toBeTruthy();
     expect(names()).toEqual(['Connect Zernio', 'Save key']);
   });
 });
 
 it('the button beside the Zernio workspace opens Zernio’s page to pick another one, and comes back to the set-up', async () => {
-  show(<ZernioWorkspaceRow login={CONNECTED} mayPick busy />);
+  show(<ZernioWorkspaceRow login={CONNECTED} mayPick isEmpty={false} busy />);
   expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Change the Zernio workspace' }).disabled).toBe(true);
   cleanup();
-  show(<ZernioWorkspaceRow login={CONNECTED} mayPick busy={false} />);
+  show(<ZernioWorkspaceRow login={CONNECTED} mayPick isEmpty={false} busy={false} />);
   expect(screen.getByText('Acme')).toBeTruthy();
   await press('Change the Zernio workspace');
   await waitFor(() => expect(assign).toHaveBeenCalledTimes(1));
@@ -508,16 +555,39 @@ it('a login that may only read has the way to allow changes, also once an ad acc
   const names = () => screen.queryAllByRole('button').map((button) => button.getAttribute('aria-label') ?? button.textContent);
   const row = (mayWrite: boolean, mayPick: boolean) => {
     cleanup();
-    show(<ZernioWorkspaceRow login={{ ...CONNECTED, mayWrite }} mayPick={mayPick} busy={false} />);
+    show(<ZernioWorkspaceRow login={{ ...CONNECTED, mayWrite }} mayPick={mayPick} isEmpty={false} busy={false} />);
     return names();
   };
+  const right =
+    'Madison can read your ads, but it cannot make alerts. Press “Allow changes” and set “Ads” and “Accounts and profiles” to “Read and write”.';
+  const isMain = (name: string) => screen.getByRole('button', { name }).className.includes('bg-primary');
   expect(row(true, true)).toEqual(['Change the Zernio workspace']);
+  expect(screen.queryByText(right)).toBeNull();
   expect(row(true, false)).toEqual([]);
   expect(row(false, true)).toEqual(['Change the Zernio workspace', 'Allow changes']);
+  expect(screen.getByText(right).className).not.toContain('muted');
+  expect(document.body.textContent).not.toContain('For Madison’s alerts');
+  // Nothing is chosen: this is the main button. Then the step has one of its own.
+  expect([isMain('Allow changes'), isMain('Change the Zernio workspace')]).toEqual([true, false]);
   expect(row(false, false)).toEqual(['Allow changes']);
+  expect(isMain('Allow changes')).toBe(false);
   await press('Allow changes');
   await waitFor(() => expect(assign).toHaveBeenCalledTimes(1));
   expect(calls).toContainEqual(expect.objectContaining({ method: 'POST', url: LOGIN_API, body: { from: 'setup' } }));
+});
+
+it('a Zernio workspace with no ad account says so, with both ways on', () => {
+  show(<ZernioWorkspaceRow login={CONNECTED} mayPick isEmpty busy={false} />);
+  expect(screen.getByText('Acme has no ad account in Zernio yet. Connect one below, or change the workspace.')).toBeTruthy();
+  expect(screen.getByRole('button', { name: 'Change the Zernio workspace' })).toBeTruthy();
+});
+
+it('in the set-up, a refused login that may only read does not say that Madison can read', () => {
+  const readOnly = { ...CONNECTED, mayWrite: false };
+  show(<ZernioLoginField keys={keysWith(readOnly)} login={readOnly} refused onChange={vi.fn()} />);
+  expect(document.body.textContent).toContain('Zernio does not accept this connection now, so Madison cannot read your ads.');
+  expect(document.body.textContent).not.toContain('Madison can read your ads');
+  expect(screen.getByRole('button', { name: 'Connect again' })).toBeTruthy();
 });
 
 describe('what came of a connect', () => {
@@ -548,7 +618,10 @@ describe('what came of a connect', () => {
   it.each([
     ['stored', /^$/],
     ['renewed', /^$/],
-    ['still-read-only', /Press “Allow changes”/],
+    // The row of the Zernio workspace or the text of the step says it, all the time.
+    ['still-read-only', /^$/],
+    ['not-saved', /This is on our side/],
+    ['failed', /^Zernio did not answer/],
     // Settings, where Disconnect is, is closed until the set-up is finished.
     ['kept-may-write', /may do that\.Close$/],
   ])('in the set-up only what did not work has a sentence: %s', (result, text) => {

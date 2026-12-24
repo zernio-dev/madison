@@ -3,7 +3,7 @@ import type { MouseEvent, ReactNode } from 'react';
 import { cn } from '@/libs/design-system';
 import { Button } from '@/components/ui/button';
 import { DisabledReason } from '@/components/ui/disabled-reason';
-import { AlertCircle, RefreshCw, type LucideIcon } from '@/components/ui/icons';
+import { ErrorCircle, RefreshCw, type LucideIcon } from '@/components/ui/icons';
 import { runInsteadOfLink } from './run-instead-of-link';
 import { EmptyIllustration } from './empty-illustration/empty-illustration';
 import type { EmptyIllustrationPage } from './empty-illustration/pages';
@@ -111,7 +111,7 @@ function EmptyStateBody({
   tone = 'neutral',
   className,
 }: Omit<EmptyStateContent, 'onCardClick'> & { size?: EmptyStateSize; tone?: 'neutral' | 'danger'; className?: string }) {
-  const iconTone = tone === 'danger' ? 'text-danger' : 'text-muted-foreground';
+  const iconTone = tone === 'danger' ? 'text-foreground' : 'text-muted-foreground';
   if (size === 'inline') {
     return (
       <div className={cn('flex flex-wrap items-center gap-2 text-sm text-muted-foreground', className)}>
@@ -158,7 +158,7 @@ export function ErrorState({ message, onRetry, retryLabel = 'Retry', size = 'sec
     <EmptyState
       size={size}
       tone="danger"
-      icon={AlertCircle}
+      icon={ErrorCircle}
       title={message}
       action={onRetry && { label: retryLabel, icon: RefreshCw, variant: 'outline', onClick: onRetry }}
       className={className}

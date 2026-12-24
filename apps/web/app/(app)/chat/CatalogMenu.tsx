@@ -58,7 +58,9 @@ function CatalogList({ menu }: { menu: CatalogMenuState }) {
               <div className="min-w-0 flex-1">
                 <p className="flex min-w-0 items-baseline gap-2">
                   <span className="shrink-0">{entry.title}</span>
-                  <span className="truncate font-mono text-xs tracking-tighter text-muted-foreground">{entry.token}</span>
+                  {entry.kind === 'tool' ? null : (
+                    <span className="truncate font-mono text-xs tracking-tighter text-muted-foreground">{entry.token}</span>
+                  )}
                 </p>
                 {entry.description ? <p className="type-caption truncate">{entry.description}</p> : null}
               </div>

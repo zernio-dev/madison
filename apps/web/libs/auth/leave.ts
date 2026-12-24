@@ -1,4 +1,5 @@
 import { forgetTyped } from '@/app/(app)/setup/brain-form';
+import { forgetStartedLogin } from '@/app/(app)/setup/started-login';
 import { forgetSupportChat } from '@/libs/support-chat/crisp';
 import { takeAskedPage } from '@/libs/setup/after-setup';
 import { clearSetupSkip } from '@/libs/setup/setup-skip';
@@ -18,6 +19,7 @@ export async function signOutHere(): Promise<void> {
   clearSetupSkip();
   takeAskedPage();
   forgetTyped();
+  forgetStartedLogin();
   try {
     // An unsent message is of this person: the next one who logs in here does not find it in the chat.
     takeDraft();

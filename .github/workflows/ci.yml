@@ -150,6 +150,8 @@ jobs:
       - uses: ./.github/actions/setup
       - name: Type check
         run: pnpm --filter @madison/landing typecheck
+      - name: Tests
+        run: pnpm --filter @madison/landing test
       - name: Build
         run: pnpm --filter @madison/landing build
 

@@ -219,7 +219,7 @@ test('the Brain step builds from a website: a chat runs the company-brain skill,
   // The fake model stands in for the model and the web: it writes the facts of a made-up site (.github/fake-model/brain-site.md).
   await step.getByLabel('Website').fill('bikes.example-shop.test');
   await step.getByRole('button', { name: 'Build my brain' }).click();
-  await expect(step).toContainText(/Madison wrote \d+ brain files?\. Publish them to use them\./, { timeout: 120_000 });
+  await expect(step).toContainText(/Madison wrote \d+ brain files?\. Publish (?:it|them) to use (?:it|them)\./, { timeout: 120_000 });
   // The step lists the files and publishes them in one click (not clicked here: the next test imports into the example).
   await expect(step.getByRole('list', { name: 'Brain files to publish' })).toContainText('knowledge/business/company.md');
   await expect(step.getByRole('button', { name: 'Publish to the brain' })).toBeVisible();
@@ -296,7 +296,7 @@ test('the last step: what comes now and when, from the schedules; it stays after
   const step = storyStep(page, 4);
   await expect(step).toContainText('Madison is ready', { timeout: 60_000 });
   await expect(step.getByRole('listitem').filter({ hasText: 'First check' })).toContainText('Now');
-  await expect(step.getByRole('listitem').filter({ hasText: 'Daily report' })).toContainText(/\d\d:\d\d|Off/);
+  await expect(step.getByRole('listitem').filter({ hasText: 'Daily check' })).toContainText(/\d\d:\d\d|Off/);
   await expect(step.getByRole('button', { name: 'Skip', exact: true })).toHaveCount(0);
   await shot(page, 'ready-step');
   await page.reload();

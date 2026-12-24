@@ -89,7 +89,9 @@ test('from the last page of the set-up: the first check waits, runs, and brings 
   change('started_at = now(), finished_at = now()');
   const before = [runs(), orders()];
   await button(page).click();
-  await expect(toastWith(page, /^The hourly check ended at \d\d:\d\d\./)).toContainText('2 new problems', { timeout: 30_000 });
+  await expect(toastWith(page, /^The hourly check ran already\. It ended at \d\d:\d\d\./)).toContainText('2 new problems', {
+    timeout: 30_000,
+  });
   // Next has an empty alert on each page, for screen readers.
   await expect(page.getByRole('alert').filter({ hasText: /\S/ })).toHaveCount(0);
   await shot(page, 'pressed-just-after-the-end', { only: 'desktop' });
@@ -101,7 +103,7 @@ test('the first check fails: the page says so, with the next time', async ({ pag
   await openApp(page, NOOR);
   await page.goto('/');
   await expect(headline(page, 'Your first check did not finish')).toBeVisible({ timeout: 60_000 });
-  await expect(page.getByText(/^The next check is at \d\d:\d\d\.$/)).toBeVisible();
+  await expect(page.getByText(/^Madison tries again at \d\d:\d\d\.$/)).toBeVisible();
   await expect(page.getByText('Nothing to fix right now.')).toHaveCount(0);
   await shot(page, 'first-check-failed');
 });

@@ -9,7 +9,8 @@ import type { MadisonDb } from '../types';
  * `until`: one save holds the row, and lets it go at this time when its process stops. `behind`: some of Madison's alerts at Zernio may
  * not have the settings yet. `rule:<id>`: the marks of what Madison wrote to that alert (`markOf`), so its own change is never taken
  * for a person's. `spend:<ad account>`: the usual daily spend that Madison worked out itself (`SpendNote`). `asked:<ad account>:<check>`:
- * when Madison asked Zernio to make this rule, until Zernio's clear answer.
+ * when Madison asked Zernio to make this rule, until Zernio's clear answer. `settled:<id>`: a rule that Madison makes no more was looked at
+ * (setup/spike-rule.ts).
  */
 const ROW = 'install:check-save';
 const t = madisonState;
@@ -17,6 +18,7 @@ const kept = sql`coalesce(${t.pendingFindings}, '{}'::jsonb)`;
 const RULE = 'rule:';
 const SPEND = 'spend:';
 const ASKED = 'asked:';
+const SETTLED = 'settled:';
 
 /** The usual daily spend that Madison took for an ad account by itself. A number in the settings that has no such note is a person's. */
 export interface SpendNote {
@@ -168,6 +170,20 @@ export async function findAskedRule(db: MadisonDb, { workspaceId, ...rule }: Ask
   const [row] = await db.select({ values: t.pendingFindings }).from(t).where(rowOf(workspaceId)).limit(1);
   const at = row?.values?.[askedKey(rule)];
   return at ? new Date(at) : null;
+}
+
+export async function readSettledRules(db: MadisonDb, workspaceId: string): Promise<ReadonlySet<string>> {
+  const [row] = await db.select({ values: t.pendingFindings }).from(t).where(rowOf(workspaceId)).limit(1);
+  return new Set(Object.keys(row?.values ?? {}).flatMap((key) => (key.startsWith(SETTLED) ? [key.slice(SETTLED.length)] : [])));
+}
+
+/** These rules are gone, or stay for good: nobody looks at them again. */
+export async function noteSettledRules(db: MadisonDb, workspaceId: string, ruleIds: readonly string[]): Promise<void> {
+  const values = Object.fromEntries(ruleIds.map((id) => [`${SETTLED}${id}`, '1']));
+  await db
+    .update(t)
+    .set({ pendingFindings: plus(values) })
+    .where(rowOf(workspaceId));
 }
 
 /** Madison's own number of the usual daily spend of an ad account. The row can be free or held: only this key changes. */

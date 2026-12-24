@@ -8,7 +8,7 @@ import { madisonWorkspace } from '../workspaces';
 import { changedValueOf, changedValuesSchema } from './changed-value';
 import { ALERT_ONLY_LEVELS, NO_PLAIN_REASON, type RuleLog, type RuleLogEntry, type undoChangeSchema, type UndoOutcome } from './contract';
 import { asked, ownerOnly, ownIdsOf, refused, type WritingCaller } from './manage-rules';
-import { canWriteRules, writingRulesApi, type ZernioRulesApi, zernioRulesApi } from './zernio-rules-api';
+import { canWriteRules, LIST_MS, timeLeft, writingRulesApi, type ZernioRulesApi, zernioRulesApi } from './zernio-rules-api';
 
 /** What rules changed on Madison's ad accounts, from Zernio's own log, and the undo of one change. */
 
@@ -76,18 +76,26 @@ function entryOf({
   ];
 }
 
+/** It ends in time: when a later page does not come, the answer has the place to go on from, and no entry. */
 export async function listRuleChanges({ workspaceId, cursor }: { workspaceId: string; cursor?: string }): Promise<RuleLog> {
+  const until = Date.now() + LIST_MS;
   const { accounts } = madisonWorkspace(workspaceId);
   const api = zernioRulesApi();
   const canWrite = await canWriteRules();
   let next = cursor;
-  for (let page = 0; page < MAX_PAGES; page++) {
-    const { data, pagination } = await api({
+  for (let page = 0; page < MAX_PAGES && timeLeft(until) > 0; page++) {
+    const read = await api({
       method: 'GET',
       path: '/automations/actions',
       query: { limit: PAGE_SIZE, cursor: next },
+      timeoutMs: timeLeft(until),
       schema: pageSchema,
+    }).catch((error: unknown) => {
+      if (page === 0 || !(error instanceof ApiError)) throw error;
+      return null;
     });
+    if (!read) break;
+    const { data, pagination } = read;
     const items = data.flatMap((action) => entryOf({ action, accounts, canWrite }));
     next = pagination.nextCursor ?? undefined;
     if (items.length > 0 || !next) return { items, nextCursor: next ?? null };

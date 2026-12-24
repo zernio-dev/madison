@@ -950,6 +950,27 @@ describe('the way back from Zernio', () => {
     expect(landing(response)).toBe('/?error=access_denied');
   });
 
+  it.each([
+    ['temporarily_unavailable', 'zernio_not_finished'],
+    ['invalid_scope', 'login_refused'],
+  ])('says whose side it was on when Zernio sends the person back with %s', async (error, code) => {
+    const { cookie, to } = await begin();
+    const state = to.searchParams.get('state')!;
+    const response = await comeBack(`${CALLBACK}?${new URLSearchParams({ error, state })}`, cookie);
+    expect(landing(response)).toBe(`/?error=${code}`);
+  });
+
+  it('says to try again when Zernio does not know its client any more, and the next login works', async () => {
+    const { cookie, to } = await begin();
+    const state = to.searchParams.get('state')!;
+    zernio.clients.clear();
+    const response = await comeBack(`${CALLBACK}?${new URLSearchParams({ code: 'code-1', state })}`, cookie);
+    expect(landing(response)).toBe('/?error=zernio_not_finished');
+    const again = await begin();
+    expect(landing(await comeBack(again.to, again.cookie))).toBe('/');
+    expect(zernio.registrations).toHaveLength(2);
+  });
+
   it('sends nobody to another site: the texts of the address choose no page', async () => {
     const response = await comeBack(`${CALLBACK}?error=https://evil.test&state=x&from=//evil.test`, '');
     expect(landing(response)).toBe('/?error=login_timed_out');

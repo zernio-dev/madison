@@ -61,7 +61,7 @@ npx @zernio/madison status
 curl -fsSL https://github.com/zernio-dev/madison/releases/latest/download/install.sh | sh -s -- --yes --company "Acme Co" --zernio-key-file key.txt --claude-api-key-file anthropic.txt
 ```
 
-- `install.sh` is pinned to its release. It checks the archive against `SHA256SUMS`, takes out only the install files, and runs `scripts/setup --browser --yes` of the release. It has no `status`, `update` or `uninstall` of its own: use `docker compose` in the folder, and `npx @zernio/madison update --dir <folder>` to change the release (needs Node).
+- `install.sh` is pinned to its release. It checks the archive against `SHA256SUMS`, takes out only the install files, and runs `scripts/setup --browser --yes` of the release. It has no `status`, `update` or `uninstall` of its own: use `docker compose` in the folder, and `npx @zernio/madison@latest update --dir <folder>` to change the release (needs Node).
 - The same rules for secrets: only a file or the env, and a secret in the command line is refused (exit 2). It prints `Madison is at <url>` when Madison started (with a key, after it logged in), and exits non-zero with one line on a problem. Run it again: it goes on where it stopped.
 - `scripts/install.sh` is the script, `scripts/release/release-assets` makes the release files, `scripts/install.test.mjs` tests both.
 

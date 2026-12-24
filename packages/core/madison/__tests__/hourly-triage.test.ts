@@ -324,7 +324,9 @@ describe('applyAgentJobResult', () => {
         stored: 0,
         items: 0,
         skipped: 0,
-        error: expect.stringMatching(/^Something went wrong in Madison, so the job did not finish\. \(Error ID: [A-Z0-9]{8}\)$/),
+        error: expect.stringMatching(
+          /^The job did not finish, and Madison does not know why\. Later checks run as planned\. \(Error ID: [A-Z0-9]{8}\)$/,
+        ),
       },
     });
     h.getAgentJob.mockResolvedValue(

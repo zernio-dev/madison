@@ -66,6 +66,8 @@ export async function withMadisonWorkspace<T>(
   workspaceId: string,
   run: (db: WorkspaceDb) => Promise<T>,
   settings: Record<string, string | undefined> = process.env,
+  /** `renewal` runs the renewal of the Zernio token, when there is one: for a caller that measures it. */
+  { renewal = (renew) => renew() }: { renewal?: (renew: () => Promise<ZernioCredential>) => Promise<ZernioCredential> } = {},
 ): Promise<T> {
   if (!cloudMode(settings)) {
     madisonWorkspace(workspaceId);
@@ -86,7 +88,7 @@ export async function withMadisonWorkspace<T>(
       },
       settings,
     );
-  const done = (await attempt()) ?? (await attempt(await renewZernioCredential(workspaceId, settings)));
+  const done = (await attempt()) ?? (await attempt(await renewal(() => renewZernioCredential(workspaceId, settings))));
   if (!done) throw new Error('withMadisonWorkspace: the workspace was not opened');
   return done.result;
 }

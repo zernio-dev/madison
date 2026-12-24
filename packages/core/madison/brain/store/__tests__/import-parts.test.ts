@@ -89,18 +89,53 @@ describe('an import in parts', () => {
     expect(bucket.text('ws/w1/brain/knowledge/n7.md')).toBe('older');
 
     expect(await send(zip, seen, 1)).toBe(3);
-    expect((await store.storage()).importing).toEqual([{ id: seen.id, done: 500, total: 1201 }]);
+    expect((await store.storage()).importing).toEqual([{ id: seen.id, done: 500, total: 1201, running: true }]);
+    clock += 6 * 60_000;
+    expect((await store.storage()).importing[0]!.running).toBe(false);
 
     const again = await look(zip);
     expect(seen.check.started).toBe(false);
     expect(again.check).toMatchObject({ unchanged: 500, started: true });
     expect(again.id).toBe(seen.id);
-    await send(zip, again);
+    // It goes on. While a part is written, it runs for other people too; a part that fails leaves the mark as it was.
+    const mark = () => JSON.parse(bucket.text(`ws/w1/brain-import/${seen.id}`)!) as { done: number; at: number };
+    const old = mark();
+    let during = old;
+    bucket.beforePut = (key) => {
+      if (!key.startsWith('ws/w1/brain/')) return;
+      during = mark();
+      throw new Error('R2 is away');
+    };
+    await expect(send(zip, again, 1)).rejects.toThrow('R2 is away');
+    bucket.beforePut = null;
+    expect(during).toMatchObject({ done: 500 });
+    expect(during.at).toBeGreaterThan(old.at);
+    expect(mark()).toEqual(old);
+    await send(zip, await look(zip));
     expect((await store.storage()).importing).toEqual([]);
     expect((await look(zip)).check).toMatchObject({ added: [], changed: [], unchanged: 1201 });
     expect(bucket.text('ws/w1/brain/knowledge/n7.md')).toBe(many['acme/knowledge/n7.md']);
     expect(bucket.text('ws/w1/brain/knowledge/mine.md')).toBe('stays');
     expect(bucket.objects.has('ws/w1/brain/madison.yaml')).toBe(false);
+  });
+
+  it('is complete with the CLAUDE.md of another Madison, whose workspace line it changes', async () => {
+    const line = (id: string) => `# Acme\nWorkspace id in Madison's database: \`${id}\``;
+    const zip = await zipOf({ ...many, 'acme/CLAUDE.md': line('another-workspace') });
+    await send(zip, await look(zip));
+    expect(bucket.text('ws/w1/brain/CLAUDE.md')).toBe(line('w1'));
+    const again = await look(zip);
+    expect(again.check).toMatchObject({ added: [], changed: [], unchanged: 1201 });
+    // Another import of the file, and its undo: it is the zip's one again.
+    const other = Buffer.from(await (await zipOf({ 'acme/CLAUDE.md': line('w1').replace('Acme', 'Other') })).arrayBuffer());
+    const { token } = await store.previewImport(other);
+    const { commit } = await store.importZip({ zip: other, mode: 'merge', token });
+    expect((await look(zip)).check.changed).toEqual(['CLAUDE.md']);
+    await store.undoImport(commit!);
+    expect((await look(zip)).check).toMatchObject({ changed: [], unchanged: 1201 });
+    // Somebody writes the file: it is another one than the zip's.
+    bucket.seed('ws/w1/brain/CLAUDE.md', line('w1'));
+    expect((await look(zip)).check.changed).toEqual(['CLAUDE.md']);
   });
 
   it('refuses a part when one of its files changed after the look, and writes nothing of it', async () => {

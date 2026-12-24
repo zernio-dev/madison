@@ -3,17 +3,17 @@
 import { createContext, useContext, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 
-import { AlertCircle, AlertTriangle, Info, type LucideIcon } from '@/components/ui/icons';
+import { AlertTriangle, CheckCircle2, ErrorCircle, Info, type LucideIcon } from '@/components/ui/icons';
 import { cn } from '@/libs/utils/cn';
 
 export type NoticeTone = 'neutral' | 'info' | 'warning' | 'danger' | 'success';
 
 const TONES: Record<NoticeTone, { bar: string; icon: LucideIcon }> = {
   neutral: { bar: 'bg-muted text-foreground', icon: Info },
-  info: { bar: 'bg-info-subtle text-info', icon: Info },
-  success: { bar: 'bg-success-subtle text-success', icon: Info },
-  warning: { bar: 'bg-warning-subtle text-warning', icon: AlertTriangle },
-  danger: { bar: 'bg-danger-subtle text-danger', icon: AlertCircle },
+  info: { bar: 'bg-muted text-foreground', icon: Info },
+  success: { bar: 'bg-muted text-foreground', icon: CheckCircle2 },
+  warning: { bar: 'bg-muted text-foreground', icon: AlertTriangle },
+  danger: { bar: 'bg-muted text-foreground', icon: ErrorCircle },
 };
 
 /** Where the shell shows the bars; null until it is on the page, and undefined with no shell around (then a bar stays in its place). */
@@ -44,14 +44,17 @@ export function NoticeBar({
     <div
       data-slot="notice-bar"
       role={role ?? (tone === 'danger' ? 'alert' : undefined)}
-      className={cn('flex min-h-11 items-center gap-3 border-b border-border px-(--size-page-gutter) py-2 text-sm', bar)}
+      className={cn(
+        'flex min-h-11 flex-wrap items-center gap-x-3 gap-y-2 border-b border-border px-(--size-page-gutter) py-2 text-sm',
+        bar,
+      )}
     >
       <Icon className="ml-2 size-4 shrink-0" aria-hidden />
-      <p className="min-w-0 flex-1">
+      <p className="min-w-0 flex-1 basis-56">
         <span className="font-medium">{title}</span>
         {children ? <> {children}</> : null}
       </p>
-      {action ? <div className="flex shrink-0 items-center gap-2">{action}</div> : null}
+      {action ? <div className="ml-auto flex max-w-full shrink-0 flex-wrap items-center gap-2">{action}</div> : null}
     </div>
   );
   if (slot === undefined) return shown;

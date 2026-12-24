@@ -136,7 +136,9 @@ describe('madison agent client', () => {
     const old = await rejection(decideAgentStaged({ ...about, decision: 'approve', seen: 'v1' }));
     expect([old.status, old.message]).toEqual([
       409,
-      expect.stringMatching(/different versions, so nothing was published\. The owner updates both with `npx @zernio\/madison update`/),
+      expect.stringMatching(
+        /different versions, so nothing was published\. The owner updates both with `npx @zernio\/madison@latest update`/,
+      ),
     ]);
     answer(409, 'conflict');
     const changed = await rejection(decideAgentStaged({ ...about, decision: 'approve', seen: 'v1' }));

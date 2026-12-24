@@ -149,7 +149,7 @@ export function childEnv(base: NodeJS.ProcessEnv = process.env): Record<string, 
   if (key) env.ANTHROPIC_API_KEY = key
   Object.assign(env, refusedFeatureEnv())
   env.ENABLE_CLAUDEAI_MCP_SERVERS = 'false'
-  env.CLAUDE_AGENT_SDK_CLIENT_APP = 'madison-agentd/0.1.4'
+  env.CLAUDE_AGENT_SDK_CLIENT_APP = 'madison-agentd/0.1.5'
   return env
 }
 

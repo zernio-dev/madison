@@ -19,7 +19,7 @@ import {
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { basename, join } from 'node:path'
 import { test, type TestContext } from 'node:test'
 import { SessionManager } from '../src/agent.ts'
 import type { Config } from '../src/config.ts'
@@ -126,6 +126,31 @@ test('Codex: a thread that an older app-server still holds is deleted by that on
   const codex = { runningRpcs: async () => [newer.rpc, older.rpc] }
   await removeChatFiles(['codex:held', 'codex:free', 'codex:fork'], { dataDir, codex, gemini: null, log: () => {} })
   assert.deepEqual(threads, {})
+})
+
+test('Codex: what its shell keeps of the thread goes too, also a file that comes a moment later, and nothing of another thread', async () => {
+  const dataDir = folder('codex-shell')
+  const shells = join(dataDir, 'codex', 'shell_snapshots')
+  const shell = (id: string, at: number) => write(join(shells, `${id}.tmp-176650000000000000${at}`))
+  mkdirSync(join(dataDir, 'codex', 'sessions'), { recursive: true })
+  shell(ID, 1)
+  const other = shell(LIKE, 2)
+  const opts = { dataDir, codex: { runningRpcs: async () => [fakeCodex({ [ID]: null }).rpc] }, gemini: null, log: () => {} }
+  setTimeout(() => shell(ID, 3), 100)
+  await removeChatFiles([`codex:${ID}`], opts)
+  assert.deepEqual(readdirSync(shells), [basename(other)])
+  // Codex keeps no thread any more, so nobody asks it.
+  renameSync(join(dataDir, 'codex', 'sessions'), join(dataDir, 'away'))
+  const alone = { ...opts, codex: null, startCodex: async () => assert.fail('no start') }
+  await removeChatFiles([`codex:${LIKE}`], alone)
+  assert.deepEqual(readdirSync(shells), [])
+  // A link in the place of the folder is said, and what it points to stays.
+  const target = join(dataDir, 'elsewhere')
+  const kept = write(join(target, `${ID}.tmp-1`))
+  renameSync(shells, join(dataDir, 'empty'))
+  symlinkSync(target, shells)
+  await assert.rejects(removeChatFiles([`codex:${ID}`], alone), /files of this chat that are with Codex/)
+  assert.ok(existsSync(kept))
 })
 
 test('no Codex is started for a chat with no Codex conversation, or where Codex keeps none', async () => {
@@ -430,6 +455,8 @@ test('the real Codex: a chat with a rewind and an open turn goes whole, another 
   for (const { proc } of [first, rewound]) proc.close()
 
   const opts = { dataDir, codex: server, gemini: null, log: () => {} }
+  // As a shell that ends before its snapshot is finished leaves it.
+  write(join(home, 'shell_snapshots', `${threads[1]}.tmp-1766500000000000001`))
   await removeChatFiles([first.id, rewound.id], opts)
   await pause(500)
   for (const text of [threads[0]!, threads[1]!, 'FIRST', 'SECOND', 'WAITS']) assert.deepEqual(naming(home, text), [], text)

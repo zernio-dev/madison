@@ -5,6 +5,7 @@ import { useState } from 'react';
 import { Button } from '@/components/ui/button';
 import { Callout } from '@/components/ui/callout';
 import { WaitStatus } from '@/components/ui/wait-status';
+import { usePageRuns } from '@/hooks/use-page-runs';
 import { deleteWorkspaceHere } from '@/libs/delete-workspace';
 
 const STOPPED = 'The delete stopped again before the end. Wait a minute, then try again.';
@@ -12,6 +13,7 @@ const STOPPED = 'The delete stopped again before the end. Wait a minute, then tr
 /** Runs the delete of a half-deleted workspace again. The name was typed when it started, so it is not asked again. */
 export function FinishDelete({ workspaceId, name }: { workspaceId: string; name: string }) {
   const [busy, setBusy] = useState(false);
+  const runs = usePageRuns();
   const [problem, setProblem] = useState<string | null>(null);
   const finish = async () => {
     setBusy(true);
@@ -39,7 +41,15 @@ export function FinishDelete({ workspaceId, name }: { workspaceId: string; name:
           {problem}
         </Callout>
       ) : null}
-      <Button type="button" variant="destructive" className="mt-8 h-11 w-full text-base" loading={busy} onClick={() => void finish()}>
+      <Button
+        type="button"
+        variant="destructive"
+        className="mt-8 h-11 w-full text-base"
+        loading={busy}
+        disabled={busy || !runs}
+        aria-busy={busy || !runs || undefined}
+        onClick={() => void finish()}
+      >
         Finish the delete
       </Button>
       {busy ? <WaitStatus text="Madison deletes the rest. Keep this page open." className="mt-3" /> : null}

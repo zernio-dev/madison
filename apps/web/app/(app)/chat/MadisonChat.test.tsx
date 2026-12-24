@@ -29,7 +29,10 @@ const h = vi.hoisted(() => ({
       state: ChatState;
       edit: MessageEdit;
       onSignedIn: (how: { auto: boolean }) => Promise<void>;
+      onTryAgain: (() => Promise<void>) | null;
       onReload: (() => void) | null;
+      fix: object | null;
+      owner: boolean;
     },
   },
   composer: {
@@ -42,6 +45,8 @@ const h = vi.hoisted(() => ({
   },
   active: { current: '65f0000000000000000000ab' as string | null },
   panel: { current: null as unknown as { open: boolean; onReady: () => void; onClose: () => void } },
+  keys: undefined as { canChange: boolean; keys?: { anthropic: { state: string } } } | undefined,
+  setup: undefined as { modelNone?: true } | undefined,
   staged: {
     current: null as unknown as {
       decisionError: string | null;
@@ -58,7 +63,8 @@ const h = vi.hoisted(() => ({
   createSession: vi.fn(),
   rewindToMessage: vi.fn(),
 }));
-vi.mock('../setup/use-setup', () => ({ useSetup: () => ({ data: undefined }) }));
+vi.mock('../setup/use-setup', () => ({ SETUP_KEY: ['setup'], useSetup: () => ({ data: h.setup }) }));
+vi.mock('../settings/CloudKeysNotice', () => ({ WhoDoes: ({ what }: { what: string }) => <>An owner {what} in Settings.</> }));
 vi.mock('../model-provider/ModelPanel', () => ({
   ModelPanel: (props: typeof h.panel.current) => {
     h.panel.current = props;
@@ -81,6 +87,7 @@ vi.mock('./use-conversations', () => ({
     remove: vi.fn(),
   }),
 }));
+vi.mock('../settings/cloud-keys-api', () => ({ CLOUD_KEYS_KEY: ['keys'], useCloudKeys: () => ({ data: h.keys }) }));
 vi.mock('./use-routines', () => ({
   useRoutines: () => ({
     routines: [],
@@ -181,6 +188,8 @@ async function sendAndAnswer(rerender: () => void): Promise<{ events: ChatEvent[
 beforeEach(() => {
   vi.resetAllMocks();
   h.active.current = SESSION_ID;
+  h.keys = undefined;
+  h.setup = undefined;
   h.sendMessage.mockResolvedValue(undefined);
   h.session.current = { transcript: play([]), liveSince: 0, connection: 'live', error: null, assumeMode: vi.fn() };
 });
@@ -285,6 +294,133 @@ describe('MadisonChat with no model', () => {
     await waitFor(() => expect(texts()).toEqual(['Check spend', 'Check spend', 'And Google?']));
   });
 
+  const type = async (text: string) => {
+    await act(async () => void (await h.composer.current.onSend({ text, images: [] })));
+  };
+  const waitingTexts = () => screen.queryByRole('region', { name: 'Queued messages' })?.textContent ?? '';
+  /** The stream has these messages of the person, and the turn of each is over. */
+  const answered = (rerender: () => void, before: ChatEvent[] = []) => {
+    const own = h.sendMessage.mock.calls
+      .slice(1)
+      .flatMap(([{ messageId, draft }], i) => [
+        stored(before.length + 2 * i + 1, 'user.message', { messageId, text: draft.text, images: [], userEmail: 'staff@example.com' }),
+        stored(before.length + 2 * i + 2, 'turn.completed', { status: 'success', result: 'Flat.', durationMs: 10, costUsd: 0 }),
+      ]);
+    stream([...before, ...own]);
+    rerender();
+  };
+
+  it('puts a message that is typed while the refused one goes out again behind the ones that wait', async () => {
+    for (const refusedAgain of [false, true]) {
+      h.sendMessage.mockReset().mockResolvedValue(undefined);
+      stream([]);
+      const rerender = show();
+      await sendTwo();
+      rerender();
+      let answer = (_: Error | null) => {};
+      h.sendMessage.mockReturnValueOnce(new Promise<void>((resolve, reject) => (answer = (error) => (error ? reject(error) : resolve()))));
+      let second: Promise<boolean>;
+      await act(async () => void (second = h.composer.current.onSend({ text: 'Check spend', images: [] })));
+      await type('And Meta?');
+      expect(waitingTexts()).toMatch(/And Google\?.*And Meta\?/);
+      await act(async () => answer(refusedAgain ? none() : null));
+      expect(await second!).toBe(!refusedAgain);
+      // Refused once more, it is in the box again and the others wait for it. It then goes before both.
+      if (refusedAgain) {
+        expect(texts()).toEqual(['Check spend', 'Check spend']);
+        await send();
+        h.sendMessage.mock.calls.splice(1, 1);
+      }
+      answered(rerender);
+      await waitFor(() => expect(texts()).toEqual(['Check spend', 'Check spend', 'And Google?']));
+      answered(rerender);
+      await waitFor(() => expect(texts()).toEqual(['Check spend', 'Check spend', 'And Google?', 'And Meta?']));
+      cleanup();
+    }
+  });
+
+  it('knows the message that goes out again also when the stream has it before the answer of the send', async () => {
+    const rerender = show();
+    await sendTwo();
+    let done = () => {};
+    h.sendMessage.mockReturnValueOnce(new Promise<void>((resolve) => (done = resolve)));
+    let second: Promise<boolean>;
+    await act(async () => void (second = h.composer.current.onSend({ text: 'Check spend', images: [] })));
+    const messageId = h.sendMessage.mock.calls[1][0].messageId as string;
+    stream([stored(1, 'user.message', { messageId, text: 'Check spend', images: [], userEmail: 'staff@example.com' })]);
+    rerender();
+    await type('And Meta?');
+    expect(waitingTexts()).toMatch(/And Google\?.*And Meta\?/);
+    await act(async () => done());
+    expect(await second!).toBe(true);
+  });
+
+  it('holds the ones that wait while the refused message is still in the box, also when it is not sent for another reason', async () => {
+    const rerender = show();
+    await sendTwo();
+    h.sendMessage.mockRejectedValueOnce(new ChatApiError({ message: 'Madison does not answer.', status: 502, param: null }));
+    expect(await send()).toBe(false);
+    rerender();
+    expect(screen.getByText('Madison does not answer.')).toBeTruthy();
+    expect(texts()).toEqual(['Check spend', 'Check spend']);
+    expect(waitingTexts()).toContain('And Google?');
+    expect(await send()).toBe(true);
+    expect(texts()).toEqual(['Check spend', 'Check spend', 'Check spend']);
+  });
+
+  it('sends the new text of an earlier message at once, and the ones that wait stay behind the refused one', async () => {
+    const rerender = show();
+    const { events, messageId } = await sendAndAnswer(rerender);
+    h.sendMessage.mockClear();
+    await sendTwo();
+    rerender();
+    h.rewindToMessage.mockImplementation(async () => stream([...events, stored(4, 'session.rewound', { messageId, seq: 1 })]));
+    let save: Promise<boolean>;
+    await act(async () => void (save = h.thread.current.edit.save(messageId, 'Check Meta spend')));
+    expect(await save!).toBe(true);
+    await waitFor(() => expect(texts()).toEqual(['Check spend', 'Check Meta spend']));
+    const cut = [...events, stored(4, 'session.rewound', { messageId, seq: 1 })];
+    answered(rerender, cut);
+    await act(async () => {});
+    expect(texts()).toEqual(['Check spend', 'Check Meta spend']);
+    expect(waitingTexts()).toContain('And Google?');
+    // The box sends what it holds, and the one that waits goes after it.
+    expect(await send()).toBe(true);
+    answered(rerender, cut);
+    await waitFor(() => expect(texts()).toEqual(['Check spend', 'Check Meta spend', 'Check spend', 'And Google?']));
+  });
+
+  it('keeps the new text of an earlier message before the refused one when both must wait', async () => {
+    const rerender = show();
+    const { events, messageId } = await sendAndAnswer(rerender);
+    h.sendMessage.mockClear();
+    await sendTwo();
+    rerender();
+    h.rewindToMessage.mockImplementation(async () => {
+      stream([...events, stored(4, 'session.rewound', { messageId, seq: 1 })]);
+      h.session.current = { ...h.session.current, connection: 'reconnecting' };
+      rerender();
+    });
+    await act(async () => void (await h.thread.current.edit.save(messageId, 'Check Meta spend')));
+    expect(await send()).toBe(true);
+    expect(waitingTexts()).toMatch(/Check Meta spend.*Check spend.*And Google\?/);
+  });
+
+  it('holds the queue of its own chat only, also after another chat sent something', async () => {
+    const rerender = show();
+    await sendTwo();
+    h.active.current = '65f0000000000000000000cd';
+    rerender();
+    expect(await send()).toBe(true);
+    h.active.current = SESSION_ID;
+    rerender();
+    await act(async () => {});
+    expect(texts()).toEqual(['Check spend', 'Check spend']);
+    expect(waitingTexts()).toContain('And Google?');
+    fireEvent.click(screen.getByRole('button', { name: 'Send again' }));
+    await waitFor(() => expect(texts()).toEqual(['Check spend', 'Check spend', 'And Google?']));
+  });
+
   it('starts a new chat with the refused message, also with another one behind it', async () => {
     h.active.current = null;
     show();
@@ -312,6 +448,92 @@ describe('MadisonChat with no model', () => {
     expect(h.panel.current.open).toBe(false);
     expect(h.composer.current.sendNow).toBeNull();
     expect(h.sendMessage).toHaveBeenCalledTimes(2);
+  });
+
+  const line = () => screen.queryByRole('region', { name: 'No model' });
+
+  it('has the way back to the panel over the box after it is closed, until a key is there', async () => {
+    h.keys = { canChange: true };
+    h.setup = { modelNone: true };
+    show(true);
+    expect(line()).toBeNull();
+    h.sendMessage.mockRejectedValueOnce(none());
+    await send();
+    await act(async () => h.panel.current.onClose());
+    expect(h.panel.current.open).toBe(false);
+    expect(line()?.textContent).toContain('Madison needs an AI key to answer.');
+    for (let again = 0; again < 2; again += 1) {
+      fireEvent.click(screen.getByRole('button', { name: 'Add AI key' }));
+      expect(h.panel.current.open).toBe(true);
+      if (again === 0) await act(async () => h.panel.current.onClose());
+    }
+    // The key goes in: the message that waits in the box goes out, and the line is gone.
+    await act(async () => h.panel.current.onReady());
+    expect(h.composer.current.sendNow).toEqual(expect.any(String));
+    expect([h.panel.current.open, line()]).toEqual([false, null]);
+  });
+
+  it('drops that line when a key came from another page, and when a message goes through', async () => {
+    h.setup = { modelNone: true };
+    const rerender = show(true);
+    h.sendMessage.mockRejectedValueOnce(none());
+    await send();
+    await act(async () => h.panel.current.onClose());
+    h.setup = {};
+    rerender();
+    expect(line()).toBeNull();
+    h.setup = { modelNone: true };
+    rerender();
+    expect(line()).not.toBeNull();
+    expect(await send()).toBe(true);
+    expect(line()).toBeNull();
+  });
+
+  it('shows the line only in the chat of the message, and for a chat that keeps its provider until the key of that one is there', async () => {
+    h.setup = {};
+    h.keys = { canChange: true, keys: { anthropic: { state: 'none' } } };
+    const rerender = show(true);
+    const details = { reason: 'model_needed', provider: 'claude' };
+    h.sendMessage.mockRejectedValueOnce(new ChatApiError({ message: 'This chat needs a key.', status: 409, param: null, details }));
+    await send();
+    await act(async () => h.panel.current.onClose());
+    expect(line()).not.toBeNull();
+    h.active.current = '65f0000000000000000000cd';
+    rerender();
+    expect(line()).toBeNull();
+    expect(await send()).toBe(true);
+    h.active.current = SESSION_ID;
+    rerender();
+    expect(line()).not.toBeNull();
+    // Saved somewhere else, not in this panel.
+    h.keys = { canChange: true, keys: { anthropic: { state: 'set' } } };
+    rerender();
+    expect(line()).toBeNull();
+  });
+
+  it('says nothing in a chat that can answer, and keeps the line of the other one', async () => {
+    h.setup = { modelNone: true };
+    const rerender = show(true);
+    h.sendMessage.mockRejectedValueOnce(none());
+    await send();
+    await act(async () => h.panel.current.onClose());
+    h.active.current = '65f0000000000000000000cd';
+    rerender();
+    expect(line()).toBeNull();
+    expect(await send()).toBe(true);
+    h.active.current = SESSION_ID;
+    rerender();
+    expect(line()).not.toBeNull();
+  });
+
+  it('says to a member who adds the key, with no button', async () => {
+    h.keys = { canChange: false };
+    show(true);
+    h.sendMessage.mockRejectedValueOnce(none());
+    await send();
+    await act(async () => h.panel.current.onClose());
+    expect(line()?.textContent).toBe('Madison needs an AI key to answer. An owner adds it in Settings.');
+    expect(screen.queryByRole('button', { name: 'Add AI key' })).toBeNull();
   });
 
   it('asks nothing in another chat for a message that is refused after the person left', async () => {
@@ -511,6 +733,240 @@ describe('MadisonChat while another chat of the workspace has the turn', () => {
   });
 });
 
+describe('MadisonChat after a turn that failed', () => {
+  const FAILED_ID = '65f0000000000000000000cd';
+  const failed = (between: ReturnType<typeof stored>[] = [], message = 'Google is busy now.', images: unknown[] = []) => [
+    stored(1, 'user.message', { messageId: FAILED_ID, text: 'Check spend', images, userEmail: 'staff@example.com' }),
+    ...between,
+    stored(8, 'error', { code: 'notice', message }),
+    stored(9, 'turn.completed', { status: 'error', result: null, durationMs: 10, costUsd: 0 }),
+  ];
+  const said = (content: unknown[]) => stored(2, 'assistant.message', { messageId: 'a1', content });
+  const open = (events: ReturnType<typeof stored>[]) => {
+    const rerender = show();
+    stream(events);
+    rerender();
+    return h.thread.current.onTryAgain;
+  };
+
+  it('goes back to before the message and sends it once more, when Madison had done nothing', async () => {
+    const tryAgain = open(failed([said([{ type: 'text', text: 'I look.' }])]));
+    h.rewindToMessage.mockImplementation(async () =>
+      stream([...failed(), stored(10, 'session.rewound', { messageId: FAILED_ID, seq: 1 })]),
+    );
+    await act(async () => tryAgain!());
+    expect(h.rewindToMessage).toHaveBeenCalledExactlyOnceWith({ sessionId: SESSION_ID, messageId: FAILED_ID });
+    await waitFor(() => expect(h.sendMessage).toHaveBeenCalledOnce());
+    expect(h.sendMessage.mock.calls[0]![0].draft.text).toBe('Check spend');
+  });
+
+  it('sends it also when the person leaves the page while the chat goes back', async () => {
+    const tryAgain = open(failed());
+    let back = () => {};
+    h.rewindToMessage.mockImplementation(() => new Promise<void>((resolve) => (back = resolve)));
+    const pressed = tryAgain!();
+    await act(async () => {});
+    cleanup();
+    back();
+    await pressed;
+    expect(h.sendMessage.mock.calls.map(([call]) => call.draft.text)).toEqual(['Check spend']);
+  });
+
+  it('puts what is typed meanwhile behind it', async () => {
+    const rerender = show();
+    stream(failed());
+    rerender();
+    let back = () => {};
+    h.rewindToMessage.mockImplementation(() => new Promise<void>((resolve) => (back = resolve)));
+    let pressed!: Promise<void>;
+    await act(async () => void (pressed = h.thread.current.onTryAgain!()));
+    await act(async () => void (await h.composer.current.onSend({ text: 'And Google?', images: [] })));
+    expect(h.sendMessage).not.toHaveBeenCalled();
+    await act(async () => {
+      back();
+      await pressed;
+    });
+    expect(h.sendMessage.mock.calls[0]![0].draft.text).toBe('Check spend');
+  });
+
+  it('keeps the message for Send again when no answer came and the chat went back after all', async () => {
+    const rerender = show();
+    stream(failed());
+    rerender();
+    h.rewindToMessage.mockRejectedValue(new Error('no answer'));
+    await act(async () => h.thread.current.onTryAgain!());
+    // Nothing is cut so far: the message is still in the chat.
+    expect(screen.queryByRole('region', { name: 'Queued messages' })).toBeNull();
+    stream([...failed(), stored(10, 'session.rewound', { messageId: FAILED_ID, seq: 1 })]);
+    await act(async () => rerender());
+    expect(screen.getByRole('region', { name: 'Queued messages' }).textContent).toContain('Check spend');
+    expect(h.sendMessage).not.toHaveBeenCalled();
+    await act(async () => void fireEvent.click(screen.getByRole('button', { name: /Send again/ })));
+    await waitFor(() => expect(h.sendMessage).toHaveBeenCalledOnce());
+  });
+
+  it('keeps the message when a second press finds it gone from the chat', async () => {
+    const { ChatApiError } = await vi.importActual<typeof import('./chat-api')>('./chat-api');
+    const rerender = show();
+    stream(failed());
+    rerender();
+    h.rewindToMessage.mockRejectedValueOnce(new Error('no answer'));
+    await act(async () => h.thread.current.onTryAgain!());
+    // The first try reaches the chat while the second one is on its way.
+    h.rewindToMessage.mockImplementationOnce(async () => {
+      stream([...failed(), stored(10, 'session.rewound', { messageId: FAILED_ID, seq: 1 })]);
+      throw new ChatApiError({ message: 'No such message', status: 404, param: null });
+    });
+    await act(async () => h.thread.current.onTryAgain!());
+    await act(async () => rerender());
+    expect(screen.getByRole('region', { name: 'Queued messages' }).textContent).toContain('Check spend');
+    expect(h.sendMessage).not.toHaveBeenCalled();
+  });
+
+  it('keeps the message of one chat while the person edits and sends in another one', async () => {
+    const OTHER = '65f0000000000000000000ff';
+    const rerender = show();
+    stream(failed());
+    rerender();
+    h.rewindToMessage.mockRejectedValueOnce(new Error('no answer'));
+    await act(async () => h.thread.current.onTryAgain!());
+    h.active.current = OTHER;
+    const there = '65f0000000000000000000ee';
+    stream([
+      { ...stored(1, 'user.message', { messageId: there, text: 'Other', images: [], userEmail: null }), sessionId: OTHER },
+      { ...stored(2, 'turn.completed', { status: 'done', result: null, durationMs: 1, costUsd: 0 }), sessionId: OTHER },
+    ]);
+    await act(async () => rerender());
+    h.rewindToMessage.mockResolvedValue(undefined);
+    await act(async () => void (await h.thread.current.edit.save(there, 'Other text')));
+    await waitFor(() => expect(h.sendMessage).toHaveBeenCalledOnce());
+    h.active.current = SESSION_ID;
+    stream([...failed(), stored(10, 'session.rewound', { messageId: FAILED_ID, seq: 1 })]);
+    await act(async () => rerender());
+    expect(screen.getByRole('region', { name: 'Queued messages' }).textContent).toContain('Check spend');
+    expect(h.sendMessage).toHaveBeenCalledOnce();
+  });
+
+  it('never sends the old text once the person wrote a new one in its place', async () => {
+    const rerender = show();
+    stream(failed());
+    rerender();
+    h.rewindToMessage.mockRejectedValueOnce(new Error('no answer'));
+    await act(async () => h.thread.current.onTryAgain!());
+    h.rewindToMessage.mockResolvedValue(undefined);
+    await act(async () => void (await h.thread.current.edit.save(FAILED_ID, 'Check clicks')));
+    stream([...failed(), stored(10, 'session.rewound', { messageId: FAILED_ID, seq: 1 })]);
+    await act(async () => rerender());
+    await waitFor(() => expect(h.sendMessage).toHaveBeenCalledOnce());
+    expect(h.sendMessage.mock.calls[0]![0].draft.text).toBe('Check clicks');
+    expect(screen.queryByText(/Check spend/)).toBeNull();
+  });
+
+  it('sends no message that waited before the failed one, which left the chat with no answer', async () => {
+    const rerender = show();
+    stream(failed());
+    rerender();
+    let noAnswer!: (error: Error) => void;
+    h.rewindToMessage.mockImplementationOnce(() => new Promise((_, reject) => (noAnswer = reject)));
+    await act(async () => void h.thread.current.onTryAgain!());
+    await act(async () => void (await h.composer.current.onSend({ text: 'And Google?', images: [] })));
+    stream([...failed(), stored(10, 'session.rewound', { messageId: FAILED_ID, seq: 1 })]);
+    await act(async () => rerender());
+    await act(async () => noAnswer(new Error('no answer')));
+    expect(h.sendMessage).not.toHaveBeenCalled();
+    const waiting = screen.getByRole('region', { name: 'Queued messages' }).textContent!;
+    expect(waiting.indexOf('Check spend')).toBeGreaterThan(-1);
+    expect(waiting.indexOf('Check spend')).toBeLessThan(waiting.indexOf('And Google?'));
+  });
+
+  it('keeps the new text of an edit when the second try took the chat back meanwhile', async () => {
+    const { ChatApiError } = await vi.importActual<typeof import('./chat-api')>('./chat-api');
+    const rerender = show();
+    stream(failed());
+    rerender();
+    h.rewindToMessage.mockRejectedValueOnce(new Error('no answer'));
+    await act(async () => h.thread.current.onTryAgain!());
+    h.rewindToMessage.mockRejectedValueOnce(new ChatApiError({ message: 'No such message', status: 404, param: null }));
+    await act(async () => void (await h.thread.current.edit.save(FAILED_ID, 'Check clicks')));
+    stream([...failed(), stored(10, 'session.rewound', { messageId: FAILED_ID, seq: 1 })]);
+    await act(async () => rerender());
+    expect(h.sendMessage).not.toHaveBeenCalled();
+    const waiting = screen.getByRole('region', { name: 'Queued messages' }).textContent!;
+    expect(waiting).toContain('Check clicks');
+    expect(waiting).not.toContain('Check spend');
+  });
+
+  it('gives up the second try once a newer message stands after the failed one', async () => {
+    const rerender = show();
+    stream(failed());
+    rerender();
+    h.rewindToMessage.mockRejectedValueOnce(new Error('no answer'));
+    await act(async () => h.thread.current.onTryAgain!());
+    const newer = stored(10, 'user.message', { messageId: 'u2', text: 'Hi', images: [], userEmail: null });
+    stream([...failed(), newer]);
+    await act(async () => rerender());
+    stream([...failed(), newer, stored(11, 'session.rewound', { messageId: FAILED_ID, seq: 1 })]);
+    await act(async () => rerender());
+    expect(screen.queryByText(/Check spend/)).toBeNull();
+  });
+
+  it('sends nothing in a hosted chat that did not go back', async () => {
+    const { ChatApiError } = await vi.importActual<typeof import('./chat-api')>('./chat-api');
+    const rerender = show(true);
+    stream([...failed().slice(0, -1), stored(9, 'turn.completed', { status: 'error', result: null, didNothing: true })]);
+    rerender();
+    h.rewindToMessage.mockRejectedValue(new ChatApiError({ message: 'This chat has a new message.', status: 409, param: null }));
+    await act(async () => h.thread.current.onTryAgain!());
+    expect(h.sendMessage).not.toHaveBeenCalled();
+    expect(screen.getByText('This chat has a new message.')).toBeTruthy();
+  });
+
+  it('offers an owner the key or the model that failed, and a member nothing', async () => {
+    const fixOf = (kind: string, canChange: boolean, cloud = true, ofSetup = false) => {
+      h.keys = { canChange };
+      const rerender = show(cloud, ofSetup);
+      const [asked, reason, end] = failed();
+      const ended = { ...end!, payload: { ...(end!.payload as object), didNothing: true } };
+      stream([asked!, { ...reason!, payload: { ...(reason!.payload as object), kind, provider: 'codex' } }, ended]);
+      rerender();
+      const { fix, owner, onTryAgain } = h.thread.current;
+      expect(owner).toBe(canChange || !cloud);
+      // This chat keeps its provider: with another one only the step of the set-up can try again.
+      expect(onTryAgain === null).toBe(ofSetup && kind === 'model');
+      cleanup();
+      return fix;
+    };
+    expect(fixOf('key', true)).toMatchObject({ label: 'Change key', onOpen: expect.any(Function) });
+    expect(fixOf('no-key', true)).toMatchObject({ label: 'Add key' });
+    expect(fixOf('model', true)).toEqual({ label: 'Change model', href: '/settings#keys' });
+    // Settings is closed during the set-up.
+    expect(fixOf('model', true, true, true)).toMatchObject({ label: 'Change model', onOpen: expect.any(Function) });
+    expect(fixOf('key', true, true, true)).toMatchObject({ label: 'Change key' });
+    expect(fixOf('key', false)).toBeNull();
+    expect(fixOf('busy', true)).toBeNull();
+    // Self-hosted, everybody who can open Madison can change it.
+    expect(fixOf('login', false, false)).toMatchObject({ label: 'Log in again' });
+    expect(fixOf('model', false, false)).toMatchObject({ label: 'Change model', onOpen: expect.any(Function) });
+  });
+
+  it('is not offered after a tool call, which would be done twice, and not where only a new chat helps', () => {
+    const call = { type: 'tool_use', id: 't1', name: 'mcp__zernio__ads_create_campaign', input: {} };
+    expect(open(failed([said([{ type: 'text', text: 'I make it.' }, call])]))).toBeNull();
+    cleanup();
+    expect(open(failed([], 'This chat is too long for the model. Start a new chat and ask again there.'))).toBeNull();
+    cleanup();
+    // Something came after it.
+    expect(open([...failed(), stored(10, 'user.message', { messageId: 'u2', text: 'Hi', images: [], userEmail: null })])).toBeNull();
+  });
+
+  it('asks for the image again instead of sending the message without it', async () => {
+    const tryAgain = open(failed([], 'Google is busy now.', [{ mediaType: 'image/png', bytes: 1200 }]));
+    await act(async () => tryAgain!());
+    expect(h.rewindToMessage).not.toHaveBeenCalled();
+    expect(screen.getByText(/^That message had an image, and this page can no longer send it/)).toBeTruthy();
+  });
+});
+
 describe('MadisonChat after a missing Claude login', () => {
   const login = { state: 'needed', setup: 'computer', kind: null, setting: null };
   const failed = (messageId: string, images: unknown[] = []) => [
@@ -548,6 +1004,18 @@ describe('MadisonChat after a missing Claude login', () => {
     expect(screen.getByRole('region', { name: 'Queued messages' }).textContent).toContain('And Google?');
     fireEvent.click(screen.getByRole('button', { name: 'Remove queued message 1' }));
     expect(leaves()).toBe(true);
+  });
+
+  it('sends nothing by itself when Madison made a call before the login failed; the person can', async () => {
+    const [user, ...end] = failed(FAILED_ID);
+    const call = { type: 'tool_use', id: 't1', name: 'mcp__zernio__ads_list_campaigns', input: {} };
+    const rerender = show();
+    stream([user!, stored(1.5, 'assistant.message', { content: [call] }), ...end]);
+    rerender();
+    await act(async () => void (await h.thread.current.onSignedIn({ auto: true })));
+    expect(h.rewindToMessage).not.toHaveBeenCalled();
+    await act(async () => void (await h.thread.current.onSignedIn({ auto: false })));
+    expect(h.rewindToMessage).toHaveBeenCalledOnce();
   });
 
   it.each([

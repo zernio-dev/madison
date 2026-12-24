@@ -65,6 +65,29 @@ export interface R2BucketLike {
 
 const create = (): Headers => new Headers({ 'if-none-match': '*' });
 
+/** R2's code for a fault on its own side, with the words "Please try again". */
+const PASSES = /\(10001\)/;
+const READ_AGAIN_MS = [100, 400];
+async function readAgain<T>(read: () => Promise<T>): Promise<T> {
+  for (const wait of READ_AGAIN_MS) {
+    try {
+      return await read();
+    } catch (error) {
+      if (!(error instanceof Error && PASSES.test(error.message))) throw error;
+      await new Promise((resolve) => setTimeout(resolve, wait));
+    }
+  }
+  return read();
+}
+/** The bucket, with each read made again after such a fault. A write is not: it may have been done. */
+const readingAgain = (bucket: R2BucketLike): R2BucketLike => ({
+  head: (key) => readAgain(() => bucket.head(key)),
+  get: (key, options) => readAgain(() => bucket.get(key, options)),
+  list: (options) => readAgain(() => bucket.list(options)),
+  put: (key, value, options) => bucket.put(key, value, options),
+  delete: (keys) => bucket.delete(keys),
+});
+
 // ---- errors, in the envelope of the app's routes
 
 const invalid = (message: string, param?: string) => new ApiError({ code: ErrorCodes.INVALID_FIELD_VALUE, status: 400, message, param });
@@ -76,6 +99,8 @@ const tooBig = (message: string) => new ApiError({ code: ErrorCodes.PAYLOAD_TOO_
 const COPIES_AT_ONCE = 3;
 /** How long a lock holds when its holder stopped half way (a Worker that was ended): then the next change takes it over. Longer than a route may run (300 s). */
 const LOCK_MS = 10 * 60 * 1000;
+/** Until when an import in parts counts as running after its last part: as long as a route may run. */
+const PART_MS = 5 * 60 * 1000;
 /** The end of that time is for putting back what a change wrote: past it, nobody writes under a lock that another can take. */
 const ROLL_BACK_MS = 2 * 60 * 1000;
 /** The most files of one workspace's brain: each list of the brain reads them all. */
@@ -149,7 +174,12 @@ type Done = {
 class HalfwayError extends ApiError {}
 
 /** A file that a change writes. `open`: its bytes and their SHA-256 when its turn comes, so that a change of many big files fits a Worker. */
-type Write = { path: string; size: number; open: () => Promise<{ hash: string; data: Uint8Array | ReadableStream<Uint8Array> }> };
+/** `from`: the hash of the file in the zip, when an import writes it with a line of this workspace. */
+type Write = {
+  path: string;
+  size: number;
+  open: () => Promise<{ hash: string; from?: string; data: Uint8Array | ReadableStream<Uint8Array> }>;
+};
 
 type Plan = {
   preview: BrainImportPreview;
@@ -269,7 +299,7 @@ export class R2BrainStore implements BrainStore {
     now = () => new Date(),
   }: R2BrainStoreOptions) {
     this.workspaceId = checkWorkspaceId(workspaceId);
-    this.bucket = bucket;
+    this.bucket = readingAgain(bucket);
     this.caps = caps;
     this.importLimits = importLimits;
     this.maxZipBytes = importLimits.zipBytes;
@@ -309,12 +339,14 @@ export class R2BrainStore implements BrainStore {
         continue;
       }
       const sha = object.customMetadata?.sha256;
+      const from = object.customMetadata?.from;
       files.set(path, {
         path,
         size: object.size,
         modified: object.uploaded,
         etag: object.etag,
         sha256: sha && /^[0-9a-f]{64}$/.test(sha) ? sha : null,
+        ...(from ? { from } : {}),
       });
     }
     return files;
@@ -454,6 +486,11 @@ export class R2BrainStore implements BrainStore {
     const key = `${this.root}brain-lock`;
     const mine = this.now().getTime() + LOCK_MS;
     const value = JSON.stringify({ until: mine, id: randomId() });
+    const running = (until: number) => {
+      const minutes = Math.max(1, Math.ceil((until - this.now().getTime()) / 60_000));
+      const time = minutes === 1 ? '1 minute' : `${minutes} minutes`;
+      return conflict(`Another change of the brain is running. Try again when it is finished, within ${time}`);
+    };
     let held = await this.bucket.put(key, value, { onlyIf: create() });
     if (!held) {
       const current = await this.bucket.get(key);
@@ -463,10 +500,9 @@ export class R2BrainStore implements BrainStore {
       } catch {
         // A lock that cannot be read holds no time: it is taken over.
       }
-      if (current && Number.isFinite(until) && until >= this.now().getTime())
-        throw conflict('Another change of the brain is running. Try again in a moment');
+      if (current && Number.isFinite(until) && until >= this.now().getTime()) throw running(until);
       held = await this.bucket.put(key, value, { onlyIf: current ? { etagMatches: current.etag } : create() });
-      if (!held) throw conflict('Another change of the brain is running. Try again in a moment');
+      if (!held) throw running(mine);
     }
     try {
       return await fn(mine);
@@ -552,7 +588,9 @@ export class R2BrainStore implements BrainStore {
     if (writes.size + deletes.size > MAX_CHANGE_FILES)
       throw tooBig(`This change has more than ${MAX_CHANGE_FILES} files. Make it in smaller parts`);
 
-    const maxFile = change.source === 'undo' ? Infinity : await this.caps.maxFileBytes(this.workspaceId);
+    // A delete alone makes room, so nothing holds it back.
+    const capped = change.source !== 'undo' && writes.size > 0;
+    const maxFile = capped ? await this.caps.maxFileBytes(this.workspaceId) : Infinity;
     for (const [path, { size }] of writes)
       if (size > maxFile) throw tooBig(`${path} is bigger than ${Math.round(maxFile / 1024 / 1024)} MB, the limit of one file`);
 
@@ -629,14 +667,14 @@ export class R2BrainStore implements BrainStore {
       for (const [path, write] of writes) {
         const base = current.get(path);
         inTime();
-        const { data, hash } = await write.open();
+        const { data, hash, from } = await write.open();
         // Before the call: one that fails may have written the file. The roll back knows it by its hash.
         const step: Done = { path, kind: base ? 'changed' : 'added', etag: null, base: base?.etag ?? null, hash };
         done.push(step);
         const put = await this.putAll(this.keyOf(path), data, {
           onlyIf: base ? { etagMatches: base.etag } : create(),
           // So that an import compares a file by its hash, without reading it back.
-          customMetadata: { sha256: hash },
+          customMetadata: { sha256: hash, ...(from ? { from } : {}) },
         });
         if (!put) {
           done.pop();
@@ -672,12 +710,13 @@ export class R2BrainStore implements BrainStore {
     return { id, added: added.length, changed: changed.length, removed: removed.length };
   }
 
-  /** An object with its SHA-256, from the bucket to the bucket. A file without one (none should be) is read whole. */
-  private async opened(key: string): Promise<{ hash: string; data: Uint8Array | ReadableStream<Uint8Array> } | null> {
+  /** An object with its SHA-256 and the hash that it had in its zip, from the bucket to the bucket. A file without one (none should be) is read whole. */
+  private async opened(key: string): Promise<{ hash: string; from?: string; data: Uint8Array | ReadableStream<Uint8Array> } | null> {
     const object = await this.bucket.get(key);
     if (!object) return null;
     const hash = object.customMetadata?.sha256;
-    if (hash) return { hash, data: object.body };
+    const from = object.customMetadata?.from;
+    if (hash) return { hash, ...(from ? { from } : {}), data: object.body };
     const data = new Uint8Array(await object.arrayBuffer());
     return { hash: await sha256(data), data };
   }
@@ -686,8 +725,8 @@ export class R2BrainStore implements BrainStore {
   private async copy(from: string, to: string, onlyIf?: R2PutCondition): Promise<boolean> {
     const object = await this.opened(from);
     if (!object) return false;
-    const { data, hash } = object;
-    return (await this.putAll(to, data, { ...(onlyIf ? { onlyIf } : {}), customMetadata: { sha256: hash } })) !== null;
+    const customMetadata = { sha256: object.hash, ...(object.from ? { from: object.from } : {}) };
+    return (await this.putAll(to, object.data, { ...(onlyIf ? { onlyIf } : {}), customMetadata })) !== null;
   }
 
   /** `put`, which never leaves a stream open: not when its condition does not hold, and not when it fails. */
@@ -895,7 +934,7 @@ export class R2BrainStore implements BrainStore {
       }
       await this.clearDeleted();
       if ((await this.dropOldUploads(key)) > MAX_UPLOAD_BYTES)
-        throw conflict('Other imports of this workspace are running. Try again in a moment');
+        throw conflict('Other imports of this workspace are running. Try again when they are finished');
       const read: ZipSource['read'] = async (offset, length) => {
         const part = await this.bucket.get(key, { range: { offset, length } });
         if (!part) throw new Error('the upload of an import is gone');
@@ -955,10 +994,12 @@ export class R2BrainStore implements BrainStore {
       const whole = entry.size <= WHOLE_IMPORT_MAX;
       // Every file is unpacked and checked here once. What is kept is its size and its hash: its bytes are read again when they are written.
       let [size, hash] = [entry.size, ''];
+      let from: string | undefined;
       try {
         if (whole) {
           const bytes = await small();
           [size, hash] = [bytes.length, await sha256(bytes)];
+          if (path === MASTER) from = await sha256(await wholeOf(entry.pieces(), entry.size));
         } else {
           const sum = createHash('sha256');
           for await (const piece of entry.pieces()) sum.update(piece);
@@ -970,7 +1011,7 @@ export class R2BrainStore implements BrainStore {
       take.set(path, {
         size,
         sha256: () => hash,
-        open: async () => ({ hash, data: whole ? await small() : sized(entry.pieces(), size) }),
+        open: async () => ({ hash, ...(from && from !== hash ? { from } : {}), data: whole ? await small() : sized(entry.pieces(), size) }),
       });
     }
     if (take.size === 0) throw invalid('the zip has no file of a brain');
@@ -1033,6 +1074,8 @@ export class R2BrainStore implements BrainStore {
     for (const [path, file] of files) {
       const here = state.get(path);
       if (!here) added.push(path);
+      // An earlier import of the same file: only the line of the workspace is another one.
+      else if (here.from === file.sha256()) unchanged += 1;
       else if (here.size !== file.size) changed.push(path);
       // By the hash the store wrote with the file; a file without one (none should be) is read.
       else if ((here.sha256 ?? (await sha256((await this.get(path)) ?? new Uint8Array()))) !== file.sha256()) changed.push(path);
@@ -1097,11 +1140,21 @@ export class R2BrainStore implements BrainStore {
     if ((await seenHash([...take.keys()], versions)) !== seen)
       throw conflict('A file of this zip changed in the brain after you looked. Look at the list again');
     // Before the first write: a Worker that is stopped halfway leaves the mark.
-    let marked = false;
+    /** What a part that wrote nothing does with the mark: as it was. */
+    let undoMark = async () => {};
+    const markOf = (files: number) => JSON.stringify({ done: files, total, at: this.now().getTime() });
     const begin = async () => {
-      if (await this.bucket.head(mark)) return;
-      marked = true;
-      await this.bucket.put(mark, JSON.stringify({ done: Math.max(0, done - take.size), total }));
+      const went = Math.max(0, done - take.size);
+      const before = await this.bucket.get(mark);
+      if (before) {
+        // An import that goes on after a stop runs again from now. A mark that went away meanwhile stays away.
+        const old = await before.arrayBuffer();
+        const now = await this.bucket.put(mark, markOf(went), { onlyIf: { etagMatches: before.etag } });
+        if (now) undoMark = async () => void (await this.bucket.put(mark, new Uint8Array(old), { onlyIf: { etagMatches: now.etag } }));
+        return;
+      }
+      undoMark = () => this.endImport(id);
+      await this.bucket.put(mark, markOf(went));
     };
     let result: PublishResult;
     try {
@@ -1109,11 +1162,11 @@ export class R2BrainStore implements BrainStore {
       result = await this.withLock((until) => this.publishNow(change, until, begin));
     } catch (error) {
       // Nothing of this import is in the brain.
-      if (marked && !(error instanceof HalfwayError)) await this.endImport(id).catch(() => undefined);
+      if (!(error instanceof HalfwayError)) await undoMark().catch(() => undefined);
       throw error;
     }
     if (done >= total) await this.endImport(id);
-    else await this.bucket.put(mark, JSON.stringify({ done, total }));
+    else await this.bucket.put(mark, markOf(done));
     await this.clearDeleted();
     return { commit: result.id, added: result.added, changed: result.changed, removed: 0, settingsChanged: false };
   }
@@ -1135,8 +1188,9 @@ export class R2BrainStore implements BrainStore {
         const mark = await this.bucket.get(key);
         if (!mark) return [];
         try {
-          const { done, total } = JSON.parse(new TextDecoder().decode(await mark.arrayBuffer())) as Record<string, unknown>;
-          return [{ id: key.slice(prefix.length), done: Number(done), total: Number(total) }];
+          const { done, total, at } = JSON.parse(new TextDecoder().decode(await mark.arrayBuffer())) as Record<string, unknown>;
+          const running = Number(at) + PART_MS > this.now().getTime();
+          return [{ id: key.slice(prefix.length), done: Number(done), total: Number(total), running }];
         } catch {
           return [];
         }

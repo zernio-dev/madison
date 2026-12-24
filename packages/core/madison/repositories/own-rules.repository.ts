@@ -1,4 +1,4 @@
-import { and, eq, sql } from 'drizzle-orm';
+import { and, eq, inArray, ne, sql } from 'drizzle-orm';
 import { madisonOwnRules } from '../../db/schema/madison-own-rules';
 import type { MadisonDb } from '../types';
 
@@ -22,6 +22,23 @@ export function isMissingTable(error: unknown): boolean {
   return false;
 }
 
+/**
+ * Whether another workspace knows a rule of one of these checks as its own on the ad account. `staff`: the login that sees the rows of all
+ * workspaces; with the one of a workspace the answer is always no. It gives only yes or no.
+ */
+export async function anotherWorkspaceHasRule(
+  staff: Pick<MadisonDb, 'select'>,
+  { workspaceId, customerId, checks }: Account & { checks: readonly string[] },
+): Promise<boolean> {
+  const isOfCheck = sql`exists (select 1 from jsonb_each_text(${t.ruleChecks}) as rule where ${inArray(sql`rule.value`, [...checks])})`;
+  const rows = await staff
+    .select({ customerId: t.customerId })
+    .from(t)
+    .where(and(ne(t.workspaceId, workspaceId), eq(t.customerId, customerId), isOfCheck))
+    .limit(1);
+  return rows.length > 0;
+}
+
 /** The ids of Madison's own rules on the account; null before the account's rules were adopted. */
 export async function findOwnRuleIds(db: MadisonDb, { workspaceId, customerId }: Account): Promise<RuleIds | null> {
   const [row] = await db
@@ -30,6 +47,29 @@ export async function findOwnRuleIds(db: MadisonDb, { workspaceId, customerId }:
     .where(and(eq(t.workspaceId, workspaceId), eq(t.customerId, customerId)))
     .limit(1);
   return row?.ruleChecks ?? null;
+}
+
+/** The same ids, and when one was last added. */
+export async function findOwnRules(
+  db: MadisonDb,
+  { workspaceId, customerId }: Account,
+): Promise<{ ruleChecks: RuleIds; updatedAt: Date } | null> {
+  const [row] = await db
+    .select({ ruleChecks: t.ruleChecks, updatedAt: t.updatedAt })
+    .from(t)
+    .where(and(eq(t.workspaceId, workspaceId), eq(t.customerId, customerId)))
+    .limit(1);
+  return row ?? null;
+}
+
+/** When Madison first stored rules of the account: a rule that it took by name is older, and one that is newer it made itself. */
+export async function ownRulesSince(db: MadisonDb, { workspaceId, customerId }: Account): Promise<Date | null> {
+  const [row] = await db
+    .select({ since: t.createdAt })
+    .from(t)
+    .where(and(eq(t.workspaceId, workspaceId), eq(t.customerId, customerId)))
+    .limit(1);
+  return row?.since ?? null;
 }
 
 /** The ids of Madison's own rules on every ad account that the workspace ever had here. */

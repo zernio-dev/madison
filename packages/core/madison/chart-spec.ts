@@ -81,6 +81,7 @@ export function parseChartSpec(input: unknown): { ok: true; spec: ChartSpec } | 
 
 /** What Madison publishes with `publish_report`. Mirrors packages/chat-tools/src/report.ts: keep the limits in step. */
 const REPORT_ID = /^[0-9a-f]{24}$/;
+/** Wider than the tool, which refuses each form of a picture: a report that was published before stays in its chat. The page draws no picture. */
 const MARKDOWN_IMAGE = /!\[[^\]]*\]\([^)]*\)/;
 
 const reportBlockSchema = z.discriminatedUnion('type', [

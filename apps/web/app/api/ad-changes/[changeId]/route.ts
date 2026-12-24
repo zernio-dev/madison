@@ -13,6 +13,7 @@ import { confirmedChangeDetail, confirmOutcomeOf } from '@madison/core/madison/c
 
 import { NO_STORE, readJsonBody, withApiErrors, zodToApiError } from '@/libs/api/route';
 import { requireStaffApi } from '@/libs/auth';
+import { requireChatSession } from '@/libs/chat/params';
 import { requireSettingsChange } from '@/libs/setup/require-setup-api';
 
 const adChangeParamsSchema = z.object({
@@ -54,7 +55,8 @@ const noWords = (status: number, code?: string): string => {
   if (status === 409) return 'This change may be on the ad network. Check the ad account before you stage it again.';
   if (status === 503) return 'Madison is busy. Try again in a minute.';
   if (status >= 500) return 'Zernio did not answer as expected. Check the ad account before you try again.';
-  if (status === 429) return 'Zernio is busy. Try again in a minute.';
+  // Zernio can ask for a longer wait than a minute, and its answer does not bring that here.
+  if (status === 429) return 'Zernio is busy. Try again later.';
   return 'Zernio did not accept this change. Check Zernio in Settings, and your Zernio plan.';
 };
 
@@ -106,6 +108,7 @@ export const POST = withApiErrors('ad-changes/decide', async (req: NextRequest, 
   if (!parsed.success) throw zodToApiError(parsed.error, { input });
   const { changeId } = parsedParams.data;
   const { decision, sessionId, seen } = parsed.data;
+  if (sessionId) await requireChatSession({ workspaceId: staff.workspaceId, sessionId });
   const answer = await backend.decideAdChange({
     sessionId: sessionId ?? null,
     changeId,

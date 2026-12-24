@@ -57,6 +57,29 @@ describe('the set-up page of a member', () => {
     expect(await screen.findByText('An owner of this workspace must finish the set-up first.')).toBeTruthy();
   });
 
+  it.each([
+    ['may only read', false, 1],
+    ['may change ads', true, 0],
+  ])('says once what a login that %s cannot do, and who allows it, with no button for it', async (_name, mayWrite, times) => {
+    const none = { state: 'none' };
+    h.getJson.mockImplementation(async (path: string) =>
+      path === '/api/workspace/members'
+        ? people
+        : {
+            keys: { zernio: none, anthropic: none, openai: none, gemini: none },
+            model: { provider: 'claude', model: null },
+            canStore: true,
+            canChange: false,
+            zernioLogin: { state: 'connected', workspaceName: 'Acme', mayWrite, connectedBy: 'omar' },
+          },
+    );
+    render(page(false));
+    expect(await screen.findByText('Zernio')).toBeTruthy();
+    const said = 'Madison can read your ads, but it cannot make alerts. An owner allows it in Settings.';
+    expect(screen.queryAllByText(said)).toHaveLength(times);
+    expect(screen.queryByRole('button')).toBeNull();
+  });
+
   it('stays, with the way into the app, when the app is open', async () => {
     render(page(false));
     expect(await screen.findByRole('link', { name: 'Open Monitoring' })).toBeTruthy();

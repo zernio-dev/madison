@@ -198,7 +198,7 @@ describe('stageChat', () => {
       base: await brainBase(bucket, WS),
       ...runOf({ 'knowledge/a.md': 'one\n' }, { 'knowledge/a.md': 'one\n' }),
     });
-    expect(result).toEqual({ files: [], version: null, masterKept: false, skipped: [], changed: false, lost: false });
+    expect(result).toEqual({ files: [], version: null, masterKept: false, skipped: [], changed: false, lost: false, notText: [] });
     expect(await readChatStaged(bucket, WS, CHAT)).toBeNull();
   });
 
@@ -247,7 +247,7 @@ describe('stageChat', () => {
     // All put back as the brain has it: nothing is staged, and the card is told (changed: true, no files).
     const theirs = { 'knowledge/a.md': 'theirs\n', 'knowledge/b.md': 'b2\n', 'knowledge/c.md': 'c\n' };
     const last = await stageChat(bucket, WS, CHAT, { base: await brainBase(bucket, WS), ...runOf(all, theirs) });
-    expect(last).toEqual({ files: [], version: null, masterKept: false, skipped: [], changed: true, lost: false });
+    expect(last).toEqual({ files: [], version: null, masterKept: false, skipped: [], changed: true, lost: false, notText: [] });
     expect(await readChatStaged(bucket, WS, CHAT)).toBeNull();
   });
 
@@ -264,12 +264,55 @@ describe('stageChat', () => {
       copy: hashes({ 'knowledge/old.md': 'other\n' }),
       read: async () => null,
     });
-    expect(unreadable).toEqual({ files: [], version: null, masterKept: false, skipped: ['knowledge/old.md'], changed: false, lost: true });
+    expect(unreadable).toEqual({
+      files: [],
+      version: null,
+      masterKept: false,
+      skipped: ['knowledge/old.md'],
+      changed: false,
+      lost: true,
+      notText: [],
+    });
+  });
+
+  it('stages no page of the brain that is not plain text, and keeps a picture', async () => {
+    const bucket = new FakeR2();
+    const latin = new Uint8Array([0x63, 0x61, 0x66, 0xe9]);
+    const copy = new Map(
+      ['assets/a.png', 'knowledge/hidden.md', 'knowledge/latin.md', 'knowledge/plain.md'].map((path) => [path, sha(path)]),
+    );
+    const bytes: Record<string, Uint8Array> = {
+      'knowledge/latin.md': latin,
+      'knowledge/hidden.md': new Uint8Array([97, 0, 98]),
+      'assets/a.png': latin,
+    };
+    const result = await stageChat(bucket, WS, CHAT, {
+      base: new Map(),
+      before: new Map(),
+      copy,
+      read: async (path) => bytes[path] ?? text('plain\n'),
+    });
+    expect(result.files.map(({ path }) => path)).toEqual(['assets/a.png', 'knowledge/plain.md']);
+    const pages = ['knowledge/hidden.md', 'knowledge/latin.md'];
+    expect(result).toMatchObject({ skipped: pages, notText: pages, lost: false });
+  });
+
+  it('gives a small file its diff before big ones take the room, in the order of the paths', async () => {
+    const bucket = new FakeR2();
+    const paths = [...Array.from({ length: 10 }, (_, i) => `knowledge/a${i}.md`), 'knowledge/z.md'];
+    const read = async (path: string) => (path === 'knowledge/z.md' ? text('small\n') : new Uint8Array(1024 * 1024).fill(97));
+    const copy = new Map(paths.map((path) => [path, sha(path)]));
+    await stageChat(bucket, WS, CHAT, { base: new Map(), before: new Map(), copy, read });
+    // The card of a later look: every file is read again from the bucket.
+    const { files } = await stagedCard(bucket, WS, CHAT);
+    expect(files.map(({ path }) => path)).toEqual(paths);
+    expect(files.at(-1)!.diff).toContain('+small');
+    expect(files.filter(({ diff }) => /too big to show a diff/.test(diff))).toHaveLength(3);
   });
 
   it('keeps at most 24 MB staged for one chat: the files past it are skipped', async () => {
     const bucket = new FakeR2();
-    const big = new Uint8Array(10 * 1024 * 1024);
+    const big = new Uint8Array(10 * 1024 * 1024).fill(97);
     const copy = new Map(['knowledge/1.md', 'knowledge/2.md', 'knowledge/3.md'].map((path) => [path, sha(path)]));
     const result = await stageChat(bucket, WS, CHAT, { base: new Map(), before: new Map(), copy, read: async () => big });
     expect(result.files.map((f) => f.path)).toEqual(['knowledge/1.md', 'knowledge/2.md']);
@@ -280,7 +323,7 @@ describe('stageChat', () => {
 
   it('keeps at most 200 MB staged for all chats of a workspace: a new change does not fit, what a chat staged before stays', async () => {
     const bucket = new FakeR2();
-    const data = new Uint8Array(1024);
+    const data = new Uint8Array(1024).fill(97);
     const change = (path: string) => ({ base: new Map(), before: new Map(), copy: new Map([[path, sha(path)]]), read: async () => data });
     expect(await stageChat(bucket, WS, CHAT, change('knowledge/1.md'))).toMatchObject({ skipped: [], lost: false });
     // Another chat of the workspace fills the room; one of another workspace does not count.
@@ -308,7 +351,7 @@ describe('stageChat', () => {
       base: new Map(),
       before: kept,
       copy: new Map([['knowledge/1.md', sha('edited')]]),
-      read: async () => new Uint8Array(2048),
+      read: async () => new Uint8Array(2048).fill(97),
       overlaid: new Set(['knowledge/1.md']),
     });
     expect(edited).toMatchObject({ files: [{ path: 'knowledge/1.md' }], skipped: ['knowledge/1.md'], lost: true });

@@ -1,3 +1,4 @@
+import { closedLabel } from './closed-label';
 import { formatDateTime } from '../format';
 import { whoIs } from '../owner-identity';
 import type { EventRow, HistoryItem, Problem } from '../types';
@@ -21,7 +22,7 @@ function findingLine({ event, headline, timeZone }: { event: EventRow; headline:
       };
     }
     case 'resolved':
-      return { tone: 'good', label: event.details?.reason === 'expired' ? 'Closed after 7 days' : 'Back to normal', text: headline };
+      return { tone: 'good', label: event.details?.reason === 'expired' ? closedLabel(event.severity) : 'Back to normal', text: headline };
     case 'acked':
       return { tone: 'muted', label: 'Cleared', text: headline, detail: `By ${whoIs(event.actor)}` };
     case 'snoozed':

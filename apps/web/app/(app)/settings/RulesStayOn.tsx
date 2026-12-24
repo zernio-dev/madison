@@ -2,6 +2,7 @@
 
 import { Button } from '@/components/ui/button';
 import { WaitStatus } from '@/components/ui/wait-status';
+import { ErrorMark } from '@/components/ui/marks';
 
 import { useStop, useStopsRules, WhatIsLeft } from '../rules/StopAutomatic';
 import { useRulesOn } from './cloud-keys-api';
@@ -10,10 +11,9 @@ const GO_ON = 'Rules that are on go on in Zernio.';
 
 /**
  * In the question before Zernio is disconnected, or its key is removed: how many rules go on in Zernio, and the way to stop the ones that change ads without
- * asking, which Madison cannot do any more after that. `ended`: the login ended already, so Madison cannot stop a rule now. `problemClass`: the colour of
- * what went wrong, which Settings shows in black and white.
+ * asking, which Madison cannot do any more after that. `ended`: the login ended already, so Madison cannot stop a rule now.
  */
-export function RulesStayOn({ ended, problemClass = 'text-danger' }: { ended: boolean; problemClass?: string }) {
+export function RulesStayOn({ ended }: { ended: boolean }) {
   const { data: counted, error, isFetching } = useRulesOn(true);
   const { stop, left } = useStop();
   // Also a stop that the Rules page started.
@@ -23,8 +23,18 @@ export function RulesStayOn({ ended, problemClass = 'text-danger' }: { ended: bo
   return (
     <div className="w-full space-y-2 text-sm">
       {isFetching && !data ? <WaitStatus text={`Checking which rules are on… ${GO_ON}`} /> : null}
-      {error && !isFetching ? <p className={problemClass}>{`Madison cannot read which rules are on. ${GO_ON}`}</p> : null}
-      {data && !error && !data.complete ? <p className={problemClass}>{`Madison cannot read all rules. ${GO_ON}`}</p> : null}
+      {error && !isFetching ? (
+        <p className="text-foreground">
+          <ErrorMark />
+          {`Madison cannot read which rules are on. ${GO_ON}`}
+        </p>
+      ) : null}
+      {data && !error && !data.complete ? (
+        <p className="text-foreground">
+          <ErrorMark />
+          {`Madison cannot read all rules. ${GO_ON}`}
+        </p>
+      ) : null}
       {data && !error && data.on > 0 ? (
         <p className="text-foreground">
           {`${data.on === 1 ? '1 rule stays' : `${data.on} rules stay`} on in Zernio.`}
@@ -33,7 +43,8 @@ export function RulesStayOn({ ended, problemClass = 'text-danger' }: { ended: bo
       ) : null}
       <p className="text-foreground">Automations that boost posts stay on.</p>
       {left ? (
-        <p className={problemClass}>
+        <p className="text-foreground">
+          <ErrorMark />
           <WhatIsLeft {...left} />
         </p>
       ) : null}

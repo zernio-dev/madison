@@ -9,7 +9,7 @@ import type { Config } from '../src/config.ts'
 import { childEnv } from '../src/guard.ts'
 import { JobRunner } from '../src/jobs.ts'
 import { LoginWatch, proveLogin } from '../src/login.ts'
-import { featureStart, forgetRefusedFeature, noteRefusedFeature } from '../src/refused-feature.ts'
+import { featureStart, forgetRefusedFeature, noteRefusedFeature, resultError, shortTurn } from '../src/refused-feature.ts'
 import { ruleDraftWriter } from '../src/rule-draft.ts'
 import { claudeEvents } from '../src/runtime/claude.ts'
 import { Store } from '../src/store.ts'
@@ -88,6 +88,17 @@ test('a title comes at the second try, and the next one needs no second try', as
   assert.deepEqual(tries, [undefined, '1'])
   assert.equal(await write('Why did the CPA jump?'), 'Meta CPA jump')
   assert.deepEqual(tries, [undefined, '1', '1'])
+})
+
+test('the second try works with the options of that moment, so with the key that Madison has by then', async () => {
+  const { run } = organization({ result: 'Done' })
+  const asked: string[] = []
+  const options = () => {
+    asked.push(`try ${asked.length + 1}`)
+    return { env: childEnv({}) }
+  }
+  for await (const m of shortTurn(run, { prompt: 'Hi', options }, () => {})) if (m.type === 'result') asked.push(resultError(m) || 'works')
+  assert.deepEqual(asked, ['try 1', 'try 2', 'works'])
 })
 
 test('a title that is refused for another reason is not tried again', async () => {
@@ -270,7 +281,7 @@ test('the new process goes on from before the message, so the conversation has i
 
 test('a chat tries once: not after a part of the answer, not after Stop, not for another feature, and not a second time', async () => {
   const cases: [string, (c: ReturnType<typeof chat>) => void, number, RegExp?][] = [
-    ['after a part of the answer', (c) => (c.answers('First,'), c.refuses(REFUSED)), 1, /Send your message again/],
+    ['after a part of the answer', (c) => (c.answers('First,'), c.refuses(REFUSED)), 1, / Try again\./],
     ['after Stop', (c) => ((c.starts[0]!.live.interrupted = true), c.refuses(REFUSED)), 1],
     ['another feature', (c) => c.refuses(refusal('code_execution')), 1],
     ['refused again', (c) => (c.refuses(REFUSED), c.refuses(REFUSED)), 2],

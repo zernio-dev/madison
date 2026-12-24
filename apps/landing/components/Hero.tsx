@@ -1,6 +1,6 @@
-import { GithubMark } from '@/components/BrandMarks';
 import { HeroStage } from '@/components/HeroStage';
 import { InstallCommand } from '@/components/InstallCommand';
+import { StarLink } from '@/components/StarLink';
 import { LinkButton, Wordmark, ZernioButton } from '@/components/ui';
 import { GITHUB_URL, ZERNIO_URL } from '@/lib/links';
 
@@ -26,12 +26,7 @@ export function Hero() {
         </ul>
         {/* The open-source code, a link like the sections, then the cloud, the main way in, last at the right edge. */}
         <div className="nav__actions">
-          <a href={GITHUB_URL} className="nav__github" aria-label="Star on GitHub">
-            <GithubMark size={20} />
-            <span>
-              Star<span className="nav__on-github"> on GitHub</span>
-            </span>
-          </a>
+          <StarLink />
           <ZernioButton />
         </div>
       </nav>

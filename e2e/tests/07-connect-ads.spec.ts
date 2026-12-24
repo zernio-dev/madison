@@ -147,7 +147,7 @@ test('a refusal that the person solves in Zernio has one button to its page, and
     {
       name: 'no-ads-in-plan',
       scenario: { nextConnects: [{ status: 403, code: 'ads_addon_required', message: plan }] },
-      text: plan,
+      text: 'This Zernio workspace has no ads in its plan. Change the plan in Zernio billing, or use another Zernio workspace.',
       button: 'Open Zernio billing',
       href: 'https://zernio.com/dashboard/billing',
     },
@@ -183,8 +183,39 @@ test('a refusal that the person solves in Zernio has one button to its page, and
     await expect(page.getByRole('button', { name: 'Continue without an ad account' })).toBeVisible();
     await shot(page, `connect-${name}`);
   }
+  // The person has few rights in the Zernio workspace.
+  await fake.scenario({ noProfile: false, nextConnects: [{ status: 403, code: 'insufficient_permissions', message: 'Words of Zernio' }] });
+  await connect.click();
+  await expect(row.getByRole('alert')).toContainText(
+    'Zernio did not allow this for your Zernio login. Ask an owner of your Zernio workspace.',
+    {
+      timeout: 60_000,
+    },
+  );
+  // The connection itself works, so the set-up has no way to connect it again, and names none.
+  await expect(row.getByRole('alert')).not.toContainText('connect Zernio again');
+  await expect(row.getByRole('alert').getByRole('link')).toHaveText(['Contact support']);
+  await shot(page, 'connect-few-rights');
+  // Failures after the login: one that Zernio names, and one that Madison does not know.
+  for (const { name, code, text } of [
+    {
+      name: 'no-google-account',
+      code: 'google_ads_no_ad_accounts',
+      text: 'This Google login has no Google Ads account that Madison can use.',
+    },
+    { name: 'login-failed', code: 'google_ads_auth_failed', text: 'Google or Zernio did not finish the login. Try again.' },
+  ]) {
+    await fake.scenario({ connectLogin: { code, message: 'Words of Zernio' } });
+    await connect.click();
+    const problem = row.getByRole('alert');
+    await expect(problem).toContainText(`Google Ads is not connected. ${text}`, { timeout: 60_000 });
+    await expect(problem).not.toContainText('Words of Zernio');
+    // One button starts the login: the one of the row.
+    await expect(row.getByRole('button')).toHaveText(['Try again']);
+    await shot(page, `connect-${name}`);
+  }
   // Where Madison may make the profile, the person sees nothing of it.
-  await fake.scenario({ noProfile: true });
+  await fake.scenario({ noProfile: true, connectLogin: 'connected' });
   await connect.click();
   await expect((await openedPicker(page)).getByRole('option', { name: /Example New Shop/ })).toBeVisible();
 });
@@ -214,8 +245,39 @@ test('a login that cannot start, or that the person leaves, ends on the row with
   await row.getByRole('button', { name: 'Try again' }).click();
   await expect(page.getByRole('heading', { name: 'The login page' })).toBeVisible({ timeout: 60_000 });
   await page.goBack();
-  await expect(row.getByText('The Google Ads login was not finished.')).toBeVisible({ timeout: 60_000 });
+  // Google Ads has a login already: the person goes on with it, and the row says nothing of the one that they left.
+  await expect(row.getByRole('button', { name: 'Choose ad account' })).toBeEnabled({ timeout: 60_000 });
+  await expect(row.getByText('was not finished')).toHaveCount(0);
+});
+
+test('a login that the person leaves says so on its row, also after a reload, until it is connected in another tab', async ({
+  page,
+  context,
+}) => {
+  await start(page, { connections: [], adAccounts: {} });
+  const row = adsRow(page, 'Google Ads');
+  const note = row.getByText('The Google Ads login was not finished.');
+  await page.route('**/__login/**', (route) => route.fulfill({ contentType: 'text/html', body: '<h1>The login page</h1>' }));
+  await row.getByRole('button', { name: 'Connect Google Ads' }).dblclick({ timeout: 60_000 });
+  await expect(page.getByRole('heading', { name: 'The login page' })).toBeVisible({ timeout: 60_000 });
+  expect(await fake.connects()).toHaveLength(1);
+  await page.goBack();
+  await expect(note).toBeVisible({ timeout: 60_000 });
+  await expect(adsRow(page, 'Meta Ads').getByText('was not finished')).toHaveCount(0);
   await shot(page, 'connect-not-finished');
+  await page.reload();
+  await expect(note).toBeVisible({ timeout: 60_000 });
+  await expect(page.getByRole('button', { name: 'Continue without an ad account' })).toBeEnabled({ timeout: 60_000 });
+  await shot(page, 'connect-not-finished-reload');
+
+  // The fake's own login page answers in the other tab.
+  const other = await context.newPage();
+  await other.goto(new URL(page.url()).origin + '/setup');
+  await adsRow(other, 'Google Ads').getByRole('button', { name: 'Try again' }).click({ timeout: 60_000 });
+  await openedPicker(other, 'Google Ads');
+  await expect(row.getByRole('button', { name: 'Choose ad account' })).toBeVisible({ timeout: 60_000 });
+  await expect(note).toHaveCount(0);
+  await other.close();
 });
 
 test('a made-up way back gets one fixed line, and nothing of its address: Madison did not make that state', async ({ page }) => {

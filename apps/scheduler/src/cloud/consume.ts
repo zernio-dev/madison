@@ -3,13 +3,16 @@ import type { MadisonConfig } from '@madison/core/madison/config';
 import { followSpend } from '@madison/core/madison/setup/follow-spend';
 import { addLeftOutRules } from '@madison/core/madison/setup/left-out-rules';
 import { retryMissingRules } from '@madison/core/madison/setup/setup-rules';
+import { settleLateRules } from '@madison/core/madison/setup/spike-rule';
 import type { SweepKind } from '@madison/core/madison/types';
 import type { ZernioApi } from '@madison/core/zernio-api/client';
 import { sweep, type JobHandOff, type RunLogger, type SchedulerRuntime } from '../run-scheduled';
 import type { AccountSweepOutcome } from '../run-sweeps';
 import { countEndedSweeps, nextSweepPlace } from '@madison/core/madison/repositories/ended-sweeps';
 import { dropSweepOrders } from '@madison/core/madison/repositories/sweep-orders';
+import { LONGEST_DELAY_MS, ROUND_MS } from './dispatch';
 import type { WorkspaceLimiter } from './limits';
+import { timed, withMessageClock } from './message-clock';
 import { sweepMessageSchema, type QueueMessage, type SweepMessage } from './queue';
 
 /** The most messages one consumer runs at a time: each holds a database connection, and the database has few. */
@@ -39,8 +42,10 @@ const LAST_READS_MS = 2 * 60_000;
  * sweep waits 5 seconds for each campaign, and a new delivery costs one second.
  */
 export const NEXT_KIND_MS = 11 * 60_000;
-/** From this wait on, the queue is late: the alerts of the workspaces behind it are late too. */
+/** From this wait on, the queue is late: the alerts of the workspaces behind it are late too. A message of the round waits as planned (dispatch.ts). */
 const LATE_MS = 30 * 60_000;
+/** The hourly cron has sent its messages by then; a later one is of a person. */
+const ROUND_SENT_MS = 15 * 60_000;
 /** Out of the minutes around a check of an alert rule in which its limits do not move (madison/setup/follow-spend.ts). */
 const FOLLOW_AGAIN_MS = 20 * 60_000;
 const MAX_FOLLOW_ATTEMPTS = 2;
@@ -75,6 +80,11 @@ export interface CloudSweepDeps {
   inWorkspace?: <T>(workspaceId: string, run: () => Promise<T>) => Promise<T>;
   /** Where a sweep sends the agent jobs it asks for: a Workflow per job in the cloud (jobs.ts). */
   handOff?: JobHandOff;
+  /** What to do with Madison's late rules (`lateRulesMode`), and whether another workspace has such a rule on the ad account. Unset: nothing. */
+  lateRules?: {
+    setting: string;
+    anotherWorkspaceHas: (rule: { workspaceId: string; customerId: string; checks: readonly string[] }) => Promise<boolean>;
+  };
   now?: () => Date;
 }
 
@@ -85,9 +95,9 @@ export type MessageOutcome = 'done' | 'retry' | 'dropped';
  * The queue's consumer: runs each message of a batch, `concurrency` at a time (1 unless the caller says more, 5 at most),
  * and acks or retries each one itself, so one message that fails never sends the others back.
  *
- * Keep the concurrency at 1 until a sweep reads nothing of one process for all workspaces: today core's
- * Zernio reads (the Meta objects), the company's search intents (the classifier) and its staff domains (who made a
- * change) are one per process. One invocation at a time is the queue's `max_concurrency`, in the Worker's config.
+ * Several calls of the consumer run at the same time (the queue's `max_concurrency`, in the Worker's config), and one process can serve more
+ * than one of them. So the work of a message keeps nothing in the process that is of its workspace: its settings and its Zernio key are in
+ * core's workspace context, and its database is `workspaceDb` (messages-at-once.test.ts).
  */
 export async function consumeSweeps(
   messages: readonly QueueMessage[],
@@ -131,19 +141,25 @@ async function consumeOne(message: QueueMessage, deps: CloudSweepDeps): Promise<
     const body: SweepMessage = parsed.data;
     const context = { messageId: message.id, workspaceId: body.workspaceId, customerId: body.customerId, hour: body.hour };
     // The first delivery only: a later one waited because it was told to.
-    const waited = message.timestamp && message.attempts === 1 ? (deps.now?.() ?? new Date()).getTime() - message.timestamp.getTime() : 0;
-    if (waited >= LATE_MS)
+    const sentAt = message.attempts === 1 && message.timestamp ? message.timestamp.getTime() : null;
+    const longest = body.kinds.includes('hourly') ? ROUND_MS : LONGEST_DELAY_MS;
+    const planned = sentAt !== null && sentAt - Date.parse(body.hour) < ROUND_SENT_MS ? longest : 0;
+    const waited = sentAt === null ? 0 : (deps.now?.() ?? new Date()).getTime() - sentAt;
+    if (waited - planned >= LATE_MS)
       logger.warn('The sweep queue is late: this message waited for its turn', { ...context, waitedMinutes: Math.floor(waited / 60_000) });
     try {
-      const run = () => runMessage(body, deps, logger, message.attempts);
-      const started = await (deps.inWorkspace ? deps.inWorkspace(body.workspaceId, run) : run());
+      const run = () => runMessage(body, deps, logger, message);
+      const started = await withMessageClock(
+        () => (deps.inWorkspace ? deps.inWorkspace(body.workspaceId, run) : run()),
+        (times) => logger.info('Times of a sweep message, in ms', { kinds: body.kinds.join(' '), ...times }),
+      );
       if (typeof started === 'object') {
         // A cap that opens at a known time, or alerts that can move later: the message waits in the queue until then. Not a failure to start.
         const seconds = Math.ceil((started.retryAt.getTime() - (deps.now ?? (() => new Date()))().getTime()) / 1000);
         message.retry({ delaySeconds: Math.min(MAX_CAP_DELAY_SECONDS, Math.max(60, seconds)) });
         return 'retry';
       }
-      // Not counted against MAX_ATTEMPTS: each such delivery ended at least one of the message's three kinds.
+      // Not counted against MAX_ATTEMPTS: each such delivery ended at least one of the message's kinds.
       if (started === 'kinds-left') {
         message.retry({ delaySeconds: 1 });
         return 'retry';
@@ -185,7 +201,7 @@ async function runMessage(
   body: SweepMessage,
   deps: CloudSweepDeps,
   logger: RunLogger,
-  attempts: number,
+  { id: messageId, attempts }: Pick<QueueMessage, 'id' | 'attempts'>,
 ): Promise<'done' | 'dropped' | 'not-started' | 'kinds-left' | { retryAt: Date }> {
   const now = deps.now ?? (() => new Date());
   const { workspaceId, customerId } = body;
@@ -196,7 +212,7 @@ async function runMessage(
     logger.warn('Sweep message dropped: it is too old', context);
     return 'dropped';
   }
-  const target = await deps.resolve({ workspaceId, customerId });
+  const target = await timed('start', () => deps.resolve({ workspaceId, customerId }));
   if (!target || !target.config.enabled) {
     logger.info('Sweep message dropped: the workspace or the ad account is gone or off', context);
     return 'dropped';
@@ -218,12 +234,12 @@ async function runMessage(
   try {
     for (const kind of body.kinds) {
       // A second delivery of the message, or a retry after some of its kinds ran: a sweep of the kind ended this hour.
-      const ran = await runtime.withDb((db) => countEndedSweeps(db, { workspaceId, customerId, kind, since }));
+      const ran = await timed('start', () => runtime.withDb((db) => countEndedSweeps(db, { workspaceId, customerId, kind, since })));
       if (ran > 0) {
         logger.info('Sweep already ran this hour', { ...context, kind });
         continue;
       }
-      const opens = await runtime.withDb((db) => nextSweepPlace(db, { workspaceId, customerId, kind, now: now() }));
+      const opens = await timed('start', () => runtime.withDb((db) => nextSweepPlace(db, { workspaceId, customerId, kind, now: now() })));
       if (opens) {
         logger.warn('Sweep waits: this kind ran often on the ad account in the last hours', {
           ...context,
@@ -240,7 +256,7 @@ async function runMessage(
       }
       // The caps, once, just before the first sweep that runs: the workspace's run of this hour (limits.ts).
       if (!counted) {
-        const answer = await deps.limiter.startSweep({ workspaceId, hour });
+        const answer = await timed('start', () => deps.limiter.startSweep({ workspaceId, hour }));
         if (!answer.allowed) {
           logger.info('Sweep held back by a cap of the workspace', {
             ...context,
@@ -261,12 +277,23 @@ async function runMessage(
         handOff: deps.handOff,
         stop: stop.signal,
         slowReadsEnd: new Date(startedAt + MESSAGE_MS - LAST_READS_MS),
+        turn: { messageId, again: attempts > 1, since },
       });
       // A failed sweep with no row never started: its lock or its database failed. A sweep that ran and failed is on record.
       if (outcome?.status === 'failed' && outcome.sweepId === null) return 'not-started';
-      // Another sweep of the kind runs on the account: this one waits for it, and runs after it unless it ended this hour.
+      if (outcome?.gaveUp) {
+        logger.error('Sweep message dropped: its process ended in each run', { ...context, kind, attempts });
+        return 'dropped';
+      }
+      // Another message ran the kind since the look above.
+      if (outcome?.ended) {
+        logger.info('Sweep already ran this hour', { ...context, kind });
+        continue;
+      }
+      // Another sweep runs on the account, or a later delivery of this message has the row now: the message comes again, and the kind
+      // runs then unless it ended this hour.
       if (outcome?.status === 'skipped') {
-        logger.info('Sweep waits: another one of its kind is running', { ...context, kind });
+        logger.info('Sweep waits: another one runs on its ad account', { ...context, kind });
         return 'not-started';
       }
       if (kind === 'daily' && outcome?.sweepId) daily = outcome;
@@ -276,23 +303,39 @@ async function runMessage(
     clearTimeout(timer);
   }
   // Madison's own rules on the account, when the try after its choice failed or was cut short: the hourly try that a self-hosted
-  // scheduler runs as its own job (node.ts `rules`). Without them the account gets no rule suggestions. Once an hour, after the
-  // sweeps, so that a slow try never holds up the alerts; a failure is one line. Out of time, the next hour tries.
+  // scheduler runs as its own job (node.ts `rules`). Without them the account gets no rule suggestions. After the
+  // sweeps of a message, so that a slow try never holds up the alerts; a failure is one line. Out of time, the next message tries.
   if (counted && !stop.signal.aborted)
-    await runtime
-      .withDb((db) => retryMissingRules({ db, log: logger, clock: now, accounts: [target.config] }))
-      .catch((error: unknown) => logger.warn("Madison's own rules were not tried again", { ...context, error: errorText(error) }));
+    await timed('rules', () => runtime.withDb((db) => retryMissingRules({ db, log: logger, clock: now, accounts: [target.config] }))).catch(
+      (error: unknown) => logger.warn("Madison's own rules were not tried again", { ...context, error: errorText(error) }),
+    );
+  const { lateRules } = deps;
+  // The daily check has a message of its own: the late rules go with the hourly one, once an hour.
+  if (counted && lateRules && body.kinds.includes('hourly') && !stop.signal.aborted)
+    await timed('rules', () =>
+      runtime.withDb((db) =>
+        settleLateRules({
+          db,
+          config: target.config,
+          log: logger,
+          clock: now,
+          setting: lateRules.setting,
+          hasOther: (checks) => lateRules.anotherWorkspaceHas({ workspaceId, customerId, checks }),
+        }),
+      ),
+    ).catch((error: unknown) => logger.warn('The late rules of Madison were not settled', { ...context, error: errorText(error) }));
   if (hourlyNumbers && !stop.signal.aborted)
-    await runtime
-      .withDb((db) => addLeftOutRules({ db, config: target.config, log: logger, clock: now }))
-      .catch((error: unknown) => logger.warn("Madison's hourly rules were not added", { ...context, error: errorText(error) }));
+    await timed('rules', () => runtime.withDb((db) => addLeftOutRules({ db, config: target.config, log: logger, clock: now }))).catch(
+      (error: unknown) => logger.warn("Madison's hourly rules were not added", { ...context, error: errorText(error) }),
+    );
   // After the daily sweep, which read the spend: the usual daily spend, and the money limits of Madison's alerts that follow it.
   // Not before that sweep. With another kind left, the next delivery asks again for the alerts that could not move now.
   if (body.kinds.includes('daily') && left !== 'daily' && !waiting.has('daily')) {
     const measured = daily?.usualSpend ?? null;
-    const followed = await runtime
-      .withDb((db) => followSpend({ db, customerId, measured, now: now() }))
-      .catch((error: unknown) => logger.warn('The usual daily spend was not followed', { ...context, error: errorText(error) }));
+    const waitUntil = new Date(startedAt + MESSAGE_MS);
+    const followed = await timed('rules', () =>
+      runtime.withDb((db) => followSpend({ db, customerId, measured, now: now(), waitUntil })),
+    ).catch((error: unknown) => logger.warn('The usual daily spend was not followed', { ...context, error: errorText(error) }));
     // An alert rule keeps its minute of the hour, so the same time tomorrow would not be better.
     // Each kind after the first can have taken a delivery of its own before.
     if (followed?.again && !left && waiting.size === 0 && attempts <= MAX_FOLLOW_ATTEMPTS + body.kinds.length - 1)

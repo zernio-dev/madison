@@ -5,6 +5,8 @@ import { z } from 'zod';
 import { ZERNIO_LOGIN_SCOPES, type ZernioOAuthClient } from '@madison/core/madison/zernio-login/client';
 import { ZERNIO_CONNECT_PATHS, type ZernioConnectFrom } from '@madison/core/madison/setup/cloud-keys-contract';
 
+import { shortAddress } from '@/libs/addresses';
+
 /**
  * "Connect Zernio" in Settings and in the set-up of a hosted workspace: its owner gives the workspace a login, apart from the sign-in.
  * The start waits in a cookie of the owner's browser, signed with the app's secret, that names the workspace, the person, the state
@@ -21,8 +23,11 @@ const MAX_AGE_S = 15 * 60;
 const OWN_PAGE = /^\/(?![/\\])/;
 /** It goes with the person to Zernio and back in the cookie, where a longer one would not fit. */
 const LONGEST_PAGE = 1500;
-/** Where a login that goes on leads: `address` when it is a page of this app, else the first page. */
-export const landingOf = (address: string): string => (OWN_PAGE.test(address) && address.length <= LONGEST_PAGE ? address : '/');
+/** Where a login that goes on leads: `address` when it is a page of this app (`shortAddress`), else the first page. */
+export const landingOf = (address: string): string => {
+  const page = shortAddress(address, LONGEST_PAGE);
+  return OWN_PAGE.test(page) && page.length <= LONGEST_PAGE ? page : '/';
+};
 
 const pendingSchema = z.object({
   workspaceId: z.string().min(1),

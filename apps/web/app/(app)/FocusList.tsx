@@ -152,7 +152,7 @@ export function FocusList({
         <FocusSkeleton />
       ) : shown.length === 0 ? (
         <div className="flex flex-1 flex-col items-center justify-center gap-2 border-t border-border p-8 text-center text-sm text-muted-foreground">
-          {empty.checked ? <CheckCircle2 className="size-6 text-success" aria-hidden /> : null}
+          {empty.checked ? <CheckCircle2 className="size-6 text-foreground" aria-hidden /> : null}
           {empty.checked ? 'Nothing to fix right now.' : empty.only ? `Nothing to fix on ${empty.only} right now.` : 'No results yet.'}
         </div>
       ) : (

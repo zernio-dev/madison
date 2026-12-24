@@ -353,7 +353,7 @@ function cpcBlowout(config: MadisonConfig): RuleLogic {
 export const SPEND_PACE_WINDOW = 'today_so_far';
 const SPEND_PACE_BUDGET_CHANGE = 'budget change';
 const SPEND_PACE_BUDGET_SETTLING = 'budget settling';
-const SPEND_PACE_UNDER = 'under';
+export const SPEND_PACE_UNDER = 'under';
 
 /**
  * Today's spend through the last settled hour against the same hours on previous weeks, and twice the daily budget. A pace counts
@@ -555,8 +555,8 @@ function definitionOf({
 }
 
 /**
- * Whether Madison makes the rule of a check where there is none. It makes no new `cpc-blowout` rule. One that is there stays: it is read,
- * and it follows the settings of the ad account.
+ * Whether Madison makes the rule of a check where there is none. It makes no new `cpc-blowout` rule (the late ones:
+ * setup/spike-rule.ts). An older one that is there stays: it is read, and it follows the settings of the ad account.
  */
 export const makesNow = (checkKey: RuleCheckKey): boolean => checkKey !== 'cpc-blowout';
 

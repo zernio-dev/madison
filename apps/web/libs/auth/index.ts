@@ -13,8 +13,8 @@ import { zernioApiKey } from '@madison/core/zernio-api';
 import { activeWorkspaceId } from '@madison/core/madison/active-workspace';
 import { withMadisonRequest } from '@madison/core/madison/workspaces';
 
-import { joinAddress, loginAddress } from '@/libs/addresses';
-import { setupAddress, waitsForSetup } from '@/libs/setup/setup-gate';
+import { joinAddress, loginAddress, setupAddress } from '@/libs/addresses';
+import { waitsForSetup } from '@/libs/setup/setup-gate';
 import { takeAccountChanges } from '@/libs/setup/take-account-changes';
 
 import { isMemberOf, unfinishedDeleteOf, type UnfinishedDelete } from '@madison/core/madison/cloud/sign-up';

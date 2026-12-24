@@ -4,6 +4,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AdsConnection, SetupAnswer } from '@madison/core/madison';
 import type { RulesStatus } from '@madison/core/madison/setup/rules-contract';
+import { ZERNIO_FOR_ALERTS } from '@madison/core/madison/setup/cloud-keys-contract';
 
 import { ANTHROPIC_KEY_KEY } from '../claude-login/anthropic-key-api';
 import { chosenPlatforms, Connections } from './Connections';
@@ -198,7 +199,7 @@ describe('the set-up steps', () => {
     current = setup({ zernio: 'wrong_key', zernioKey: { source: 'login', last4: null, canStore: true } });
     open();
     const zernio = await screen.findByRole('group', { name: 'Zernio' });
-    expect(zernio.textContent).toContain('Your Zernio login has ended.');
+    expect(zernio.textContent).toContain(`Your Zernio login has ended: connect it again. ${ZERNIO_FOR_ALERTS}`);
     expect(within(zernio).getByRole('button', { name: 'Reconnect Zernio' })).toBeTruthy();
     expect(within(zernio).getByRole('button', { name: 'Use an API key' })).toBeTruthy();
   });

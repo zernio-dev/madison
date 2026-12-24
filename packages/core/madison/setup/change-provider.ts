@@ -220,7 +220,7 @@ async function bodyStart(response: Response, max: number): Promise<string> {
 }
 
 /**
- * The reason of a Gemini 400 answer, from Google's error body: `error.details[].reason` (API_KEY_INVALID), else `error.status`
+ * The reason of a Gemini refusal, from Google's error body: `error.details[].reason` (API_KEY_INVALID), else `error.status`
  * (FAILED_PRECONDITION). Only a word in capitals is taken, never Google's message. Null when the body has none.
  */
 export function geminiReasonOf(body: string): string | null {
@@ -240,7 +240,7 @@ export function geminiReasonOf(body: string): string | null {
 }
 
 /** What the page says of a Gemini refusal, with its reason. */
-export function geminiRefusalText(reason: string | null): string {
+function geminiRefusalText(reason: string | null): string {
   if (reason === null || reason === 'API_KEY_INVALID' || reason === 'INVALID_ARGUMENT')
     return `Gemini does not accept this key${reason ? ` (${reason})` : ''}. Check it, and paste it again.`;
   if (reason === 'FAILED_PRECONDITION' || reason === 'USER_LOCATION_INVALID')
@@ -248,11 +248,33 @@ export function geminiRefusalText(reason: string | null): string {
   return `Gemini refused the check (${reason}). Check the key and its project, and paste it again.`;
 }
 
+/** OpenAI's own words for a key that it does not know, and for a place that it does not serve. */
+const OPENAI_REFUSALS = ['invalid_api_key', 'unsupported_country_region_territory'];
+
+/** The `error.code` of an OpenAI answer, when it is one of `OPENAI_REFUSALS`. */
+function openaiReasonOf(body: string): string | null {
+  try {
+    const { error } = JSON.parse(body) as { error?: { code?: unknown } };
+    return OPENAI_REFUSALS.find((code) => code === error?.code) ?? null;
+  } catch {
+    return null;
+  }
+}
+
+/** What the page says of a key that is not saved, with the provider's reason. */
+export function refusalText(name: 'openai' | 'gemini', reason: string | null): string {
+  if (name === 'gemini') return geminiRefusalText(reason);
+  return reason === 'unsupported_country_region_territory'
+    ? 'OpenAI does not offer its API where this server is. The key is not saved.'
+    : 'OpenAI does not accept this key. Check it, and paste it again.';
+}
+
 /**
- * Asks the provider whether it accepts the key: the list of models, which costs nothing. `refused`: the provider says the key is
- * wrong or has no rights. `unclear`: no clear answer (no network, a limit, a fault): the key is kept, and the agent's first use
- * shows whether it works. A body is read only for a Gemini 400, and only for its reason (a word in capitals, geminiReasonOf):
- * an error text could repeat a part of the request.
+ * Asks the provider whether it accepts the key: the list of models, which costs nothing. `refused`: the provider says that the key is
+ * wrong. `unclear`: no clear answer (no network, a limit, a fault): the key is kept, and the agent's first use shows whether it works.
+ * A 401 or a 403 alone is not clear: a good key with limited rights gets them too, because this list can be what it may not read, and
+ * so does a new key of Google for its first minutes. So a body of these is read, and only for its reason, one of our own words or a word
+ * in capitals (geminiReasonOf): an error text could repeat a part of the request.
  * `MADISON_OPENAI_URL` and `MADISON_GEMINI_URL` are for the tests (a fake provider). The endpoint's request goes through
  * `pinnedGet`: it connects only to a public address that its own lookup gave, and throws the address error for a private one.
  */
@@ -272,7 +294,7 @@ export async function checkProviderKey(
     endpointUrl?: string | null;
     lookupImpl?: Lookup;
     endpointGet?: EndpointGet;
-    /** Gets the reason of a Gemini 400 refusal (geminiReasonOf), when its body has one. */
+    /** Gets the reason of a refusal, when its body has one. */
     refusal?: { reason: string | null };
   } = {},
 ): Promise<Check> {
@@ -305,15 +327,18 @@ export async function checkProviderKey(
     const response = await fetchImpl(url, { headers, signal: AbortSignal.timeout(CHECK_TIMEOUT_MS), redirect: 'manual' });
     // Google answers a key that it does not know with 400 (API_KEY_INVALID), and a place that it does not serve with 400 too: only
     // that answer's reason is read, a word in capitals.
-    if (name === 'gemini' && response.status === 400) {
-      if (refusal) refusal.reason = geminiReasonOf(await bodyStart(response, MAX_ERROR_BODY));
-      else await response.body?.cancel().catch(() => {});
-      return 'refused';
+    const { status } = response;
+    if (status === 401 || status === 403 || (name === 'gemini' && status === 400)) {
+      const body = await bodyStart(response, MAX_ERROR_BODY);
+      const reason = name === 'gemini' ? geminiReasonOf(body) : openaiReasonOf(body);
+      if (refusal) refusal.reason = reason;
+      if (status === 400) return 'refused';
+      // Google's 401 for a new key has reasons of its own: only the word for a wrong key is clear.
+      if (name === 'gemini' && status === 401) return reason === 'API_KEY_INVALID' ? 'refused' : 'unclear';
+      return reason !== null && reason !== 'UNAUTHENTICATED' ? 'refused' : 'unclear';
     }
     await response.body?.cancel().catch(() => {});
-    if (response.ok) return 'works';
-    if (response.status === 401 || response.status === 403) return 'refused';
-    return 'unclear';
+    return response.ok ? 'works' : 'unclear';
   } catch {
     return 'unclear';
   }
@@ -426,11 +451,7 @@ export async function changeProviderKey(
   });
   if (check === 'refused')
     throw fieldError(
-      name === 'endpoint'
-        ? 'The endpoint does not accept this key. Check it, and paste it again.'
-        : name === 'gemini'
-          ? geminiRefusalText(refusal.reason)
-          : 'OpenAI does not accept this key. Check it, and paste it again.',
+      name === 'endpoint' ? 'The endpoint does not accept this key. Check it, and paste it again.' : refusalText(name, refusal.reason),
       'key',
     );
   try {

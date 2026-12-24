@@ -84,14 +84,17 @@ test("the day's tokens, a missing key and a wrong answer end in a plain line, an
   assert.deepEqual(counted, [120]);
   h.upstream.answer = () => new Response('overloaded', { status: 529 });
   const down = await h.workspace.draftRule(words);
-  assert.ok(!down.ok && down.status === 503 && /could not write this rule now/.test(down.message));
+  assert.ok(
+    !down.ok && down.status === 409 && /^Anthropic is busy now\. .* You can also fill in the form\.$/.test(down.message),
+    JSON.stringify(down),
+  );
 
   h.upstream.answer = () => new Response('no', { status: 401 });
   const key = await h.workspace.draftRule(words);
   assert.ok(!key.ok && key.status === 409);
   assert.equal(
     key.message,
-    "Anthropic did not accept Madison's key or login. The owner can check it in Settings. The form works without it.",
+    'Anthropic refused the key that Madison uses. The owner can change it in Settings. You can also fill in the form.',
   );
 
   // Refused by Madison's own hook, which has no text for the person: not the provider's key.
@@ -104,7 +107,9 @@ test("the day's tokens, a missing key and a wrong answer end in a plain line, an
   assert.ok(!over.ok && over.status === 409 && over.message.startsWith('This workspace used its model tokens for today.'));
   withKey = false;
   const none = await h.workspace.draftRule(words);
-  assert.ok(!none.ok && none.message === 'Add your Anthropic API key in Settings. The form works without it.');
+  assert.ok(
+    !none.ok && none.message === 'Madison has no Anthropic API key yet. The owner can add it in Settings. You can also fill in the form.',
+  );
   assert.equal((await h.workspace.writeTitle({ text: 'Hi' })).ok, false);
   for (const bad of ['', ' ', 'x'.repeat(5000)]) {
     const refused = [await h.workspace.writeTitle({ text: bad }), await h.workspace.draftRule({ ...words, text: bad })];

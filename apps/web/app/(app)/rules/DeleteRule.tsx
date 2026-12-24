@@ -6,6 +6,7 @@ import { Button } from '@/components/ui/button';
 import { ConfirmDialog } from '@/components/ui/confirm-dialog';
 import { Trash2 } from '@/components/ui/icons';
 import { toast } from '@/components/ui/sonner';
+import { ErrorMark } from '@/components/ui/marks';
 import type { UserRule } from '@madison/core/madison/user-rules/contract';
 import { deleteRule } from './rules-api';
 
@@ -63,7 +64,8 @@ export function DeleteRule({
             It stops running and is removed from Zernio. The changes it already made to your ads stay.
             {rule.madison ? " This is a rule of Madison's: its check goes quiet." : ''}
             {remove.error ? (
-              <span role="alert" className="mt-2 block text-danger">
+              <span role="alert" className="mt-2 block text-foreground">
+                <ErrorMark />
                 {remove.error.message}
               </span>
             ) : null}

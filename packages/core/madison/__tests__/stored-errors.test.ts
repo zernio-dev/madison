@@ -139,7 +139,7 @@ describe('the errors that Madison stores', () => {
         },
       ],
       ['turn.completed', { status: 'interrupted', result: null }],
-      ['error', { code: 'notice', message: 'Add your Anthropic API key in Settings.' }],
+      ['error', { code: 'notice', message: 'Madison has no Anthropic API key yet. The owner can add it in Settings.' }],
     ] as const)
       expect(event(type, payload)).toEqual(payload);
     // Madison's own words for a check stay true.

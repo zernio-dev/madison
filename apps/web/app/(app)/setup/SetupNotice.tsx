@@ -68,8 +68,14 @@ export function SetupBadge() {
   return setup?.attention && settingsNeedAttention(setup) ? dot : null;
 }
 
-/** The same beside Ad accounts. */
+/** The same beside Ad accounts. With the menu folded to icons there is no room beside the word: it is on the corner of the icon. */
 export function AccountsBadge() {
   const { data: setup } = useSetup();
-  return setup?.attention && accountsNeedAttention(setup) ? dot : null;
+  return setup?.attention && accountsNeedAttention(setup) ? (
+    <StatusDot
+      tone="warning"
+      aria-label="Needs attention"
+      className="ml-auto group-data-[collapsible=icon]:absolute group-data-[collapsible=icon]:top-1 group-data-[collapsible=icon]:right-1 group-data-[collapsible=icon]:size-2! group-data-[collapsible=icon]:rounded-full!"
+    />
+  ) : null;
 }

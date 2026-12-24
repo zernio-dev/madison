@@ -4,6 +4,7 @@ import dynamic from 'next/dynamic';
 import { useMemo, useState, type ReactNode } from 'react';
 import type { FeedItem, FeedResponse, LiveCount, StreamPage } from '@madison/core/madison';
 import { formatClock } from '@madison/core/madison/format';
+import { Button } from '@/components/ui/button';
 import { Card } from '@/components/ui/card';
 import { Skeleton } from '@/components/ui/skeleton';
 import { useViewerTimeZone } from '@/hooks/use-viewer-time-zone';
@@ -14,8 +15,9 @@ import { usePlatform, useWatchedAccounts } from './platform';
 import { ProblemDrawer } from './ProblemDrawer';
 import { SeverityLegend } from './SeverityLegend';
 import { severityTiers, sumCounts, type Severity } from './severities';
-import { emptyOf, useUnwatched } from './unwatched';
+import { emptyOf, notCheckedText, useUnwatched } from './unwatched';
 import { useOpenProblems } from './use-open-problems';
+import { useOpenedProblem } from './use-opened-problem';
 
 const OpenProblems = dynamic(() => import('./OpenProblems').then((module) => module.OpenProblems), {
   ssr: false,
@@ -68,10 +70,13 @@ function headline({
   accounts: number;
   unwatched: ReturnType<typeof useUnwatched>;
   timeZone: string;
-}) {
+}): { title: string; text: string | null; run?: boolean } {
   const total = sumCounts(live);
   const { firstCheck, hadResults, kinds } = data.status;
-  const { nextAt } = kinds.hourly;
+  // Nothing is planned on an ad account that is switched off in the settings.
+  const isOff = data.accounts.length > 0 && data.accounts.every((account) => account.firstCheck === 'off');
+  const nextAt = isOff ? null : kinds.hourly.nextAt;
+  const off = accounts === 1 ? 'This ad account is switched off in Madison.' : 'These ad accounts are switched off in Madison.';
   const next = nextAt ? `The next check is at ${formatClock({ iso: nextAt, timeZone })}.` : null;
   if (total > 0) {
     return {
@@ -85,17 +90,20 @@ function headline({
   if (firstCheck === 'failed') {
     return {
       title: hadResults ? 'The last check did not finish' : 'Your first check did not finish',
-      text: next ?? 'Run a check in Runs to try again.',
+      text: isOff ? off : nextAt ? `Madison tries again at ${formatClock({ iso: nextAt, timeZone })}.` : 'Run a check to try again.',
+      run: !isOff && nextAt === null,
     };
   }
   if (firstCheck === 'none') {
     return {
       title: hadResults ? 'Madison has not checked this ad account yet' : 'Madison has not checked your ads yet',
-      text: next ?? 'Run a check in Runs to start.',
+      text: isOff ? off : (next ?? 'Run a check in Runs to start.'),
     };
   }
   // Its own words say why, and what to do.
-  if (unwatched) return { title: unwatched.title, text: unwatched.state === 'made' ? next : null };
+  if (unwatched) return { title: unwatched.title, text: unwatched.text ?? (unwatched.state === 'made' ? next : null) };
+  const { only } = emptyOf(data);
+  if (only) return { title: `No open problems on ${only}`, text: notCheckedText({ accounts: data.accounts, next }) };
   return { title: 'No open problems', text: next ?? 'Your ads look fine.' };
 }
 
@@ -107,6 +115,7 @@ export function Focus({
   controls,
   onOpenSignals,
   onOpenReport,
+  onRunCheck,
 }: {
   data: FeedResponse;
   /** A workspace of the cloud, with a Zernio login. */
@@ -118,6 +127,8 @@ export function Focus({
   /** Lists a severity in the Signals tab. */
   onOpenSignals: (severity: Severity) => void;
   onOpenReport: (item: FeedItem) => void;
+  /** Starts the hourly check; null while a person's check is on its way. */
+  onRunCheck: (() => void) | null;
 }) {
   const [openId, setOpenId] = useState<string | null>(null);
   /** The severity a person points at in the ring. */
@@ -144,7 +155,7 @@ export function Focus({
   // Counted by the database, past the problems loaded here: the same numbers as the list a click opens.
   const live = problems.data?.matching;
   const urgent = sumCounts((live ?? []).filter(({ severity }) => severity === 'critical'));
-  const empty = emptyOf(data.status);
+  const empty = emptyOf(data);
   // Before a check has looked at any of these ads, 0 is no answer: the headline says it alone. A problem of an earlier time still counts.
   const counted = accounts > 0 && (empty.checked || empty.only !== null || sumCounts(live ?? []) > 0);
   const said = live && rows ? headline({ data, live, urgent, accounts, unwatched, timeZone }) : null;
@@ -161,7 +172,7 @@ export function Focus({
     if (tier && !allHere(tier)) return onOpenSignals(severity);
     setChosen(picked?.key === severity ? null : severity);
   };
-  const open = problems.data?.items.find((problem) => problem.id === openId) ?? null;
+  const open = useOpenedProblem({ items: problems.data?.items ?? [], openId });
   return (
     <>
       {error ? <ErrorBanner message={error.message} /> : null}
@@ -176,6 +187,11 @@ export function Focus({
               <div className={`space-y-1 ${HEADLINE}`}>
                 <h1 className="text-2xl font-medium leading-tight tracking-tight text-foreground xl:text-lg xl:leading-6">{said.title}</h1>
                 {said.text ? <p className="text-sm leading-relaxed text-muted-foreground">{said.text}</p> : null}
+                {said.run ? (
+                  <Button size="sm" variant="outline" className="mt-2" disabled={onRunCheck === null} onClick={() => onRunCheck?.()}>
+                    Run check
+                  </Button>
+                ) : null}
                 {unwatched?.state === 'missing' ? (
                   <div className="space-y-1 text-sm leading-relaxed text-muted-foreground">
                     {said.title === unwatched.title ? null : <p className="pt-2 font-medium text-foreground">{unwatched.title}</p>}

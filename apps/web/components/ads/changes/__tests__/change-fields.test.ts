@@ -104,6 +104,21 @@ describe('keywords', () => {
     expect(budget).not.toContain('a day');
   });
 
+  it('shows an old budget type that Madison does not know in a row of its own', () => {
+    expect(lines([edit('budget.amount', 40, 60), edit('budget.type', 'weekly', 'daily')])).toEqual([
+      'Budget: €40.00 → €60.00 a day',
+      'Budget, type: weekly → daily',
+    ]);
+  });
+
+  it.each(['dailyBudget', 'unitCost', 'spendingLimit', 'maxBudget'])('gives the amount of %s in the currency of the ad account', (field) => {
+    expect(lines([set(field, 25)])[0]).toContain('€25.00');
+  });
+
+  it('gives the bid of an entry in a list in the currency of the ad account', () => {
+    expect(JSON.stringify(read([set('targets', [{ name: 'Close match', bid: 0.75 }])], { ...google, creates: true }).fields)).toContain('Bid: €0.75');
+  });
+
   it('reads an edit of a negative list as what it adds and removes', () => {
     const { fields } = read([set('add', [{ text: 'jobs', matchType: 'BROAD' }]), set('remove', [{ text: 'free', matchType: 'PHRASE' }])], { ...google, keywordWrite: 'negative_keyword', operation: 'editCampaignNegativeKeywords' });
     expect(fields.map((field) => [field.label, field.kind === 'keywords' && field.negative, fieldSummary(field)])).toEqual([

@@ -95,11 +95,16 @@ describe('focusRows', () => {
       report({ id: 'new', targets: ['Helmets', 'Bike bags (123)'] }),
       report({ id: 'old', builtAt: '2026-10-12T06:20:00.000Z', targets: ['Locks'] }),
     ];
-    expect(ids(focusRows({ problems: [problem({})], reports }))).toEqual(['a', 'new:On Helmets']);
+    expect(ids(focusRows({ problems: [problem({})], reports }))).toEqual(['a', 'new:0']);
     // The page reads what is cleared after what is not, so the cleared report of today comes last.
     const cleared = report({ id: 'today', dismissedAt: '2026-10-13T08:00:00.000Z' });
     const yesterday = report({ id: 'yesterday', builtAt: '2026-10-12T06:20:00.000Z' });
     expect(focusRows({ problems: [], reports: [yesterday, cleared] })).toEqual([]);
+  });
+
+  it('has a row of its own for each action, also for two with the same label', () => {
+    const twice = ids(focusRows({ problems: [], reports: [report({ targets: ['Helmets', 'Helmets'] })] }));
+    expect(new Set(twice).size).toBe(2);
   });
 
   it('keeps a proposal for the same campaign name on the other platform', () => {

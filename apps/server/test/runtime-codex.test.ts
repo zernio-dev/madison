@@ -752,6 +752,7 @@ test('Codex results leave the Claude login watch alone; a Codex login refusal sa
   assert.equal(refusedCodex.mock.callCount(), 1, 'the Codex sign-in is looked at again')
   assert.deepEqual(refusedCodex.mock.calls[0]!.arguments, ['chat-access'], 'with the access its turn started on')
   assert.match(t.events('error').at(-1).message, /OpenAI did not accept the key or the login of Madison.*in Settings.*\.env/)
+  assert.equal(t.events('error').at(-1).kind, 'login')
   await assert.rejects(t.manager.setMode(t.S, 'plan'), /Plan mode is not available/)
   t.manager.shutdown()
   // Another failure of a Codex turn does not look at the sign-in.
@@ -1194,7 +1195,12 @@ test('codexOnce: a stop ends the wait at any step; an app-server that ends fails
 })
 
 /** Runs one job on Codex to its end, with the fake app-server answering `answer` as the turn's last message. */
-async function codexJob(kind: string, input: unknown, answer: string | Ending, opts: { loginNeeded?: boolean } = {}) {
+async function codexJob(
+  kind: string,
+  input: unknown,
+  answer: string | Ending,
+  opts: { loginNeeded?: boolean; access?: 'key' | 'login' } = {},
+) {
   const { JobRunner } = await import('../src/jobs.ts')
   const { Store } = await import('../src/store.ts')
   const { fake, server, calls } = setup()
@@ -1211,6 +1217,7 @@ async function codexJob(kind: string, input: unknown, answer: string | Ending, o
     codexWorked,
     // A new id at each call: the job's refusal and success must carry the one of its start.
     codexAccessId: () => `access-${++accessIds}`,
+    codexAccessKind: () => opts.access ?? 'login',
     withSlot: (run: () => Promise<void>) => void (slot = run()),
     codexServer: server,
     brainFolder: (dir: string, writable: boolean) => ({ dir, files: {}, writable }),
@@ -1268,7 +1275,7 @@ test('a job on Codex: bound to its job in the proxy, its schema as the output sc
   assert.equal(start.ephemeral, true)
   assert.match(start.baseInstructions, /This is a job, not a chat/)
   const turn = fake.requests.find((r) => r.method === 'turn/start')!.params
-  assert.equal(turn.outputSchema.additionalProperties, false)
+  assert.deepEqual(refusedByOpenAi(turn.outputSchema, 'sent'), [])
   // A job reads the live checkout with Madison's file tools, which may not write there; it fetches no page.
   const prompt = JSON.stringify(turn.input)
   assert.doesNotMatch(prompt, /WebFetch|fetch_page|write_knowledge_file|With Edit and Write/)
@@ -1294,24 +1301,28 @@ test('a job on Codex runs without a Claude login; an answer that is not JSON, em
 })
 
 /** The keywords strict structured output takes, as forModel leaves them. Anything else fails the test, so a new one is checked first. */
-const STRICT_KEYWORDS = new Set([
-  'type',
-  'required',
-  'additionalProperties',
-  'properties',
-  'description',
-  'items',
-  'enum',
-  'anyOf',
-  'const',
-])
+const STRICT_KEYWORDS = new Set(['type', 'required', 'additionalProperties', 'properties', 'description', 'items', 'enum', 'anyOf'])
+
+const STRICT_TYPES = new Set(['string', 'number', 'boolean', 'integer', 'object', 'array', 'null'])
+const typeOfValue = (value: unknown) => (value === null ? 'null' : typeof value)
 
 /** Why strict structured output would refuse `node`: an empty list when it takes it. */
-function strictProblems(node: any, at: string): string[] {
+function strictProblems(node: any, at: string, inUnion = false): string[] {
   if (node === null || typeof node !== 'object' || Array.isArray(node)) return [`${at}: not a schema`]
   const problems = Object.keys(node)
     .filter((word) => !STRICT_KEYWORDS.has(word))
     .map((word) => `${at}: ${word}`)
+  // OpenAI: "schema must have a 'type' key", also beside an enum. Only a union has none.
+  const types: unknown[] = node.type === undefined ? [] : [node.type].flat()
+  if (types.length === 0 && node.anyOf === undefined) problems.push(`${at}: no type`)
+  for (const type of types) if (!STRICT_TYPES.has(type as string)) problems.push(`${at}: type ${String(type)}`)
+  for (const value of Array.isArray(node.enum) ? node.enum : [])
+    if (!types.includes(typeOfValue(value)) && !(types.includes('integer') && Number.isInteger(value)))
+      problems.push(`${at}: ${JSON.stringify(value)} is not of its type`)
+  // OpenAI's page shows null in a list of types and in a union, never as the only type.
+  if (types.length === 1 && types[0] === 'null' && !inUnion) problems.push(`${at}: only null`)
+  if (types.includes('object') && Object.keys(node.properties ?? {}).length === 0) problems.push(`${at}: an object without properties`)
+  if (types.includes('array') && node.items === undefined) problems.push(`${at}: a list without items`)
   if (node.type === 'object' || node.properties) {
     if (node.additionalProperties !== false) problems.push(`${at}: additionalProperties is not false`)
     const keys = Object.keys(node.properties ?? {})
@@ -1320,25 +1331,96 @@ function strictProblems(node: any, at: string): string[] {
     for (const [key, value] of Object.entries(node.properties ?? {})) problems.push(...strictProblems(value, `${at}.${key}`))
   }
   if (node.items !== undefined) problems.push(...strictProblems(node.items, `${at}[]`))
-  if (node.anyOf !== undefined) (node.anyOf as unknown[]).forEach((branch, i) => problems.push(...strictProblems(branch, `${at}|${i}`)))
+  if (node.anyOf !== undefined)
+    (node.anyOf as unknown[]).forEach((branch, i) => problems.push(...strictProblems(branch, `${at}|${i}`, true)))
   if (node.enum !== undefined && !Array.isArray(node.enum)) problems.push(`${at}: enum is not a list`)
+  // Not on OpenAI's page: it can refuse a union of objects that start with the same property, unless its value tells them apart.
+  const firsts = ((node.anyOf ?? []) as any[]).flatMap((b) => Object.entries(b?.properties ?? {}).slice(0, 1) as [string, any][])
+  const told = firsts.map(([key, value]) => `${key}=${value.enum?.length === 1 ? JSON.stringify(value.enum[0]) : 'any'}`)
+  if (new Set(told).size !== told.length) problems.push(`${at}: objects of a union start alike`)
   return problems
 }
 
-test('every job kind gives Codex an output schema that strict structured output takes', async () => {
+/** What OpenAI counts over a whole schema: its properties, its depth, its enum values and the characters of all names and values. */
+function strictSizes(node: any, depth = 0): { properties: number; depth: number; values: number; longestEnum: number; chars: number } {
+  const level = node.properties || node.items ? depth + 1 : depth
+  const names = Object.keys(node.properties ?? {})
+  const values: unknown[] = node.enum ?? []
+  const length = values.reduce((sum: number, value) => sum + String(value).length, 0)
+  const parts = [...Object.values(node.properties ?? {}), ...(node.items ? [node.items] : []), ...(node.anyOf ?? [])]
+  return parts
+    .map((part) => strictSizes(part, level))
+    .reduce(
+      (all, one) => ({
+        properties: all.properties + one.properties,
+        depth: Math.max(all.depth, one.depth),
+        values: all.values + one.values,
+        longestEnum: Math.max(all.longestEnum, one.longestEnum),
+        chars: all.chars + one.chars,
+      }),
+      { properties: names.length, depth: level, values: values.length, longestEnum: values.length, chars: names.join('').length + length },
+    )
+}
+
+/** Why OpenAI would refuse the whole schema: its root, each part, and its size (developers.openai.com, "Structured model outputs"). */
+function refusedByOpenAi(schema: any, name: string): string[] {
+  const problems = strictProblems(schema, name)
+  if (schema.type !== 'object' || schema.anyOf) problems.push(`${name}: the root is not an object`)
+  const sizes = strictSizes(schema)
+  // An enum of more than 250 values has a limit of its own for its characters: none here comes near it.
+  for (const [what, most] of Object.entries({ properties: 5_000, depth: 10, values: 1_000, longestEnum: 250, chars: 120_000 }))
+    if (sizes[what as keyof typeof sizes] > most) problems.push(`${name}: ${what} ${sizes[what as keyof typeof sizes]} is over ${most}`)
+  return problems
+}
+
+test('OpenAI takes the schema of every job kind and of the rule draft', async () => {
   const { forModel, JOB_KINDS } = await import('../src/schema.ts')
-  const problems: string[] = []
-  for (const [name, kind] of Object.entries(JOB_KINDS)) {
-    const schema = forModel(kind.result) as any
-    if (schema.type !== 'object') problems.push(`${name}: the root is not an object`)
-    problems.push(...strictProblems(schema, name))
-  }
-  assert.deepEqual(problems, [])
+  const { RULE_DRAFT_SCHEMA } = await import('../src/rule-draft.ts')
+  const { strictSchema } = await import('../src/runtime/codex-schema.ts')
+  const sent = Object.entries(JOB_KINDS).map(([name, kind]) => [name, forModel(kind.result)] as const)
+  assert.deepEqual(
+    [...sent, ['rule draft', strictSchema(RULE_DRAFT_SCHEMA)] as const].flatMap(([name, schema]) => refusedByOpenAi(schema, name)),
+    [],
+  )
+})
+
+test('during the set-up a refused key of OpenAI does not send to Settings, which is closed then', async () => {
+  const { CODEX_LOGIN_MESSAGE } = await import('../src/runtime/codex.ts')
+  const { ownerText } = await import('@madison/errors')
+  assert.equal(
+    ownerText(CODEX_LOGIN_MESSAGE, { at: 'setup' }),
+    'OpenAI did not accept the key or the login of Madison. Check it, or OPENAI_API_KEY in its .env when the key is there.',
+  )
+  assert.equal(ownerText(CODEX_LOGIN_MESSAGE), CODEX_LOGIN_MESSAGE)
+})
+
+test('the check of a schema for OpenAI finds each fault', () => {
+  const obj = (properties: object) => ({ type: 'object', required: Object.keys(properties), additionalProperties: false, properties })
+  const faults = (value: object) => refusedByOpenAi(obj({ a: value }), 's')
+  assert.deepEqual(faults({ type: 'string', enum: ['x'] }), [])
+  assert.deepEqual(faults({ type: 'string', const: 'x' }), ['s.a: const'])
+  assert.deepEqual(faults({ enum: ['x'] }), ['s.a: no type', 's.a: "x" is not of its type'])
+  assert.deepEqual(faults({ type: 'string', pattern: 'x' }), ['s.a: pattern'])
+  assert.deepEqual(faults({ type: 'object', properties: {}, required: [], additionalProperties: false }), [
+    's.a: an object without properties',
+  ])
+  assert.deepEqual(faults({ ...obj({ b: { type: 'string' } }), additionalProperties: true }), ['s.a: additionalProperties is not false'])
+  assert.deepEqual(faults({ type: 'null' }), ['s.a: only null'])
+  assert.deepEqual(faults({ anyOf: [{ type: 'null' }, { type: 'string' }] }), [])
+  assert.deepEqual(faults({ type: 'array' }), ['s.a: a list without items'])
+  assert.deepEqual(faults({ type: 'string', enum: Array.from({ length: 251 }, (_, i) => `v${i}`) }), ['s: longestEnum 251 is over 250'])
+  const branch = (kind: string) => obj({ kind: { type: 'string', enum: [kind] } })
+  assert.deepEqual(faults({ anyOf: [branch('one'), branch('two')] }), [])
+  assert.deepEqual(faults({ anyOf: [branch('one'), branch('one')] }), ['s.a: objects of a union start alike'])
+  let deep: object = { type: 'string' }
+  for (let i = 0; i < 10; i++) deep = obj({ a: deep })
+  assert.deepEqual(faults(deep), ['s: depth 11 is over 10'])
 })
 
 test('strictSchema makes the rule draft schema strict; fromStrict leaves out the nulls it added, and keeps real ones', async () => {
   const { RULE_DRAFT_SCHEMA } = await import('../src/rule-draft.ts')
   const { strictSchema, fromStrict } = await import('../src/runtime/codex-schema.ts')
+  const { forModel } = await import('../src/schema.ts')
   assert.notDeepEqual(strictProblems(RULE_DRAFT_SCHEMA, 'claude'), [], 'the Claude schema is not strict: this test has something to do')
   assert.deepEqual(strictProblems(strictSchema(RULE_DRAFT_SCHEMA), 'codex'), [])
   // A small schema with each case: required, optional, optional and nullable, a list, oneOf branches told apart by a const.
@@ -1358,7 +1440,7 @@ test('strictSchema makes the rule draft schema strict; fromStrict leaves out the
       },
     },
   }
-  const strict = strictSchema(schema) as any
+  const strict = strictSchema(forModel(schema)) as any
   assert.deepEqual(strictProblems(strict, 'small'), [])
   assert.deepEqual(strict.properties.b, { anyOf: [{ type: 'string' }, { type: 'null' }] })
   assert.deepEqual(strict.properties.c, schema.properties.c, 'already nullable: left as it is')
@@ -1366,13 +1448,15 @@ test('strictSchema makes the rule draft schema strict; fromStrict leaves out the
   const answer = { a: 'A', b: null, c: null, list: [{ x: 1, y: null }], pick: { kind: 'two', s: null } }
   assert.deepEqual(fromStrict(answer, schema), { a: 'A', c: null, list: [{ x: 1 }], pick: { kind: 'two' } })
   assert.deepEqual(fromStrict({ a: 'A', b: 'B' }, schema), { a: 'A', b: 'B' })
+  // The schema as forModel gives it has an enum of one where this one has a const: the same branch.
+  assert.deepEqual(fromStrict(answer, forModel(schema)), { a: 'A', c: null, list: [{ x: 1 }], pick: { kind: 'two' } })
 })
 
 /** A rule draft on the fake Codex: the writer with a Claude login that is needed (so Claude would refuse) and a Claude run that throws. */
 /** How the fake turn ends: with the answer, or failed with Codex's error (the error notification, then turn/completed). */
 type Ending = { answer: string } | { error: { message: string; codexErrorInfo: string } }
 
-async function codexDraft(answer: string | Ending) {
+async function codexDraft(answer: string | Ending, access: 'key' | 'login' = 'login') {
   const ending: Ending = typeof answer === 'string' ? { answer } : answer
   const { ruleDraftWriter } = await import('../src/rule-draft.ts')
   const { fake, server, calls } = setup()
@@ -1383,7 +1467,7 @@ async function codexDraft(answer: string | Ending) {
   const login = { needed: true, refused: () => {} }
   const cfg = { agentCwd: tmp(), jobModel: null } as any
   let accessIds = 0
-  const codexLogin = { refused: mock.fn(), accessId: () => `access-${++accessIds}` }
+  const codexLogin = { refused: mock.fn(), accessId: () => `access-${++accessIds}`, accessKind: () => access }
   const write = ruleDraftWriter(cfg, (line) => lines.push(line), login, claude as never, server, codexLogin as never)
   const draft = write({ text: 'tell me when a campaign spends twice its usual', userEmail: 'a@b.c', customerId: 'act_999', context: {} })
   draft.catch(() => {})
@@ -1437,7 +1521,8 @@ test('a rule draft on Codex: an answer that is not JSON is a 502 with the plain 
 const UNAUTHORIZED: Ending = { error: { message: 'unexpected status 401 Unauthorized', codexErrorInfo: 'unauthorized' } }
 
 test('a rule draft on Codex without a working sign-in: a 409 that says so, and the sign-in is marked refused', async () => {
-  const { NO_CODEX_LINE } = await import('../src/rule-draft.ts')
+  const { NO_CODEX_LINE, NO_OPENAI_KEY_LINE } = await import('../src/rule-draft.ts')
+  await assert.rejects((await codexDraft(UNAUTHORIZED, 'key')).draft, (err: any) => err.message === NO_OPENAI_KEY_LINE)
   const { draft, codexLogin } = await codexDraft(UNAUTHORIZED)
   await assert.rejects(draft, (err: any) => err.status === 409 && err.code === 'login_needed' && err.message === NO_CODEX_LINE)
   assert.equal(codexLogin.refused.mock.callCount(), 1)
@@ -1453,8 +1538,15 @@ test('a job on Codex without a working sign-in fails with a line that says who c
   assert.equal(job.status, 'failed')
   assert.match(
     job.error?.message ?? '',
-    /^OpenAI did not accept Madison's key or login\. The owner can check it in Settings\. .+ \(Error ID: [A-Z0-9]{8}\)$/,
+    /^OpenAI refused Madison's login\. The owner can log in again in Settings\. .+ \(Error ID: [A-Z0-9]{8}\)$/,
   )
+  const byKey = await codexJob('keyword-audit', AUDIT_INPUT, UNAUTHORIZED, { access: 'key' })
+  assert.match(byKey.job.error?.message ?? '', /^OpenAI refused the key that Madison uses\. The owner can change it in Settings\./)
+  // A chosen endpoint of the owner with no key: an OpenAI key is not what is missing.
+  const missing = { error: { message: 'Missing environment variable: `MADISON_OPENAI_API_KEY`.', codexErrorInfo: 'other' } }
+  const endpoint = await codexJob('keyword-audit', AUDIT_INPUT, missing)
+  assert.match(endpoint.job.error?.message ?? '', /^Madison has no API key for the chosen OpenAI-compatible endpoint\. /)
+  await assert.rejects((await codexDraft(missing)).draft, (err: any) => /^Madison has no API key for the chosen/.test(err.message))
   assert.equal(codexRefused.mock.callCount(), 1, 'the access in use is marked refused')
   assert.deepEqual(codexRefused.mock.calls[0]!.arguments, ['access-1'])
   assert.equal(codexWorked.mock.callCount(), 0)

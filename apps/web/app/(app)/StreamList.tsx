@@ -20,11 +20,11 @@ import { PlatformLogo } from './platform';
 import { revealMotion } from '@/components/ui/motion';
 import { useMoment } from './use-moment';
 
-const KIND: Record<FeedItem['kind'], { label: string; tone: Tone }> = {
-  alert: { label: 'Alert', tone: 'danger' },
-  brief: { label: 'Daily brief', tone: 'info' },
-  digest: { label: 'Google changes', tone: 'neutral' },
-  weekly: { label: 'Weekly review', tone: 'success' },
+const KIND: Record<FeedItem['kind'], string> = {
+  alert: 'Alert',
+  brief: 'Daily brief',
+  digest: 'Google changes',
+  weekly: 'Weekly review',
 };
 const IMPORTANCE_OPTIONS = [
   { value: ALL, label: 'Any importance' },
@@ -213,8 +213,9 @@ function Assessment({ assessment, campaignName }: { assessment: AlertAssessment;
 function ActionList({ actions, label }: { actions: FeedAction[]; label: string }) {
   return (
     <ul className="max-w-prose space-y-2 rounded-md bg-muted/40 px-4 py-3 text-sm leading-relaxed" aria-label={label}>
-      {actions.map((action) => (
-        <li key={action.label}>
+      {actions.map((action, index) => (
+        // Two actions can have the same label.
+        <li key={index}>
           <span className="font-medium text-foreground">{action.label}: </span>
           <span className="text-foreground">
             {action.action} ({action.target}).{' '}
@@ -308,14 +309,14 @@ function FeedItemCard({
           </p>
         </div>
         <div className="flex shrink-0 flex-wrap items-center justify-end gap-2">
-          {assessment?.escalated ? <Tag tone="warning">Escalated</Tag> : null}
+          {assessment?.escalated ? <Tag tone="strong">Escalated</Tag> : null}
           {isAlert ? (
             <Tag tone={tone}>
               {IMPORTANCE_LABEL[item.importance]}
               <span className="max-sm:sr-only">&nbsp;importance</span>
             </Tag>
           ) : (
-            <Tag tone={kind.tone}>{kind.label}</Tag>
+            <Tag tone="neutral">{kind}</Tag>
           )}
         </div>
       </header>
@@ -364,6 +365,8 @@ function UsefulnessLine({ usefulness }: { usefulness: NonNullable<StreamPage['us
 
 export function StreamList({
   page,
+  askedReport = null,
+  onAskedShown,
   problems = [],
   pager,
   filtered,
@@ -379,6 +382,9 @@ export function StreamList({
   onOpenCampaign,
 }: {
   page: StreamPage;
+  /** The write-up of the report that a person asked for: it opens in place of the newest one, and comes into view. */
+  askedReport?: string | null;
+  onAskedShown?: () => void;
   /** The open problems, for the numbers of the alerts about them. */
   problems?: Problem[];
   pager: Pager;
@@ -428,13 +434,15 @@ export function StreamList({
             );
           }
           const { item } = entry.entry;
+          const isAsked = askedReport !== null && item?.id === askedReport;
           return (
             <ReportCard
               key={entry.id}
               entry={entry.entry}
               currency={currency}
               timeZone={timeZone}
-              defaultOpen={index === firstReport}
+              defaultOpen={askedReport === null ? index === firstReport : isAsked}
+              onShown={isAsked ? onAskedShown : undefined}
               footer={
                 item ? (
                   <CardFooter

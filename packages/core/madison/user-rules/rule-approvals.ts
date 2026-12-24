@@ -9,7 +9,7 @@ import { changedValueOf, changedValuesSchema, otherValuesOf, recordedValuesOf } 
 import { NO_PLAIN_REASON } from './contract';
 import type { approvalDecisionSchema, ApprovalOutcome, RuleApproval, RuleApprovals } from './contract';
 import { accountOf, asked, type Caller, namesOf, readUserRule, readUserRules, refused } from './manage-rules';
-import { canWriteRules, writingRulesApi, type ZernioRulesApi, zernioRulesApi } from './zernio-rules-api';
+import { canWriteRules, LIST_MS, timeLeft, writingRulesApi, type ZernioRulesApi, zernioRulesApi } from './zernio-rules-api';
 
 /**
  * The changes that wait for a person. Zernio matches the approver by the owner of the key, and Madison has one key: so Madison also
@@ -69,20 +69,24 @@ async function approvalsOf({
   rule: { automation, account },
   caller,
   canWrite,
+  until,
 }: {
   api: ZernioRulesApi;
   rule: AskingRule;
   caller: Caller;
   canWrite: boolean;
+  until: number;
 }): Promise<{ items: RuleApproval[]; complete: boolean }> {
   const data: z.infer<typeof approvalSchema>[] = [];
   let cursor: string | undefined;
   for (let page = 0; page < MAX_PAGES && (page === 0 || cursor); page++) {
+    if (page > 0 && timeLeft(until) === 0) break;
     // A later page that fails leaves the cursor, so the rule counts as not read in full and keeps what is read.
     const read = await api({
       method: 'GET',
       path: `/automations/${automation.id}/approvals`,
       query: { status: 'pending', limit: PAGE_SIZE, cursor },
+      timeoutMs: timeLeft(until),
       schema: approvalsSchema,
     }).catch((error: unknown) => {
       if (page === 0) throw error;
@@ -116,7 +120,9 @@ async function approvalsOf({
   return { items, complete: !cursor };
 }
 
+/** It ends in time: a rule whose requests did not come before that is in `unread`. */
 export async function listRuleApprovals({ caller }: { caller: Caller }): Promise<RuleApprovals> {
+  const until = Date.now() + LIST_MS;
   const api = zernioRulesApi();
   const [{ rules, notRead, unsorted, complete }, canWrite] = await Promise.all([
     readUserRules({ workspaceId: caller.workspaceId }),
@@ -130,8 +136,12 @@ export async function listRuleApprovals({ caller }: { caller: Caller }): Promise
     complete: complete && !unsorted.some(asksFirst),
   };
   for (let start = 0; start < asking.length; start += LISTS_AT_ONCE) {
+    if (timeLeft(until) === 0) {
+      page.unread.push(...asking.slice(start).map(({ automation }) => automation.name));
+      break;
+    }
     const group = asking.slice(start, start + LISTS_AT_ONCE);
-    const lists = await Promise.allSettled(group.map((rule) => approvalsOf({ api, rule, caller, canWrite })));
+    const lists = await Promise.allSettled(group.map((rule) => approvalsOf({ api, rule, caller, canWrite, until })));
     lists.forEach((list, index) => {
       if (list.status === 'fulfilled') page.items.push(...list.value.items);
       if (list.status === 'rejected' || !list.value.complete) page.unread.push(group[index].automation.name);

@@ -8,6 +8,7 @@ import type { MadisonPlatform } from '@madison/core/madison/config';
 import type { RuleDiagram as RuleDiagramData } from '@madison/core/madison/user-rules/rule-diagram';
 import { MADISON_PLATFORM_ICONS } from '@/app/(app)/platform';
 import { Bell, Filter, Megaphone, SlidersHorizontal, UserCheck, Zap, type LucideIcon } from '@/components/ui/icons';
+import { WarningMark } from '@/components/ui/marks';
 import { PlatformTile } from '@/libs/platform-icons';
 import { cn } from '@/libs/utils/cn';
 import { RuleConditions } from './RuleConditions';
@@ -84,7 +85,8 @@ function StepCard({ id, data: { step, first, last, width } }: NodeProps<StepNode
       ) : (
         <ul className="mt-1 flex flex-col gap-0.5">
           {step.lines.map(({ text, tone }, index) => (
-            <li key={index} className={cn('type-caption wrap-break-word', tone === 'warning' && 'font-medium text-warning')}>
+            <li key={index} className={cn('type-caption wrap-break-word', tone === 'warning' && 'font-medium text-foreground')}>
+              {tone === 'warning' ? <WarningMark /> : null}
               {text}
             </li>
           ))}

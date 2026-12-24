@@ -116,7 +116,9 @@ describe('sign-in landing page', () => {
   it('says why the person came back, one time', async () => {
     local();
     await open('access_denied');
-    expect(screen.getAllByRole('alert').map((alert) => alert.textContent)).toEqual(['The login was cancelled in Zernio.']);
+    expect(screen.getAllByRole('alert').map((alert) => alert.textContent)).toEqual([
+      'You did not finish at Zernio. Nothing changed. Try again when you are ready.',
+    ]);
   });
 
   it('asks for the key only when the settings have a key, as before the login', async () => {

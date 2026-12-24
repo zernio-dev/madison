@@ -435,6 +435,14 @@ describe('the chat backend', () => {
     await expect(
       inW1(() => agentBackend().openEventStream({ sessionId: SESSION, after: 0, signal: new AbortController().signal, userId: 'u1' })),
     ).rejects.toMatchObject({ status: 502 });
+    // The person has the most chats open that the workspace streams.
+    fake.object.fetch.mockResolvedValue(new Response('Too many open chats', { status: 429 }));
+    await expect(
+      inW1(() => agentBackend().openEventStream({ sessionId: SESSION, after: 0, signal: new AbortController().signal, userId: 'u1' })),
+    ).rejects.toMatchObject({
+      status: 429,
+      message: 'You have too many chats open in Madison. Close some of them, and this chat goes on by itself.',
+    });
   });
 });
 

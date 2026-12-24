@@ -24,6 +24,7 @@ import { Label } from '@/components/ui/label';
 import { SavedMark } from '@/components/ui/saved-mark';
 import { Skeleton } from '@/components/ui/skeleton';
 import { WaitStatus } from '@/components/ui/wait-status';
+import { ErrorMark } from '@/components/ui/marks';
 import { cn } from '@/libs/utils/cn';
 
 import { SETUP_KEY } from '../setup/use-setup';
@@ -119,7 +120,7 @@ function CustomEndpoint({
             Save address
           </Button>
           {current ? (
-            <Button type="button" variant="ghost-danger" disabled={busy} onClick={() => void save(null)}>
+            <Button type="button" variant="ghost" disabled={busy} onClick={() => void save(null)}>
               Remove
             </Button>
           ) : null}
@@ -375,7 +376,12 @@ export function useModelPanel({ inRow = false }: { inRow?: boolean } = {}): Mode
           {agent.switchNeeds}
         </p>
       ) : null}
-      {model.canStore ? null : <p className="text-sm text-danger">Madison can store no choice: MADISON_SECRET_KEY is not set.</p>}
+      {model.canStore ? null : (
+        <p className="text-sm text-foreground">
+          <ErrorMark />
+          Madison can store no choice: MADISON_SECRET_KEY is not set.
+        </p>
+      )}
       {starting ? (
         <Callout tone="info">
           {PROVIDER_LABELS[starting]} is starting: Madison checks it first. Until then, {PROVIDER_LABELS[running]} runs.

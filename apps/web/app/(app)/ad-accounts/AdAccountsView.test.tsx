@@ -139,7 +139,7 @@ describe('the Ad accounts page', () => {
     expect(shown.getByText('Login ended')).toBeTruthy();
     // Madison cannot watch it now.
     expect(await shown.findByText('Paused')).toBeTruthy();
-    expect(shown.queryByText('The ad platform ended this login.')).toBeNull();
+    expect(shown.queryByText('Your Google Ads login has ended.')).toBeNull();
     expect(buttons(shown)).toEqual(['Reconnect Google Ads', 'More for Google Ads']);
     await userEvent.click(shown.getByRole('button', { name: 'More for Google Ads' }));
     expect(await screen.findByRole('menuitem', { name: 'Change ad account' })).toBeTruthy();
@@ -161,7 +161,7 @@ describe('the Ad accounts page', () => {
     expect(await screen.findByText('Europe/Madrid')).toBeTruthy();
     details = null;
     await act(() => client.refetchQueries({ queryKey: ACCOUNT_DETAILS_KEY }));
-    expect(await screen.findByText(/could not read the last checks/)).toBeTruthy();
+    expect(await screen.findByText(/The last checks and the spend are missing/)).toBeTruthy();
     expect(screen.getByText('Europe/Madrid')).toBeTruthy();
   });
   it('changes the ad account only after a confirm that names both and says what is lost', async () => {
@@ -229,7 +229,7 @@ describe('the Ad accounts page', () => {
   it('keeps the accounts in view when only its own details, or Zernio, do not answer', async () => {
     details = null;
     open();
-    expect(await screen.findByText(/could not read the last checks/)).toBeTruthy();
+    expect(await screen.findByText(/The last checks and the spend are missing/)).toBeTruthy();
     expect((await row('Google Ads')).getByText('Acme Shop')).toBeTruthy();
     details = [detail()];
     fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
@@ -264,9 +264,17 @@ describe('the Ad accounts page', () => {
     await row('Google Ads');
     expect(screen.queryByText(failed)).toBeNull();
   });
+  it('says that it checks, and not that Zernio gives no answer, while the first look did not wait for Zernio', async () => {
+    const checking = { state: 'unknown' as const, checking: true as const };
+    setup = { cloud: true, zernio: 'unknown', ads: [google(checking), ad('meta', checking)] };
+    open();
+    expect((await row('Google Ads')).getByText('Checking…')).toBeTruthy();
+    expect(screen.queryByText(/does not answer/)).toBeNull();
+    expect(screen.queryByRole('button', { name: /again/i })).toBeNull();
+  });
   it('says so when the ad accounts cannot be read at all', async () => {
     setup = null;
     open();
-    expect(await screen.findByText('Madison could not read your ad accounts. (Error ID: AB12CD34)')).toBeTruthy();
+    expect(await screen.findByText('Madison could not load your ad accounts. (Error ID: AB12CD34)')).toBeTruthy();
   });
 });

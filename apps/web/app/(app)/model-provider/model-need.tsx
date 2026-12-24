@@ -79,11 +79,19 @@ export function useModelNeed() {
   const dropNeed = useCallback(() => {
     for (const drop of drops.current.splice(0)) drop();
   }, []);
-  useEffect(() => dropNeed, [dropNeed]);
+  // The part of the page that asked can be gone when the refusal comes: then nothing opens over the page that the person went to.
+  const here = useRef(false);
+  useEffect(() => {
+    here.current = true;
+    return () => {
+      here.current = false;
+      dropNeed();
+    };
+  }, [dropNeed]);
   return useMemo(() => {
     const needModel = (error: unknown, then: Omit<Need, 'provider'>): boolean => {
       const needed = modelNeededOf((error as { details?: unknown } | null)?.details);
-      if (!needed || !open) return false;
+      if (!needed || !open || !here.current) return false;
       drops.current.push(open({ ...then, provider: needed.provider }));
       return true;
     };

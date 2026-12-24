@@ -234,6 +234,8 @@ describe('withStaffWorkspace until the set-up of the workspace is finished', () 
       ['/settings', '/setup?next=%2Fsettings'],
       ['/chat?conversation=a&_rsc=1', '/setup?next=%2Fchat%3Fconversation%3Da'],
       ['/app/rules', '/setup?next=%2Frules'],
+      ['/setup', '/setup'],
+      ['/setup?next=%2Frules', '/setup?next=%2Frules'],
       // What the first page gets for the set-up goes there as it is.
       ['/?connect=state', '/setup?connect=state'],
       ['/?view=chat', '/setup?next=%2F%3Fview%3Dchat'],

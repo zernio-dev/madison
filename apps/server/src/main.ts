@@ -279,6 +279,7 @@ const manager = new SessionManager(store, cfg, log, undefined, login)
 manager.codexRefused = (access) => codexLogin.refused(access)
 manager.codexWorked = (access) => codexLogin.worked(access)
 manager.codexAccessId = () => codexLogin.accessId()
+manager.codexAccessKind = () => codexLogin.accessKind()
 runtimes.attach(manager)
 
 // The provider that runs at start: its runtime starts now and is checked (runtimeCheck). One that MADISON_PROVIDER names and that

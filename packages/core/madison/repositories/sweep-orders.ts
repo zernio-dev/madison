@@ -1,5 +1,6 @@
-import { and, eq, gt, sql } from 'drizzle-orm';
+import { and, eq, gt, gte, or, sql } from 'drizzle-orm';
 import { madisonState } from '../../db/schema/madison-state';
+import { madisonSweeps } from '../../db/schema/madison-sweeps';
 import { SETUP_DONE } from '../setup/setup-done';
 import type { MadisonDb, SweepKind, SweepRow } from '../types';
 
@@ -55,7 +56,10 @@ export async function dropSweepOrders(
 /** The set-up ends with a first check. A self-hosted scheduler needs a moment to start it: for this long the page says that it runs. */
 const FIRST_CHECK_STARTS_MS = 60_000;
 
-/** The first hourly checks of an install whose set-up has just ended, as orders: a self-hosted one keeps none. */
+/**
+ * The first hourly checks of an install whose set-up has just ended, as orders: a self-hosted one keeps none. Its scheduler checks one ad
+ * account after the other, so the next one waits for as long as the one before it runs, and has a moment to start after that.
+ */
 export async function readFirstOrders(
   db: MadisonDb,
   { workspaceId, customerIds, now }: { workspaceId: string; customerIds: readonly string[]; now: Date },
@@ -67,10 +71,26 @@ export async function readFirstOrders(
       and(
         eq(madisonState.workspaceId, workspaceId),
         eq(madisonState.customerId, SETUP_DONE),
-        gt(madisonState.createdAt, new Date(now.getTime() - FIRST_CHECK_STARTS_MS)),
+        gt(madisonState.createdAt, new Date(now.getTime() - HOUR_MS)),
       ),
     );
   if (!done) return {};
+  const justNow = new Date(now.getTime() - FIRST_CHECK_STARTS_MS);
+  if (done.at <= justNow) {
+    const [before] = await db
+      .select({ id: madisonSweeps.id })
+      .from(madisonSweeps)
+      .where(
+        and(
+          eq(madisonSweeps.workspaceId, workspaceId),
+          eq(madisonSweeps.kind, 'hourly'),
+          gte(madisonSweeps.startedAt, done.at),
+          or(eq(madisonSweeps.status, 'running'), gt(madisonSweeps.finishedAt, justNow)),
+        ),
+      )
+      .limit(1);
+    if (!before) return {};
+  }
   const hour = new Date(Math.floor(done.at.getTime() / HOUR_MS) * HOUR_MS).toISOString();
   return Object.fromEntries(customerIds.map((customerId) => [orderKey('hourly', customerId), hour]));
 }

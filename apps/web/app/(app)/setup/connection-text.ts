@@ -1,5 +1,9 @@
 import type { AdsConnection, SetupStatus, ZernioKeyStatus, ZernioState } from '@madison/core/madison';
+import { ZERNIO_FOR_ALERTS } from '@madison/core/madison/setup/cloud-keys-contract';
+
 import type { PillVariant } from '@/components/ui/status-pill';
+
+import { MADISON_PLATFORM_LABELS } from '../platform';
 
 export interface StateText {
   label: string;
@@ -62,7 +66,11 @@ export function zernioText(
       help: 'Use an API key, or take ZERNIO_RULES_API_KEY out of .env and restart Madison (docker compose up -d in its folder) to connect again.',
     };
   if (key.source === 'reconnect')
-    return { label: 'Reconnect', variant: 'danger', help: 'Your Zernio login has ended. Reconnect it: your checks and settings stay.' };
+    return {
+      label: 'Reconnect',
+      variant: 'danger',
+      help: `Your Zernio login has ended: connect it again. ${ZERNIO_FOR_ALERTS}`,
+    };
   // The login is there, and Zernio gives no token for it now.
   if (key.source === 'login' && state === 'no_key') return ZERNIO_TEXT.unknown;
   if (key.needsOldSecret)
@@ -85,14 +93,14 @@ export function describeKey(key: ZernioKeyStatus | null): string | null {
   return key?.source === 'stored' ? 'API key' : null;
 }
 
-export function adsText({ state, issues }: Pick<AdsConnection, 'state' | 'issues'>): StateText {
+export function adsText({ platform, state, issues }: Pick<AdsConnection, 'platform' | 'state' | 'issues'>): StateText {
   switch (state) {
     case 'connected':
       return issues.length > 0
         ? { label: 'Needs attention', variant: 'warning', help: issues.join(' ') }
         : { label: 'Connected', variant: 'success', help: null };
     case 'reconnect':
-      return { label: 'Login ended', variant: 'danger', help: 'The ad platform ended this login.' };
+      return { label: 'Login ended', variant: 'danger', help: `Your ${MADISON_PLATFORM_LABELS[platform]} login has ended.` };
     case 'not_found':
       return { label: 'Choose again', variant: 'warning', help: 'Madison no longer reaches this ad account in Zernio.' };
     case 'not_chosen':

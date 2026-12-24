@@ -1,5 +1,5 @@
 import { consumeSweeps, type CloudSweepDeps, type MessageOutcome } from './consume';
-import type { QueueMessage, SweepMessage, SweepQueue } from './queue';
+import type { PlannedMessage, QueueMessage, SweepQueue } from './queue';
 
 // The platform's side of the cloud scheduler, kept thin: each type here is the part of a platform binding that the code
 // uses, so the Worker passes its bindings as they are. The Worker (cron, queue consumer, Workflow class) and its
@@ -7,14 +7,14 @@ import type { QueueMessage, SweepMessage, SweepQueue } from './queue';
 
 /** The producer side of a Queue binding. */
 export interface QueueBinding {
-  sendBatch(messages: Iterable<{ body: unknown; contentType?: 'json' }>): Promise<unknown>;
+  sendBatch(messages: Iterable<{ body: unknown; contentType?: 'json'; delaySeconds?: number }>): Promise<unknown>;
 }
 
 /** A Queue binding as the dispatcher's queue. The messages go as JSON, which every consumer reads. */
 export function bindingSweepQueue(binding: QueueBinding): SweepQueue {
   return {
-    async sendBatch(messages: readonly SweepMessage[]) {
-      await binding.sendBatch(messages.map((body) => ({ body, contentType: 'json' as const })));
+    async sendBatch(messages: readonly PlannedMessage[]) {
+      await binding.sendBatch(messages.map(({ message, delaySeconds }) => ({ body: message, contentType: 'json' as const, delaySeconds })));
     },
   };
 }

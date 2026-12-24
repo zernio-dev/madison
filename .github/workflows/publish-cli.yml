@@ -89,6 +89,7 @@ jobs:
           # It has the hashes of the files of this release (apps/cli/release-files.mjs).
           tar -xzOf "zernio-madison-$VERSION.tgz" package/src/release-files.json | jq -e --arg version "$VERSION" '.version == $version and (.files | has("compose.yaml") and has("scripts/setup"))' ||
             { echo "::error::The packed package does not have the hashes of the release $VERSION"; exit 1; }
+          tar -tzf "zernio-madison-$VERSION.tgz" | grep -Fxq package/LICENSE || { echo "::error::The packed package has no LICENSE"; exit 1; }
           tarball="file:$home/zernio-madison-$VERSION.tgz"
           said=$(HOME="$home" npm_config_cache="$home/.npm" npx --yes "$tarball" --version)
           [ "$said" = "$VERSION" ] || { echo "::error::The packed package says $said, and the release is $VERSION"; exit 1; }

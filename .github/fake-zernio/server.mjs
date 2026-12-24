@@ -81,7 +81,7 @@ function write({ method, pathname, text }) {
  *   delayMs      Every answer waits this long first.
  *   connections  [{ id, platform: 'googleads' | 'metaads', displayName, needsReconnect }]. Not set: the two of the compose check.
  *   adAccounts   { "<connection id>": [{ id, name, businessName, currency, timezone }] }. Not set: one for each of the two.
- *   connectLogin 'connected' (the first value) | 'denied': how the fake's sign-in page (`/__login/<id>`, opened by the person's browser) ends. A
+ *   connectLogin 'connected' (the first value) | 'denied' | { code, message }, a failure with that code: how the fake's sign-in page (`/__login/<id>`, opened by the person's browser) ends. A
  *                connected one adds a new connection with one ad account, and sends the browser back to the `redirectUrl` that Madison gave.
  *   nextConnects [{ delayMs?, status?, code?, message?, details? }]: the next answers of `POST /v2/connections`, each used once. One with a
  *                `status` is a refusal in the error shape of v2; one without only waits `delayMs` and then opens the login. Not set: none.
@@ -246,7 +246,8 @@ function startLogin(text) {
   ];
 }
 
-const LOGIN_DENIED = { code: 'access_denied', message: 'You did not allow the ad platform to share the ad accounts' };
+/** As Zernio has it for Google Ads: the word of Google is in the message. */
+const LOGIN_DENIED = { code: 'google_ads_auth_failed', message: 'access_denied' };
 
 function readLogin(id) {
   const login = logins.get(id);
@@ -279,10 +280,11 @@ function finishLogin(id) {
   if (refused) {
     Object.assign(login, { status: 'failed', error: refused.error });
     for (const [name, value] of Object.entries({ ...refused.params, platform: login.platform })) back.searchParams.set(name, value);
-  } else if (scenario.connectLogin === 'denied') {
-    Object.assign(login, { status: 'failed', error: LOGIN_DENIED });
-    back.searchParams.set('error', LOGIN_DENIED.code);
-    back.searchParams.set('error_message', LOGIN_DENIED.message);
+  } else if (scenario.connectLogin !== 'connected') {
+    const error = scenario.connectLogin === 'denied' ? LOGIN_DENIED : scenario.connectLogin;
+    Object.assign(login, { status: 'failed', error });
+    back.searchParams.set('error', error.code);
+    back.searchParams.set('error_message', error.message);
   } else {
     const connections = connectionsNow();
     const accountId = objectId(0xc0 + connections.length);

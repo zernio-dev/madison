@@ -6,7 +6,7 @@ import {
   type ConnectOutcome,
   type ConnectReturn,
   type MissingAdAccounts,
-  type PaymentWords,
+  type RefusalWords,
   type ZernioPage,
   zernioPageOf,
 } from '@madison/core/madison/setup/connect-contract';
@@ -38,9 +38,8 @@ export class ListsAreBusy extends Error {}
 export async function listAdAccounts(platform: MadisonPlatform): Promise<{ adAccounts: AdAccountChoice[]; missing?: MissingAdAccounts }> {
   const response = await timedFetch(`${API}/ad-accounts?platform=${platform}`, { cache: 'no-store' });
   leaveWhenSignedOut(response);
-  if (response.ok) return response.json();
-  const { message, details } = await failedRequest(response);
-  throw (details as { reason?: string } | undefined)?.reason === LISTS_ARE_BUSY ? new ListsAreBusy(message) : new Error(message);
+  if (!response.ok) throw await refusalOf(response);
+  return response.json();
 }
 export const forgetAdAccount = (platform: MadisonPlatform) => deleteJson<Saved>(`${API}/ad-accounts?platform=${platform}`);
 
@@ -57,6 +56,14 @@ export class DoInZernioFirst extends Error {
   }
 }
 
+async function refusalOf(response: Response, options?: { writes: boolean }): Promise<Error> {
+  const { message, details } = await failedRequest(response, options);
+  const { zernioPage, reason } = (details ?? {}) as { zernioPage?: unknown; reason?: unknown };
+  if (reason === LISTS_ARE_BUSY) return new ListsAreBusy(message);
+  const page = zernioPageOf(zernioPage);
+  return page ? new DoInZernioFirst(message, page) : new Error(message);
+}
+
 /** Zernio's own page for the login of an ad platform; it sends the person back to this page of Madison. */
 export async function startConnect(platform: MadisonPlatform, from: ConnectReturn): Promise<{ url: string; state: string }> {
   const response = await timedFetch(`${API}/connect`, {
@@ -68,25 +75,29 @@ export async function startConnect(platform: MadisonPlatform, from: ConnectRetur
   });
   leaveWhenSignedOut(response);
   if (response.ok) return (await response.json()) as { url: string; state: string };
-  const { message, details } = await failedRequest(response, { writes: true });
-  const page = zernioPageOf((details as { zernioPage?: unknown } | null | undefined)?.zernioPage);
-  throw page ? new DoInZernioFirst(message, page) : new Error(message);
+  throw await refusalOf(response, { writes: true });
 }
 
-/** How a login that this page started has ended; null for a state that this Madison does not know. `words`: what the way back said of a refusal. */
+/**
+ * How a login that this page started has ended; null for a state that this Madison does not know. `words`: what the way back said of a
+ * refusal. `last`: the page does not ask again, so the server logs that there was no result.
+ */
 export async function readConnect(
   state: string,
-  { reason, canAddCard }: PaymentWords = {},
+  { reason, canAddCard, loginReason }: RefusalWords = {},
+  last = false,
 ): Promise<(ConnectOutcome & { platform: MadisonPlatform }) | null> {
   const query = new URLSearchParams({
     state,
     ...(reason ? { reason } : {}),
     ...(canAddCard === undefined ? {} : { can_add_card: String(canAddCard) }),
+    ...(loginReason ? { error_reason: loginReason } : {}),
+    ...(last ? { last: '1' } : {}),
   });
   const response = await timedFetch(`${API}/connect?${query}`, { cache: 'no-store', limitMs: CONNECT_LIMIT_MS });
   leaveWhenSignedOut(response);
   if (response.status === 404) return null;
-  if (!response.ok) throw new Error(await readError(response, 'Try again.'));
+  if (!response.ok) throw await refusalOf(response);
   return (await response.json()) as ConnectOutcome & { platform: MadisonPlatform };
 }
 

@@ -82,7 +82,8 @@ export class StaffDatabaseError extends Error {
 
 /**
  * The staff login of a hosted Madison (`HYPERDRIVE_STAFF` on Workers, `MADISON_STAFF_DATABASE_URL` on a server): a Postgres login that is no member of
- * `madison_tenant`, so it reads every workspace's rows. For staff code only: the admin page and the kill switch. It
+ * `madison_tenant`, so it reads every workspace's rows. For staff code only: the admin page, the kill switch
+ * and one yes or no about rules of two workspaces (repositories/own-rules.repository.ts). It
  * throws when the variable is not set, when the login is held by row-level security (a held login would read no row, and
  * the kill switch would then never see any spend), or when it is a superuser (a login that can change the schema has no
  * place in the web app). The check runs again at most every minute, so a later GRANT counts.

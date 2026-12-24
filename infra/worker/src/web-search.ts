@@ -8,6 +8,9 @@
 
 /** The one tool type allowed: Anthropic's basic web search. Newer versions run code at Anthropic and stay refused. */
 export const WEB_SEARCH_TYPE = 'web_search_20250305';
+/** For the model, which goes on. The person sees a search like any other step (workspace.ts reads these words). */
+export const SEARCHES_USED =
+  'Madison allows a set number of web searches in one answer, and this answer used them all. This is no error: go on with what you found, and read pages with web_fetch.';
 /** Its fields, as Anthropic documents them; any other is refused. */
 const WEB_SEARCH_FIELDS = new Set(['type', 'name', 'max_uses', 'allowed_domains', 'blocked_domains', 'user_location', 'cache_control']);
 

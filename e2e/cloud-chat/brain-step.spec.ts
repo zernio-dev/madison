@@ -5,12 +5,13 @@ import { fake, usual } from '../lib/fake';
 import { readOnBrainMap, storyStep } from '../lib/flow';
 import { fakeTurnstile, type Person } from '../lib/google';
 import { shot } from '../lib/ui';
-import { invite, openApp, skipSetup, sql, walkToBrainStep, workspaceOf } from './people';
+import { invite, openApp, setCaps, skipSetup, sql, walkToBrainStep, workspaceOf } from './people';
 
 // The Brain step of the set-up in the hosted Madison, "From a website", as its people meet it: a new owner walks to it, Madison reads the
 // site (the fake Internet's shop.example) with web_fetch in a sandbox, the files wait in the step, and one button publishes them.
 // The fake model writes them only when the company-brain skill, Madison's guidelines and the cloud's note reached it, and only with what
-// the page said (.github/fake-model/server.mjs, cloudBrainStep). One sandbox a workspace, as in cloud-chat.spec.ts: so two owners.
+// the page said (.github/fake-model/server.mjs, cloudBrainStep).
+// A workspace builds more than once here: start.sh has what that needs.
 test.describe.configure({ mode: 'serial' });
 
 const IRIS: Person = { sub: 'g-iris', email: 'iris@example.org', email_verified: true, name: 'Iris Example' };
@@ -345,6 +346,104 @@ test('a site whose name points to a private address: Madison says so, and the st
   expect((await forgotten).status()).toBe(200);
   await page.reload();
   await expect(step.getByLabel('Website')).toHaveValue('inside.example', { timeout: 60_000 });
+});
+
+const NOT_FINISHED = 'Madison could not finish your brain.';
+const NO_CREDIT = /Your Anthropic account has no credit left\./;
+const DAILY_LIMIT = /You reached Madison's daily limit/;
+const NO_FEATURE = /Your Anthropic organization does not allow a feature that Madison needs\./;
+const REFUSED_KEY = /Anthropic refused your key\./;
+/** The gateway of the model reads the caps of a workspace again after this time (ROW_FRESH_MS, infra/worker/src/run-limits.ts). */
+const CAPS_ARE_READ = 31_000;
+
+test('a build that the provider refuses: the step says why, and it can be skipped', async ({ page }) => {
+  test.setTimeout(6 * 60_000);
+  await openApp(page, VERA);
+  await page.goto('/setup');
+  const step = brainStep(page);
+  await build(page, 'shop.example/refused-key');
+  await expect(step.getByRole('status')).toHaveText(NOT_FINISHED, { timeout: 180_000 });
+  await expect(step.getByText(REFUSED_KEY)).toBeVisible();
+  await expect(step.getByRole('button', { name: 'Try again' })).toBeVisible();
+  await expect(step.getByRole('button', { name: 'Continue', exact: true })).toHaveCount(0);
+  await shot(page, 'brain-14-refused-key');
+
+  await step.getByRole('button', { name: 'Start over' }).click();
+  await build(page, 'shop.example/no-credit-then-feature');
+  await expect(step.getByText(NO_CREDIT)).toBeVisible({ timeout: 180_000 });
+  await expect(step.getByRole('status')).toHaveText(NOT_FINISHED);
+  await shot(page, 'brain-15-no-credit');
+  await step.getByRole('button', { name: 'Skip', exact: true }).click();
+  await expect(storyStep(page, 3)).toBeVisible({ timeout: 60_000 });
+});
+
+test('after the set-up, the Brain page says why the build failed, and starts it again', async ({ page }) => {
+  test.setTimeout(8 * 60_000);
+  skipSetup(VERA);
+  await openApp(page, VERA);
+  await page.goto('/brain');
+  await expect(page.getByText(NOT_FINISHED)).toBeVisible({ timeout: 60_000 });
+  await expect(page.getByText(NO_CREDIT)).toBeVisible();
+  await shot(page, 'brain-16-no-credit-brain-page');
+  // The chat of that build has the same way on, under the message that failed.
+  const failedChat = sql(
+    `SELECT id FROM madison_chat_sessions WHERE workspace_id = '${workspaceOf(VERA)}' ORDER BY created_at DESC LIMIT 1`,
+  );
+  await page.goto(`/chat?conversation=${failedChat}`);
+  await expect(page.getByText(NO_CREDIT)).toBeVisible({ timeout: 60_000 });
+  await expect(page.getByRole('button', { name: 'Try again', exact: true })).toBeVisible();
+  await shot(page, 'chat-again-1-failed-answer');
+  await page.goto('/brain');
+  await expect(page.getByText(NO_CREDIT)).toBeVisible({ timeout: 60_000 });
+
+  // Madison refuses to start: the page says it, and the bar keeps the reason of the build.
+  setCaps(workspaceOf(VERA), { modelTokensPerDay: 1 });
+  await page.waitForTimeout(CAPS_ARE_READ);
+  await page.getByRole('button', { name: 'Try again' }).click();
+  await expect(page.getByText(DAILY_LIMIT)).toBeVisible({ timeout: 180_000 });
+  await expect(page.getByText(NO_CREDIT)).toBeVisible();
+  await shot(page, 'brain-17-daily-limit-brain-page');
+
+  // It fails again, for another reason: the new one comes to the bar by itself.
+  setCaps(workspaceOf(VERA), {});
+  await page.waitForTimeout(CAPS_ARE_READ);
+  await page.getByRole('button', { name: 'Try again' }).click();
+  await expect(page.getByText(NO_FEATURE)).toBeVisible({ timeout: 180_000 });
+  await expect(page.getByText(NO_CREDIT)).toHaveCount(0);
+  await shot(page, 'brain-21-other-reason-brain-page');
+  await page.getByRole('button', { name: 'Try again' }).click();
+  await expect(page.getByText(NOT_FINISHED)).toHaveCount(0, { timeout: 60_000 });
+  await expect(page.getByText('2 brain files wait to be published.')).toBeVisible({ timeout: 180_000 });
+  await shot(page, 'brain-18-files-wait-brain-page');
+});
+
+test('a build that fails after its first file: the step says it beside the files, and Try again writes the rest', async ({ page }) => {
+  test.setTimeout(8 * 60_000);
+  await openApp(page, VERA);
+  // The step was skipped before.
+  await page.goto('/setup?step=brain');
+  const step = brainStep(page);
+  await step.getByRole('button', { name: 'Start over' }).click({ timeout: 60_000 });
+  await build(page, 'shop.example/no-credit-later');
+  await expect(step.getByText(NO_CREDIT)).toBeVisible({ timeout: 180_000 });
+  await expect(step.getByRole('status')).toHaveText(NOT_FINISHED);
+  await expect(stagedList(page)).toContainText(COMPANY_FILE);
+  await expect(step.getByRole('button', { name: 'Publish to the brain' })).toBeVisible();
+  await expect(step.getByRole('button', { name: 'Continue without publishing' })).toBeVisible();
+  await shot(page, 'brain-19-no-credit-with-files');
+
+  setCaps(workspaceOf(VERA), { modelTokensPerDay: 1 });
+  await page.waitForTimeout(CAPS_ARE_READ);
+  await step.getByRole('button', { name: 'Try again' }).click();
+  await expect(step.getByText(DAILY_LIMIT)).toBeVisible({ timeout: 180_000 });
+  await shot(page, 'brain-20-daily-limit-with-files');
+
+  setCaps(workspaceOf(VERA), {});
+  await page.waitForTimeout(CAPS_ARE_READ);
+  await step.getByRole('button', { name: 'Try again' }).click();
+  await expect(step.getByRole('status')).toHaveText('Madison wrote 2 brain files. Publish them to use them.', { timeout: 180_000 });
+  await expect(step.getByText(DAILY_LIMIT)).toHaveCount(0);
+  await expect(stagedList(page)).toContainText('CLAUDE.md');
 });
 
 /** What the map shows of its files: how many there are, how many are not whole inside its frame, and how many the legend lies over. */

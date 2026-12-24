@@ -14,7 +14,7 @@ import { ModelPanel } from './ModelPanel';
 
 /**
  * Over Monitoring while Madison has no model: the checks run, and its reviews wait. A member of a hosted workspace learns who adds one.
- * A hosted workspace that cannot reach Zernio hears of that first (CloudKeysNotice), so there is one bar at a time.
+ * A key of Zernio that is missing or refused is said first (CloudKeysNotice, SetupBanner), so there is one bar at a time.
  */
 export function ModelNotice() {
   const { data: setup } = useSetup();
@@ -22,7 +22,8 @@ export function ModelNotice() {
   const { data: keys } = useCloudKeys({ enabled: none && setup.cloud === true });
   const [open, setOpen] = useState(false);
   const close = useCallback(() => setOpen(false), []);
-  const shown = none && (!setup.cloud || (keys !== undefined && hasZernioAccess(keys)));
+  const hasZernio = setup?.cloud ? keys !== undefined && hasZernioAccess(keys) : setup?.zernio !== 'no_key';
+  const shown = none && setup.zernio !== 'wrong_key' && hasZernio;
   const adds = !setup?.cloud || keys?.canChange === true;
   // The panel stays while it is open, also when one look at the agent service fails: a key that is half typed must not go away.
   return (

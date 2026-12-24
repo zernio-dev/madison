@@ -40,6 +40,14 @@ describe('useSetup', () => {
     expect(await looksIn(10 * MINUTE)).toBeLessThanOrEqual(2);
   });
 
+  it('looks as seldom as ever while there is no model: the person can go on without one', async () => {
+    fetchMock.mockImplementation(async () => Response.json({ attention: false, modelNone: true }));
+    open({ showsSteps: true });
+    await looksIn(1000);
+    expect(await looksIn(10 * MINUTE)).toBeLessThanOrEqual(2);
+    fetchMock.mockImplementation(async () => Response.json({ attention: false }));
+  });
+
   it('looks again when the person clicks back into the window, only where the steps show', async () => {
     const back = () => looksIn(1000, () => window.dispatchEvent(new Event('focus')));
     open({ showsSteps: true });

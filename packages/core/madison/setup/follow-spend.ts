@@ -94,7 +94,7 @@ async function hasLiveAlert(api: Pick<ZernioApi, 'get'>, ruleId: string): Promis
 
 /** What a person can set on a rule and Madison never does: with any of it, the rule is a person's. */
 const own = z.unknown().optional();
-const nowSchema = z.object({
+export const ruleNowSchema = z.object({
   rule: storedRuleSchema.and(
     z.object({
       campaignIds: own,
@@ -106,6 +106,8 @@ const nowSchema = z.object({
   ),
 });
 const isSet = (value: unknown): boolean => (Array.isArray(value) ? value.length > 0 : value !== null && value !== undefined);
+export const hasPartOfPerson = ({ campaignIds, groups, schedule }: z.infer<typeof ruleNowSchema>['rule']): boolean =>
+  [campaignIds, groups, schedule.quietHours, schedule.startsAt, schedule.endsAt].some(isSet);
 
 /**
  * Zernio lists alerts from a copy of its database that can be half a minute behind, and a check may take some minutes. An alert of a check
@@ -126,12 +128,11 @@ type Move = 'moved' | 'left' | 'waits' | 'soon' | 'both';
  */
 async function moveLimits({ api, step, mark, now }: { api: ZernioApi; step: Step; mark: string; now: () => number }): Promise<Move> {
   const path = `/api/v1/ads/rules/${step.ruleId}`;
-  const { rule } = await api.get(path, {}, nowSchema);
-  const { campaignIds, groups, schedule } = rule;
+  const { rule } = await api.get(path, {}, ruleNowSchema);
   // A person changed it since the plan, or in a part that the plan does not read. Or another part of it is older than this version of
   // Madison: an owner's save brings that up to date, and asks first.
   if (markOf(rule) !== mark || !changesMoneyOnly(rule, step)) return 'left';
-  if ([campaignIds, groups, schedule.quietHours, schedule.startsAt, schedule.endsAt].some(isSet)) return 'left';
+  if (hasPartOfPerson(rule)) return 'left';
   if (await hasLiveAlert(api, step.ruleId)) return 'waits';
   if (rule.lastRunAt && now() - Date.parse(rule.lastRunAt) < LAST_CHECK_MS) return 'soon';
   if (rule.nextRunAt && Date.parse(rule.nextRunAt) - now() < NEXT_CHECK_MS) return 'soon';
@@ -214,6 +215,17 @@ function nextSpend({
   return Math.abs(measured - stored) / stored > MIN_MOVE ? measured : null;
 }
 
+/** One save at a time has the alerts of a workspace. Two daily checks of a workspace can end together, so the second one waits for its turn. */
+const CLAIM_TRIES = 12;
+const CLAIM_WAIT_MS = 10_000;
+async function claimInTurn(db: MadisonDb, workspaceId: string, waitUntil: Date | null): Promise<string | null> {
+  for (let tries = 1; ; tries += 1) {
+    const until = await claimCheckSave(db, { workspaceId, now: new Date(), holdMs: HOLD_MS });
+    if (until || tries === CLAIM_TRIES || (waitUntil && Date.now() + CLAIM_WAIT_MS > waitUntil.getTime())) return until;
+    await new Promise<void>((resolve) => setTimeout(resolve, CLAIM_WAIT_MS));
+  }
+}
+
 /**
  * After the daily check of an ad account: takes `measured` as its usual spend when it is another one, and moves the limits of Madison's
  * alerts, also of the ones that waited for an open alert to end. Runs in the workspace of a hosted Madison; elsewhere it does nothing.
@@ -224,12 +236,15 @@ export async function followSpend({
   customerId,
   measured,
   now,
+  waitUntil = null,
 }: {
   db: MadisonDb;
   customerId: string;
   /** What the account usually spends (usual-spend.ts); null when its numbers do not say it. */
   measured: number | null;
   now: Date;
+  /** The message that calls this has no time to wait for another save after this moment. */
+  waitUntil?: Date | null;
 }): Promise<{ again: boolean }> {
   const nothing = { again: false };
   if (!cloudMode()) return nothing;
@@ -252,8 +267,6 @@ export async function followSpend({
     logger.info('[usual spend] waits: some alerts are behind the settings', { customerId });
     return nothing;
   }
-  const row = await findRulesSetup(db, config);
-  if (row?.lockedUntil && row.lockedUntil > now) return nothing;
   await requireActiveWorkspace();
   const why = await readOnlyReason();
   if (why) {
@@ -261,10 +274,15 @@ export async function followSpend({
     return nothing;
   }
 
-  let until = await claimCheckSave(db, { workspaceId, now: new Date(), holdMs: HOLD_MS });
-  if (!until) return nothing;
+  let until = await claimInTurn(db, workspaceId, waitUntil);
+  if (!until) {
+    logger.warn('[usual spend] not changed: another save has the alerts of the workspace', { customerId });
+    return nothing;
+  }
   let written: Record<string, string[]> | null = null;
   try {
+    const row = await findRulesSetup(db, config);
+    if (row?.lockedUntil && row.lockedUntil > now) return nothing;
     const { config: after } = await settingsNow(withSpend(customerId, amount));
     // Between the first read and the hold, another save can have ended.
     const [again, held] = [await settingsNow(), await readCheckSave(db, workspaceId)];

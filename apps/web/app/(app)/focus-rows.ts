@@ -87,17 +87,18 @@ export function focusRows({ problems, reports }: { problems: Problem[]; reports:
     );
   const proposals = latestReports(reports).flatMap((item) =>
     item.actions
-      .filter((action) => !covered(item, action.target))
-      .map((action): FocusRow => ({
+      .map((action, index): FocusRow => ({
         type: 'report',
-        id: `${item.id}:${action.label}`,
+        // Two actions of a report can have the same label.
+        id: `${item.id}:${index}`,
         platform: item.platform,
         subject: action.target,
         title: action.action,
         why: action.rationale,
         at: item.publishedAt,
         item,
-      })),
+      }))
+      .filter(({ subject }) => !covered(item, subject ?? '')),
   );
   return [...signals, ...proposals];
 }

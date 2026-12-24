@@ -1,12 +1,12 @@
 // @vitest-environment jsdom
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import type { FeedResponse, LiveCount, Problem, StreamEntry } from '@madison/core/madison';
 
 vi.mock('next/navigation', () => ({ useRouter: () => ({ push: vi.fn() }) }));
-vi.mock('@/components/ui/sonner', () => ({ toast: { success: vi.fn(), error: vi.fn() } }));
+vi.mock('@/components/ui/sonner', () => ({ toast: { success: vi.fn(), info: vi.fn(), error: vi.fn() } }));
 
 import { toast } from '@/components/ui/sonner';
 import { MadisonDashboard } from './MadisonDashboard';
@@ -49,6 +49,8 @@ const FINE: FeedResponse = {
     currency: 'EUR',
     timeZone: 'Europe/Madrid',
     campaignsWatched: 3,
+    firstCheck: 'done' as const,
+    running: [],
   })),
   timeZone: 'Europe/Madrid',
   currency: 'EUR',
@@ -190,6 +192,92 @@ describe('the actions beside the ring', () => {
   });
 });
 
+describe('an action of a daily report', () => {
+  const reportOf = ({ id, platform, builtAt }: { id: string; platform: 'google' | 'meta'; builtAt: string }) =>
+    ({
+      type: 'report',
+      id,
+      at: builtAt,
+      kind: 'brief',
+      entry: {
+        id,
+        platform,
+        currency: 'EUR',
+        builtAt,
+        report: { kind: 'daily', date: '2026-10-11' },
+        figures: null,
+        kpis: null,
+        writeUp: 'written',
+        campaign: { id: 'c1', name: `${platform} only` },
+        item: {
+          id: `item-${id}`,
+          platform,
+          kind: 'brief',
+          title: `What happened on ${platform}`,
+          body: `The read of ${platform}`,
+          findingIds: [],
+          dismissedAt: null,
+          publishedAt: builtAt,
+          writeup: null,
+          // Madison can give two actions the same label.
+          actions: ['first', 'second'].map((nth) => ({
+            label: 'Bids',
+            action: `Raise the ${nth} bid on ${platform}`,
+            target: `${nth} on ${platform}`,
+            rationale: 'It sells.',
+          })),
+        },
+      },
+    }) as unknown as StreamEntry;
+  const items = [
+    reportOf({ id: 'g', platform: 'google', builtAt: '2026-10-13T06:20:00.000Z' }),
+    reportOf({ id: 'm', platform: 'meta', builtAt: '2026-10-13T06:10:00.000Z' }),
+  ];
+  const openReports = () =>
+    screen
+      .getAllByRole('button', { name: /Daily report/, expanded: true })
+      .map(({ textContent }) => /google|meta/.exec(textContent ?? '')?.[0]);
+
+  it('has a row for each, and opens its own report, again after that one was folded', async () => {
+    const scrolled = vi.spyOn(Element.prototype, 'scrollIntoView');
+    show((url) =>
+      url.pathname === '/api/stream' && !url.searchParams.has('showCleared') ? Response.json({ items, total: 2 }) : undefined,
+    );
+    expect(await screen.findAllByRole('button', { name: /^Raise the (first|second) bid on (google|meta)$/ })).toHaveLength(4);
+    // On its own, the feed opens the newest.
+    await waitFor(() => expect(openReports()).toEqual(['google']));
+    await userEvent.click(screen.getByRole('button', { name: 'Raise the second bid on meta' }));
+    await waitFor(() => expect(openReports()).toEqual(['meta']));
+    expect(scrolled.mock.contexts.some((element) => (element as Element).textContent?.includes('The read of meta'))).toBe(true);
+    await userEvent.click(screen.getByRole('button', { name: /Daily report.*meta only/, expanded: true }));
+    await userEvent.click(screen.getByRole('button', { name: 'Raise the first bid on meta' }));
+    await waitFor(() => expect(openReports()).toEqual(['meta']));
+    scrolled.mockRestore();
+  });
+});
+
+describe('a review of an open problem', () => {
+  it('is read every few seconds, not once a minute', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      const matching: LiveCount[] = [{ checkKey: 'spend-pace', severity: 'critical', state: 'open', count: 1 }];
+      let asked: Problem['reviewRequest'] = { status: 'running', error: null, finishedAt: null };
+      show((url) =>
+        url.pathname === '/api/problems'
+          ? Response.json({ items: [critical({ reviewRequest: asked })], total: 1, live: matching, matching })
+          : undefined,
+      );
+      fireEvent.click(await screen.findByRole('button', { name: 'Spend is three times the usual' }));
+      expect(await screen.findByRole('button', { name: 'Reviewing...' })).toBeTruthy();
+      asked = { status: 'done', error: null, finishedAt: '2026-10-13T08:12:00.000Z' };
+      await vi.advanceTimersByTimeAsync(6_000);
+      expect(await screen.findByRole('button', { name: 'Review' })).toBeTruthy();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
+
 describe('the problems by check beside the feed', () => {
   it('lists the problems of a check in Signals', async () => {
     const matching: LiveCount[] = [{ checkKey: 'spend-pace', severity: 'critical', state: 'open', count: 2 }];
@@ -253,11 +341,12 @@ describe('a check by hand', () => {
       hadResults: firstCheck === 'done',
       kinds: { ...FINE.status.kinds, hourly: { ...kind, last, running } },
     },
+    accounts: FINE.accounts.map((account) => ({ ...account, firstCheck, running: running ? ['hourly'] : [] })),
   });
   const openRuns = async () => userEvent.click(await screen.findByRole('tab', { name: 'Runs' }));
   const runHourly = { name: 'Run the hourly checks now' };
 
-  it('shows the check that ended just before the press, with its time and what it found, and no error', async () => {
+  it('says of a check that ended before the press that it ran already, with its time and what it found', async () => {
     const pressed: string[] = [];
     show((url) => {
       if (url.pathname === '/api/feed') return Response.json(feedOf(ENDED, false));
@@ -267,11 +356,12 @@ describe('a check by hand', () => {
     });
     await openRuns();
     await userEvent.click(await screen.findByRole('button', runHourly));
-    await waitFor(() => expect(toast.success).toHaveBeenCalledTimes(1));
-    expect(vi.mocked(toast.success).mock.calls[0]).toEqual([
-      expect.stringMatching(/^The hourly check ended .*\d\d:01.*\.$/),
+    await waitFor(() => expect(toast.info).toHaveBeenCalledTimes(1));
+    expect(vi.mocked(toast.info).mock.calls[0]).toEqual([
+      expect.stringMatching(/^The hourly check ran already\. It ended .*\d\d:01.*\.$/),
       { description: '2 new problems' },
     ]);
+    expect(toast.success).not.toHaveBeenCalled();
     expect(pressed).toHaveLength(1);
     expect(screen.queryByRole('alert')).toBeNull();
     expect(await screen.findByRole('button', runHourly)).toBeTruthy();
@@ -329,7 +419,8 @@ describe('a check by hand', () => {
     feed.status.kinds.hourly.nextAt = '2026-10-13T09:00:00.000Z';
     show((url) => (url.pathname === '/api/feed' ? Response.json(feed) : undefined));
     expect(await heading(title)).toBeTruthy();
-    expect(screen.getByText(/^The next check is at \d\d:00\.$/)).toBeTruthy();
+    expect(screen.getByText(state === 'failed' ? /^Madison tries again at \d\d:00\.$/ : /^The next check is at \d\d:00\.$/)).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Run check' })).toBeNull();
     expect(await screen.findByText('No results yet.')).toBeTruthy();
     expect(screen.queryByTestId('ring-middle')).toBeNull();
     expect(screen.queryByText('Nothing to fix right now.')).toBeNull();
@@ -364,11 +455,158 @@ describe('a check by hand', () => {
     show((url) => (url.pathname === '/api/sweep' ? Response.json(answers.shift()) : undefined));
     await openRuns();
     await userEvent.click(await screen.findByRole('button', runHourly));
-    expect(await screen.findByText('The hourly check could not read any data. The next one runs by itself.')).toBeTruthy();
+    // No hourly check is planned here, so nothing is said of a next one.
+    expect((await screen.findByRole('alert')).textContent).toBe('The hourly check got no data from Zernio.Try again');
     expect(toast.success).not.toHaveBeenCalled();
-    await userEvent.click(await screen.findByRole('button', runHourly));
+    await userEvent.click(screen.getByRole('button', { name: 'Try again' }));
     await waitFor(() => expect(toast.success).toHaveBeenCalledTimes(1));
     expect(vi.mocked(toast.success).mock.calls[0]![1]).toEqual({ description: undefined });
+  });
+});
+
+describe('a check by hand that starts none', () => {
+  const refuse = (message: string, reason: string) => (url: URL) =>
+    url.pathname === '/api/sweep' ? Response.json({ error: message, details: { reason } }, { status: 409 }) : undefined;
+  const press = async () => {
+    await userEvent.click(await screen.findByRole('tab', { name: 'Runs' }));
+    await userEvent.click(await screen.findByRole('button', { name: 'Run the hourly checks now' }));
+  };
+  const alertText = () => screen.queryAllByRole('alert').map(({ textContent }) => textContent);
+
+  it('says that it ran often enough, and not as an error', async () => {
+    show(refuse('This check ran twice in the last 20 hours. The next one starts by itself at 2099-12-22 06:00 UTC.', 'ran-enough'));
+    await press();
+    expect(await screen.findByText(/^This check ran twice in the last 20 hours\. The next one starts by itself on /)).toBeTruthy();
+    expect(alertText()).toEqual([]);
+  });
+
+  it('says nothing of an error when one runs already', async () => {
+    show(refuse('The hourly check is running.', 'runs'));
+    await press();
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Run the hourly checks now' })).toBeTruthy());
+    expect(alertText()).toEqual([]);
+    expect(screen.queryByText('The hourly check is running.')).toBeNull();
+  });
+
+  it.each([
+    ['no-account', 'Madison has no ad account to check. Choose one.', 'Choose ad account', '/ad-accounts'],
+    ['no-key', 'The daily check needs an AI key: Madison writes a review with it.', 'Add AI key', '/settings#keys'],
+  ])('has the way to what is missing: %s', async (reason, message, button, href) => {
+    show(refuse(message, reason));
+    await press();
+    expect(await screen.findByText(message)).toBeTruthy();
+    expect(screen.getByRole('link', { name: button }).getAttribute('href')).toBe(href);
+    expect(alertText()).toEqual([]);
+  });
+
+  it('tells a member of a hosted workspace who does it, and has no button for them', async () => {
+    const refused = refuse('Madison has no ad account to check. Choose one.', 'no-account');
+    show(
+      (url) => (url.pathname === '/api/workspace/members' ? Response.json({ you: 'member', members: [] }) : refused(url)),
+      undefined,
+      true,
+    );
+    await press();
+    expect(await screen.findByText('Madison has no ad account to check. An owner of the workspace connects one.')).toBeTruthy();
+    expect(screen.queryByRole('link', { name: 'Choose ad account' })).toBeNull();
+  });
+
+  it('starts one check for two presses at the same time', async () => {
+    show((url) => (url.pathname === '/api/sweep' ? Response.json({ accounts: [{ status: 'ok', counts: { opened: 0 } }] }) : undefined));
+    await userEvent.click(await screen.findByRole('tab', { name: 'Runs' }));
+    const button = await screen.findByRole('button', { name: 'Run the hourly checks now' });
+    act(() => {
+      button.click();
+      button.click();
+    });
+    await waitFor(() => expect(toast.success).toHaveBeenCalled());
+    expect(vi.mocked(fetch).mock.calls.filter(([url]) => String(url) === '/api/sweep')).toHaveLength(1);
+  });
+
+  it('offers no check from the top of the page while the ad accounts are switched off', async () => {
+    const accounts = FINE.accounts.map((account) => ({ ...account, firstCheck: 'off' as const }));
+    const feed = { ...FINE, accounts, status: { ...FINE.status, firstCheck: 'failed' as const, hadResults: false } };
+    show(at('/api/feed', feed));
+    expect(await heading('Your first check did not finish')).toBeTruthy();
+    expect(screen.getByText('These ad accounts are switched off in Madison.')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Run check' })).toBeNull();
+  });
+
+  it('runs the first check again from the top of the page while no other one is planned', async () => {
+    const feed = { ...FINE, status: { ...FINE.status, firstCheck: 'failed' as const, hadResults: false } };
+    show((url) =>
+      url.pathname === '/api/feed'
+        ? Response.json(feed)
+        : url.pathname === '/api/sweep'
+          ? Response.json({ accounts: [{ status: 'ok', counts: { opened: 0 } }] })
+          : undefined,
+    );
+    expect(await heading('Your first check did not finish')).toBeTruthy();
+    expect(screen.getByText('Run a check to try again.')).toBeTruthy();
+    await userEvent.click(screen.getByRole('button', { name: 'Run check' }));
+    await waitFor(() => expect(vi.mocked(fetch).mock.calls.some(([url]) => String(url) === '/api/sweep')).toBe(true));
+  });
+});
+
+describe('two ad accounts, with a good check of one', () => {
+  type Of = Partial<FeedResponse['accounts'][number]>;
+  /** The feed of both, as the server joins them: Google was checked, and `meta` is the other one. */
+  const feedWith = (
+    meta: Of,
+    { google = {}, ...over }: { google?: Of } & Partial<Pick<FeedResponse['status'], 'firstCheck' | 'hadResults'>> = {},
+  ): FeedResponse => {
+    const accounts = FINE.accounts.map((account) => ({ ...account, ...(account.platform === 'meta' ? meta : google) }));
+    const hourly = {
+      ...FINE.status.kinds.hourly,
+      nextAt: '2026-10-13T09:00:00.000Z',
+      running: accounts.some(({ running }) => running.includes('hourly')),
+    };
+    return { ...FINE, accounts, status: { ...FINE.status, ...over, kinds: { ...FINE.status.kinds, hourly } } };
+  };
+
+  it.each([
+    ['failed', [], /^The check of Meta Ads did not finish\. The next check is at \d\d:00\.$/],
+    ['none', [], /^Madison has not checked Meta Ads yet\. The next check is at \d\d:00\.$/],
+    ['running', ['hourly'], /^The check of Meta Ads is running\.$/],
+  ] as const)('says what is known of each one, with the other one %s', async (firstCheck, running, text) => {
+    show(at('/api/feed', feedWith({ firstCheck, running: [...running] })));
+    expect(await heading('No open problems on Google Ads')).toBeTruthy();
+    expect(screen.getByText(text)).toBeTruthy();
+    expect(await screen.findByText('Nothing to fix on Google Ads right now.')).toBeTruthy();
+    expect(screen.queryByText('Nothing to fix right now.')).toBeNull();
+    expect(await screen.findByTestId('ring-middle')).toBeTruthy();
+  });
+
+  it('says nothing of one whose checks are switched off', async () => {
+    show(at('/api/feed', feedWith({ firstCheck: 'off' })));
+    expect(await heading('No open problems')).toBeTruthy();
+    expect(await screen.findByText('Nothing to fix right now.')).toBeTruthy();
+  });
+
+  it('has the ring in the first hour as soon as one was checked, while the other one is', async () => {
+    show(at('/api/feed', feedWith({ firstCheck: 'running', running: ['hourly'] }, { firstCheck: 'running', hadResults: false })));
+    expect(await heading('Your first check is running')).toBeTruthy();
+    expect((await screen.findByTestId('ring-middle')).textContent).toBe('Open 0 problems');
+    expect(screen.queryByText('Nothing to fix right now.')).toBeNull();
+  });
+
+  it('brings what the check of one found while the other one still runs', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      let feed = feedWith({ running: ['hourly'] }, { google: { running: ['hourly'] } });
+      let found: unknown = NOTHING;
+      show((url) =>
+        url.pathname === '/api/feed' ? Response.json(feed) : url.pathname === '/api/problems' ? Response.json(found) : undefined,
+      );
+      expect(await heading('No open problems')).toBeTruthy();
+      const matching: LiveCount[] = [{ checkKey: 'spend-pace', severity: 'critical', state: 'open', count: 1 }];
+      found = { items: [critical({})], total: 1, live: matching, matching };
+      feed = feedWith({ running: ['hourly'] });
+      await vi.advanceTimersByTimeAsync(6_000);
+      expect(await heading('You have 1 open problem')).toBeTruthy();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
 
@@ -439,7 +677,8 @@ describe('a report that a person cleared', () => {
 
 describe('ad accounts that no check watches', () => {
   const ALLOW = 'Allow changes';
-  const SENTENCE = 'Madison makes its alerts in Zernio. It changes your ads only when you approve, or by a rule that you set to automatic.';
+  const SENTENCE =
+    'Madison may only read in Zernio, so it cannot make its alerts: press “Allow changes” and set “Ads” and “Accounts and profiles” to “Read and write” there. It changes your ads only when you approve, or by a rule that you set to automatic.';
   type Unwatched = NonNullable<FeedResponse['status']['unwatched']>;
   const none = (over: Partial<Unwatched> = {}): Unwatched => ({
     state: 'missing',
@@ -478,7 +717,7 @@ describe('ad accounts that no check watches', () => {
     expect(screen.queryByTestId('ring-middle')).toBeNull();
     // The button says why, so the server's own sentence is not there too.
     expect(screen.queryByText('Madison may not change ad rules in Zernio.')).toBeNull();
-    expect(screen.getByRole('button', { name: 'Checks' }).querySelector('.bg-success')).toBeNull();
+    expect(screen.getByRole('button', { name: 'Checks' }).querySelector('.bg-foreground, .bg-muted-foreground')).toBeNull();
     await userEvent.click(screen.getByRole('tab', { name: 'Signals' }));
     await waitFor(() => expect(screen.getAllByText('No results yet.')).toHaveLength(2));
     expect(saysAllIsFine()).toEqual([]);
@@ -567,5 +806,17 @@ describe('ad accounts that no check watches', () => {
     expect(screen.queryByTestId('ring-middle')).toBeNull();
     expect(screen.queryByRole('button', { name: ALLOW })).toBeNull();
     expect(saysAllIsFine()).toEqual([]);
+  });
+
+  it('says that the check did not run when it does not come after the alerts were made, and not that all is set up', async () => {
+    see(none({ state: 'made', problem: null, late: true }));
+    expect(await heading('The last check did not run')).toBeTruthy();
+    expect(screen.getByText('Start it in Runs.')).toBeTruthy();
+    expect(screen.queryByText("Madison's checks are set up")).toBeNull();
+    expect(saysAllIsFine()).toEqual([]);
+    cleanup();
+    see(none({ state: 'made', problem: null, late: true }), { running: true });
+    expect(await heading('The check is running')).toBeTruthy();
+    expect(screen.queryByText('Start it in Runs.')).toBeNull();
   });
 });

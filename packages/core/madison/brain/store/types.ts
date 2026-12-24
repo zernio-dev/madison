@@ -72,12 +72,15 @@ export type BrainStorage = {
   largest: Array<{ path: string; size: number; version: string }>;
   /** The last change of the brain when it is a delete: it can be taken back. */
   undo: { id: string; files: number } | null;
-  /** The imports in parts that are not finished: the brain has `done` of the `total` files of such a zip. */
-  importing: Array<{ id: string; done: number; total: number }>;
+  /** The imports in parts that are not finished: the brain has `done` of the `total` files of such a zip. `running`: a part came a short time ago. */
+  importing: Array<{ id: string; done: number; total: number; running: boolean }>;
 };
 
-/** One file of the brain as the R2 store lists it. `etag`: the version of the object, for a write that must not lose another. */
-export type BrainEntry = { path: string; size: number; modified: Date; etag: string; sha256: string | null };
+/**
+ * One file of the brain as the R2 store lists it. `etag`: the version of the object, for a write that must not lose another. `from`: the hash
+ * that it had in the zip, when the import changed its line of the workspace.
+ */
+export type BrainEntry = { path: string; size: number; modified: Date; etag: string; sha256: string | null; from?: string };
 
 /**
  * One publish: the files to write and the ones to remove. `base` gives, for each path, the version that the change started

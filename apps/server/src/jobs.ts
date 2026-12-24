@@ -23,7 +23,7 @@ import { checkJobConsistency } from './job-checks.ts'
 import { EMPTY_RESULTS, PROMPTS } from './job-prompts.ts'
 import { featureStart, noteRefusedFeature } from './refused-feature.ts'
 import { codexInstructions } from './runtime/instructions.ts'
-import { type CodexServer, codexOnce, isCodexUnauthorized } from './runtime/codex.ts'
+import { type CodexServer, codexOnce, isCodexUnauthorized, NO_ENDPOINT_KEY } from './runtime/codex.ts'
 import { type GeminiHost, geminiMcp, geminiOnce, GeminiOnceError } from './runtime/gemini.ts'
 import { CODEX_JOB_NOTE, GEMINI_JOB_NOTE, jsonAnswer, jsonInstructions } from './runtime/job-answer.ts'
 import { checkJobResult, fitJobResult, forModel, JOB_KINDS } from './schema.ts'
@@ -264,6 +264,7 @@ export class JobRunner {
   /** Words for a job that failed: the kind of the provider's error when the model, its login or its program failed. */
   private failureText(code: string, message: string): string {
     if (!message.startsWith('agent run failed') && message !== LOGIN_NEEDED_MESSAGE) return jobFailureWords(`${code}: ${message}`)
+    if (message.includes(NO_ENDPOINT_KEY)) return `${NO_ENDPOINT_KEY} Later checks run as planned.`
     const provider = this.manager.codexServer ? 'codex' : this.manager.geminiHost ? 'gemini' : 'claude'
     return modelErrorText({ provider, kind: modelErrorKind({ text: message }), run: 'job' })
   }
@@ -412,6 +413,7 @@ export class JobRunner {
     const timer = setTimeout(() => abort.abort(), run.timeoutMs)
     // The access this job starts on: its refusal or its success says nothing of one typed while it ran.
     const access = this.manager.codexAccessId()
+    const accessKind = this.manager.codexAccessKind()
     try {
       let answer: string
       try {
@@ -430,7 +432,12 @@ export class JobRunner {
         if (abort.signal.aborted) throw new JobError('internal', 'job timed out')
         if (isCodexUnauthorized(err)) {
           this.manager.codexRefused(access)
-          throw new JobError('internal', 'agent run failed: Codex is not logged in (docs/user/model-providers.md): log it in again')
+          throw new JobError(
+            'internal',
+            accessKind === 'key'
+              ? 'agent run failed: OpenAI refused the key (docs/user/model-providers.md): check it'
+              : 'agent run failed: Codex is not logged in (docs/user/model-providers.md): log it in again',
+          )
         }
         throw new JobError('internal', `agent run failed: ${(err as Error).message}`)
       }

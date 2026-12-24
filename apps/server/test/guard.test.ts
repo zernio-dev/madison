@@ -1278,6 +1278,9 @@ test('a value that is not available is refused also inside a JSON text', () => {
   }
   const many = zernioDecision(...v2(write, { settings: `[${'0,'.repeat(200_000)}0]` }))
   assert.ok(many.behavior === 'deny' && /"settings" as JSON values/.test(many.message))
+  // One inside the other, thousands of times: refused, and not an error of the check.
+  const deep = [`${'['.repeat(20_000)}${']'.repeat(20_000)}`, `${'{"a":'.repeat(20_000)}1${'}'.repeat(20_000)}`]
+  for (const value of [...deep, JSON.parse(deep[0]!)]) assert.equal(zernioDecision(...v2(write, { settings: value })).behavior, 'deny')
 })
 
 test('the host of an address that a space or a quote cuts before its "@" is read too', () => {

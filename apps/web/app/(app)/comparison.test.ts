@@ -22,6 +22,15 @@ describe('comparisonOf', () => {
     expect(comparisonOf({ currency: 'EUR', evidence })?.title).toBe('Spend so far today');
   });
 
+  it('says nothing of now or today for a problem that is over', () => {
+    const spend = { currency: 'EUR', evidence: { spentSoFar: 412, baselineSoFar: 150 }, state: 'resolved' as const };
+    const over = comparisonOf(spend);
+    expect([over?.title, over?.now.label, over?.reference.label]).toEqual(['Spend that day', 'Then', 'Usual by then']);
+    const price = comparisonOf({ currency: 'EUR', evidence: { cpc: 4.65, usualCpc: 1.5 }, state: 'resolved' });
+    expect([price?.title, price?.now.label, price?.reference.label]).toEqual(['Cost per click', 'Then', 'Usual']);
+    expect(comparisonOf({ ...spend, state: 'open' })?.now.label).toBe('Now');
+  });
+
   it('draws nothing without a number to hold it against', () => {
     expect(comparisonOf({ currency: 'EUR', evidence: { spend: 318, keywords: 7 } })).toBeNull();
     expect(comparisonOf({ currency: 'EUR', evidence: { cpc: 4.65, usualCpc: null } })).toBeNull();

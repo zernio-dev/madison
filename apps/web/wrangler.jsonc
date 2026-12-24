@@ -17,7 +17,8 @@
   "limits": { "cpu_ms": 120000 },
   // Every request: Workers Logs choose at the start of a request, so any lower rate drops its errors too, and an error's
   // id must find its line. The logs hold no keys, tokens or message text. Lower it only with a sink that keeps errors.
-  "observability": { "enabled": true, "head_sampling_rate": 1 },
+  // The log keeps the path of an address, and not what stands after its "?".
+  "observability": { "enabled": true, "head_sampling_rate": 1, "redact_query_string": true },
   // As `vinext init` writes it: the Worker runs first, except for the hashed build files.
   "assets": {
     "directory": "dist/client",

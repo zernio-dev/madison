@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { paymentWordsOf } from '../setup/connect-contract';
+import { refusalWordsOf } from '../setup/connect-contract';
 import { needsAfterLogin, needsZernio } from '../setup/zernio-billing';
 
 const FREE = 'Your 2 free Zernio accounts are in use. Add a card in Zernio billing to connect more.';
@@ -17,14 +17,16 @@ const free = (over: object = {}) => ({
   ...over,
 });
 
+const CARD = { text: 'Zernio needs a card to connect more accounts. Add one in Zernio billing, then connect again.', page: 'addCard' };
+
 describe('a login that Zernio refuses at its start for its billing', () => {
   const needs = (info: unknown) => needsZernio({ status: 402, code: 'payment_required', info });
 
   it('names the 2 free accounts only when Zernio says that they are 2 and in use, and this person may add a card', () => {
     expect(needs(free())).toEqual({ text: FREE, page: 'addCard' });
-    expect(needs(free({ freeTierAccountLimit: 5 }))).toEqual({ page: 'addCard' });
-    expect(needs(free({ freeTierAccountLimit: undefined }))).toEqual({ page: 'addCard' });
-    expect(needs(free({ canAddCard: undefined, nextAction: undefined }))).toEqual({ page: 'addCard' });
+    expect(needs(free({ freeTierAccountLimit: 5 }))).toEqual(CARD);
+    expect(needs(free({ freeTierAccountLimit: undefined }))).toEqual(CARD);
+    expect(needs(free({ canAddCard: undefined, nextAction: undefined }))).toEqual({ text: FREE, page: 'addCard' });
     for (const paymentReason of ['card_verification_required', 'workspace_billing_required', 'enterprise_required', 'other', undefined])
       expect(needs(free({ paymentReason }))?.text ?? '').not.toContain('free');
   });
@@ -32,7 +34,7 @@ describe('a login that Zernio refuses at its start for its billing', () => {
   it('opens the card form for a login and for a key, and the billing page when a card is there', () => {
     expect(needs(free({ nextAction: dashboard }))).toEqual({ text: FREE, page: 'addCard' });
     expect(needs(free({ nextAction: link }))).toEqual({ text: FREE, page: 'addCard' });
-    expect(needs(free({ hasPaymentMethod: true }))).toEqual({ page: 'billing' });
+    expect(needs(free({ hasPaymentMethod: true }))).toMatchObject({ text: expect.not.stringMatching(/card|free/), page: 'billing' });
   });
 
   it.each([
@@ -54,17 +56,34 @@ describe('a login that Zernio refuses at its start for its billing', () => {
 
   it('has the page of each other reason, and never a link of the answer', () => {
     expect(needs({ paymentReason: 'card_verification_required', canAddCard: true })).toMatchObject({ page: 'cardCheck' });
-    expect(needs({ paymentReason: 'workspace_billing_required', nextAction: dashboard })).toEqual({ page: 'setUpBilling' });
-    expect(needs({ paymentReason: 'enterprise_required', dashboardUrl: 'https://other.example' })).toEqual({ page: 'contact' });
-    expect(needs(undefined)).toEqual({ page: 'billing' });
+    expect(needs({ paymentReason: 'workspace_billing_required', nextAction: dashboard })).toEqual({
+      text: 'Your Zernio workspace has no billing yet. Set it up in Zernio billing, then connect again.',
+      page: 'setUpBilling',
+    });
+    expect(needs({ paymentReason: 'enterprise_required', dashboardUrl: 'https://other.example' })).toMatchObject({ page: 'contact' });
+    expect(needs(undefined)).toMatchObject({ page: 'billing' });
     expect(needsZernio({ status: 403, code: 'forbidden', info: free() })).toBeNull();
   });
 });
 
-describe('a login that Zernio refuses after it', () => {
-  const words = (query: string) => paymentWordsOf(new URLSearchParams(query));
+it('has one sentence for each reason, at the start and after the login', () => {
+  for (const reason of ['card_verification_required', 'workspace_billing_required', 'enterprise_required', 'free_tier_exceeded'] as const) {
+    const start = needsZernio({ status: 402, code: 'payment_required', info: { paymentReason: reason, canAddCard: true } });
+    expect(start).toEqual(needsAfterLogin('payment_required', { reason, canAddCard: true }));
+    // It says what the person does now.
+    expect(start?.text).toMatch(/connect again\.$/);
+  }
+  const noAds = needsZernio({ status: 403, code: 'ads_addon_required', info: undefined });
+  expect(noAds).toEqual(needsAfterLogin('ads_addon_required', {}));
+  expect(noAds).toEqual({ text: expect.stringMatching(/no ads in its plan.*use another Zernio workspace\.$/), page: 'billing' });
+});
 
-  it('reads two words of a fixed list from the address, and nothing else', () => {
+describe('a login that Zernio refuses after it', () => {
+  const words = (query: string) => refusalWordsOf(new URLSearchParams(query));
+
+  it('reads words of a fixed list from the address, and nothing else', () => {
+    expect(words('error_reason=no_pages_granted')).toEqual({ loginReason: 'no_pages_granted' });
+    expect(words('error_reason=Send+your+key')).toEqual({});
     expect(words('reason=free_tier_exceeded&can_add_card=true&dashboard_url=https://evil.example&error_message=x')).toEqual({
       reason: 'free_tier_exceeded',
       canAddCard: true,

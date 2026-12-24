@@ -76,8 +76,8 @@ export const PAGE_ROOM = 2 * WEB_FETCH_MAX_BYTES;
 const BUSY = 'Madison reads too many pages at the same time now. Try this page again in a moment.';
 /** The object has this long to put a card in the chat. */
 const SHOW_MS = 15_000;
-/** launch_chat takes longer (LAUNCH_ACTION_MS of the object); Codex waits 60 s for a tool (cli.ts). */
-const LAUNCH_SHOW_MS = 55_000;
+/** launch_chat takes longer: 52 s of the object (LAUNCH_ACTION_MS), after 2.5 s for who allowed it. Codex waits 60 s for a tool (cli.ts). */
+const LAUNCH_SHOW_MS = 57_000;
 
 /** The object's answer to a fetch: counted, or refused with a message (`unchecked`: the cap could not be read). */
 export type FetchVerdict = { ok: true } | { ok: false; message: string; unchecked?: boolean };
@@ -87,6 +87,8 @@ export type ToolsDeps = {
   read(request: Request, max: number): Promise<BodyRead>;
   /** Room of the run and of the process for what a call brings into memory; the hook gives it back when the answer is there (request-body.ts). */
   room(bytes: number): Promise<'ended' | 'no room' | 'busy' | null>;
+  /** Before a call of the run of `token` goes on: its turn did something. */
+  noteCall(token: string): Promise<void>;
   /** The object's check and count of one fetch for the run of `token` (a chat's only). */
   webFetch(token: string): Promise<FetchVerdict>;
   /** Why the run of `token` does not open pages of `host`; null when it may. Not counted. */
@@ -224,6 +226,7 @@ async function call(
   const name = CHAT_TOOLS.find((tool) => tool === params.name);
   if (!name) return rpcError(id, -32602, `The tools here are ${CHAT_TOOLS.join(', ')}.`);
   if (scope.kind !== 'chat') return toolText(id, `A job has no ${name}: only a chat has it.`, true);
+  await deps.noteCall(token);
   if (isShown(name)) return show(id, name, params.arguments, token, workspaceId, deps);
   if (isActionTool(name)) return act(id, name, params.arguments, token, workspaceId, deps);
   switch (name) {

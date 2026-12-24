@@ -182,7 +182,7 @@ describe('the keys in Settings', () => {
     [
       'saved with no answer to the check',
       () => Response.json({ ...state({ anthropic: SET('ANT1') }), checked: false }),
-      /The check got no answer/,
+      /Madison could not check this key/,
     ],
   ])('says it when a key is %s, and never keeps what was typed', async (_name, answer, text) => {
     vi.stubGlobal(
@@ -607,6 +607,20 @@ describe('CloudKeysNotice', () => {
     await userEvent.click(key.getByRole('button', { name: 'Save key' }));
     expect(await key.findByText('Key saved')).toBeTruthy();
     expect(top.getByText('Key saved')).toBeTruthy();
+  });
+
+  it.each([
+    ['connected', 'Can only read', 'Allow changes'],
+    // More rights do not repair a login that Zernio does not take, or that nobody could ask about.
+    ['wrong_key', 'Not working', 'Connect again'],
+    ['unknown', 'No answer', 'Connect again'],
+  ])('a login that may only read, and Zernio says %s: the row says "%s" and offers "%s"', async (zernio, label, button) => {
+    others.setup = { zernio, zernioKey: KEY_STATUS, agentHasKey: true, ads: [] };
+    serve({ ...state({ zernio: NONE }), zernioLogin: { ...LOGIN, mayWrite: false } } as never);
+    show(<CloudKeysPanels />);
+    const line = await row('Zernio connection');
+    expect(await line.findByText(label)).toBeTruthy();
+    expect(line.getByRole('button', { name: button })).toBeTruthy();
   });
 
   it('follows a login whose rights another owner changed, also when Zernio answers the same', async () => {

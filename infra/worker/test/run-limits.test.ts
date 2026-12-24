@@ -139,7 +139,7 @@ test('turns per hour: the 61st turn of the hour is refused until the next hour, 
   await s.fill('turns', 60);
   const answer = await s.limiter.allow(WS, 'turn');
   assert.ok(
-    refused(/^Limit reached \(60 chat turns per hour\), try again at \d{4}-\d\d-\d\d 15:00 UTC\.$/)(answer),
+    refused(/^You reached Madison's limit \(60 chat turns per hour\)\. It starts again at \d{4}-\d\d-\d\d 15:00 UTC\.$/)(answer),
     JSON.stringify(answer),
   );
   assert.equal(s.count('turns', '2026-12-21T14'), 60);
@@ -151,7 +151,9 @@ test('turns per day: past the day cap a turn is refused until tomorrow', async (
   await s.fill('turns', 5);
   s.setClock(AT);
   assert.ok(
-    refused(/^Limit reached \(5 chat turns per day\), try again at \d{4}-\d\d-\d\d 00:00 UTC\.$/)(await s.limiter.allow(WS, 'turn')),
+    refused(/^You reached Madison's limit \(5 chat turns per day\)\. It starts again at \d{4}-\d\d-\d\d 00:00 UTC\.$/)(
+      await s.limiter.allow(WS, 'turn'),
+    ),
   );
 });
 
@@ -180,7 +182,7 @@ test('sandbox hours per day: a turn and a job are refused when today’s agent t
   await s.limiter.used(WS, 2 * 3600);
   for (const kind of ['turn', 'job'] as const)
     assert.ok(
-      refused(/^Limit reached \(2 hours of agent time per day\), try again at \d{4}-\d\d-\d\d 00:00 UTC\.$/)(
+      refused(/^You reached Madison's limit \(2 hours of agent time per day\)\. It starts again at \d{4}-\d\d-\d\d 00:00 UTC\.$/)(
         await s.limiter.allow(WS, kind),
       ),
     );
@@ -198,7 +200,7 @@ test('model tokens per day: a run is refused when the day’s tokens are used up
   await s.fill('tokens', 1000);
   assert.ok(
     refused(
-      /^Madison's daily limit is reached \(1,000 model tokens per day\), try again at \d{4}-\d\d-\d\d 00:00 UTC\. This is not a problem with your key\.$/,
+      /^You reached Madison's daily limit \(1,000 model tokens\)\. It starts again at \d{4}-\d\d-\d\d 00:00 UTC\. Your key is fine\.$/,
     )(await s.limiter.allow(WS, 'turn')),
   );
 });
@@ -207,7 +209,7 @@ test('job runs per day, and the kill switch, refuse a job; a job reads the switc
   const s = setup({ overrides: { jobRunsPerDay: 2 } });
   assert.deepEqual(await s.limiter.allow(WS, 'job'), { ok: true, places: 4 });
   assert.deepEqual(await s.limiter.allow(WS, 'job'), { ok: true, places: 4 });
-  assert.ok(refused(/^Limit reached \(2 job runs per day\)/)(await s.limiter.allow(WS, 'job')));
+  assert.ok(refused(/^You reached Madison's limit \(2 job runs per day\)/)(await s.limiter.allow(WS, 'job')));
   assert.equal(s.count('jobs', '2026-12-21'), 2);
   assert.deepEqual(s.scopes, [true, true, true]);
   assert.equal(s.switchReads.length, 3);
@@ -280,10 +282,10 @@ test('before a run (also a chat after its card): a suspended, paused or gone wor
   assert.ok(refused(/reached its limit of \$2 of use per month/)(await spent.limiter.beforeRun(WS, 'turn')));
   const tired = setup();
   await tired.limiter.used(WS, 2 * 3600);
-  assert.ok(refused(/^Limit reached \(2 hours of agent time per day\)/)(await tired.limiter.beforeRun(WS, 'job')));
+  assert.ok(refused(/^You reached Madison's limit \(2 hours of agent time per day\)/)(await tired.limiter.beforeRun(WS, 'job')));
   const tokens = setup({ overrides: { modelTokensPerDay: 10 } });
   await tokens.fill('tokens', 10);
-  assert.ok(refused(/model tokens per day/)(await tokens.limiter.beforeRun(WS, 'turn')));
+  assert.ok(refused(/^You reached Madison's daily limit \([\d,]+ model tokens\)/)(await tokens.limiter.beforeRun(WS, 'turn')));
   const none = setup({ overrides: { sandboxes: 0 } });
   assert.ok(refused(/0 chats and jobs at a time/)(await none.limiter.beforeRun(WS, 'turn')));
   // Nothing is counted: a chat that goes on after its card is the same turn.
@@ -381,7 +383,7 @@ test('of two runs held in the same moment, one that ends gives back its own hold
   await s.limiter.used(WS, 600, b.held);
   const over = await s.limiter.beforeRun(WS, 'turn');
   assert.equal(!over.ok && over.busy, undefined, 'nobody holds anything: the day is over');
-  assert.match(over.ok ? '' : over.message, /try again at \d{4}-\d\d-\d\d 00:00 UTC/);
+  assert.match(over.ok ? '' : over.message, /It starts again at \d{4}-\d\d-\d\d 00:00 UTC/);
 });
 
 test('with nearly all of the day held by others a turn is refused before it is counted, and may come again', async () => {
@@ -534,7 +536,7 @@ test('model calls: allowed under the day’s tokens, refused past them; tokens c
   await s.limiter.recordTokens(WS, 400);
   assert.equal(s.count('tokens', '2026-12-21'), 1000);
   // The row read in the last 30 s is used again: no Postgres read for each model call.
-  assert.ok(refused(/model tokens per day/)(await s.limiter.canCallModel(WS)));
+  assert.ok(refused(/^You reached Madison's daily limit \([\d,]+ model tokens\)/)(await s.limiter.canCallModel(WS)));
   s.setClock(new Date(Date.parse(AT) + 30_000).toISOString());
   assert.deepEqual(await s.limiter.canCallModel(WS), {
     ok: false,
@@ -544,7 +546,7 @@ test('model calls: allowed under the day’s tokens, refused past them; tokens c
   s.setFailing(false);
   assert.ok(
     refused(
-      /^Madison's daily limit is reached \(1,000 model tokens per day\), try again at \d{4}-\d\d-\d\d 00:00 UTC\. This is not a problem with your key\.$/,
+      /^You reached Madison's daily limit \(1,000 model tokens\)\. It starts again at \d{4}-\d\d-\d\d 00:00 UTC\. Your key is fine\.$/,
     )(await s.limiter.canCallModel(WS)),
   );
   assert.ok(refused(/suspended/)(await setup({ status: 'suspended' }).limiter.canCallModel(WS)));
@@ -578,7 +580,7 @@ test("a model call's reservation is counted at its check; its answer settles it 
   await s.limiter.recordTokens(WS, 0, { tokens: 1e12, at: Date.parse(AT) });
   assert.equal(s.count('tokens', '2026-12-21'), 1050);
   // No reservation open: over the cap is refused until tomorrow.
-  assert.ok(refused(/model tokens per day/)(await s.limiter.canCallModel(WS, 10)));
+  assert.ok(refused(/^You reached Madison's daily limit \([\d,]+ model tokens\)/)(await s.limiter.canCallModel(WS, 10)));
 });
 
 test('a reservation of yesterday settled today is taken from yesterday; one call reserves at most 1,200,000', async () => {
@@ -598,7 +600,7 @@ test('a reservation no answer settled stays counted, and is no longer open after
   assert.ok((await s.limiter.canCallModel(WS, 1000)).ok);
   assert.equal((await s.limiter.canCallModel(WS, 1)).ok, false);
   s.setClock(new Date(Date.parse(AT) + 20 * 60_000).toISOString());
-  assert.ok(refused(/model tokens per day/)(await s.limiter.canCallModel(WS, 1)));
+  assert.ok(refused(/^You reached Madison's daily limit \([\d,]+ model tokens\)/)(await s.limiter.canCallModel(WS, 1)));
   assert.equal(s.count('tokens', '2026-12-21'), 1000);
 });
 
@@ -606,7 +608,10 @@ test("a long call's answer still settles its own reservation after 20 minutes (n
   const s = setup({ overrides: { modelTokensPerDay: 1000 } });
   const call = await s.limiter.canCallModel(WS, 1000);
   s.setClock(new Date(Date.parse(AT) + 25 * 60_000).toISOString());
-  assert.ok(refused(/model tokens per day/)(await s.limiter.canCallModel(WS, 1)), 'no longer holds others with a 503');
+  assert.ok(
+    refused(/^You reached Madison's daily limit \([\d,]+ model tokens\)/)(await s.limiter.canCallModel(WS, 1)),
+    'no longer holds others with a 503',
+  );
   await s.limiter.recordTokens(WS, 300, call.ok ? call.reserved : undefined);
   assert.equal(s.count('tokens', '2026-12-21'), 300);
 });
@@ -617,7 +622,7 @@ test('web fetches: counted per day against the workspace cap, refused past it, w
   assert.deepEqual(await s.limiter.webFetch(WS), { ok: true });
   assert.equal(s.count('webFetches', '2026-12-21'), 2);
   const capped = await s.limiter.webFetch(WS);
-  assert.ok(!capped.ok && /^Limit reached \(2 web fetches per day\)/.test(capped.message) && !capped.unchecked);
+  assert.ok(!capped.ok && /^You reached Madison's limit \(2 web fetches per day\)/.test(capped.message) && !capped.unchecked);
   assert.equal(s.count('webFetches', '2026-12-21'), 2);
   assert.equal((await setup({ status: 'suspended' }).limiter.webFetch(WS)).ok, false);
   const down = await setup({ failRead: true }).limiter.webFetch(WS);

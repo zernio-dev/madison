@@ -3,6 +3,7 @@
 import { useQuery } from '@tanstack/react-query';
 import { FilterDropdown, type FilterOption } from '@/components/ui/filter-dropdown';
 import { Label } from '@/components/ui/label';
+import { ErrorMark } from '@/components/ui/marks';
 import type { RuleScope } from '@madison/core/madison/user-rules/contract';
 import type { ScopeObjects } from '@madison/core/madison/user-rules/scope-objects';
 import { MADISON_QUERY_KEY, getJson } from '../paged-list';
@@ -81,7 +82,8 @@ function Picker({
         className="w-full justify-between text-sm"
       />
       {list.error ? (
-        <p role="alert" className="type-caption text-danger">
+        <p role="alert" className="type-caption text-foreground">
+          <ErrorMark />
           Could not read the {noun}s from Zernio: {list.error.message}
         </p>
       ) : list.data?.cut ? (

@@ -1,7 +1,7 @@
 /**
  * The checks that the workspace's Durable Object (chat, sandbox), the queue consumer (sweeps, jobs), the brain store
  * (uploads), the email sender and the outbound hook (model calls) run before they spend anything. Each check answers
- * `{ ok: true }` or a refusal with a message a person can read ("Limit reached (60 chat turns per hour), try again at
+ * `{ ok: true }` or a refusal with a message a person can read ("You reached Madison's limit (60 chat turns per hour). It starts again at
  * 2026-12-21 15:00 UTC.": the browser says it in the person's own time, retry-time.ts). `start*` and `record*` count what was done.
  *
  * At 80% of the monthly infra cap `spend` answers `warning`, and `takeSpendWarning` is true once,
@@ -152,12 +152,13 @@ export class WorkspaceLimits {
   private windowRefusal(cap: CapName, window: Window, queue = false): Refusal {
     const now = this.now();
     const retryAt = windowEnd(window, now);
-    const again = `(${capLabel(cap, this.caps[cap])}), try again at ${momentText(retryAt)}.`;
+    const label = capLabel(cap, this.caps[cap]);
+    const again = `It starts again at ${momentText(retryAt)}.`;
     // The provider has limits too, on the workspace's own key: this one is of Madison.
     const message =
       cap === 'modelTokensPerDay'
-        ? `Madison's daily limit is reached ${again} This is not a problem with your key.`
-        : `Limit reached ${again}`;
+        ? `You reached Madison's daily limit (${label.replace(/ per day$/, '')}). ${again} Your key is fine.`
+        : `You reached Madison's limit (${label}). ${again}`;
     return this.refusal(cap, message, retryAt, queue);
   }
 

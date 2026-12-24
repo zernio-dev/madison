@@ -6,8 +6,6 @@ import { ApiError } from '@madison/core/api/errors';
 import { logger } from '@madison/core/logger';
 import { isAppOpen } from '@madison/core/madison/setup/setup-gate';
 
-import { returnAddress } from '@/libs/addresses';
-
 import { hasSetup } from './self-hosted';
 import { SETUP_SKIP_COOKIE } from './setup-skip';
 
@@ -27,21 +25,6 @@ export const waitsForSetup = cache(async (): Promise<boolean> => {
   }
   return !(await cookies()).has(SETUP_SKIP_COOKIE);
 });
-
-/** The way back from a login at Zernio or at an ad platform, and the first visit: the set-up page reads these itself. */
-const OF_THE_SETUP = ['connect', 'zernio', 'welcome'];
-
-/**
- * The set-up page, for a person who asked for the page `asked`: it opens that page after the last step (`next`). What the first page
- * got for the set-up goes there as it is.
- */
-export function setupAddress(asked: string | null): string {
-  const page = returnAddress(asked);
-  if (!page || page === '/') return '/setup';
-  const query = new URLSearchParams(page.split('?')[1]);
-  if (OF_THE_SETUP.some((name) => query.has(name))) return `/setup?${query}`;
-  return `/setup?${new URLSearchParams({ next: page })}`;
-}
 
 /** What a route that changes something answers until then. */
 export const setupFirst = () =>

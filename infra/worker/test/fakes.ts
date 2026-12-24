@@ -510,6 +510,7 @@ export function harness(
   const host: HookHost = {
     scopeOf: (token) => workspace.scopeOf(token),
     scopeAgain: (token) => workspace.scopeAgain(token),
+    noteCall: (token) => workspace.noteCall(token),
     holdBody: (token, bytes) => workspace.holdBody(token, bytes),
     releaseBody: (token, id, kept) => workspace.releaseBody(token, id, kept),
     useApproval: (token, toolName, input) => workspace.useApproval(token, toolName, input),
@@ -526,6 +527,7 @@ export function harness(
     holdSearches: (token, asked) => workspace.holdSearches(token, asked),
     releaseSearches: (token, held, used) => workspace.releaseSearches(token, held, used),
     noteModelRefusal: (token, message) => workspace.noteModelRefusal(token, message),
+    busyModel: (token) => workspace.busyModel(token),
   };
   const hookDeps: HookDeps = {
     secrets: opts.secrets ?? { modelKey: async () => 'model-key-of-test', zernioToken: async () => 'zernio-token-of-test' },

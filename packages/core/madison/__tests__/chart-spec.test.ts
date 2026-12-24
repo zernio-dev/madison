@@ -88,7 +88,10 @@ describe('reportSchema', () => {
   });
   it('holds the service limits: a summary on one line, no markdown images, a checked chart, a lowercase hex id', () => {
     expect(reportSchema.safeParse({ ...report, summary: 'one\ntwo' }).success).toBe(false);
-    expect(reportSchema.safeParse({ ...report, blocks: [{ type: 'markdown', text: 'See ![chart](x.png)' }] }).success).toBe(false);
+    const takes = (text: string) => reportSchema.safeParse({ ...report, blocks: [{ type: 'markdown', text }] }).success;
+    expect(takes('See ![chart](x.png)')).toBe(false);
+    // Reports that were published with these stay in their chats.
+    for (const text of ['12 `<img>` tags have no alt text', '12 <img> tags', 'rows![0]']) expect(takes(text), text).toBe(true);
     expect(
       reportSchema.safeParse({ ...report, blocks: [{ type: 'chart', chart: { ...valid, x: { key: 'day', type: 'time' } } }] }).success,
     ).toBe(false);

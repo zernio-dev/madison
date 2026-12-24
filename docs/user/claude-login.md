@@ -23,7 +23,7 @@ For the one person who runs Madison, on a Madison in Docker.
 
 For a browser on the computer that runs Madison (`http://127.0.0.1:3000` or `http://localhost:3000`).
 
-1. In the panel **Choose your model** (**Choose a model** on Monitoring opens it, and so does your first chat message), or in **Settings > Claude**, press **Use your Claude subscription**. A window opens with Anthropic's own login page, for Claude Code. If your browser blocks the window, the page has a button that opens it.
+1. In the panel **Choose your model** (**Choose a model** on Monitoring opens it, and so does your first chat message), or in **Settings > Connections**, press **Use your Claude subscription**. A window opens with Anthropic's own login page, for Claude Code. If your browser blocks the window, the page has a button that opens it.
 2. Log in at Anthropic, and authorize Claude Code. You can then close that window.
 3. Madison checks the login with one short message to Claude. The row then says **Connected** by itself: press **Continue**. With no clear answer the page says that the login was not checked. It goes on too, or it has **Try again** when Claude refused a login before.
 
@@ -108,12 +108,12 @@ The agent service does not stop. Madison shows how to log in, and waits.
 
 - **In the chat:** a card, "Log in to Claude", takes the place of the error. It has what the panel of the model has: the field for an Anthropic API key, and the login with your subscription. When a setting holds the wrong key, it gives the name of the setting, never the value.
 - **The card goes on by itself** when the login works: the message that failed goes out again, once. After a reload it has **Send again** in its place. An image is the exception: the web page cannot send it again after a reload, so you attach it again. (A self-hosted Madison keeps the image on your computer and shows it in the chat; it only cannot resend it by itself.)
-- **Scheduled jobs and routines wait** (on a Codex or a Gemini install, for its own login instead: see "Settings > Claude" below). The scheduler starts no routine. It does not ask again for a review of an old signal, or for new ideas: a later run asks for them. All other jobs go to the agent service, which keeps them in its queue. Work starts again after you log in. The first routine that meets an expired login does not wait, because only its failure shows that the login expired: open its chat, log in, and press **Send again**.
+- **Scheduled jobs and routines wait** (on a Codex or a Gemini install, for its own login instead: see "The Claude login in Settings" below). The scheduler starts no routine. It does not ask again for a review of an old signal, or for new ideas: a later run asks for them. All other jobs go to the agent service, which keeps them in its queue. Work starts again after you log in. The first routine that meets an expired login does not wait, because only its failure shows that the login expired: open its chat, log in, and press **Send again**.
 - **A review that you start by hand** is refused, and the message names the login of each runtime.
 
 You log in on Anthropic's own page, through Claude Code, or you put a key or a token in `.env`.
 
-## Settings > Claude (a self-hosted Madison)
+## The Claude login in Settings (a self-hosted Madison)
 
 The panel **Model provider** (**Change** in the row of the model) chooses Claude (the default), OpenAI or Gemini (`docs/user/model-providers.md`). With OpenAI chosen (in the panel, once it passed its start check, or `MADISON_PROVIDER=codex`) everything runs on Codex, and with Gemini on Gemini: chats, titles, jobs, rule drafts and the start check. Then no Claude login and no Claude Code are needed, and the rules of "When there is no login that works" above apply to the login of the runtime in place of the Claude login. The app asks for it at the first chat or review: for Codex, `OPENAI_API_KEY` or a key typed in the page, or a login of `codex login`; for Gemini, `GEMINI_API_KEY` or a key typed in the page. The app refuses the jobs started by hand, and holds the routines and the jobs that a sweep asks for again (the hourly triage of moved or stale signals), until the runtime has its login. Unlike on Claude, the agent service does not hold a job that the app asks for once: without the login it runs and fails. A chat that started on Claude before the switch stays on Claude, and still needs the Claude login.
 

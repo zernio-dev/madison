@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { MadisonConfig } from '../config';
 import type { SpendNote } from '../repositories/check-save.repository';
@@ -565,6 +565,38 @@ describe('an ad account that is chosen again', () => {
     h.row.written[id] = [markOf({ ...rule, cooldownMinutes: 77 } as never)];
     await chosenAgain();
     expect(h.row.behind).toBe(true);
+  });
+});
+
+describe('two daily checks of one workspace that end together', () => {
+  beforeEach(() => void vi.useFakeTimers({ toFake: ['setTimeout'] }));
+  afterEach(() => void vi.useRealTimers());
+
+  it('the second one waits until the first one is through, and then moves its own alerts', async () => {
+    h.row.until = 'the other check';
+    const second = follow(250);
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect([spendNow(), h.patches]).toEqual([undefined, []]);
+    h.row.until = null;
+    await vi.advanceTimersByTimeAsync(10_000);
+    await second;
+    expect(spendNow()).toBe(250);
+    expect(patched().length).toBeGreaterThan(0);
+  });
+
+  it('it does not wait when its message has no time left', async () => {
+    h.row.until = 'the other check';
+    const { followSpend } = await import('../setup/follow-spend');
+    await followSpend({ db: {} as never, customerId: ID, measured: 250, now: NOW, waitUntil: new Date(Date.now() + 5_000) });
+    expect([spendNow(), h.patches]).toEqual([undefined, []]);
+  });
+
+  it('it gives up after two minutes, and changes nothing', async () => {
+    h.row.until = 'the other check';
+    const second = follow(250);
+    await vi.advanceTimersByTimeAsync(2 * 60_000);
+    await second;
+    expect([spendNow(), h.patches, h.row.spend, h.row.until]).toEqual([undefined, [], {}, 'the other check']);
   });
 });
 

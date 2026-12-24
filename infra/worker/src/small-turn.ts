@@ -1,6 +1,7 @@
 // One short model call with no tools and no sandbox: the title of a new chat, and a rule from a person's words. The workspace object makes
 // it through the outbound hook, as a CLI's call: the workspace's own key, the model gateway, and the workspace's tokens per day.
 
+import { GEMINI_DEFAULT_MODEL } from '../../../apps/server/src/runtime/gemini-base.ts';
 import type { GatewayProvider } from './config.ts';
 import type { Provider } from './ports.ts';
 
@@ -12,7 +13,7 @@ const MAX_OUTPUT = 6_000;
 const DEFAULT_MODEL: Record<Provider, { small: string; usual: string }> = {
   claude: { small: 'claude-haiku-5-5', usual: 'claude-sonnet-5-5' },
   codex: { small: 'gpt-5.2', usual: 'gpt-5.2' },
-  gemini: { small: 'gemini-3.5-flash-lite', usual: 'gemini-3.8-flash' },
+  gemini: { small: 'gemini-3.5-flash-lite', usual: GEMINI_DEFAULT_MODEL },
 };
 
 /** The call at the provider: its path under the hook's address of a run, and its body. */

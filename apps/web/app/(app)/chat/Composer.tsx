@@ -17,6 +17,7 @@ import {
   type PromptInputMessage,
   type PromptInputProps,
 } from '@/components/ai-elements/prompt-input';
+import { ErrorMark } from '@/components/ui/marks';
 import { keepDraft, takeDraft } from '@/libs/auth/signed-out';
 import { CatalogMenu } from './CatalogMenu';
 
@@ -272,7 +273,8 @@ export function Composer({
   return (
     <div ref={box} className="space-y-1.5">
       {assetError ? (
-        <p role="alert" className="px-2 text-xs text-danger">
+        <p role="alert" className="px-2 text-xs text-foreground">
+          <ErrorMark />
           {assetError}
         </p>
       ) : null}
@@ -324,7 +326,11 @@ export function Composer({
                   aria-pressed={dictation.listening}
                   aria-label={dictation.listening ? 'Stop dictating' : 'Dictate'}
                   onClick={dictation.toggle}
-                  className={dictation.listening ? 'bg-danger-subtle text-danger hover:bg-danger-subtle hover:text-danger' : undefined}
+                  className={
+                    dictation.listening
+                      ? 'bg-primary text-primary-foreground hover:bg-primary hover:text-primary-foreground look-v2:hover:bg-primary'
+                      : undefined
+                  }
                 >
                   <Mic className="size-4" />
                 </PromptInputButton>

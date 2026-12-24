@@ -13,6 +13,35 @@ afterEach(() => {
   h.chat = null;
 });
 
+describe('the way on of a wait that failed', () => {
+  const buttons = () => [...document.querySelectorAll('a, button')].map(({ textContent }) => textContent);
+  const billing = { text: 'Open Zernio billing', href: 'https://zernio.com/dashboard/billing' };
+
+  it('has Try again beside the page of Zernio, for after the person was there', () => {
+    const again = vi.fn();
+    const { rerender } = render(
+      <WaitProblem onRetry={again} way={billing}>
+        It needs a card.
+      </WaitProblem>,
+    );
+    expect(buttons()).toEqual(['Open Zernio billing', 'Try again']);
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+    expect(again).toHaveBeenCalledOnce();
+    // The row has its own Try again.
+    rerender(<WaitProblem way={billing}>It needs a card.</WaitProblem>);
+    expect(buttons()).toEqual(['Open Zernio billing']);
+  });
+
+  it('has only the page of Madison where the connection is made again', () => {
+    render(
+      <WaitProblem onRetry={vi.fn()} way={{ text: 'Open Settings', href: '/settings' }}>
+        The connection ended.
+      </WaitProblem>,
+    );
+    expect(buttons()).toEqual(['Open Settings']);
+  });
+});
+
 describe('Contact support of a wait that failed', () => {
   it('is a link to the support page where there is no chat', () => {
     render(<WaitProblem>It failed.</WaitProblem>);

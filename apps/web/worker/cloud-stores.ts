@@ -35,22 +35,28 @@ function requestWorkspaceId(): string {
 }
 
 const MB = 1024 * 1024;
+const SUSPENDED = 'This workspace is suspended, so nothing was changed. You can still read everything. Write to zernio.com/support.';
 
 /**
  * The workspace's storage caps: the install's (MADISON_CAP_STORAGE_MB, MADISON_CAP_FILE_MB) with the workspace's
  * own overrides, read in the request's workspace when the store needs them. A setting that is not valid, or a workspace
- * with no row, fails the write closed.
+ * with no row, fails the write closed. A suspended workspace takes no new file: every write asks how big one file may be, and the page of the
+ * storage, which only reads, does not.
  */
 export const workspaceStorageCaps: StorageCaps = {
-  maxBytes: async (workspaceId) => (await capsOf(workspaceId)).storageMb * MB,
-  maxFileBytes: async (workspaceId) => (await capsOf(workspaceId)).fileMb * MB,
+  maxBytes: async (workspaceId) => (await limitsOf(workspaceId)).caps.storageMb * MB,
+  maxFileBytes: async (workspaceId) => {
+    const { status, caps } = await limitsOf(workspaceId);
+    if (status === 'suspended') throw new ApiError({ code: ErrorCodes.INSUFFICIENT_PERMISSIONS, status: 403, message: SUSPENDED });
+    return caps.fileMb * MB;
+  },
   deleted: async (workspaceId) => (await loadWorkspaceLimits(undefined, workspaceId, readCaps(process.env)))?.status === 'deleting',
 };
 
-async function capsOf(workspaceId: string) {
+async function limitsOf(workspaceId: string) {
   const row = await loadWorkspaceLimits(undefined, workspaceId, readCaps(process.env));
   if (!row) throw new ApiError({ code: ErrorCodes.INSUFFICIENT_PERMISSIONS, status: 403, message: 'This workspace has no limits row' });
-  return row.caps;
+  return row;
 }
 
 /**

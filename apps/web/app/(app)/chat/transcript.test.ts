@@ -1,3 +1,4 @@
+import { modelErrorText } from '@madison/errors';
 import { fakeProviderError, fakeSecretsIn } from '@madison/errors/leaks';
 import { describe, expect, it } from 'vitest';
 import { localMoment } from '@madison/core/limits/retry-time';
@@ -8,6 +9,8 @@ import {
   describeStep,
   emptyTranscript,
   isBusy,
+  failedMessage,
+  openFix,
   loginFailure,
   openChatState,
   permissionStates,
@@ -48,7 +51,7 @@ describe('chat transcript', () => {
   it("says a limit of the day that ended a turn in Madison's words, with the time in the person's own zone", () => {
     const at = new Date('2026-12-22T00:00:00Z');
     const limit = (moment: string) =>
-      `Madison's daily limit is reached (2,000,000 model tokens per day), try again ${moment}. This is not a problem with your key.`;
+      `You reached Madison's daily limit (2,000,000 model tokens). It starts again ${moment}. Your key is fine.`;
     const told = play([stored(1, 'error', { code: 'cloud_notice', message: limit('at 2026-12-22 00:00 UTC') })]);
     expect(told.items).toEqual([{ kind: 'error', seq: 1, message: limit(localMoment(at)) }]);
   });
@@ -110,6 +113,44 @@ describe('chat transcript', () => {
       ),
     ).toBeNull();
     expect(loginFailure(play([failed[0], stored(2, 'error', { code: 'other', message: 'Broken' })]))).toBeNull();
+  });
+  it('knows the message whose turn failed before Madison did anything', () => {
+    const asked = stored(1, 'user.message', { messageId: 'u1', text: 'Hi', images: [], userEmail: 'mia@example.com' });
+    const reason = stored(3, 'error', { code: 'notice', message: 'Google is busy now.' });
+    const over = (status = 'error') => stored(9, 'turn.completed', { status, result: null, durationMs: 1, costUsd: 0 });
+    const said = (...content: unknown[]) => stored(2, 'assistant.message', { messageId: 'a1', content });
+    const text = { type: 'text', text: 'I look.' };
+    expect(failedMessage(play([asked, said(text), reason, over()]))).toMatchObject({ seq: 3, message: { messageId: 'u1' } });
+    // With no reason of its own, the end of the turn says it.
+    expect(failedMessage(play([asked, over()]))).toMatchObject({ seq: 9 });
+    // A hosted chat shows a call only once its result came: the end of the turn must say that nothing was done.
+    const nothing = stored(9, 'turn.completed', { status: 'error', result: null, didNothing: true });
+    expect(failedMessage(play([asked, reason, over()]), { hosted: true })).toBeNull();
+    expect(failedMessage(play([asked, reason, nothing]), { hosted: true })).toMatchObject({ seq: 3 });
+    const tool = { type: 'tool_use', id: 't1', name: 'Read', input: {} };
+    for (const events of [
+      [asked, reason],
+      [asked, reason, over('interrupted')],
+      [asked, said(text), over('success')],
+      [asked, said(text, tool), reason, over()],
+      [asked, stored(3, 'error', { code: 'login_needed', message: 'Claude needs a login.', login: {} }), over()],
+      [asked, stored(3, 'error', { code: 'notice', message: 'This chat is too long. Start a new chat.' }), over()],
+      // The fault is in Madison's request: the same one is refused again.
+      [asked, stored(3, 'error', { code: 'notice', message: modelErrorText({ provider: 'codex', kind: 'request', run: 'chat' }) }), over()],
+      [asked, reason, over(), { ...asked, seq: 10 }],
+    ])
+      expect(failedMessage(play(events))).toBeNull();
+  });
+  it('knows what an owner can change after the last failure', () => {
+    const end = stored(9, 'turn.completed', { status: 'error', result: null });
+    const fixOf = (payload: object, ...after: ReturnType<typeof stored>[]) =>
+      openFix(play([stored(3, 'error', { code: 'cloud_notice', message: 'No.', ...payload }), end, ...after]))?.fix;
+    expect(fixOf({ kind: 'key', provider: 'codex' })).toEqual({ what: 'key', provider: 'codex' });
+    expect(fixOf({ kind: 'no-key', provider: 'gemini' })).toEqual({ what: 'add-key', provider: 'gemini' });
+    expect(fixOf({ kind: 'no-quota', provider: 'gemini' })).toEqual({ what: 'model', provider: 'gemini' });
+    for (const kind of ['busy', 'other', undefined, 'toString']) expect(fixOf({ kind })).toBeUndefined();
+    const asked = stored(10, 'user.message', { messageId: 'u2', text: 'Again', images: [], userEmail: null });
+    expect(fixOf({ kind: 'key', provider: 'codex' }, asked)).toBeUndefined();
   });
   it('drops the edited message and everything after it when the chat goes back', () => {
     const asked = (seq: number, messageId: string) =>
@@ -337,7 +378,7 @@ describe('chat transcript', () => {
       stored(3, 'error', { code: 'internal', message: raw }),
       stored(4, 'turn.completed', { status: 'error', result: raw }),
       stored(5, 'error', { code: 'internal', message: own }),
-      stored(6, 'error', { code: 'cloud_notice', message: 'Add your OpenAI API key in Settings.' }),
+      stored(6, 'error', { code: 'cloud_notice', message: 'Madison has no OpenAI API key yet. The owner can add it in Settings.' }),
       stored(7, 'error', { code: 'notice', message: 'Madison restarted.' }),
       stored(8, 'error', {}),
       stored(9, 'error', { code: 'a_code_nobody_knows', message: raw }),
@@ -351,7 +392,7 @@ describe('chat transcript', () => {
     expect(transcript.items.flatMap((item) => (item.kind === 'error' ? [item.message] : []))).toEqual([
       wrong,
       own,
-      'Add your OpenAI API key in Settings.',
+      'Madison has no OpenAI API key yet. The owner can add it in Settings.',
       'Madison restarted.',
       wrong,
       wrong,

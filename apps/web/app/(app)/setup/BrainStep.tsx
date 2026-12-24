@@ -1,7 +1,6 @@
 'use client';
 
-import { type FormEvent, useCallback, useEffect, useRef, useState } from 'react';
-import Link from 'next/link';
+import { type FormEvent, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 
 import type { SetupAnswer } from '@madison/core/madison';
@@ -20,13 +19,15 @@ import { WaitStatus } from '@/components/ui/wait-status';
 import { useWait } from '@/hooks/use-wait';
 import { cn } from '@/libs/design-system';
 import { withLocalMoments } from '@madison/core/limits/retry-time';
+import { ownerText } from '@madison/errors';
 
 import { useBrainImport } from '../brain/BrainTransfer';
 import { FolderZipError, zipPickedFolder } from '../brain/folder-zip';
 import { changedAgain, conflictOf, decideStaged, interruptTurn } from '../chat/chat-api';
 import { ChangedFiles, StagedFileRow } from '../chat/StagedFiles';
 import { getJson, MADISON_QUERY_KEY, postJson } from '../paged-list';
-import { brainRunQuery, type StagedFile } from './brain-run';
+import { NoModelGiven, useModelNeed } from '../model-provider/model-need';
+import { brainRunQuery, type BuildState, failureOf, NOT_FINISHED, runAgain, type StagedFile } from './brain-run';
 import { saveStory } from './connect-api';
 import { keepTyped, type Typed, typedBefore } from './brain-form';
 import { SetupStep } from './SetupStep';
@@ -55,30 +56,38 @@ const RUN_TEXT: Record<string, string> = {
 const BUILD_TIME = 'A build takes several minutes. It goes on if you leave this page.';
 const BUILD_TIME_MS = 60 * 1000;
 
+/** Why the build failed. An owner does the set-up, and the button beside it opens the model: Settings is closed until the end. */
+const reasonHere = (text: string) => ownerText(withLocalMoments(text), { at: 'setup' });
+
 const STATUS_WORD: Record<StagedFile['status'], string> = { added: 'new', modified: 'changed', deleted: 'removed' };
 
 /**
  * A website run: its state while Madison works, then the brain files it wrote and one button that publishes them to the
- * brain, here in the step (the chat shows the same files with their changes). `onFilesWait`: there are files to publish, so Publish is
- * the step's main button. Once published, the set-up goes on by itself (`onPublished`). A run that ends with no file says why.
+ * brain, here in the step (the chat shows the same files with their changes). `onBuild`: where the run is, for the buttons of the step's
+ * frame. Once published, the set-up goes on by itself (`onPublished`). A run that ends with no file says why, and so does one that failed,
+ * also when it wrote files before: then, and after a stop, Try again has Madison go on.
  */
 function RunState({
   id,
   onGone,
-  onFilesWait,
+  onBuild,
+  onAgain,
   onPublished,
   onModel,
 }: {
   id: string;
   onGone: () => void;
+  onBuild: (state: BuildState | null) => void;
+  /** Madison goes on in this chat: the same one, or a new one. */
+  onAgain: (id: string) => void;
   /** Opens the step of the model: a build that failed there needs its login again. */
   onModel: () => void;
-  onFilesWait: (wait: boolean) => void;
   onPublished: () => void;
 }) {
+  const { withModel } = useModelNeed();
   const queryClient = useQueryClient();
   const { waiting, problem, run: wait } = useWait();
-  const [deciding, setDeciding] = useState<'approve' | 'reject' | 'over'>('approve');
+  const [deciding, setDeciding] = useState<'approve' | 'reject' | 'over' | 'again'>('approve');
   const [discarded, setDiscarded] = useState(false);
   // The files that changed in the brain after the run started, once a publish is refused for them.
   const [conflict, setConflict] = useState<StagedConflict | null>(null);
@@ -87,6 +96,7 @@ function RunState({
   const {
     data: run,
     error,
+    isFetched,
     dataUpdatedAt,
   } = useQuery({
     ...brainRunQuery(id),
@@ -100,11 +110,17 @@ function RunState({
   }, [run, dataUpdatedAt, waiting, onGone, queryClient]);
   const staged = run?.status === 'idle' ? run.staged : [];
   const filesWait = staged.length > 0;
-  useEffect(() => {
-    onFilesWait(filesWait);
-    return () => onFilesWait(false);
-  }, [filesWait, onFilesWait]);
-  const end = run?.status === 'idle' && !filesWait && !discarded ? (run.end ?? null) : null;
+  const failure = discarded ? null : failureOf(run);
+  const failed = failure !== null;
+  const stopped = run?.status === 'idle' && !discarded && run.end?.stopped === true;
+  // Not known until the first answer. When no answer comes, the way on stays open: the server says what the step is worth.
+  const build = run === undefined && !isFetched ? 'reading' : run?.status !== 'idle' ? 'works' : filesWait ? 'files' : 'ended';
+  // Before the page is drawn: no way on shows for a moment and goes again.
+  useLayoutEffect(() => {
+    onBuild(build);
+    return () => onBuild(null);
+  }, [build, onBuild]);
+  const end = run?.status === 'idle' && !filesWait && !discarded && !failed && !stopped ? (run.end ?? null) : null;
 
   async function decide(decision: 'approve' | 'reject') {
     setDeciding(decision);
@@ -146,16 +162,45 @@ function RunState({
     if (stopped) onGone();
   }
 
+  async function tryAgain() {
+    setDeciding('again');
+    await wait(async () => {
+      const again = await withModel(() => runAgain(id)).catch(noModel);
+      if (!again) return;
+      onAgain(again);
+      await queryClient.invalidateQueries({ queryKey: brainRunQuery(id).queryKey });
+    }, 'Madison did not start again. Try again.');
+  }
+  const againButton = (main: boolean) => (
+    <Button
+      size={main ? 'lg' : 'sm'}
+      variant={main ? 'default' : 'outline'}
+      onClick={() => void tryAgain()}
+      disabled={waiting}
+      loading={waiting && deciding === 'again'}
+    >
+      {waiting && deciding === 'again' ? 'Starting…' : 'Try again'}
+    </Button>
+  );
+
+  const filesLine =
+    staged.length === 1
+      ? 'Madison wrote 1 brain file. Publish it to use it.'
+      : `Madison wrote ${staged.length} brain files. Publish them to use them.`;
   const line = error
-    ? "Madison can't read the state of the run now. This page asks again by itself."
+    ? 'Madison cannot see the build now. This page looks again by itself.'
     : !run
       ? 'Starting…'
       : run.status === 'idle'
-        ? staged.length > 0
-          ? `Madison wrote ${staged.length} brain file${staged.length === 1 ? '' : 's'}. Publish them to use them.`
-          : discarded
-            ? 'You discarded these brain files. Start over, or ask Madison for others in the chat.'
-            : 'Madison has finished, with no brain file to publish.'
+        ? failed
+          ? NOT_FINISHED
+          : stopped
+            ? 'The build was stopped.'
+            : filesWait
+              ? filesLine
+              : discarded
+                ? 'You discarded these brain files. Start over, or ask Madison for others in the chat.'
+                : 'Madison has finished, with no brain file to publish.'
         : (RUN_TEXT[run.status] ?? '');
   const works = !error && (!run || run.status === 'queued' || run.status === 'running');
   return (
@@ -169,7 +214,8 @@ function RunState({
           </p>
         )}
         <Button asChild size="sm" variant="outline">
-          <Link href={`/chat?conversation=${id}`}>Open the chat</Link>
+          {/* A full load: another window can have finished the set-up, and a move of the router would keep its frame. */}
+          <a href={`/chat?conversation=${id}`}>Open the chat</a>
         </Button>
       </div>
       {problem ? <Callout tone="danger">{problem}</Callout> : null}
@@ -184,9 +230,22 @@ function RunState({
             ) : undefined
           }
         >
-          {withLocalMoments(end.text)}
+          {end.error ? reasonHere(end.text) : withLocalMoments(end.text)}
         </Callout>
       ) : null}
+      {failure ? (
+        <Callout
+          tone="neutral"
+          action={
+            <Button size="sm" variant="outline" onClick={onModel}>
+              Check the model
+            </Button>
+          }
+        >
+          {reasonHere(failure)}
+        </Callout>
+      ) : null}
+      {(failed || stopped) && filesWait ? <p className="type-body">{filesLine}</p> : null}
       {conflict && staged.length > 0 ? (
         <div className="max-h-96 overflow-y-auto">
           <ChangedFiles conflict={conflict} again={again} />
@@ -225,6 +284,7 @@ function RunState({
             {waiting && deciding === 'reject' ? 'Discarding…' : 'Discard'}
           </Button>
         ) : null}
+        {failed || stopped ? filesWait ? againButton(false) : <StoryAction>{againButton(true)}</StoryAction> : null}
         <Button size="sm" variant="ghost" onClick={() => void startOver()} disabled={waiting} loading={waiting && deciding === 'over'}>
           Start over
         </Button>
@@ -323,6 +383,12 @@ function ImportChoice({ cloud }: { cloud: boolean }) {
   );
 }
 
+/** The person closed the panel of the model: nothing started, and there is no fault to show. */
+function noModel(error: unknown): null {
+  if (error instanceof NoModelGiven) return null;
+  throw error;
+}
+
 /**
  * The brand and its website: Madison builds the brain in a chat, reading the site with its web tools (web_fetch on every runtime).
  */
@@ -330,33 +396,30 @@ function WebsiteChoice({
   brand,
   website,
   onType,
-  canRun,
-  runtime,
   onStarted,
 }: {
   brand: string;
   website: string;
   onType: (typed: Typed) => void;
-  canRun: boolean;
-  /** The runtime whose login the run needs, by its name on the page. */
-  runtime: 'Claude' | 'OpenAI (Codex)' | 'Gemini';
   onStarted: (id: string) => void;
 }) {
   const { waiting: starting, problem, run } = useWait();
+  const { withModel } = useModelNeed();
 
   async function start(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     await run(async () => {
-      const { sessionId } = await postJson<{ sessionId: string }>(
-        '/api/setup/brain',
-        { brand, website },
-        { next: 'The build can still start: look in the chat before you try again.' },
-      );
-      onStarted(sessionId);
-    }, 'The run did not start. Try again.');
+      const started = await withModel(() =>
+        postJson<{ sessionId: string }>(
+          '/api/setup/brain',
+          { brand, website },
+          { next: 'The build can still start: look in the chat before you try again.' },
+        ),
+      ).catch(noModel);
+      if (started) onStarted(started.sessionId);
+    }, 'Madison could not start the build. Try again.');
   }
 
-  if (!canRun) return <p className="type-body text-muted-foreground">Log in to {runtime} first, or skip this step.</p>;
   return (
     <form id="brain-website-form" onSubmit={start} className="space-y-6 pt-2">
       {problem ? <Callout tone="danger">{problem}</Callout> : null}
@@ -404,12 +467,13 @@ function WebsiteChoice({
  */
 export function BrainStep({
   setup,
-  onFilesWait,
+  onBuild,
   onPublished,
   onModel,
 }: {
   setup: SetupAnswer;
-  onFilesWait: (wait: boolean) => void;
+  /** Where the build of the brain is; null while the step shows none. */
+  onBuild: (state: BuildState | null) => void;
   onPublished: () => void;
   onModel: () => void;
 }) {
@@ -428,6 +492,10 @@ export function BrainStep({
       .catch(() => undefined)
       .finally(() => void queryClient.invalidateQueries({ queryKey: SETUP_KEY }));
   }, [queryClient, run]);
+  const keepRun = (id: string) => {
+    setStarted(id);
+    void queryClient.invalidateQueries({ queryKey: SETUP_KEY });
+  };
   // A new person has a website, and no zip.
   const [choice, setChoice] = useState<Choice>('website');
   const [typed, setTyped] = useState<Typed>(typedBefore);
@@ -446,13 +514,11 @@ export function BrainStep({
       <p className="type-body text-muted-foreground">The brain can't be read now. Skip this step, and fill it later on the Brain page.</p>
     );
   if (!brain.data.starter) return <SetupStep title="Your brain" state="done" line="Madison knows your company." />;
-  if (run) return <RunState id={run} onGone={forgetRun} onFilesWait={onFilesWait} onPublished={onPublished} onModel={onModel} />;
+  if (run)
+    return (
+      <RunState key={run} id={run} onGone={forgetRun} onBuild={onBuild} onAgain={keepRun} onPublished={onPublished} onModel={onModel} />
+    );
 
-  // The build's chat runs on the install's runtime, which needs its own login: Claude's, Codex's sign-in, or a Gemini key.
-  const model = setup.agentDown ? null : setup.model;
-  const other = model && model.runtime !== 'claude' ? model : null;
-  const canRun = other ? !other.needed && other.signedIn : !setup.agentDown && setup.claude?.state === 'ok';
-  const runtime = other?.runtime === 'codex' ? 'OpenAI (Codex)' : other?.runtime === 'gemini' ? 'Gemini' : 'Claude';
   return (
     <>
       <ChoiceToggle value={choice} onChange={setChoice} />
@@ -463,12 +529,7 @@ export function BrainStep({
           brand={typed.brand ?? (setup.company && !setup.company.asksName ? (setup.company.name ?? '') : '')}
           website={typed.website ?? ''}
           onType={type}
-          canRun={canRun || setup.cloud === true}
-          runtime={runtime}
-          onStarted={(id) => {
-            setStarted(id);
-            void queryClient.invalidateQueries({ queryKey: SETUP_KEY });
-          }}
+          onStarted={keepRun}
         />
       )}
     </>

@@ -206,6 +206,17 @@ test('forModel strips the size keywords and keeps every object closed', () => {
     // The full schema, which Ajv validates, still carries the caps.
     if (kind === 'hourly-triage') assert.match(before, /maxLength/)
   }
+  // Each fixed value says its type; a property with the name of such a word stays a property.
+  assert.deepEqual(forModel({ const: 'a' }), { type: 'string', enum: ['a'] })
+  assert.deepEqual(forModel({ type: 'string', const: 'a', description: 'b' }), { type: 'string', enum: ['a'], description: 'b' })
+  assert.deepEqual(forModel({ enum: ['a', null, 'b'] }), { type: ['string', 'null'], enum: ['a', null, 'b'] })
+  assert.deepEqual(forModel({ type: 'integer', enum: [1, 2] }), { type: 'integer', enum: [1, 2] })
+  // Only null: also a text for the model. In a union it stays as it is.
+  const always = { anyOf: [{ type: 'null' }, { type: 'string' }], description: 'Always null.' }
+  assert.deepEqual(forModel({ type: 'object', properties: { a: { type: 'null' } } }), { type: 'object', properties: { a: always } })
+  assert.deepEqual(forModel({ anyOf: [{ type: 'null' }, { const: 'a' }] }), { anyOf: [{ type: 'null' }, { type: 'string', enum: ['a'] }] })
+  const named = { type: 'object', properties: { enum: { type: 'string' }, const: { type: 'number' } } }
+  assert.deepEqual(forModel(named), named)
   assert.deepEqual(forModel({ a: [{ minLength: 1, type: 'string' }], b: null, c: 3 }), { a: [{ type: 'string' }], b: null, c: 3 })
 })
 

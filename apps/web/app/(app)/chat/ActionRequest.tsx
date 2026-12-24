@@ -44,7 +44,9 @@ function Lines({ lines }: { lines: ActionLine[] }) {
 function Shown({ title, lines = [], warning }: { title: string; lines?: ActionLine[]; warning?: string | string[] }) {
   return (
     <div className="space-y-2.5">
-      <p className="text-sm font-medium text-foreground">{title}</p>
+      <p className={`${TEXT} text-sm font-medium text-foreground`}>
+        <ShownText text={title} />
+      </p>
       {lines.length > 0 ? <Lines lines={lines} /> : null}
       {[warning ?? []].flat().map((text) => (
         <p key={text} className="text-sm text-foreground">
@@ -80,9 +82,9 @@ function RoutineChange({ call, askedBy }: { call: Of<'edit_routine'>; askedBy: s
       lines={[...(routine ? [] : [{ label: 'Routine', value: routineId }]), ...lines]}
       warning={[
         state,
-        moves ? `It runs for ${whoIs(routine.userEmail)} now. After this change it runs for ${whoIs(askedBy)}, who asked for it.` : [],
+        moves ? `It runs for ${whoIs(routine.userEmail)} now. After this change it runs for ${asker(askedBy)}, who asked for it.` : [],
         // Whose it is now is not known here, so the card says what is true for each routine.
-        !routine && !missing && changesIt ? `After this change it runs for ${whoIs(askedBy)}, who asked for it.` : [],
+        !routine && !missing && changesIt ? `After this change it runs for ${asker(askedBy)}, who asked for it.` : [],
         runs && !missing ? RUNS_COST : [],
       ].flat()}
     />
@@ -140,7 +142,8 @@ function ChatDelete({ call }: { call: Of<'delete_chat'> }) {
 }
 
 /** The person who asked can be another one than the person who allows it. A message with no person counts as one of the chat's owner. */
-const runsFor = (askedBy: string | null): ActionLine => ({ label: 'Runs for', value: askedBy ? whoIs(askedBy) : 'the owner of this chat' });
+const asker = (askedBy: string | null): string => (askedBy ? whoIs(askedBy) : 'the owner of this chat');
+const runsFor = (askedBy: string | null): ActionLine => ({ label: 'Runs for', value: asker(askedBy) });
 
 function RoutineCreate({ call, askedBy }: { call: Of<'create_routine'>; askedBy: string | null }) {
   const lines = newRoutineLines(call.input, useAccountNames());

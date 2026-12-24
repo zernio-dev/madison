@@ -12,6 +12,9 @@ it('has a plain tick for a done step, and a sign for a row that needs attention'
   render(
     <>
       <SetupStep title="Done" state="done" />
+      <SetupStep title="Ready" state="done">
+        Open
+      </SetupStep>
       <SetupStep title="Zernio" state="current" />
       <SetupStep title="Claude Code" state="waiting" />
     </>,
@@ -20,6 +23,7 @@ it('has a plain tick for a done step, and a sign for a row that needs attention'
   expect(screen.getByRole('group', { name: 'Done' }).querySelector('svg')).not.toBeNull();
   for (const title of ['Zernio', 'Claude Code']) {
     expect(markerOf(title).querySelector('svg'), title).not.toBeNull();
-    expect(markerOf(title).className).toContain('text-warning');
+    expect(markerOf(title).innerHTML).not.toBe(markerOf('Ready').innerHTML);
+    expect(markerOf(title).className).not.toMatch(/warning|success/);
   }
 });

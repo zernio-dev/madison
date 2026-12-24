@@ -118,9 +118,36 @@ beforeEach(() => {
 });
 afterEach(() => {
   vi.useRealTimers();
+  vi.restoreAllMocks();
   vi.unstubAllEnvs();
   vi.unstubAllGlobals();
 });
+
+/** Every answer of Zernio takes this long, and a call ends at its own time limit. With the clock of the test. */
+function slowZernio(ms: number) {
+  vi.useFakeTimers();
+  vi.spyOn(AbortSignal, 'timeout').mockImplementation((limit) => {
+    const stop = new AbortController();
+    setTimeout(() => stop.abort(new DOMException('no answer', 'TimeoutError')), limit);
+    return stop.signal;
+  });
+  const answer = globalThis.fetch;
+  vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
+    await new Promise((resolve, reject) => {
+      setTimeout(resolve, ms);
+      init.signal!.addEventListener('abort', () => reject(init.signal!.reason));
+    });
+    return answer(url, init);
+  });
+}
+/** What a read answers, and after how many milliseconds. */
+async function timed<T>(read: () => Promise<T>): Promise<{ answer: T; took: number }> {
+  const start = Date.now();
+  let took = 0;
+  const reading = read().finally(() => (took = Date.now() - start));
+  await vi.runAllTimersAsync();
+  return { answer: await reading, took };
+}
 
 describe('listRuleApprovals', () => {
   const answers = {
@@ -269,6 +296,16 @@ describe('listRuleApprovals', () => {
     zernio({ ...answers, 'GET /automations': list(rule()), [path]: [page('1', 'two'), Response.json({}, { status: 503 })] });
     const broken = await listRuleApprovals({ caller });
     expect([broken.items.map(({ id }) => id), broken.unread]).toEqual([['1'], ['Night budget']]);
+  });
+
+  it('ends within a minute when Zernio is slow, and names the rules that it did not come to', async () => {
+    const rules = Array.from({ length: 15 }, (_, index) => rule({ id: String(index).padStart(24, '0'), name: `Rule ${index}` }));
+    const lists = rules.map(({ id }) => [`GET /automations/${id}/approvals`, list(approval({ id: `of ${id}` }))]);
+    zernio({ 'GET /automations': list(...rules), ...Object.fromEntries(lists) });
+    slowZernio(20_000);
+    const { answer, took } = await timed(() => listRuleApprovals({ caller }));
+    expect(took).toBeLessThan(60_000);
+    expect([answer.items.length, answer.unread.length]).toEqual([5, 10]);
   });
 
   it('tells who got the request by email, also when that person cannot decide here', async () => {
@@ -481,6 +518,15 @@ describe('decideApproval', () => {
 describe('listRuleChanges', () => {
   const read = (cursor?: string) => listRuleChanges({ workspaceId: google.workspaceId, cursor });
   const elsewhere = action({ id: 'x', adAccount: { accountId: 'other', adAccountId: 'other' } });
+
+  it('ends within a minute when Zernio is slow, with the place to go on from', async () => {
+    const pages = ['two', 'three', 'four', 'five', 'six'].map((nextCursor) => ({ data: [elsewhere], pagination: { nextCursor } }));
+    zernio({ 'GET /automations/actions': pages });
+    slowZernio(20_000);
+    const { answer, took } = await timed(() => read());
+    expect(took).toBeLessThan(60_000);
+    expect(answer).toEqual({ items: [], nextCursor: 'three' });
+  });
 
   it("lists the changes on Madison's ad accounts, and offers an undo only where Zernio has one", async () => {
     const named = (id: string, overrides: Record<string, unknown>) => action({ id, ...overrides });

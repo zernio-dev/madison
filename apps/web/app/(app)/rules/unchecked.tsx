@@ -2,6 +2,7 @@
 
 import type { ReactNode } from 'react';
 
+import { ZERNIO_BOTH_FOR_ALERTS } from '@madison/core/madison/setup/cloud-keys-contract';
 import type { UserRulesPage } from '@madison/core/madison/user-rules/contract';
 
 import { NoticeBar } from '@/components/shell/NoticeBar';
@@ -74,7 +75,7 @@ export function useUnchecked({ page, cloud }: { page: UserRulesPage | undefined;
           title={title ? `${title}.` : 'Madison can only read in Zernio.'}
           action={readsOnly === 'owner' ? <AllowChanges from="rules" size="sm" /> : undefined}
         >
-          {[later, readsOnly === 'member' ? OWNER_ALLOWS : null].filter(Boolean).join(' ') || null}
+          {[later, readsOnly === 'member' ? OWNER_ALLOWS : ZERNIO_BOTH_FOR_ALERTS].filter(Boolean).join(' ')}
         </NoticeBar>
       ),
     };

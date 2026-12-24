@@ -37,7 +37,12 @@ const workerFetch = (status: number) =>
   vi.fn(async (_url: Parameters<typeof fetch>[0], init?: RequestInit) => {
     if (init?.redirect === 'error') throw new TypeError('Invalid redirect value. Use "follow" or "manual".');
     const redirected = status >= 300 && status < 400 && init?.redirect !== 'manual';
-    return new Response(null, { status: redirected ? 200 : status, headers: { location: 'https://elsewhere.example/' } });
+    // Each provider's own word for a key that it does not know.
+    const wrong = { error: { code: 'invalid_api_key', details: [{ reason: 'API_KEY_INVALID' }] } };
+    return new Response(status === 401 ? JSON.stringify(wrong) : null, {
+      status: redirected ? 200 : status,
+      headers: { location: 'https://elsewhere.example/' },
+    });
   });
 const check = (name: (typeof NAMES)[number], fetchImpl: typeof fetch) =>
   name === 'anthropic' ? checkAnthropicKey(KEYS.anthropic, { env, fetchImpl }) : checkProviderKey(name, KEYS[name], { env, fetchImpl });
@@ -71,6 +76,10 @@ describe.each(NAMES)('the check of a typed %s key in a Cloudflare Worker', (name
 describe('an Anthropic key of any kind in the cloud', () => {
   const change = (key: string, status: number) =>
     changeCloudKey(noChecksYet, 'anthropic', { key }, { env, fetchImpl: workerFetch(status) });
+
+  it('is saved, and not called checked, when it may not read the list of models', async () => {
+    expect(await change(KEYS.anthropic, 403)).toEqual({ checked: false });
+  });
 
   it('goes to Anthropic, which decides, and is saved when Anthropic takes it', async () => {
     expect(await change(USER_KEY, 200)).toEqual({ checked: true });

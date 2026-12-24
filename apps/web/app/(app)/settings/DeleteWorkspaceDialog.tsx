@@ -82,7 +82,7 @@ export function DeleteWorkspaceDialog({
       <DialogContent className="max-h-[calc(100dvh-2rem)] overflow-y-auto sm:max-w-lg">
         <form onSubmit={submit} className="space-y-4">
           <DialogHeader>
-            <DialogTitle className="flex items-center gap-2 pr-6 text-danger">
+            <DialogTitle className="flex items-center gap-2 pr-6">
               <AlertTriangle className="size-5 shrink-0" />
               <span className="min-w-0 [overflow-wrap:anywhere]">Delete {exit.name}?</span>
             </DialogTitle>

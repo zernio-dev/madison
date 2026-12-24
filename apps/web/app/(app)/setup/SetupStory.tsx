@@ -8,7 +8,8 @@ import { hasModel, hasWorkingAdAccount, loginNeeded } from '@madison/core/madiso
 import { keepBrainStep, storyOf, withoutBrainStep } from '@madison/core/madison/setup/story';
 
 import { Button } from '@/components/ui/button';
-import { Callout } from '@/components/ui/callout';
+import { Callout, RetryCallout } from '@/components/ui/callout';
+import { Skeleton } from '@/components/ui/skeleton';
 import { toast } from '@/components/ui/sonner';
 import { useBackFromZernio } from '@/libs/auth/start-zernio-login';
 
@@ -19,12 +20,14 @@ import { RuleSuggestions } from '../rules/RuleSuggestions';
 import { modelNeedOf } from '../rules/RuleWords';
 import { useCloudKeys } from '../settings/cloud-keys-api';
 import { AllowChanges, CHANGES_WAIT } from '../settings/ZernioLoginField';
+import type { BuildState } from './brain-run';
 import { BrainStep, useBrain } from './BrainStep';
 import { AdAccountToChoose, finishSetup, saveStory } from './connect-api';
 import { Connections } from './Connections';
 import { StoryStep } from './StoryStep';
 import type { ConnectReturnState } from './use-connect-return';
 import { useNoAdAccount } from './use-no-ad-account';
+import { useRulesStatus } from './use-rules-status';
 import { SETUP_KEY } from './use-setup';
 
 /** The name of each step, and one short line that says what it is for. */
@@ -42,18 +45,18 @@ const when = (iso: string) =>
 
 /**
  * What comes now, and when. The last button starts the check of a first set-up (`first`); the other times are the scheduler's own.
- * A report needs Madison's review, so without a model (`noModel`) only the check is on the list.
+ * The daily and the weekly check end in Madison's review, so without a model (`noModel`) only the check is on the list.
  */
 function NextRunsList({ nextRuns, first, noModel }: { nextRuns: NextRuns | null; first: boolean; noModel: boolean }) {
   if (!nextRuns) return null;
-  const report = (at: string | null) => (at === null ? 'Off' : when(at));
+  const next = (at: string | null) => (at === null ? 'Off' : when(at));
   const rows = [
-    first ? { label: 'First check', at: 'Now' } : { label: 'Next check', at: nextRuns.hourly ? when(nextRuns.hourly) : 'Off' },
+    first ? { label: 'First check', at: 'Now' } : { label: 'Next check', at: next(nextRuns.hourly) },
     ...(noModel
       ? []
       : [
-          { label: 'Daily report', at: report(nextRuns.daily) },
-          { label: 'Weekly report', at: report(nextRuns.weekly) },
+          { label: 'Daily check', at: next(nextRuns.daily) },
+          { label: 'Weekly check', at: next(nextRuns.weekly) },
         ]),
   ];
   return <Rows rows={rows} />;
@@ -119,13 +122,16 @@ export function SetupStory({
 }) {
   const queryClient = useQueryClient();
   const cloud = setup.cloud === true;
-  const { data: keys } = useCloudKeys({ enabled: cloud });
+  const rights = useCloudKeys({ enabled: cloud });
+  const { data: keys } = rights;
   const zernioLogin = keys?.zernioLogin;
   const connects = zernioLogin !== undefined;
   // The agent service can miss an answer, or start again: then nothing says whether there is a model, and the brain keeps its step.
   const live = storyOfSetup(setup);
   const [lastClear, setLastClear] = useState<{ of: SetupAnswer | null; story: SetupStoryState | null }>({ of: null, story: null });
-  const clear = hasModel(setup) || loginNeeded(setup);
+  // The login or the key can also go while the person is on that step: they stay on it, and its button opens the panel of the model.
+  const onBrain = lastClear.story?.current === 'brain';
+  const clear = hasModel(setup) || (loginNeeded(setup) && !onBrain);
   if (clear && lastClear.of !== setup) setLastClear({ of: setup, story: live });
   const known = clear ? live : keepBrainStep(live, lastClear.story);
   const [pastBrain, setPastBrain] = useState(false);
@@ -140,9 +146,10 @@ export function SetupStory({
   const index = seen >= 0 && seen < position(current) ? seen : position(current);
   const step = story.steps[index]!;
   const shown = step.id;
-  if (!pastBrain && shown !== 'connect' && !story.steps.some(({ id }) => id === 'brain')) setPastBrain(true);
+  // Only when it is clear that there is no model: with an answer missing, the step of the brain can still come.
+  if (!pastBrain && clear && shown !== 'connect' && !story.steps.some(({ id }) => id === 'brain')) setPastBrain(true);
   const brain = useBrain();
-  const [filesWait, setFilesWait] = useState(false);
+  const [build, setBuild] = useState<BuildState | null>(null);
   const [asksModel, setAsksModel] = useState(false);
   const closeModel = useCallback(() => setAsksModel(false), []);
   // A notice of one step ("… is chosen.") does not follow the person to the next: it closes when the step changes. One that waits
@@ -218,26 +225,27 @@ export function SetupStory({
   const keyWorks = setup.zernio !== 'no_key' && setup.zernio !== 'wrong_key';
   // Only a hosted workspace that cannot connect Zernio works with a key.
   const asksKey = cloud && !connects;
-  // Zernio has not answered yet: a press on Continue waits for the answer, which the page asks for already.
+  // Zernio has not answered yet: a press on Continue waits for the answer, which the page asks for already, and for a save of an ad
+  // account that began after the press.
   const checking = setup.ads.some((connection) => connection.checking);
   const [pressed, setPressed] = useState(false);
   useEffect(() => {
-    if (!pressed || checking) return;
+    if (!pressed || checking || held) return;
     setPressed(false);
     if (shown === 'connect' && step.ready) keep({ step: 'connect', outcome: 'done' });
-  }, [pressed, checking, shown, step.ready, keep]);
+  }, [pressed, checking, held, shown, step.ready, keep]);
   const noAdAccount = useNoAdAccount(setup, { enabled: shown === 'connect' && !checking });
   // Zernio gives no answer, so nobody can choose here now. A person who went past this step before goes back to where they were.
   const returns = !checking && setup.zernio === 'unknown' && !step.ready && index < position(current);
   // An ad account is chosen, and the login may only read: Madison cannot make its alerts, so the way to allow it is the main button.
-  const asksRight =
-    keys?.canChange === true &&
-    zernioLogin?.state === 'connected' &&
-    !zernioLogin.mayWrite &&
-    setup.zernio === 'connected' &&
-    step.ready &&
-    !held &&
-    hasWorkingAdAccount(setup.ads);
+  const readsOnly =
+    keys?.canChange === true && zernioLogin?.state === 'connected' && !zernioLogin.mayWrite && hasWorkingAdAccount(setup.ads);
+  const asksRight = readsOnly && setup.zernio === 'connected' && step.ready && !held;
+  // The login could do more before: then the alerts can be there.
+  const alerts = useRulesStatus(readsOnly && shown === 'done');
+  const hasNoAlerts = readsOnly && !alerts.data?.some(({ state }) => state === 'ready');
+  // What the last step waits for before it says that all is ready, or that the alerts are missing.
+  const waitsFor = !cloud || !hasWorkingAdAccount(setup.ads) ? null : !keys ? rights : readsOnly && !alerts.data ? alerts : null;
   const addZernio = asksKey ? 'Add your Zernio key first.' : 'Connect Zernio first.';
 
   const connect = (
@@ -267,7 +275,15 @@ export function SetupStory({
           busy={busy || pressed}
           onContinue={next}
           canContinue={(step.ready || returns || checking) && !held}
-          waitFor={held ? 'Wait for the save to finish.' : keyWorks ? 'Choose an ad account first.' : addZernio}
+          waitFor={
+            held
+              ? 'Wait for the save to finish.'
+              : setup.zernio === 'unknown'
+                ? 'Wait for Zernio to answer.'
+                : keyWorks
+                  ? 'Choose an ad account first.'
+                  : addZernio
+          }
           {...(noAdAccount && !held
             ? {
                 onSkip: () => save.mutate({ step: 'connect', outcome: 'no_ad_account' }),
@@ -279,23 +295,25 @@ export function SetupStory({
               : {})}
         >
           <Connections setup={setup} unread={unread} onHeld={onHeld} guided part="connect" login={login} asksRight={asksRight} />
-          {asksRight ? <AllowChanges from="setup" size="lg" disabled={busy} /> : null}
+          {asksRight ? <AllowChanges from="setup" size="lg" disabled={busy || pressed} /> : null}
         </StoryStep>
       );
       break;
     }
     case 'brain': {
-      // One main button at a time: the form's Build, then Publish while files wait, then Continue.
-      const filled = brain.data?.starter === false || (Boolean(story.brainRun) && !filesWait);
+      // One main button at a time: the form's Build, Continue while Madison builds, then Publish. After a build that ended with nothing to
+      // publish, the way on leaves the step undone. None before the state of the build is read: it can have failed.
+      const filled = brain.data?.starter === false || build === 'works';
+      const unread = !filled && (build === 'reading' || (build === null && Boolean(story.brainRun) && brain.isPending));
       body = (
         <StoryStep
           {...frame}
           text={filled ? text : `${text} You can also do this later on the Brain page.`}
           onContinue={filled ? goOn('brain') : undefined}
-          onSkip={filled ? undefined : leave('brain')}
-          skipLabel={filesWait ? 'Continue without publishing' : 'Skip'}
+          onSkip={filled || unread ? undefined : leave('brain')}
+          skipLabel={build === 'files' ? 'Continue without publishing' : 'Skip'}
         >
-          <BrainStep setup={setup} onFilesWait={setFilesWait} onPublished={goOn('brain')} onModel={() => setAsksModel(true)} />
+          <BrainStep setup={setup} onBuild={setBuild} onPublished={goOn('brain')} onModel={() => setAsksModel(true)} />
           <ModelPanel open={asksModel} onClose={closeModel} onReady={closeModel} />
         </StoryStep>
       );
@@ -310,6 +328,43 @@ export function SetupStory({
       );
       break;
     case 'done':
+      if (waitsFor) {
+        body = (
+          <StoryStep
+            {...frame}
+            title="The last step"
+            text={null}
+            continueLabel={opening ? 'Opening…' : 'Open Madison'}
+            onContinue={() => done.mutate()}
+            canContinue={!held}
+            waitFor="Wait for the save to finish."
+          >
+            {waitsFor.isPending ? (
+              <Skeleton className="h-24 w-full" aria-label="Loading the last step" />
+            ) : (
+              <RetryCallout onRetry={() => void waitsFor.refetch()}>
+                {keys ? 'Madison could not check its alerts.' : 'Madison could not check what it may do in Zernio.'}
+              </RetryCallout>
+            )}
+          </StoryStep>
+        );
+        break;
+      }
+      if (hasNoAlerts) {
+        body = (
+          <StoryStep
+            {...frame}
+            title="Your alerts are missing"
+            text="Madison has no alerts yet, because it may only read in Zernio."
+            busy={busy || held}
+            onSkip={() => done.mutate()}
+            skipLabel={opening ? 'Opening…' : 'Open Madison'}
+          >
+            <AllowChanges from="setup" size="lg" disabled={busy || held} />
+          </StoryStep>
+        );
+        break;
+      }
       body = (
         <StoryStep
           {...frame}

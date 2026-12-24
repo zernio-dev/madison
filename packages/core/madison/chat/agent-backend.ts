@@ -1,5 +1,5 @@
 import { rotateSse } from './rotate';
-import { type RunEnd, runEndOf } from './run-end';
+import { END_EVENTS, type RunEnd, runEndOf } from './run-end';
 import { ApiError } from '@madison/core/api/errors';
 import { ErrorCodes } from '@madison/core/api/error-codes';
 import { currentWorkspaceId } from '@madison/core/db/client';
@@ -128,7 +128,7 @@ export interface AgentBackend {
 }
 
 /** A chat that builds the brain, as the set-up's Brain step shows it. */
-/** `end`: its last words, which say why a build that is over has no file. */
+/** `end`: its last words, which say why a build that is over has no file, or did not finish. */
 /** `version`: of the staged set, for the decision. */
 export type BrainRun = { status: string; staged: StagedBrainFile[]; version?: string | null; end: RunEnd | null };
 
@@ -154,13 +154,13 @@ async function selfHostedBrainRun(workspaceId: string, sessionId: string): Promi
   let status: string | null = null;
   let staged: StagedBrainFile[] = [];
   let version: string | null = null;
-  let end: RunEnd | null = null;
+  const words: Parameters<typeof runEndOf>[0][number][] = [];
   for (let page = 0; page < BRAIN_RUN_PAGES; page += 1) {
     const from = after;
     const detail = await readChatSession({ workspaceId, sessionId, after, limit: BRAIN_RUN_PAGE });
     if (!detail) return null;
     status = detail.session.status;
-    end = runEndOf(detail.events) ?? end;
+    words.push(...detail.events.filter(({ type }) => END_EVENTS.includes(type)));
     for (const event of detail.events) {
       if (event.type === 'session.staged') {
         const set = event.payload as { files?: unknown; version?: unknown };
@@ -172,7 +172,7 @@ async function selfHostedBrainRun(workspaceId: string, sessionId: string): Promi
     // A stored event always has its number; a page that moved nothing on ends the read too.
     if (detail.events.length < BRAIN_RUN_PAGE || after === from) break;
   }
-  return status === null ? null : { status, staged, version, end };
+  return status === null ? null : { status, staged, version, end: runEndOf(words) };
 }
 
 /** An approve that does not say what the person saw. */
@@ -340,6 +340,9 @@ function taken<T extends object>(answer: ChatAnswer<T>): T {
 /** One event of the object as madison-agentd's SSE writes it: `id` (the seq), `event` (the type) and `data` (the event). */
 const sseOf = (event: { seq: number; type: string }) => `id: ${event.seq}\nevent: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`;
 
+/** The page tries again by itself, so the chat goes on when there is room. */
+const TOO_MANY_OPEN = 'You have too many chats open in Madison. Close some of them, and this chat goes on by itself.';
+
 /** The chat's socket of the object, read as madison-agentd's event stream. */
 async function cloudEventStream(
   object: WorkspaceChatObject,
@@ -372,6 +375,7 @@ async function cloudEventStream(
   const socket = (response as Response & { webSocket?: WorkerSocket | null }).webSocket;
   if (response.status !== 101 || !socket) {
     await response.body?.cancel();
+    if (response.status === 429) throw new ApiError({ code: ErrorCodes.RATE_LIMITED, status: 429, message: TOO_MANY_OPEN });
     throw new ApiError({
       code: ErrorCodes.INTERNAL_ERROR,
       status: 502,

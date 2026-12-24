@@ -36,9 +36,6 @@ export type GeminiHome = {
   instructionsFile: string
 }
 
-/** The model when GEMINI_MODEL is empty: the CLI's own fixed default (not its router, which picks other models). */
-export const GEMINI_DEFAULT_MODEL = 'gemini-2.5-pro'
-
 /** The settings Madison writes. `servers`: the MCP servers a session may get, by name. */
 export function geminiSettings(opts: { model: string; servers: readonly string[] }): Record<string, unknown> {
   for (const name of opts.servers) if (!SERVER_NAME.test(name)) throw new Error(`MCP server name not usable with Gemini: ${name}`)

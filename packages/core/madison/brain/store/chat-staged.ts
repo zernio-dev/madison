@@ -10,7 +10,7 @@ import { inLanes } from './in-lanes';
 import { checkBrainPath, checkWorkspaceId } from './paths';
 import type { BrainFiles } from './map';
 import type { R2BucketLike } from './r2';
-import { type BaseFile, isWholeDiff, type StagedFile, type StagedStatus, stagedFiles } from './staging';
+import { type BaseFile, isWholeDiff, type StagedFile, type StagedStatus, stagedFiles, textOf } from './staging';
 import type { BrainChange } from './types';
 
 /**
@@ -357,31 +357,33 @@ const noDiff = (entry: StagedEntry): StagedFile => ({
 /**
  * The card's files: each staged entry with its diff against the brain's file now (a file changed since shows that change too,
  * and its publish is refused). The brain's bytes are read only for a file small enough to diff, within a budget, so a staged
- * change of big files never fills the Worker's memory.
+ * change of big files never fills the Worker's memory. The small files are read first: a big one takes no diff from them.
  */
 async function cardFiles(bucket: R2BucketLike, workspaceId: string, chatId: string, staged: ChatStaged): Promise<StagedFile[]> {
   let budget = DIFF_READ_MAX;
-  const out: StagedFile[] = [];
-  for (const entry of staged.entries) {
+  const shown = new Map<string, StagedFile>();
+  // A removal has no size, so it comes last.
+  const weight = (entry: StagedEntry) => (entry.status === 'deleted' ? Number.MAX_SAFE_INTEGER : (entry.size ?? 0));
+  for (const entry of [...staged.entries].sort((a, b) => weight(a) - weight(b))) {
     let after = entry.status === 'deleted' ? null : (staged.files.get(entry.path) ?? null);
     if (entry.status !== 'deleted' && !after) {
       // Kept from an earlier turn, not read again: its staged bytes, if small enough to diff.
       const key = `${rootOf(workspaceId, chatId)}files/${entry.path}`;
       const head = await bucket.head(key);
       if (!head || head.size > DIFF_SIDE_MAX || head.size > budget) {
-        out.push(noDiff(entry));
+        shown.set(entry.path, noDiff(entry));
         continue;
       }
       const object = await bucket.get(key);
       if (!object) {
-        out.push(noDiff(entry));
+        shown.set(entry.path, noDiff(entry));
         continue;
       }
       after = new Uint8Array(await object.arrayBuffer());
       budget -= after.length;
     }
     if (after && after.length > DIFF_SIDE_MAX) {
-      out.push(noDiff(entry));
+      shown.set(entry.path, noDiff(entry));
       continue;
     }
     const base = new Map<string, BaseFile>();
@@ -389,7 +391,7 @@ async function cardFiles(bucket: R2BucketLike, workspaceId: string, chatId: stri
       const key = brainKey(workspaceId, entry.path);
       const head = await bucket.head(key);
       if (head && (head.size > DIFF_SIDE_MAX || head.size > budget)) {
-        out.push(noDiff(entry));
+        shown.set(entry.path, noDiff(entry));
         continue;
       }
       const object = head ? await bucket.get(key) : null;
@@ -401,9 +403,12 @@ async function cardFiles(bucket: R2BucketLike, workspaceId: string, chatId: stri
     }
     const [file] = stagedFiles(base, after ? new Map([[entry.path, after]]) : new Map<string, Uint8Array>());
     // The status is the staged one (the brain may have changed since); no diff when the brain now has the same bytes.
-    out.push(file ? { ...file, status: entry.status } : { path: entry.path, status: entry.status, additions: 0, deletions: 0, diff: '' });
+    shown.set(
+      entry.path,
+      file ? { ...file, status: entry.status } : { path: entry.path, status: entry.status, additions: 0, deletions: 0, diff: '' },
+    );
   }
-  return out;
+  return staged.entries.map((entry) => shown.get(entry.path) ?? noDiff(entry));
 }
 
 // ---- After a chat's run: its copy against the brain (infra/worker/src/brain-copy.ts reads the copy)
@@ -490,6 +495,8 @@ export type StageResult = {
   changed: boolean;
   /** Whether a change that this chat may stage was not kept: too much is staged, or its bytes could not be read. */
   lost: boolean;
+  /** Changed pages that were not kept because they are not plain text. */
+  notText: string[];
 };
 
 /**
@@ -532,6 +539,7 @@ export async function stageChat(
   // For new bytes only: what this chat staged before stays, also when other chats took the room since.
   const room = MAX_WORKSPACE_STAGED_BYTES - (await stagedByOthers(bucket, workspaceId, chatId));
   let lost = false;
+  const notText: string[] = [];
   let masterKept = false;
   for (const path of candidates) {
     if (!stageablePath(path)) {
@@ -593,8 +601,11 @@ export async function stageChat(
       continue;
     }
     const data = await input.read(path);
-    if (data === null || bytes + data.length > Math.min(MAX_STAGED_BYTES, room)) {
-      lost = true;
+    // A page of the brain that is no plain text: the card could not show a person what is in it.
+    const hidden = data !== null && path.endsWith('.md') && textOf(data) === null;
+    if (data === null || hidden || bytes + data.length > Math.min(MAX_STAGED_BYTES, room)) {
+      if (hidden) notText.push(path);
+      else lost = true;
       skipped.push(path);
       // What the chat staged of it before stays, unless the brain has just that now.
       if (kept?.sha256 && kept.status !== 'deleted' && kept.sha256 !== brainNowSha && bytes + (kept.size ?? 0) <= MAX_STAGED_BYTES) {
@@ -619,7 +630,7 @@ export async function stageChat(
     signal: input.signal,
   });
   const shown = entries.length > 0 ? await cardFiles(bucket, workspaceId, chatId, staged) : [];
-  return { files: shown, version, masterKept, skipped, changed: entries.length > 0 || earlier !== null, lost };
+  return { files: shown, version, masterKept, skipped, changed: entries.length > 0 || earlier !== null, lost, notText };
 }
 
 /** The chat's card again: what is staged now, with its diffs and its version. */

@@ -17,5 +17,6 @@ node_modules
 /company.setup.*
 # The hashes of a release, which apps/cli/release-files.mjs writes for the npm package.
 /apps/cli/src/release-files.json
+/apps/cli/LICENSE
 # The Worker configs that e2e/cloud-chat/configs.mjs writes for the browser suite of cloud chats.
 wrangler.e2e.json

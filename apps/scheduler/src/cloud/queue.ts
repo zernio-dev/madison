@@ -5,7 +5,7 @@ import { SWEEP_KINDS_IN_ORDER, type SweepKind } from './sweep-kinds';
 // The cloud entry gives these interfaces the platform's queue (bindings.ts); the tests give them fakes.
 
 /**
- * One message: the sweeps of one ad account of one workspace in one hour. `hour` is the start of the UTC hour the cron
+ * One message: sweeps of one ad account of one workspace that are due in one hour. The hourly one has a message of its own. `hour` is the start of the UTC hour the cron
  * fired in, and `kinds` the sweeps due in it, in the workspace's own time zone, in the order they run.
  */
 export interface SweepMessage {
@@ -31,10 +31,16 @@ export const sweepMessageSchema = z.strictObject({
   after: z.iso.datetime().optional(),
 });
 
+/** A message, and how long the queue keeps it back before a consumer gets it. */
+export interface PlannedMessage {
+  message: SweepMessage;
+  delaySeconds: number;
+}
+
 /** What sends messages: a queue's producer. */
 export interface SweepQueue {
   /** At most `MAX_BATCH` messages per call. */
-  sendBatch(messages: readonly SweepMessage[]): Promise<void>;
+  sendBatch(messages: readonly PlannedMessage[]): Promise<void>;
 }
 
 /** The most messages one `sendBatch` takes (the platform's queues: 100 messages or 256 KB). A message here is under 300 bytes. */

@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { render, screen } from '@testing-library/react';
+import { render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import type { Problem } from '@madison/core/madison';
@@ -102,9 +102,31 @@ describe('ProblemsPanel signals', () => {
   it('says when a signal went back to normal, and offers no Clear on it', async () => {
     await showOpened({ items: [problem({ state: 'resolved', resolvedAt: '2026-10-13T09:00:00.000Z' })] });
 
-    expect(screen.getByText('Back to normal')).toBeTruthy();
+    // In the row, and in the panel in the place of how serious it was.
+    expect(screen.getAllByText('Back to normal')).toHaveLength(2);
+    expect(screen.getAllByText('Warning')).toHaveLength(1);
     expect(screen.getByText(/^Back to normal \S/)).toBeTruthy();
     expect(screen.queryByRole('button', { name: 'Clear' })).toBeNull();
+  });
+
+  it.each([
+    ['critical', 'Closed after 7 days'],
+    ['info', 'Closed after 1 day'],
+  ] as const)('never says that a %s problem is back to normal when it only got old', async (severity, label) => {
+    await showOpened({ items: [problem({ state: 'resolved', lifecycle: 'event', severity, resolvedAt: '2026-10-13T09:00:00.000Z' })] });
+
+    expect(screen.getAllByText(label)).toHaveLength(2);
+    expect(screen.getByText(new RegExp(`^${label}, on \\S`))).toBeTruthy();
+    expect(screen.queryByText(/^Back to normal/)).toBeNull();
+  });
+
+  it('says nothing of now in the detail of a problem that is over', async () => {
+    const evidence = { spentSoFar: 412, baselineSoFar: 150 } as unknown as Problem['evidence'];
+    await showOpened({ items: [problem({ state: 'resolved', resolvedAt: '2026-10-13T09:00:00.000Z', evidence })] });
+
+    expect(screen.getByText('Spend that day')).toBeTruthy();
+    expect(screen.queryByText('Now')).toBeNull();
+    expect(screen.queryByText(/today|by now/)).toBeNull();
   });
 
   it('clears a live signal off the open problems', async () => {
@@ -195,6 +217,92 @@ describe('ProblemsPanel Review button', () => {
     await userEvent.click(screen.getByText('Second'));
 
     expect(screen.getByRole('button', { name: 'Review' })).toBeTruthy();
+  });
+
+  it('stays open with the answer when the review takes the last problem off the list, and closes when a person clears it then', async () => {
+    const running = problem({ id: 'f1', scope: { campaignId: 'c1' }, reviewRequest: { status: 'running', error: null, finishedAt: null } });
+    const answered = {
+      ...running,
+      review: review({ verdict: 'expected', important: false }),
+      reviewRequest: { status: 'done' as const, error: null, finishedAt: '2026-10-13T08:12:00.000Z' },
+    };
+    let alone: Problem[] = [answered];
+    const fetchMock = vi.fn(async (_url: string) => Response.json({ items: alone, total: alone.length, live: [], matching: [] }));
+    vi.stubGlobal('fetch', fetchMock);
+    const client = new QueryClient();
+    const panel = (items: Problem[]) => (
+      <QueryClientProvider client={client}>
+        <AccountsProvider value={zones}>
+          <ProblemsPanel
+            empty={{ checked: true, only: null }}
+            page={{ items, total: items.length, live: [], matching: [] }}
+            now="2026-10-13T08:00:00.000Z"
+            pager={pager}
+            filtered={false}
+            checks={[]}
+          />
+        </AccountsProvider>
+      </QueryClientProvider>
+    );
+    const { rerender } = render(panel([running]));
+    await userEvent.click(screen.getByText(running.headline));
+    expect(screen.getByRole('button', { name: 'Reviewing...' })).toBeTruthy();
+    rerender(panel([]));
+    expect(await screen.findByText('Reviewed Tue 13 Oct, 10:12')).toBeTruthy();
+    expect(screen.getByText('The daily budget was doubled at 09:12')).toBeTruthy();
+    const asked = new URL(String(fetchMock.mock.calls[0]![0]), 'https://madison.example').searchParams;
+    expect(Object.fromEntries(asked)).toMatchObject({ days: 'all', checkKey: 'spend-pace', campaignId: 'c1' });
+    expect(asked.has('important')).toBe(false);
+    alone = [];
+    await client.invalidateQueries();
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    vi.unstubAllGlobals();
+  });
+
+  it('stays open for a second problem that its review takes off the list, while its own answer is read', async () => {
+    const asks = (id: string, campaignId: string) =>
+      problem({
+        id,
+        headline: `Spend of ${id}`,
+        scope: { campaignId },
+        reviewRequest: { status: 'running', error: null, finishedAt: null },
+      });
+    const [one, two] = [asks('f1', 'c1'), asks('f2', 'c2')];
+    let answer = (): void => {};
+    vi.stubGlobal('fetch', async (url: string) => {
+      const second = new URL(url, 'https://madison.example').searchParams.get('campaignId') === 'c2';
+      if (second) await new Promise<void>((resolve) => (answer = resolve));
+      const items = [second ? { ...two, review: review() } : one];
+      return Response.json({ items, total: 1, live: [], matching: [] });
+    });
+    const client = new QueryClient();
+    const panel = (items: Problem[]) => (
+      <QueryClientProvider client={client}>
+        <AccountsProvider value={zones}>
+          <ProblemsPanel
+            empty={{ checked: true, only: null }}
+            page={{ items, total: items.length, live: [], matching: [] }}
+            now="2026-10-13T08:00:00.000Z"
+            pager={pager}
+            filtered={false}
+            checks={[]}
+          />
+        </AccountsProvider>
+      </QueryClientProvider>
+    );
+    const { rerender } = render(panel([one, two]));
+    await userEvent.click(screen.getByText('Spend of f1'));
+    rerender(panel([two]));
+    await waitFor(() => expect(client.isFetching()).toBe(0));
+    await userEvent.keyboard('{Escape}');
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    await userEvent.click(screen.getByText('Spend of f2'));
+    rerender(panel([]));
+    await waitFor(() => expect(client.isFetching()).toBe(1));
+    expect(screen.getByRole('dialog')).toBeTruthy();
+    answer();
+    expect(await screen.findByText('The daily budget was doubled at 09:12')).toBeTruthy();
+    vi.unstubAllGlobals();
   });
 
   it('says when a review came back, and why one failed', async () => {

@@ -7,7 +7,8 @@ import { redactUrlSecrets } from './redact-url-secrets.ts';
 /** No 0, 1, I, L, O or U: the id is read aloud and typed. */
 const ID_LETTERS = '23456789ABCDEFGHJKMNPQRSTVWXYZ';
 const ID_LENGTH = 8;
-const WITH_ID = new RegExp(String.raw` \(Error ID: [${ID_LETTERS}]{${ID_LENGTH}}\)$`);
+const ID_IN_TEXT = String.raw` \(Error ID: [${ID_LETTERS}]{${ID_LENGTH}}\)`;
+const WITH_ID = new RegExp(`${ID_IN_TEXT}$`);
 const LOG_CHARS = 2_000;
 const LOG_FRAMES = 4;
 /** What is masked of a very long text. More than is logged: a key at the log's cut is masked whole. */
@@ -24,6 +25,9 @@ export const hasErrorId = (text: string): boolean => WITH_ID.test(text);
 
 /** A stored error as a page may show it: the text that `reportError` made, or `fallback` in place of an older, raw one. */
 export const storedErrorText = (stored: string, fallback: string): string => (hasErrorId(stored) ? stored : fallback);
+
+/** The text without the id, for a place where nobody asks for it. */
+export const withoutErrorId = (text: string): string => text.replace(new RegExp(ID_IN_TEXT, 'g'), '');
 
 /** An error whose message is Madison's own words for the person, with nothing of another error in it. `reportError` shows the message. */
 export class PlainError extends Error {}

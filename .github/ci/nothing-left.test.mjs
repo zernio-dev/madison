@@ -107,12 +107,14 @@ test('cloud-deploy.yml: the last step of a red run says that the new version is 
   assert.ok(last.includes("if: ${{ (failure() || cancelled()) && steps.app.outcome == 'success' }}\n"));
   assert.match(STEPS[at('- name: Deploy the app Worker')], /\n {8}id: app\n/);
   const script = last.slice(last.indexOf('run: |\n') + 'run: |\n'.length).replaceAll(/^ {10}/gm, '');
-  const say = (REPOSITORY, IS_DEV) => {
-    const env = { PATH: process.env.PATH, REPOSITORY, IS_DEV, GITHUB_SHA: 'a'.repeat(40) };
-    return spawnSync('bash', ['-c', script], { env, encoding: 'utf8' }).stdout;
-  };
-  assert.match(say('zernio-dev/private', 'true'), /^::error::The new version of the app IS live, .* To go back: push a revert to main\n$/);
-  assert.ok(say('zernio-dev/madison', 'false').endsWith(`--ref <older tag> -f replaces=${'a'.repeat(40)}\n`));
+  const env = { PATH: process.env.PATH, GITHUB_SHA: 'a'.repeat(40) };
+  const said = spawnSync('bash', ['-c', script], { env, encoding: 'utf8' }).stdout;
+  assert.match(said, /^::error::The new version of the app IS live, .*\n$/);
+  assert.ok(said.endsWith(` Live now: ${'a'.repeat(40)}\n`));
+  // The way back is not one command: an older scheduler alone would run with the queue setting of the new one.
+  assert.doesNotMatch(said, /gh workflow run/);
+  const title = /read "(.+)" in (\S+\.md)\./.exec(said);
+  assert.ok(readFileSync(new URL(`../../${title[2]}`, import.meta.url), 'utf8').includes(`\n## ${title[1]}\n`));
 });
 
 test('cloud-deploy.yml: the job that deletes the built app has that right alone, no secret and no code of the repository', () => {

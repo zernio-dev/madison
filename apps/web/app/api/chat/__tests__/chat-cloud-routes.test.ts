@@ -444,7 +444,12 @@ describe('the chat routes in the cloud', () => {
     const last = [{ type: 'error', payload: { code: 'cloud_notice', message: 'No credit left.' } }];
     object.brainRun.mockResolvedValue({ ok: true, status: 'idle', staged, version: 'm1', last });
     const answer = await readBrainRun(new NextRequest(`${BASE}/setup/brain/${SESSION}`), segment());
-    expect(await answer.json()).toEqual({ status: 'idle', staged, version: 'm1', end: { text: 'No credit left.', error: true } });
+    expect(await answer.json()).toEqual({
+      status: 'idle',
+      staged,
+      version: 'm1',
+      end: { text: 'No credit left.', error: true, failed: true },
+    });
     expect(object.brainRun).toHaveBeenCalledWith('w1', SESSION);
     object.brainRun.mockResolvedValue({ ok: false, status: 400, message: 'Not a chat id.' });
     expect((await readBrainRun(new NextRequest(`${BASE}/setup/brain/${SESSION}`), segment())).status).toBe(404);

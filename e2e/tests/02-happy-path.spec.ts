@@ -126,7 +126,7 @@ test('a check by hand works', async () => {
   await expect
     .poll(() => Number(sql("select count(*) from madison_sweeps where trigger = 'manual'")), { timeout: 120_000 })
     .toBeGreaterThan(before);
-  await expect(page.getByText('Choose an ad account first')).toHaveCount(0);
+  await expect(page.getByText(/ad account to check\.|Choose an ad account first/)).toHaveCount(0);
   await page.waitForLoadState('networkidle');
   await shot(page, 'dashboard-after-run');
 });

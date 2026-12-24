@@ -189,7 +189,7 @@ const zernioChanged = () =>
   new ApiError({
     code: ErrorCodes.INVALID_RESOURCE_STATE,
     status: 409,
-    message: 'The Zernio connection changed meanwhile, so the ad account is not saved. Reload the page and choose again',
+    message: 'Your Zernio login changed, so the ad account is not saved. Reload the page and choose it again',
   });
 
 /** Self-hosted: the login or key on file. Null without one, and with a key in the settings, which stays while Madison runs. */
@@ -269,19 +269,21 @@ export async function chooseAdAccount({
   // The key that this process holds can be the one of before that login: read again, the ad account is of the login above.
   if (readWith) await loadZernioKey(getDb);
   const chosen = await ask(async (zernio) => {
+    // Both at the same time: the person waits for the slower one only.
+    // The list offers what it has read of a connection, so a page after the one with this ad account stops no choice.
+    const listed = adAccountsOf(zernio, platform, connectionId, { until: customerId });
+    // What the connection says of itself comes first: with a failure there, the list tells nothing more.
+    listed.catch(() => undefined);
     const connection = await zernio.get(`/accounts/${connectionId}/health`, {}, accountSchema);
     const account =
-      connection.platform === CONNECTION_PLATFORM[platform]
-        ? // The list offers what it has read of a connection, so a page after the one with this ad account stops no choice.
-          (await adAccountsOf(zernio, platform, connectionId, { until: customerId })).find((one) => one.customerId === customerId)
-        : undefined;
+      connection.platform === CONNECTION_PLATFORM[platform] ? (await listed).find((one) => one.customerId === customerId) : undefined;
     return account && { ...account, profileId: connection.profileId };
   });
   if (!chosen)
     throw new ApiError({
       code: ErrorCodes.RESOURCE_NOT_FOUND,
       status: 404,
-      message: 'Zernio has no such ad account on this connection',
+      message: 'This login does not reach that ad account now. Choose another one, or connect the login again.',
       param: 'customerId',
     });
   const { currency, timeZone, profileId } = chosen;
@@ -289,7 +291,7 @@ export async function chooseAdAccount({
     throw new ApiError({
       code: ErrorCodes.INVALID_RESOURCE_STATE,
       status: 409,
-      message: 'Zernio does not know the currency or the time zone of this ad account yet. Try again in a few minutes.',
+      message: 'Zernio has no currency or time zone for this ad account yet, so it is not saved. Try again in a few minutes.',
     });
   }
   rememberAdAccountName(platform, connectionId, customerId, chosen.name);
@@ -335,8 +337,8 @@ export async function tryFailedRulesAgain(): Promise<void> {
 }
 
 /**
- * Asks for one hourly check of an ad account whose rules were just made. The end of the set-up starts the first one, so there is none
- * before it. In the cloud a check that ended in this hour did not see them, and one more runs. Never throws.
+ * Asks for one hourly check of an ad account whose rules were just made. Before the end of the set-up it asks for none: the last press
+ * starts one that sees them (`startFirstChecks`). In the cloud a check that ended in this hour did not see them, and one more runs. Never throws.
  */
 async function checkNewRules({ platform, customerId }: { platform: MadisonPlatform; customerId: string }): Promise<void> {
   try {

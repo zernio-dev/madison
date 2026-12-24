@@ -29,7 +29,7 @@ export const googleButton = (page: Page) => page.getByRole('button', { name: /^(
 /**
  * The login page, Turnstile passed (`fakeTurnstile`), and the button pressed. better-auth lets one address start
  * about three logins in ten seconds, and the specs start them faster: on its 429 this waits as it says (`x-retry-after`), passes
- * Turnstile again (a token works once) and presses again. A person sees "Login failed".
+ * Turnstile again (a token works once) and presses again. A person sees "Too many tries".
  */
 export async function signInWithGoogle(page: Page, person: Person, path = '/'): Promise<void> {
   await googleAnswers(page, person);

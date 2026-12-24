@@ -23,7 +23,7 @@ import { mayTakeWorkspace, NoClearAnswer } from '../zernio-login/keep-workspace'
 import { takeLoginLock } from '../zernio-login/lock';
 import { readZernioLoginStatus } from '../zernio-login/login';
 import { ANTHROPIC_CHECK_TEXT, checkAnthropicKey } from './change-anthropic-key';
-import { checkProviderKey, geminiRefusalText } from './change-provider';
+import { checkProviderKey, refusalText } from './change-provider';
 import { checkZernioKey } from './change-zernio-key';
 import {
   CLOUD_KEY_NAMES,
@@ -170,10 +170,7 @@ async function check(name: CloudKeyName, key: string, env: Env, fetchImpl: typeo
   }
   const refusal: { reason: string | null } = { reason: null };
   const answer = await checkProviderKey(name, key, { env, fetchImpl, refusal });
-  if (answer === 'refused')
-    throw fieldError(
-      name === 'gemini' ? geminiRefusalText(refusal.reason) : 'OpenAI does not accept this key. Check it, and paste it again.',
-    );
+  if (answer === 'refused') throw fieldError(refusalText(name, refusal.reason));
   return answer === 'works';
 }
 

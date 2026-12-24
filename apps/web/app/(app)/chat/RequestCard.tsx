@@ -7,7 +7,6 @@ import type { LucideIcon } from '@/components/ui/icons';
 import { MessageCircleQuestion, PencilLine, ShieldQuestion } from '@/components/shell/madison-icons';
 import type { ChatQuestion, ChatRequest, ChatResolution } from '@madison/core/madison';
 import { Button } from '@/components/ui/button';
-import { MessageResponse } from '@/components/ai-elements/message';
 import { Textarea } from '@/components/ui/textarea';
 import { actionCall } from './action-words';
 import { ActionRequest, ActionTitle } from './ActionRequest';
@@ -21,7 +20,8 @@ export type PlanRequest = Extract<ChatRequest, { kind: 'plan' }>;
 
 const HEADER = 'flex items-center gap-2 bg-muted/60 px-3 py-1.5 text-xs font-medium text-muted-foreground';
 const FIELD = 'w-full rounded-md border border-border bg-card px-2.5 py-1.5 text-xs text-foreground';
-const INLINE_MARKDOWN = '[&_p]:my-0 [&_code]:text-[0.9em]';
+/** Plain, all of it: markdown leaves out comments, addresses and pictures, and the person answers for the whole text. */
+const PLAIN = 'whitespace-pre-wrap break-words';
 const ACTION = 'h-8 text-xs';
 const PRIMARY = `${ACTION} bg-foreground text-background hover:bg-foreground/90`;
 
@@ -73,11 +73,13 @@ function QuestionField({
     <fieldset className="space-y-3" disabled={disabled}>
       <legend className="space-y-1">
         {labelled && question.header ? (
-          <span className="block text-[11px] font-medium uppercase tracking-wide text-muted-foreground">{question.header}</span>
+          <span className="block text-[11px] font-medium uppercase tracking-wide text-muted-foreground">
+            <ShownText text={question.header} />
+          </span>
         ) : null}
-        <MessageResponse className={`${INLINE_MARKDOWN} text-[15px] font-medium leading-snug text-foreground`}>
-          {question.question}
-        </MessageResponse>
+        <span className={`${PLAIN} block text-[15px] font-medium leading-snug text-foreground`}>
+          <ShownText text={question.question} />
+        </span>
       </legend>
       <div className="divide-y divide-border overflow-hidden rounded-md border border-border bg-card">
         {question.options.map((option) => {
@@ -92,11 +94,13 @@ function QuestionField({
             >
               <Mark chosen={chosen} multiple={question.multiSelect} />
               <span className="min-w-0 flex-1 space-y-0.5">
-                <span className="block text-sm font-medium text-foreground">{option.label}</span>
+                <span className={`${PLAIN} block text-sm font-medium text-foreground`}>
+                  <ShownText text={option.label} />
+                </span>
                 {option.description ? (
-                  <MessageResponse className={`${INLINE_MARKDOWN} text-xs leading-relaxed text-muted-foreground`}>
-                    {option.description}
-                  </MessageResponse>
+                  <span className={`${PLAIN} block text-xs leading-relaxed text-muted-foreground`}>
+                    <ShownText text={option.description} />
+                  </span>
                 ) : null}
               </span>
             </button>
@@ -147,7 +151,7 @@ function QuestionSteps({ questions, step, answered }: { questions: ChatQuestion[
             className={`flex items-center gap-1 ${index === step ? 'font-medium text-foreground' : ''}`}
           >
             {answered(index) && index !== step ? <Check className="size-3" /> : null}
-            {question.header || index + 1}
+            {question.header ? <ShownText text={question.header} /> : index + 1}
           </span>
         ))}
       </div>
@@ -226,13 +230,21 @@ function QuestionForm({
   );
 }
 
+/** The fields that the view of a tool shows; the card lists every other one under it. */
+const IN_VIEW: Record<string, string[]> = {
+  Bash: ['command', 'description'],
+  Edit: ['old_string', 'new_string', 'file_path'],
+  Write: ['content', 'file_path'],
+  NotebookEdit: ['new_source'],
+};
+
 function PermissionInput({ toolName, input }: { toolName: string; input: Record<string, unknown> }) {
-  const preview = toolPreview({ name: toolName, input });
+  const preview = toolPreview({ name: toolName, input, exact: true });
   const call = { name: toolName, input };
   if (!preview && describeTool(call).server)
     return (
       <div className="rounded-md border border-border bg-muted/30 p-2.5">
-        <ArgumentList values={toolArguments(call)} />
+        <ArgumentList values={toolArguments(call)} exact />
       </div>
     );
   if (!preview)
@@ -241,18 +253,30 @@ function PermissionInput({ toolName, input }: { toolName: string; input: Record<
         <ShownText text={JSON.stringify(input, null, 2)} />
       </pre>
     );
-  const subject = typeof input.description === 'string' ? input.description : typeof input.file_path === 'string' ? input.file_path : '';
+  const subject = toolName === 'Bash' ? input.description : input.file_path;
+  const rest = Object.entries(input).filter(
+    ([key, value]) => !(IN_VIEW[toolName]?.includes(key) && (typeof value === 'string' || value === undefined)),
+  );
   return (
     <div className="space-y-1.5 rounded-md border border-border bg-muted/30 p-2.5">
-      {subject ? <p className="text-xs font-medium text-muted-foreground">{subject}</p> : null}
+      {typeof subject === 'string' && subject ? (
+        <p className={`${PLAIN} text-xs font-medium text-muted-foreground`}>
+          <ShownText text={subject} />
+        </p>
+      ) : null}
       {preview}
+      {rest.length > 0 ? <ArgumentList values={Object.fromEntries(rest)} exact /> : null}
     </div>
   );
 }
 
 function ToolName({ name, input }: { name: string; input: Record<string, unknown> }) {
   const mcp = describeTool({ name, input }).server !== null;
-  return <span className={mcp ? 'font-medium' : 'font-mono font-medium'}>{toolLabel({ name, input })}</span>;
+  return (
+    <span className={mcp ? 'font-medium' : 'font-mono font-medium'}>
+      <ShownText text={toolLabel({ name, input })} />
+    </span>
+  );
 }
 
 function PermissionForm({
@@ -311,11 +335,10 @@ function PermissionForm({
   );
 }
 
-/** The plan at the size of a reply, so headings, lists and tables read like one. */
 function PlanDocument({ plan }: { plan: string }) {
   return (
-    <div className="bg-card px-5 py-4 text-sm text-foreground">
-      <MessageResponse>{plan}</MessageResponse>
+    <div className={`${PLAIN} bg-card px-5 py-4 text-sm text-foreground`}>
+      <ShownText text={plan} />
     </div>
   );
 }

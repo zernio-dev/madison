@@ -16,13 +16,19 @@ interface WorkerContext {
 }
 
 /**
+ * The most database connections of one message. Hyperdrive has 8 for this login when the database allows 50 (scripts/cloud/hyperdrive.mjs), and
+ * `max_concurrency` (3) messages run at the same time: 2 stay free for the crons and the agent jobs. One more waits a moment, because each connection is held for one short transaction.
+ */
+const MESSAGE_CONNECTIONS = 2;
+
+/**
  * The Worker entry of the scheduler in a hosted Madison with many workspaces (wrangler.jsonc `main`). Thin: the logic is
  * in src/cloud/, which the tests run with fakes. Each call gets a database of its own on Hyperdrive
  * (packages/core/db/request-database.ts): a Worker must not share a connection between calls.
  *
- * - `scheduled`: the hourly cron checks the global kill switch (src/cloud/kill-switch.ts), then puts one message per (workspace,
- *   ad account) with a sweep due on the sweeps queue. The cron of each minute starts the routines that are due.
- * - `queue`: the queue's consumer runs a message's sweeps in its workspace, one message at a time. A sweep that asks for
+ * - `scheduled`: the hourly cron checks the global kill switch (src/cloud/kill-switch.ts), then puts the messages of
+ *   the sweeps that are due on the sweeps queue. The cron of each minute starts the routines that are due.
+ * - `queue`: the queue's consumer runs a message's sweeps in its workspace, `max_concurrency` messages at a time. A sweep that asks for
  *   an agent job starts one instance of the jobs' Workflow (`AgentJobWorkflow`, below).
  */
 export default {
@@ -30,13 +36,13 @@ export default {
     const now = new Date(controller.scheduledTime);
     if (controller.cron === ROUTINES_CRON)
       return withRequestDatabase(bindings.HYPERDRIVE.connectionString, () => runRoutineCron(bindings, now));
-    // The kill switch opens a scope of its own with the staff login (runHourly); the sweeps never get it.
+    // The kill switch opens a scope of its own with the staff login (runHourly), and so does `lateRules` (entry.ts). The sweeps never get it.
     await withRequestDatabase(bindings.HYPERDRIVE.connectionString, () => runHourly(bindings, now));
   },
 
   async queue(batch: MessageBatch, bindings: SchedulerBindings, ctx: WorkerContext): Promise<void> {
     const deps = cloudSweepDeps(bindings, (work) => ctx.waitUntil(work));
-    await withRequestDatabase(bindings.HYPERDRIVE.connectionString, () => consumeMessageBatch(batch, deps));
+    await withRequestDatabase(bindings.HYPERDRIVE.connectionString, () => consumeMessageBatch(batch, deps), undefined, MESSAGE_CONNECTIONS);
   },
 };
 

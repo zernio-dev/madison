@@ -116,12 +116,11 @@ export function RowActionsMenu({ actions, label = "Row actions", triggerVariant 
       ? <span className="flex flex-col"><span>{action.label}</span><span className="type-caption">{action.hint}</span></span>
       : action.label;
     const content = <>{action.icon && <action.icon />}{label}</>;
-    const variant = action.destructive ? "destructive" : "default";
     if (action.href && !action.disabled) {
-      return <DropdownMenuItem key={action.label} variant={variant} asChild><Link href={action.href}>{content}</Link></DropdownMenuItem>;
+      return <DropdownMenuItem key={action.label} asChild><Link href={action.href}>{content}</Link></DropdownMenuItem>;
     }
     return (
-      <DropdownMenuItem key={action.label} variant={variant} disabled={action.disabled} onSelect={() => void run(action)}>
+      <DropdownMenuItem key={action.label} disabled={action.disabled} onSelect={() => void run(action)}>
         {content}
       </DropdownMenuItem>
     );

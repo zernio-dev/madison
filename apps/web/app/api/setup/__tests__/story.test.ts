@@ -8,10 +8,27 @@ const h = vi.hoisted(() => ({
   readStoryRecord: vi.fn(),
   saveStoryOutcome: vi.fn(),
   saveBrainRun: vi.fn(),
+  brainOutcome: vi.fn(),
   hasAdAccountToChoose: vi.fn(),
+  startFirstChecks: vi.fn(),
+  cloud: false,
 }));
 vi.mock('@madison/core/logger', () => ({ logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() } }));
 vi.mock('@/libs/auth', () => ({ requireStaffApi: h.requireStaffApi }));
+vi.mock('@/libs/auth/cloud-staff', async (original) => ({ ...(await original<object>()), isCloudMode: () => h.cloud }));
+vi.mock('@madison/core/db/client', async (actual) => ({
+  ...(await actual<typeof import('@madison/core/db/client')>()),
+  withWorkspace: async (_id: string, run: (db: unknown) => Promise<unknown>) => run({}),
+}));
+vi.mock('@madison/core/madison/members/members', async (actual) => ({
+  ...(await actual<typeof import('@madison/core/madison/members/members')>()),
+  roleOf: async () => 'owner',
+}));
+// withApiErrors opens the member's workspace in the cloud (request-workspace.test.ts tests that); here it only runs the handler.
+vi.mock('@madison/core/madison/workspaces', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@madison/core/madison/workspaces')>()),
+  withMadisonRequest: (_workspaceId: string, run: () => Promise<unknown>) => run(),
+}));
 vi.mock('@madison/core/madison', async () => {
   const story = await import('@madison/core/madison/setup/story');
   return {
@@ -22,6 +39,8 @@ vi.mock('@madison/core/madison', async () => {
     readStoryRecord: h.readStoryRecord,
     saveStoryOutcome: h.saveStoryOutcome,
     saveBrainRun: h.saveBrainRun,
+    brainOutcome: h.brainOutcome,
+    startFirstChecks: h.startFirstChecks,
   };
 });
 vi.mock('@madison/core/db', () => ({ getDb: vi.fn() }));
@@ -36,9 +55,11 @@ const live = { claude: { state: 'ok' }, zernio: 'connected', ads: [chosen], agen
 
 beforeEach(() => {
   vi.resetAllMocks();
+  h.cloud = false;
   vi.stubEnv('MADISON_AUTH', 'local');
   h.requireStaffApi.mockResolvedValue({ workspaceId: 'zernio' });
   h.readSetup.mockResolvedValue(live);
+  h.brainOutcome.mockResolvedValue('done');
   h.readStoryRecord.mockResolvedValue({ outcomes: { connect: 'done' }, brainRun: null });
 });
 afterEach(() => vi.unstubAllEnvs());
@@ -49,6 +70,16 @@ describe('POST /api/setup/story', () => {
     expect(response.status).toBe(200);
     expect(h.saveStoryOutcome).toHaveBeenCalledExactlyOnceWith('connect', 'done');
     expect((await response.json()).story.current).toBe('brain');
+  });
+
+  it('keeps Continue on the brain as what the build is worth: running while Madison builds it', async () => {
+    for (const worth of ['running', 'done']) {
+      h.brainOutcome.mockResolvedValue(worth);
+      expect((await POST(request({ step: 'brain', outcome: 'done' }))).status).toBe(200);
+      expect(h.saveStoryOutcome).toHaveBeenLastCalledWith('brain', worth);
+    }
+    // Only the server says that a build runs.
+    expect((await POST(request({ step: 'brain', outcome: 'running' }))).status).toBe(400);
   });
 
   it('stores a skip on the brain and the rules only, and refuses a step that it does not know', async () => {
@@ -62,6 +93,20 @@ describe('POST /api/setup/story', () => {
       ['brain', 'skipped'],
       ['rules', 'skipped'],
     ]);
+  });
+
+  it('starts the first check in the cloud once the step of the alerts is stored, done or skipped, and at no other step', async () => {
+    h.cloud = true;
+    for (const step of ['connect', 'brain']) await POST(request({ step, outcome: 'done' }));
+    expect(h.startFirstChecks).not.toHaveBeenCalled();
+    for (const outcome of ['done', 'skipped']) expect((await POST(request({ step: 'rules', outcome }))).status).toBe(200);
+    expect(h.startFirstChecks).toHaveBeenCalledTimes(2);
+    h.saveStoryOutcome.mockRejectedValue(new Error('no database'));
+    await POST(request({ step: 'rules', outcome: 'done' }));
+    h.cloud = false;
+    h.saveStoryOutcome.mockResolvedValue(undefined);
+    await POST(request({ step: 'rules', outcome: 'done' }));
+    expect(h.startFirstChecks).toHaveBeenCalledTimes(2);
   });
 
   it('goes on without an ad account only for a person who has none to choose', async () => {

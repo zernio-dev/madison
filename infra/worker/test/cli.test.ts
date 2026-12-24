@@ -56,6 +56,10 @@ test('Gemini has no structured output: its message starts with the job note and 
 
 test("Gemini's settings keep it from reading its working folder, as madison-agentd's: a job's is the brain on R2", () => {
   const run = cliRun({ ...base, provider: 'gemini' });
+  const modelOf = ({ argv }: { argv: string[] }) => argv[argv.indexOf('--model') + 1];
+  // Named also when nobody chose one, so the CLI does not choose a Pro model; a chosen one stays.
+  assert.equal(modelOf(run), 'gemini-3.8-flash');
+  assert.equal(modelOf(cliRun({ ...base, provider: 'gemini', model: 'gemini-3.1-pro-preview' })), 'gemini-3.1-pro-preview');
   const settings = JSON.parse(run.files.find((f) => f.path.endsWith('/.gemini/settings.json'))!.content);
   assert.deepEqual(settings.context, {
     includeDirectoryTree: false,
@@ -73,11 +77,16 @@ test("a Gemini chat gets Madison's web_fetch; Gemini's own web tools go by names
     cliRun({ ...base, provider: 'gemini', tools: true }).files.find((f) => f.path.endsWith('/.gemini/settings.json'))!.content,
   );
   assert.ok(chat.mcpServers.madison.httpUrl.endsWith('/mcp'));
+  // The one side call of the CLI that would go to a Pro model.
+  assert.equal(chat.modelConfigs.customAliases['loop-detection-double-check'].modelConfig.model, 'gemini-3.8-flash');
   // The CLI (0.74.1) matches an exclude entry against an MCP tool's plain name too: `web_fetch` would hide Madison's.
   assert.deepEqual(chat.tools.exclude, ['WebFetchTool', 'google_web_search']);
   assert.ok(!chat.tools.exclude.includes('web_fetch'));
   const job = JSON.parse(cliRun({ ...base, provider: 'gemini' }).files.find((f) => f.path.endsWith('/.gemini/settings.json'))!.content);
   assert.equal(job.mcpServers.madison, undefined);
+  // A person waits for a chat: fewer tries of a call, beside the other settings. A job keeps the usual number.
+  assert.deepEqual(chat.general, { ...job.general, maxAttempts: 3 });
+  assert.equal(job.general.maxAttempts, undefined);
 });
 
 test('the images of a message reach each CLI in its own way, also in a chat that goes on', () => {

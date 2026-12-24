@@ -54,7 +54,7 @@ export function WorkspaceExitPanel({ exit }: { exit: WorkspaceExit }) {
         {exit.canDelete ? (
           <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-3">
             <h3 className="min-w-0 flex-1 basis-64 text-sm text-foreground">This workspace and all its data</h3>
-            <Button type="button" size="sm" variant="ghost-danger" onClick={() => setOpen(true)}>
+            <Button type="button" size="sm" variant="ghost" onClick={() => setOpen(true)}>
               <Trash2 />
               Delete workspace
             </Button>

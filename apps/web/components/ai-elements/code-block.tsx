@@ -106,11 +106,8 @@ const tokensCache = new Map<string, TokenizedCode>();
 // Subscribers for async token updates
 const subscribers = new Map<string, Set<(result: TokenizedCode) => void>>();
 
-const getTokensCacheKey = (code: string, language: BundledLanguage) => {
-  const start = code.slice(0, 100);
-  const end = code.length > 100 ? code.slice(-100) : '';
-  return `${language}:${code.length}:${start}:${end}`;
-};
+/** The whole text: two texts that differ in one sign only have colours of their own, so a block always shows its own text. */
+const getTokensCacheKey = (code: string, language: BundledLanguage) => `${language}:${code}`;
 
 const getHighlighter = (language: BundledLanguage): Promise<HighlighterGeneric<BundledLanguage, BundledTheme>> => {
   const cached = highlighterCache.get(language);

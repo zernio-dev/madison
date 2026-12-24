@@ -17,6 +17,7 @@
 </p>
 
 <p align="center">
+  <a href="https://github.com/zernio-dev/madison/stargazers"><img alt="GitHub stars" src="https://img.shields.io/github/stars/zernio-dev/madison?style=flat&amp;label=stars"></a>
   <a href="https://github.com/zernio-dev/madison/releases"><img alt="Release" src="https://img.shields.io/github/v/release/zernio-dev/madison?label=release"></a>
   <a href="https://www.npmjs.com/package/@zernio/madison"><img alt="npm" src="https://img.shields.io/npm/v/@zernio/madison?label=npm"></a>
   <a href="LICENSE"><img alt="Licence: Apache-2.0" src="https://img.shields.io/badge/licence-Apache--2.0-blue"></a>
@@ -87,7 +88,7 @@ curl -fsSL https://github.com/zernio-dev/madison/releases/latest/download/instal
 **From a clone** (to read or change the code):
 
 ```sh
-git clone --branch v0.1.4 https://github.com/zernio-dev/madison
+git clone --branch v0.1.5 https://github.com/zernio-dev/madison
 cd madison
 scripts/setup
 ```

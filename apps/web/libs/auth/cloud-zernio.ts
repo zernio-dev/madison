@@ -6,16 +6,28 @@ import type { GenericOAuthConfig } from 'better-auth/plugins/generic-oauth';
 import type { Database } from '@madison/core/db';
 import { workspacesOfPerson } from '@madison/core/madison/cloud/sign-up';
 import { ZERNIO_CONNECT_PATHS, type ZernioConnectResult } from '@madison/core/madison/setup/cloud-keys-contract';
+import { logRefusal } from '@madison/core/madison/setup/zernio-ask';
 import { exchangeZernioCode, type ZernioOAuthClient, type ZernioTokens } from '@madison/core/madison/zernio-login/client';
 import { connectHostedLogin, endZernioTokens, neverConnected } from '@madison/core/madison/zernio-login/hosted-login';
 import { HELD_SECONDS } from '@madison/core/madison/cloud/zernio-join';
 import { readZernioIdentity, type ZernioIdentity } from '@madison/core/madison/zernio-login/identity';
 import { mayRead } from '@madison/core/madison/zernio-login/login';
 
+import { setupAfterLogin } from '@/libs/addresses';
 import { landingOf, startZernioConnect } from '@/libs/setup/zernio-connect';
 
 import { knownBrowserCookie } from './known-browser';
-import { ACCOUNT_NOT_LINKED, ADDRESS_IN_USE, SIGN_IN_FAILED, ZERNIO_EMAIL_NOT_SHARED, ZERNIO_EMAIL_NOT_VERIFIED } from './sign-in-errors';
+import {
+  ACCOUNT_NOT_LINKED,
+  ADDRESS_IN_USE,
+  codeOfRefusal,
+  LOGIN_REFUSED,
+  SIGN_IN_FAILED,
+  ZERNIO_CANCELLED,
+  ZERNIO_EMAIL_NOT_SHARED,
+  ZERNIO_EMAIL_NOT_VERIFIED,
+  ZERNIO_NOT_FINISHED,
+} from './sign-in-errors';
 
 export const ZERNIO_PROVIDER_ID = 'zernio';
 /** Where Zernio sends the person back to, under the app's address: better-auth's own callback. */
@@ -52,7 +64,7 @@ interface Callback {
  * What the login did for the workspace. `settled`: nothing is open, also for a member and for a workspace that was disconnected on
  * purpose. `go-on`: its owner never connected it, and was asked only who they are. A word for the set-up: it is not connected, and why.
  */
-type HandedOver = 'settled' | 'go-on' | Extract<ZernioConnectResult, 'no-ads' | 'failed'>;
+type HandedOver = 'settled' | 'go-on' | Extract<ZernioConnectResult, 'no-ads' | 'not-saved'>;
 
 /**
  * "Log in with Zernio" of a hosted Madison, around better-auth: it makes the user, the account row and the session, and never
@@ -102,7 +114,11 @@ export function cloudZernio({
       const callback = callbacks.getStore();
       if (!callback || !codeVerifier) throw new Error('A Zernio code outside its callback');
       const answer = await exchangeZernioCode(client, { code, redirectUri: redirectURI, codeVerifier });
-      if (!answer.ok) throw new Error(`Zernio did not take the code: ${answer.why}`);
+      if (!answer.ok) {
+        // `client`: Zernio does not know this Madison. That is not the person's login, and not Zernio's fault.
+        callback.refusal = answer.why === 'client' ? LOGIN_REFUSED : ZERNIO_NOT_FINISHED;
+        throw new Error(`Zernio did not take the code: ${answer.why}`);
+      }
       callback.tokens = answer.tokens;
       // better-auth stores what it gets here in the account row: nothing.
       return {};
@@ -111,7 +127,10 @@ export function cloudZernio({
       const callback = callbacks.getStore();
       if (!callback?.tokens) return null;
       const identity = await readZernioIdentity(client.zernioUrl, callback.tokens.accessToken);
-      if (!identity) return null;
+      if (!identity) {
+        callback.refusal = ZERNIO_NOT_FINISHED;
+        return null;
+      }
       callback.refusal = !identity.email ? ZERNIO_EMAIL_NOT_SHARED : !identity.emailVerified ? ZERNIO_EMAIL_NOT_VERIFIED : null;
       if (callback.refusal || !identity.email) return null;
       callback.identity = identity;
@@ -158,7 +177,7 @@ export function cloudZernio({
       return outcome === 'no-ads' && (await isOpen()) ? 'no-ads' : 'settled';
     } catch (error) {
       console.error('[cloud-zernio] the login was not stored:', errorForLog(error));
-      return 'failed';
+      return 'not-saved';
     }
   }
 
@@ -208,6 +227,11 @@ export function cloudZernio({
           const { refusal, identity } = callback;
           if (location === null) return response;
           if (refusal) return changed(response, (to) => to.searchParams.set('error', refusal), request.url);
+          // Zernio's own code of a failure, which is no "no" of the person. Most of them mean that Madison asked in a wrong way.
+          if (error !== null && error !== ZERNIO_CANCELLED && error === new URL(request.url).searchParams.get('error')) {
+            logRefusal({ route: 'login', code: error });
+            return changed(response, (to) => to.searchParams.set('error', codeOfRefusal(error)), request.url);
+          }
           // better-auth found a user by the address only.
           if (error !== ACCOUNT_NOT_LINKED || !identity?.email) return response;
           const token = await hold({ zernioUserId: identity.userId, email: identity.email });
@@ -233,7 +257,9 @@ export function cloudZernio({
               const next = startZernioConnect({ client, baseUrl, secret }, { workspaceId, userId, from: 'setup', login });
               headers.append('set-cookie', next.cookie);
               to.href = next.url;
-            } else if (done !== 'settled' && to.pathname === ZERNIO_CONNECT_PATHS.setup) to.searchParams.set('zernio', done);
+            } else if (done === 'no-ads' || (done === 'not-saved' && to.pathname === ZERNIO_CONNECT_PATHS.setup))
+              // `no-ads` is of a workspace that was never connected, so also an owner of before goes to the set-up, which says it.
+              to.href = new URL(setupAfterLogin(`${to.pathname}${to.search}`, done), to).href;
           },
           request.url,
         );

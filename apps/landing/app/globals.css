@@ -368,9 +368,28 @@ html[data-nav='light'] .nav {
 }
 
 .nav__github {
+  --nav-github-gap: 8px;
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: var(--nav-github-gap);
+  animation: nav-github-shows 0s 1s both;
+}
+
+/* Hidden for the moment in which a number can come: the link gets its width before a person sees it (StarLink.tsx). */
+@keyframes nav-github-shows {
+  from {
+    opacity: 0;
+  }
+}
+
+.nav__github.is-ready {
+  animation: none;
+}
+
+.nav__stars {
+  display: flex;
+  align-items: center;
+  gap: 6px;
 }
 
 .nav__links a:hover,
@@ -1828,6 +1847,18 @@ html[data-nav='light'] .nav {
   .nav__on-github {
     display: none;
   }
+
+  /* The star and the number say it without the word. */
+  .nav__github.has-stars .nav__star {
+    display: none;
+  }
+}
+
+/* Here the link has all its words and its neighbour is close: no room for the number. */
+@media (min-width: 841px) and (max-width: 899px), (min-width: 481px) and (max-width: 559px) {
+  .nav__stars {
+    display: none;
+  }
 }
 
 /* The links and the button in one row. */
@@ -1897,7 +1928,7 @@ html[data-nav='light'] .nav {
   }
 
   .nav__github {
-    gap: 6px;
+    --nav-github-gap: 6px;
     padding-block: 6px;
     font-size: 14px;
   }
@@ -2015,7 +2046,16 @@ html[data-nav='light'] .nav {
   }
 
   .nav__github {
+    --nav-github-gap: 4px;
     padding-inline: 4px;
+  }
+
+  .nav__stars {
+    gap: 4px;
+  }
+
+  .nav__stars svg {
+    width: 14px;
   }
 
   .nav__actions .btn {
@@ -2029,9 +2069,24 @@ html[data-nav='light'] .nav {
   }
 }
 
-@media (max-width: 356px) {
+@media (max-width: 374px) {
   .nav {
     gap: 8px;
+  }
+
+  .nav__github {
+    padding-inline: 0;
+  }
+}
+
+@media (max-width: 356px) {
+  /* No room for the number: the word is back. */
+  .nav__stars {
+    display: none;
+  }
+
+  .nav__github.has-stars .nav__star {
+    display: inline;
   }
 
   .nav__wordmark {

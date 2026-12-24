@@ -39,8 +39,9 @@ import {
   zernioSiteRefusal,
 } from '../../../apps/server/src/zernio-guard.ts';
 import { PLAN_MODE_REFUSAL } from '@madison/chat-tools';
-import { CONTEXT_MANAGEMENT, refusesOnlyContextManagement } from '@madison/errors';
+import { companyOf, CONTEXT_MANAGEMENT, noKeyText, refusesOnlyContextManagement } from '@madison/errors';
 import { strictStagedChangeIdOf } from '../../../apps/server/src/ad-changes.ts';
+import { GEMINI_DEFAULT_MODEL } from '../../../apps/server/src/runtime/gemini-base.ts';
 import { AI_HOST, ALLOW_NOT_CHECKED, GATEWAY_PROVIDERS, type GatewayProvider, MAX_MODEL_BODY, TOOLS_HOST, ZERNIO_HOST } from './config.ts';
 import { modelBodyProblem, TOO_MANY_VALUES } from './model-body.ts';
 import { meterBody, reserveFor } from './model-usage.ts';
@@ -50,7 +51,7 @@ import { shareOfLog } from './log-share.ts';
 import { type BodyRead, BodyReader } from './request-body.ts';
 import type { Resolve } from './web-fetch.ts';
 import { serveTools } from './web-mcp.ts';
-import { meterSearches, searchesAsked, webSearchTools } from './web-search.ts';
+import { meterSearches, SEARCHES_USED, searchesAsked, webSearchTools } from './web-search.ts';
 
 /** What the Durable Object gives an intercept when it registers it: trusted, never from the sandbox. */
 export type HookProps = { workspaceId: string; route: 'ai' | 'zernio' | 'tools' | 'deny' };
@@ -80,6 +81,8 @@ export type HookDeps = {
 
 /** Statuses of a failure between the hook and the provider: the model may have written before it, so its tokens stay. */
 const GATEWAY_FAILURES = new Set([502, 504, 524]);
+/** The path of Gemini's first model: the one of a run for which nobody chose any. */
+const GEMINI_FIRST = `/v1beta/models/${GEMINI_DEFAULT_MODEL}`;
 /** Faster than any model writes: the bound of a cut answer's unseen output. */
 const TOKENS_PER_SECOND = 1_000;
 
@@ -125,8 +128,6 @@ const REFUSED_BETA = /mcp|web-fetch|web-search|files-api|code-execution|skills|c
 const MODEL_RESPONSE_HEADERS = ['content-type', 'cache-control', 'request-id', 'x-request-id', 'retry-after', 'x-should-retry'];
 /** The CLI of each gateway provider, for the workspace's own key. */
 const KEY_OF: Record<GatewayProvider, Provider> = { anthropic: 'claude', openai: 'codex', 'google-ai-studio': 'gemini' };
-/** The provider's name in the refusal that asks for its key, as the Settings page names it. */
-const PROVIDER_NAME: Record<GatewayProvider, string> = { anthropic: 'Anthropic', openai: 'OpenAI', 'google-ai-studio': 'Gemini' };
 
 /** MCP request headers passed on; the program's Authorization is not one of them. As the agent service's MCP proxy. */
 const MCP_REQUEST_HEADERS = ['accept', 'mcp-session-id', 'mcp-protocol-version', 'last-event-id'];
@@ -211,6 +212,7 @@ export async function handleOutbound(request: Request, props: HookProps, allDeps
         deps.host.proposePlan
           ? deps.host.proposePlan(t, plan)
           : Promise.resolve({ ok: false as const, message: 'This tool is not set up here.' }),
+      noteCall: async (t) => void (await deps.host.noteCall?.(t)),
       runAction: (t, call) =>
         deps.host.runAction ? deps.host.runAction(t, call) : Promise.resolve({ ok: false, text: 'This tool is not set up here.' }),
       publishReport: (t, report) =>
@@ -322,7 +324,7 @@ async function model(
   const read = await readSecret(() => deps.secrets.modelKey(workspaceId, KEY_OF[provider]));
   if ('failed' in read) return notNow(`key read: ${read.failed}`, "Madison could not read this workspace's key.");
   if ('none' in read) {
-    const add = `Add your ${PROVIDER_NAME[provider]} API key in Settings.`;
+    const add = noKeyText(KEY_OF[provider]);
     return refuse(`no workspace key (${read.none})`, add, add);
   }
   const key = read.value;
@@ -386,8 +388,8 @@ async function model(
       if (held <= 0)
         return refuse(
           'web search budget used',
-          'This turn has used all its web searches. Go on with what you found, and read pages with web_fetch.',
-          'This answer used all its web searches. Send a message to go on.',
+          SEARCHES_USED,
+          'Madison used all the web searches that one answer has. Send a message to go on.',
         );
       parsed = parse();
       searches()[0]!.max_uses = held;
@@ -405,6 +407,8 @@ async function model(
   // The check counts the call's most at once (its reservation: model-usage.ts `reserveFor`), so a call cut off before its
   // answer, or calls at the same time, still count; the answer's end puts its real tokens in its place.
   let reserved: Reservation | undefined;
+  /** The run goes on with this model in place of Gemini's first one. */
+  let other: string | null = null;
   if (makesTokens) {
     let verdict: ModelVerdict;
     try {
@@ -423,6 +427,7 @@ async function model(
         : notNow('model check: limits not read', LIMITS_NOT_CHECKED, verdict.message);
     }
     reserved = verdict.reserved;
+    other = verdict.model ?? null;
   }
   const settle = (tokens: number) => {
     const work = deps.host
@@ -430,16 +435,20 @@ async function model(
       .catch((err) => deps.log?.(`outbound ${workspaceId} ai: ${tokens} tokens not counted: ${(err as Error).name}`));
     deps.waitUntil?.(work);
   };
-  const target = `https://gateway.ai.cloudflare.com/v1/${encodeURIComponent(accountId)}/${encodeURIComponent(name)}/${provider}${path}${query.size > 0 ? `?${query}` : ''}`;
+  const firstModel = provider === 'google-ai-studio' && path.startsWith(`${GEMINI_FIRST}:`);
+  const target = () => {
+    const to = firstModel && other ? `/v1beta/models/${encodeURIComponent(other)}${path.slice(GEMINI_FIRST.length)}` : path;
+    return `https://gateway.ai.cloudflare.com/v1/${encodeURIComponent(accountId)}/${encodeURIComponent(name)}/${provider}${to}${query.size > 0 ? `?${query}` : ''}`;
+  };
   let started = Date.now();
   const ask = async (body: Uint8Array<ArrayBuffer> | undefined) =>
-    readGatewayError(await pass(deps, target, { method: request.method, headers, body }, MODEL_RESPONSE_HEADERS, `${provider}${path}`));
+    readGatewayError(await pass(deps, target(), { method: request.method, headers, body }, MODEL_RESPONSE_HEADERS, `${provider}${path}`));
   let answered = await ask(sent.body);
   // An organization can have this feature off, and then refuses each call of Claude Code, which adds it by itself. The same call goes
   // once more without it. The refused one made no tokens, so what is held for the call is for the second one.
   const refused = sent.cut > 0 && answered.response.status === 400 && refusesOnlyContextManagement(answered.text);
-  // Not for a run that ended meanwhile: it gets the refusal.
-  if (refused && sent.body && (!deps.host.scopeAgain || (await deps.host.scopeAgain(token)))) {
+  // Not for a run that ended meanwhile, or when nobody can say whether it did: it gets the refusal, and what is held goes back below.
+  if (refused && sent.body && (!deps.host.scopeAgain || (await deps.host.scopeAgain(token).catch(() => null)))) {
     deps.log?.(`outbound ai: ${CONTEXT_MANAGEMENT} was refused, sent again without it`);
     await answered.response.body?.cancel().catch(() => {});
     const kept = (headers.get('anthropic-beta') ?? '').split(',').filter((beta) => beta && !beta.startsWith('context-management-'));
@@ -448,13 +457,29 @@ async function model(
     started = Date.now();
     answered = await ask(withoutLast(sent.body, sent.cut));
   }
+  // Google itself is busy with the model, and made no tokens: what is held for the call is for the next one. A web page is no answer of
+  // Google: it comes from the network in between.
+  // Not for a call that the CLI gave up meanwhile: nobody reads its answer.
+  const isPage = /\bhtml\b/i.test(answered.response.headers.get('content-type') ?? '');
+  const isBusy = answered.response.status === 503 && answered.gatewayCode === null && !isPage;
+  if (firstModel && makesTokens && !other && !request.signal.aborted && isBusy) {
+    other = (await deps.host.busyModel?.(token).catch(() => null)) ?? null;
+    if (other) {
+      deps.log?.(`outbound ai: ${GEMINI_DEFAULT_MODEL} is busy, sent again to ${other}`);
+      await answered.response.body?.cancel().catch(() => {});
+      started = Date.now();
+      answered = await ask(sent.body);
+    }
+  }
   const { response: res, gatewayCode } = answered;
   if (gatewayCode !== null) {
-    const later = scope.kind === 'chat' ? 'Try again later.' : 'Later checks run as planned.';
-    await tellRun(`Madison cannot reach the model right now. This is not a problem with your key. ${later}`);
     // Busy or down passes by itself; any other refusal is of Madison's own token or settings.
+    const passes = res.status === 429 || res.status >= 500;
+    const wait = passes ? ': try again in a few minutes.' : ". Madison's team must repair it.";
+    const then = scope.kind === 'chat' ? wait : '. Later checks run as planned.';
+    await tellRun(`Madison cannot reach ${companyOf(KEY_OF[provider])} now. The problem is on Madison's side, not with your key${then}`);
     const line = `outbound ${workspaceId} ai: AI Gateway itself refused the call: ${res.status}, code ${gatewayCode}`;
-    if (res.status === 429 || res.status >= 500) deps.log?.(line);
+    if (passes) deps.log?.(line);
     else (deps.alert ?? deps.log)?.(`ALERT ${line}. Check the gateway token and the gateway's settings.`);
   }
   // A refused key is refused again: without this word Claude Code asks ten more times, for minutes, and the person waits.
@@ -688,6 +713,7 @@ async function checkMessage(
       if (why !== null) denied = zernioSiteRefusal(why);
     }
   }
+  if (denied === null && rule.behavior === 'tool') await deps.host.noteCall?.(token);
   if (denied === null)
     return staged === null
       ? { body: JSON.stringify(m), staging: new Map() }

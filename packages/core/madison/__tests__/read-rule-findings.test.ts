@@ -110,6 +110,23 @@ describe('readRuleFindings', () => {
     expect(reasonAt('02:00', '03:00')).toBe('run-stale');
   });
 
+  it('takes the day that a rule came due from now, also for a check that keeps the day before', () => {
+    // 00:40 on the 9th in Madrid. The check is of the 8th, and the rule runs at 20:00: it last came due on the 8th.
+    const now = new Date('2026-10-08T22:40:00.000Z');
+    const clock = accountClock({ now: new Date('2026-10-08T21:59:00.000Z'), timeZone: 'Europe/Madrid' });
+    const reasonOf = (today: string) => {
+      const lastRun = { ranAt: `${today}T18:00:30.000Z`, outcome: 'triggered' as const, today };
+      return readRuleFindings({
+        kind: 'daily',
+        inputs: { 'rule-checks': [ruleState({ lastRun, runsAt: '20:00' }), goalWatch({ lastRun, runsAt: '20:00' })] },
+        context: { ...context(), now, clock },
+      }).skipReasons['cpc-drift'];
+    };
+    expect(clock.date).toBe('2026-10-08');
+    expect(reasonOf('2026-10-08')).toBeUndefined();
+    expect(reasonOf('2026-10-07')).toBe('run-stale');
+  });
+
   it('reads the account day of a run that recorded no evaluation from when it ran, in the account time zone', () => {
     const quiet = (ranAt: string) => ruleState({ lastRun: { ranAt, outcome: 'no_match', today: null }, openAlerts: [] });
     expect(read([quiet(hoursAgo(3))]).ran).toEqual(['cpc-drift']);

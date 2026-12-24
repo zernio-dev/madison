@@ -31,9 +31,9 @@ const row = (more: Partial<PushedChange> = {}): PushedChange => ({
 });
 
 /** What the two routes answer: the staged changes, and the pages of the pushed ones. */
-const server = { staged: [] as unknown[], pages: [[]] as PushedChange[][], failing: false };
+const server = { staged: [] as unknown[], pages: [[]] as PushedChange[][], failing: false, canDecide: true };
 const answer = async (url: string): Promise<Response> => {
-  if (!String(url).includes('/pushed-changes')) return Response.json({ changes: server.staged, canDecide: true });
+  if (!String(url).includes('/pushed-changes')) return Response.json({ changes: server.staged, canDecide: server.canDecide });
   if (server.failing) return Response.json({ error: 'Madison is busy.' }, { status: 503 });
   const offset = Number(new URL(String(url), 'https://x').searchParams.get('offset'));
   let [index, seen] = [0, 0];
@@ -43,7 +43,7 @@ const answer = async (url: string): Promise<Response> => {
 const fetchMock = vi.fn(answer);
 
 beforeEach(() => {
-  Object.assign(server, { staged: [], pages: [[]], failing: false });
+  Object.assign(server, { staged: [], pages: [[]], failing: false, canDecide: true });
   fetchMock.mockImplementation(answer);
   vi.stubGlobal('fetch', fetchMock);
 });
@@ -279,6 +279,15 @@ describe('the bar below the wide layout', () => {
     expect(await screen.findByText('The pushed changes did not load')).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: 'View' }));
     expect(onReview).toHaveBeenCalled();
+  });
+  it('tells a person who cannot confirm the ad changes that they wait for approval, not for theirs', async () => {
+    Object.assign(server, { staged: [budget], canDecide: false });
+    const { unmount } = bar();
+    expect(await screen.findByText('1 ad change waits for approval')).toBeTruthy();
+    unmount();
+    server.canDecide = true;
+    bar();
+    expect(await screen.findByText('1 ad change waits for your approval')).toBeTruthy();
   });
   it('says first what waits, and is not there for nothing', async () => {
     server.pages = [[row()]];

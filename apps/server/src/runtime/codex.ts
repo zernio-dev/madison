@@ -9,7 +9,7 @@
 
 import { loginFileStamp } from '../codex-login.ts'
 import { createHash, randomBytes } from 'node:crypto'
-import { chmodSync, lstatSync, mkdirSync, readdirSync, unlinkSync, writeFileSync } from 'node:fs'
+import { chmodSync, lstatSync, mkdirSync, readdirSync, rmSync, unlinkSync, writeFileSync } from 'node:fs'
 import { basename, join } from 'node:path'
 import type { McpServerConfig } from '@anthropic-ai/claude-agent-sdk'
 import type { ProxyScope } from '../mcp-proxy.ts'
@@ -298,6 +298,20 @@ function threadFiles(home: string): string[] | null {
   return found.some((names) => names !== null) ? found.flatMap((names) => names ?? []) : null
 }
 
+/**
+ * Removes what Codex's shell keeps of these threads. Codex takes its finished file away with the thread, and leaves one that it had not
+ * finished (`<thread id>.tmp-<number>`, 0.179.0): it holds the variables of the shell. Follows no link, as `threadFiles`.
+ */
+function removeSnapshots(home: string, threads: readonly string[]): void {
+  const folder = join(home, 'shell_snapshots')
+  const stat = lstatSync(folder, { throwIfNoEntry: false })
+  if (!stat) return
+  if (!stat.isDirectory()) throw new Error(`${folder} is no folder, and Madison follows no link here`)
+  for (const name of readdirSync(folder)) if (threads.some((id) => name.startsWith(`${id}.`))) rmSync(join(folder, name), { force: true })
+}
+/** A snapshot that Codex still writes while the thread goes comes within this time. */
+const SNAPSHOT_MS = 300
+
 /** Deletes one thread through the first app-server that can: one refuses a thread that another still holds. The last refusal, or null. */
 async function deleteThread(rpcs: readonly CodexRpc[], threadId: string): Promise<Error | null> {
   let refused: Error | null = null
@@ -326,8 +340,9 @@ export async function deleteCodexThreads(
 ): Promise<void> {
   const threads = conversations.filter(isCodexConversation).map(threadOf)
   let left = threads.toReversed()
+  if (left.length === 0) return
   // With no folder of threads, there is none to delete, and maybe no Codex to ask.
-  if (left.length === 0 || threadFiles(home) === null) return
+  if (threadFiles(home) === null) return removeSnapshots(home, threads)
   const running = (await server?.runningRpcs()) ?? []
   const rpcs = running.length > 0 ? running : [await start()]
   try {
@@ -350,6 +365,9 @@ export async function deleteCodexThreads(
   // Codex also says that it does not have a thread whose file it cannot use.
   const stay = threadFiles(home)?.filter((name) => threads.some((id) => name.includes(id))) ?? []
   if (stay.length > 0) throw new Error(`Codex said that the threads are gone, and files stay: ${stay.join(', ')}`)
+  removeSnapshots(home, threads)
+  await new Promise((resolve) => setTimeout(resolve, SNAPSHOT_MS))
+  removeSnapshots(home, threads)
 }
 
 /** Codex's notifications of one thread, as Madison's agent events. */
@@ -801,7 +819,7 @@ export function codexOnce(server: CodexServer, opts: OnceOptions): Promise<strin
 }
 
 /** What a person reads when a custom endpoint is chosen and Madison has no key for it (runtime/codex-keys.ts). */
-const NO_ENDPOINT_KEY =
+export const NO_ENDPOINT_KEY =
   'Madison has no API key for the chosen OpenAI-compatible endpoint. Type its key in Settings, under Model provider, or in the settings file when the endpoint is set there (docs/user/model-providers.md).'
 
 /** Codex's error text, with its missing-key line (our variable's name) said as what to do. */

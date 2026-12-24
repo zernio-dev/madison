@@ -2,6 +2,15 @@
 // One place, with no import, so that the two cannot differ: without `security`, the CLI (0.74.1) ends with "Invalid auth method selected"
 // or refuses to run in a folder that it does not trust, before it calls the model.
 
+/** The model when nobody chose one. Named in each run: the CLI's own choice can be a Pro model, which a key of the free tier cannot use. */
+export const GEMINI_DEFAULT_MODEL = 'gemini-3.8-flash'
+
+/**
+ * When nobody chose a model and Google is busy with the first one, the hosted Madison goes on with this one for the message. It costs less, by
+ * Google's price list (https://ai.google.dev/gemini-api/docs/pricing), and a key of the free tier can use it.
+ */
+export const GEMINI_SECOND_MODEL = 'gemini-3.5-flash-lite'
+
 export const GEMINI_BASE_SETTINGS = {
   security: {
     auth: { selectedType: 'gemini-api-key' },
@@ -27,4 +36,6 @@ export const GEMINI_BASE_SETTINGS = {
     loadMemoryFromIncludeDirectories: false,
   },
   hooksConfig: { enabled: false },
+  // The CLI's second look at a loop is the one call of its own that goes to a Pro model.
+  modelConfigs: { customAliases: { 'loop-detection-double-check': { extends: 'base', modelConfig: { model: GEMINI_DEFAULT_MODEL } } } },
 }

@@ -7,6 +7,7 @@ vi.mock('@madison/core/logger', () => ({ logger: { info: vi.fn(), warn: vi.fn(),
 vi.mock('@/libs/auth', () => ({ requireStaffApi: h.requireStaffApi }));
 vi.mock('@madison/core/madison', () => h);
 
+import { logger } from '@madison/core/logger';
 import { forgetConnects } from '@/libs/setup/pending-connects';
 import { GET, POST } from '../connect/route';
 
@@ -18,7 +19,8 @@ const post = (body: unknown, { origin = SITE as string | null, host = '127.0.0.1
     headers: { host, ...(origin ? { origin } : {}) },
     body: JSON.stringify(body),
   });
-const read = (state: string) => new Request(`${SITE}/api/setup/connect?state=${state}`, { headers: { host: '127.0.0.1:3000' } });
+const read = (state: string, more = '') =>
+  new Request(`${SITE}/api/setup/connect?state=${state}${more}`, { headers: { host: '127.0.0.1:3000' } });
 const returnUrlOfLastStart = () => new URL(h.startAdsLogin.mock.calls.at(-1)![1] as string);
 
 beforeEach(() => {
@@ -29,6 +31,20 @@ beforeEach(() => {
   h.startAdsLogin.mockResolvedValue({ url: 'https://login.example/start', connectionId: ID });
 });
 afterEach(() => vi.unstubAllEnvs());
+
+it('logs one line at the start and one at the return, with the platform and whether there was a result', async () => {
+  const { state } = await (await POST(post({ platform: 'meta' }))).json();
+  h.readAdsLogin.mockResolvedValue({ status: 'pending', message: null });
+  await GET(read(state));
+  await GET(read(state, '&last=1'));
+  h.readAdsLogin.mockResolvedValue({ status: 'failed', message: 'Words of Zernio' });
+  await GET(read(state));
+  expect(vi.mocked(logger.info).mock.calls).toEqual([
+    ['[setup/connect] the login of an ad platform starts', { platform: 'meta' }],
+    ['[setup/connect] back from the login of an ad platform', { platform: 'meta', outcome: 'no result' }],
+    ['[setup/connect] back from the login of an ad platform', { platform: 'meta', outcome: 'result' }],
+  ]);
+});
 
 describe('POST /api/setup/connect', () => {
   it('gives the link of the login, and a way back to the page that the person started from', async () => {
@@ -110,7 +126,7 @@ describe('GET /api/setup/connect', () => {
     h.readAdsLogin.mockResolvedValue({ status: 'failed', message: 'You did not allow it' });
     const response = await GET(read(state));
     expect(await response.json()).toEqual({ platform: 'meta', status: 'failed', message: 'You did not allow it' });
-    expect(h.readAdsLogin).toHaveBeenCalledWith(ID, {});
+    expect(h.readAdsLogin).toHaveBeenCalledWith('meta', ID, {});
   });
   it('knows nothing of a state that Madison did not make, and does not ask Zernio', async () => {
     expect((await GET(read('0'.repeat(32)))).status).toBe(404);

@@ -21,6 +21,7 @@ import { useTheme } from 'next-themes';
 import '@xyflow/react/dist/style.css';
 import { Clock, HelpCircle, Link2Off } from '@/components/ui/icons';
 import { cn } from '@/libs/design-system';
+import { StatusPill } from '@/components/ui/status-pill';
 import { Tag } from '../tone';
 import { AssetPreview } from './AssetPreview';
 import { mapPreview, type AssetFileOf } from './brain-assets';
@@ -77,17 +78,15 @@ function BrainNodeCard({ data }: NodeProps<BrainFlowNode>) {
           <span className="truncate text-xs text-muted-foreground">{node.group}</span>
           <span className="ml-auto flex shrink-0 items-center gap-1">
             {node.own ? <Tag tone="neutral">Madison</Tag> : null}
-            {flags.stale ? (
-              <Tag tone="warning" className="gap-0.5">
-                <Clock className="size-3" aria-hidden />
-                Stale
-              </Tag>
-            ) : null}
+            {flags.stale ? <StatusPill size="sm" label="Stale" variant="warning" suffix={<Clock aria-hidden />} /> : null}
             {flags.brokenLinks > 0 ? (
-              <Tag tone="warning" className="gap-0.5">
-                <Link2Off className="size-3" aria-label="Broken links" />
-                {flags.brokenLinks}
-              </Tag>
+              <StatusPill
+                size="sm"
+                title={`Broken links: ${flags.brokenLinks}`}
+                label={String(flags.brokenLinks)}
+                variant="warning"
+                suffix={<Link2Off aria-label="Broken links" />}
+              />
             ) : null}
             {flags.openQuestions > 0 ? (
               <Tag tone="neutral" className="gap-0.5">

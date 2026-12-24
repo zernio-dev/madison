@@ -1,8 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { z } from 'zod';
 
 import { logger } from '@madison/core/logger';
 import { fakeProviderError, leaksIn } from '@madison/errors/leaks';
 import { readAdsLogin, startAdsLogin } from '../setup/connect-login';
+import { ask } from '../setup/zernio-ask';
+import * as context from '../workspace-context';
 
 const KEY = 'sk_fake_key';
 const id = (letter: string) => letter.repeat(24);
@@ -45,6 +48,7 @@ const fakeZernio = vi.fn<typeof fetch>(async (input, init) => {
   return answer instanceof Response ? answer : Response.json(answer);
 });
 
+const NOT_FINISHED = expect.stringMatching(/^Google or Zernio did not finish the login\. Try again\. \(Error ID: [A-Z0-9]{8}\)$/);
 const RETURN = 'http://127.0.0.1:3000/ad-accounts?connect=' + 'a'.repeat(32);
 
 beforeEach(() => {
@@ -153,18 +157,62 @@ describe('the login of an ad platform in Zernio', () => {
     routes['POST /connections'] = () => connection(over);
     await expect(startAdsLogin('google', RETURN)).rejects.toMatchObject({ status: 502 });
   });
-  it("relays Zernio's refusal in its own words, and a refused key in ours", async () => {
+  it('says a missing right and a refused key in our words, with the way to connect again', async () => {
     routes['POST /connections'] = () => failure(403, 'insufficient_permissions', 'You may not connect accounts');
-    await expect(startAdsLogin('google', RETURN)).rejects.toMatchObject({ status: 409, message: 'You may not connect accounts' });
+    await expect(startAdsLogin('google', RETURN)).rejects.toMatchObject({
+      status: 409,
+      // The reason is known, so it has no id for support.
+      message: 'Zernio did not allow this for your Zernio login. Ask an owner of your Zernio workspace.',
+      details: { zernioPage: 'settingsRights' },
+    });
     routes['POST /connections'] = () => failure(401, 'unauthorized', 'bad key');
-    await expect(startAdsLogin('google', RETURN)).rejects.toMatchObject({ status: 409, message: expect.not.stringContaining(KEY) });
+    await expect(startAdsLogin('google', RETURN)).rejects.toMatchObject({
+      status: 409,
+      message: 'Zernio does not accept Madison’s connection any more. Connect Zernio again, or change its key.',
+      details: { zernioPage: 'settings' },
+    });
+    vi.stubEnv('MADISON_MODE', 'cloud');
+    vi.spyOn(context, 'workspaceContext').mockReturnValue({ workspaceId: 'w', zernioKey: 'k', zernioLogin: 'connected' } as never);
+    await expect(startAdsLogin('google', RETURN)).rejects.toMatchObject({
+      message: 'Madison’s connection with Zernio does not work any more. Connect Zernio again.',
+      details: { zernioPage: 'connection' },
+    });
+    routes['POST /connections'] = () => failure(403, 'insufficient_permissions', 'You may not connect accounts');
+    await expect(startAdsLogin('google', RETURN)).rejects.toMatchObject({ status: 409, details: { zernioPage: 'rights' } });
+    vi.restoreAllMocks();
+  });
+  it.each([
+    ['unavailable', 'Madison cannot use its connection with Zernio right now. Try again in a minute.', undefined],
+    ['reconnect', 'Madison’s connection with Zernio does not work any more. Connect Zernio again.', { zernioPage: 'connection' }],
+    [null, 'Madison is not connected to Zernio yet. Connect Zernio first.', { zernioPage: 'connection' }],
+  ] as const)(
+    'with no key and the login "%s" a hosted Madison says what is so, and asks Zernio nothing',
+    async (zernioLogin, message, details) => {
+      vi.stubEnv('MADISON_MODE', 'cloud');
+      vi.stubEnv('ZERNIO_API_KEY', '');
+      vi.spyOn(context, 'workspaceContext').mockReturnValue({ workspaceId: 'w', zernioKey: null, zernioLogin } as never);
+      const refused = await startAdsLogin('google', RETURN).catch((error: unknown) => error);
+      expect(refused).toMatchObject({ status: 503, message });
+      expect((refused as { details?: unknown }).details ?? undefined).toEqual(details);
+      expect(calls).toEqual([]);
+      vi.restoreAllMocks();
+    },
+  );
+  it('a self-hosted Madison with no key does not know why, and says where to look', async () => {
+    vi.stubEnv('ZERNIO_API_KEY', '');
+    await expect(startAdsLogin('google', RETURN)).rejects.toMatchObject({
+      status: 503,
+      message: 'Madison cannot use its connection with Zernio now. Check the connection, then try again.',
+      details: { zernioPage: 'settings' },
+    });
   });
   const PLAN = 'This plan has no Ads. Choose another plan in Billing.';
+  const NO_ADS = 'This Zernio workspace has no ads in its plan. Change the plan in Zernio billing, or use another Zernio workspace.';
   const SHOP = 'A shop pays for this workspace. Ads need a workspace of their own.';
   const card = (canAddCard: boolean) => ({ paymentReason: 'card_verification_required', canAddCard });
   it.each([
-    [403, 'ads_addon_required', PLAN, undefined, PLAN, 'billing'],
-    [403, 'ads_addon_required', SHOP, undefined, SHOP, 'billing'],
+    [403, 'ads_addon_required', PLAN, undefined, NO_ADS, 'billing'],
+    [403, 'ads_addon_required', SHOP, undefined, NO_ADS, 'billing'],
     [
       402,
       'payment_required',
@@ -174,14 +222,21 @@ describe('the login of an ad platform in Zernio', () => {
       'cardCheck',
     ],
     [402, 'payment_required', 'The card needs a charge', card(false), /Ask the owner of your Zernio workspace/, undefined],
-    [402, 'payment_required', 'Pay first.', { paymentReason: null, canAddCard: false }, 'Pay first.', undefined],
-    [402, 'payment_required', 'Account paused: payment required.', {}, 'Account paused: payment required.', 'billing'],
+    [
+      402,
+      'payment_required',
+      'Pay first.',
+      { paymentReason: null, canAddCard: false },
+      /something in its billing first\. Ask the owner/,
+      undefined,
+    ],
+    [402, 'payment_required', 'Account paused: payment required.', {}, /something in its billing first\. Look there/, 'billing'],
     [
       402,
       'payment_required',
       'Add a payment method.',
       { paymentReason: 'free_tier_exceeded', canAddCard: true },
-      'Add a payment method.',
+      'Zernio needs a card to connect more accounts. Add one in Zernio billing, then connect again.',
       'addCard',
     ],
     [
@@ -197,7 +252,7 @@ describe('the login of an ad platform in Zernio', () => {
       'payment_required',
       'You have 9 connected accounts, which reaches the 9-account limit on your contract. Contact us to raise it.',
       { paymentReason: 'enterprise_required', dashboardUrl: 'https://other.example' },
-      'You have 9 connected accounts, which reaches the 9-account limit on your contract. Contact us to raise it.',
+      'Your Zernio contract has no room for more accounts. Contact Zernio to add more, then connect again.',
       'contact',
     ],
   ])('says what to do in Zernio first, and names its page: %s %s, %s', async (status, code, said, details, message, zernioPage) => {
@@ -249,13 +304,17 @@ describe('the login of an ad platform in Zernio', () => {
     });
     it('is tried a second time and not more, then says that Zernio is busy', async () => {
       routes['POST /connections'] = () => busy();
-      expect(await start()).toMatchObject({ status: 503, message: 'Zernio is busy. Try again in a minute.' });
+      expect(await start()).toMatchObject({ status: 503, message: 'Zernio is busy. Try again later.' });
       expect(asked('POST /connections')).toBe(2);
     });
     it('is not tried again before the time that Zernio gives', async () => {
       routes['POST /connections'] = () => busy(30);
       expect(await start()).toMatchObject({ status: 503 });
       expect(asked('POST /connections')).toBe(1);
+    });
+    it('says the time that Zernio gives when it is longer than a minute', async () => {
+      routes['POST /connections'] = () => busy(900);
+      expect(await start()).toMatchObject({ status: 503, message: 'Zernio is busy. Try again in 15 minutes.' });
     });
     it.each([
       [401, 'invalid_credentials'],
@@ -296,9 +355,23 @@ describe('the login of an ad platform in Zernio', () => {
       });
       await vi.advanceTimersByTimeAsync(59_000);
       expect(took).toBe(50_000);
-      expect(await outcome).toMatchObject({ status: 502, message: 'Zernio did not answer as expected. Try again.' });
+      expect(await outcome).toMatchObject({ status: 502, message: 'Zernio did not answer in time. Try again.' });
       limits.mockRestore();
     });
+  });
+  it('says what went wrong at Zernio, and to try again, after a write too: a start of a login changed nothing that a reload shows', async () => {
+    const textAfter = async (method: 'GET' | 'POST', bad: () => Response) => {
+      routes[`${method} /probe`] = bad;
+      const call = ask((zernio) => (method === 'GET' ? zernio.get('/probe', {}, z.string()) : zernio.post('/probe', {}, z.string())));
+      return call.catch((error: Error) => error.message);
+    };
+    const dropped = () => {
+      throw new TypeError('fetch failed');
+    };
+    expect(await textAfter('GET', () => failure(500, 'internal_error', 'No'))).toBe('Zernio has a problem now. Try again.');
+    expect(await textAfter('POST', () => failure(503, 'x', 'No'))).toBe('Zernio has a problem now. Try again.');
+    expect(await textAfter('GET', () => Response.json({}))).toBe("Madison did not understand Zernio's answer. Try again.");
+    expect(await textAfter('POST', dropped)).toBe('Madison did not reach Zernio. Try again.');
   });
   it('answers 503 and asks Zernio nothing with no key', async () => {
     vi.stubEnv('ZERNIO_API_KEY', '');
@@ -312,8 +385,8 @@ describe('the login of an ad platform in Zernio', () => {
     const refused = await startAdsLogin('google', RETURN).catch((error: Error) => error.message);
     expect(refused).toMatch(/^Zernio did not accept this\. Reload the page and try again\. \(Error ID: /);
     routes[`GET /connections/${id('d')}`] = () => connection({ status: 'failed', error: { code: 'x', message: fakeProviderError() } });
-    const { message } = await readAdsLogin(id('d'));
-    expect(message).toMatch(/^Zernio could not finish the login\. Connect again\. \(Error ID: /);
+    const { message } = await readAdsLogin('google', id('d'));
+    expect(message).toMatch(/^Google or Zernio did not finish the login\. Try again\. \(Error ID: /);
     expect(leaksIn(`${String(refused)} ${message}`)).toEqual([]);
     expect(log).toHaveBeenCalledTimes(2);
     log.mockRestore();
@@ -325,9 +398,9 @@ describe('the login of an ad platform in Zernio', () => {
     routes['GET /profiles'] = () => page([]);
     routes['POST /profiles'] = () => failure(403, 'insufficient_permissions', 'person@example.com may not');
     await expect(startAdsLogin('google', RETURN)).rejects.toMatchObject({ status: 409 });
-    await expect(readAdsLogin('d1'.repeat(12))).rejects.toThrow();
+    await expect(readAdsLogin('google', 'd1'.repeat(12))).rejects.toThrow();
     routes[`GET /connections/${'d1'.repeat(12)}`] = () => failure(404, `gone ${id('e')}`, 'gone');
-    await expect(readAdsLogin('d1'.repeat(12))).rejects.toMatchObject({ status: 404 });
+    await expect(readAdsLogin('google', 'd1'.repeat(12))).rejects.toMatchObject({ status: 404 });
     const lines = warn.mock.calls.map(([, fields]) => fields);
     expect(lines[0]).toEqual({ route: 'POST /connections', ms: expect.any(Number), status: 402, code: 'payment_required', reason: 'http' });
     expect(lines[1]).toEqual({ route: 'POST /profiles', status: 403, code: 'insufficient_permissions' });
@@ -340,8 +413,20 @@ describe('the login of an ad platform in Zernio', () => {
     [{ status: 'awaiting_authorization' }, { status: 'pending', message: null }],
     [{ status: 'awaiting_selection' }, { status: 'pending', message: null }],
     [
-      { status: 'failed', error: { code: 'access_denied', message: 'You did not allow it' } },
-      { status: 'failed', message: 'Access was not allowed.', denied: true },
+      { status: 'failed', error: { code: 'access_denied', message: 'You have read-only access' } },
+      {
+        status: 'failed',
+        message: expect.stringMatching(/^Zernio did not allow this for your Zernio login/),
+        zernioPage: 'settingsRights',
+      },
+    ],
+    [
+      { status: 'failed', error: { code: 'google_ads_access_denied', message: 'google_ads_access_denied' } },
+      {
+        status: 'failed',
+        message: expect.stringMatching(/^Zernio did not allow this for your Zernio login/),
+        zernioPage: 'settingsRights',
+      },
     ],
     [
       { status: 'failed', error: { code: 'meta_ads_authorization_denied', message: 'No' } },
@@ -354,38 +439,56 @@ describe('the login of an ad platform in Zernio', () => {
     // Only a whole code: a word that has it inside says something else.
     [
       { status: 'failed', error: { code: 'x', message: 'access_denied_retry_later' } },
-      { status: 'failed', message: 'access_denied_retry_later' },
+      { status: 'failed', message: NOT_FINISHED },
     ],
     [
       { status: 'failed', error: { code: 'google_ads_auth_failed', message: 'The code was used before' } },
-      { status: 'failed', message: 'The code was used before' },
+      { status: 'failed', message: NOT_FINISHED },
     ],
     [
       { status: 'failed', error: null },
-      { status: 'failed', message: 'Zernio could not finish the login.' },
+      { status: 'failed', message: NOT_FINISHED },
     ],
-    [{ status: 'expired' }, { status: 'failed', message: 'The login took too long. Connect again.' }],
+    [{ status: 'expired' }, { status: 'failed', message: 'The login took too long. Try again.' }],
   ])('reads how a login ended from Zernio: %j', async (zernio, outcome) => {
     routes[`GET /connections/${id('d')}`] = () => connection(zernio);
-    expect(await readAdsLogin(id('d'))).toEqual(outcome);
+    expect(await readAdsLogin('google', id('d'))).toEqual(outcome);
   });
   it('takes the reason of the way back only for a login that Zernio refused for its billing', async () => {
     const words = { reason: 'free_tier_exceeded', canAddCard: true } as const;
     routes[`GET /connections/${id('d')}`] = () =>
       connection({ status: 'failed', error: { code: 'payment_required', message: 'payment_required' } });
-    expect(await readAdsLogin(id('d'), words)).toEqual({
+    expect(await readAdsLogin('google', id('d'), words)).toEqual({
       status: 'failed',
       message: 'Zernio needs a card to connect more accounts. Add one in Zernio billing, then connect again.',
       zernioPage: 'addCard',
     });
-    expect(await readAdsLogin(id('d'))).toMatchObject({
+    expect(await readAdsLogin('google', id('d'))).toMatchObject({
       message: expect.stringMatching(/something in its billing/),
       zernioPage: 'billing',
     });
     routes[`GET /connections/${id('d')}`] = () => connection({ status: 'connected' });
-    expect(await readAdsLogin(id('d'), words)).toEqual({ status: 'connected', message: null });
+    expect(await readAdsLogin('google', id('d'), words)).toEqual({ status: 'connected', message: null });
     routes[`GET /connections/${id('d')}`] = () =>
       connection({ status: 'failed', error: { code: 'google_ads_auth_failed', message: 'The code was used before' } });
-    expect(await readAdsLogin(id('d'), words)).toEqual({ status: 'failed', message: 'The code was used before' });
+    expect(await readAdsLogin('google', id('d'), words)).toEqual({ status: 'failed', message: NOT_FINISHED });
+  });
+  it.each([
+    ['google', 'missing_google_permissions', {}, /tick the Google Ads box/],
+    ['google', 'google_ads_no_ad_accounts', {}, /has no Google Ads account that Madison can use/],
+    ['google', 'google_ads_no_ad_accounts', { loginReason: 'google_ads_account_not_enabled' }, /is not active/],
+    ['google', 'google_ads_quota_exhausted', {}, /Try again later/],
+    ['google', 'account_already_connected', {}, /in another profile/],
+    ['meta', 'invalid_field_value', { loginReason: 'ad_accounts_not_granted' }, /choose your ad accounts on Meta’s page/],
+    ['meta', 'invalid_field_value', { loginReason: 'no_pages_granted' }, /make one if you have none.*tick the Page/],
+    // The code alone says nothing, and a reason beside another code is only a word in an address.
+    ['meta', 'invalid_field_value', {}, /^Meta or Zernio did not finish the login\. Try again\. /],
+    ['meta', 'reconnect_required', { loginReason: 'no_pages_granted' }, /^Meta or Zernio did not finish the login\. Try again\. /],
+  ] as const)('has a sentence for each failure that Zernio names: %s, %s %j', async (platform, code, words, text) => {
+    routes[`GET /connections/${id('d')}`] = () => connection({ status: 'failed', error: { code, message: 'Words of Zernio' } });
+    const { status, message } = await readAdsLogin(platform, id('d'), words);
+    expect(status).toBe('failed');
+    expect(message).toMatch(text);
+    expect(message).not.toContain('Words of Zernio');
   });
 });

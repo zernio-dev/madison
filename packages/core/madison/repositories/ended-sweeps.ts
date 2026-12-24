@@ -1,12 +1,12 @@
 import { and, count, desc, eq, gte, ne, or, sql } from 'drizzle-orm';
 import { madisonSweeps } from '../../db/schema/madison-sweeps';
-import type { MadisonDb, SweepKind } from '../types';
+import type { MadisonDb, MadisonQueries, SweepKind } from '../types';
 
 /**
  * A daily or weekly sweep reads campaign by campaign, for minutes, and in the cloud all workspaces wait for one queue. So each kind
  * runs a set number of times in this window on one ad account, whatever changes its hour. A person gets one place less than the queue
- * gives, and the window is shorter than the shortest day between two planned sweeps (23 hours), so a planned sweep has its place. With
- * an hour that moved it can have none yet: then it waits in the queue until one opens.
+ * gives, so a planned sweep has its place, also when the one before waited for hours for its turn. With an hour that moved it can have
+ * none yet: then it waits in the queue until one opens.
  */
 const HOUR_MS = 3_600_000;
 const WINDOW_MS = 20 * HOUR_MS;
@@ -34,7 +34,7 @@ const endedSince = ({ workspaceId, customerId, kind }: SweepsOf, since: Date) =>
  * counts: running it again would write its failure again and could confirm findings a sweep early. A sweep that is still
  * running does not count, and nor does one that died and was closed as `abandoned`, so the message runs it again.
  */
-export async function countEndedSweeps(db: MadisonDb, { since, ...sweeps }: SweepsOf & { since: Date }): Promise<number> {
+export async function countEndedSweeps(db: MadisonQueries, { since, ...sweeps }: SweepsOf & { since: Date }): Promise<number> {
   const [row] = await db.select({ total: count() }).from(madisonSweeps).where(endedSince(sweeps, since));
   return row?.total ?? 0;
 }

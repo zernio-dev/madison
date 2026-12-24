@@ -209,7 +209,7 @@ Its log keeps the numbers of a call (model, tokens, cost, status) and not its te
 Each workspace brings its own model keys, as self-hosted Madison does: its owner types them in Settings, and they are
 sealed in `madison_secrets`. AI Gateway stores no provider key. For each model call the hook reads the
 workspace's key of that provider (`src/keys.ts`, core `secrets/workspace-key.ts`, in the workspace's own transaction) and
-adds it to that request only; with no key, the call is refused with "Add your <provider> API key in Settings." and nothing
+adds it to that request only; with no key, the call is refused with "Madison has no <provider> API key yet. The owner can add it in Settings." and nothing
 goes to the gateway. A chat checks the key of its CLI's provider before its run (`hasModelKey`): with none, the chat
 answers that line at once, and no sandbox starts. The Zernio calls get the workspace's Zernio key the same way. The Worker needs MADISON_SECRET_KEY
 (a secret) to open them.

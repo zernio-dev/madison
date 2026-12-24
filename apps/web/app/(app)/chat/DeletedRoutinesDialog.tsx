@@ -40,14 +40,7 @@ function DeletedRow({
         <RotateCcw /> Restore
       </Button>
       {routine.canPurge ? (
-        <Button
-          variant="ghost"
-          size="sm"
-          disabled={busy}
-          aria-label={`Delete ${routine.name} forever`}
-          className="text-danger hover:text-danger"
-          onClick={onPurge}
-        >
+        <Button variant="ghost" size="sm" disabled={busy} aria-label={`Delete ${routine.name} forever`} onClick={onPurge}>
           <Trash2 /> Delete forever
         </Button>
       ) : null}

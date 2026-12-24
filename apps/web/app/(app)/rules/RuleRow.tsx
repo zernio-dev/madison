@@ -1,6 +1,7 @@
 import { formatDateTime } from '@madison/core/madison/format';
 import type { UserRule } from '@madison/core/madison/user-rules/contract';
 import { ruleSummary } from '@/components/rule-diagram/rule-diagram-model';
+import { WarningMark } from '@/components/ui/marks';
 import { browserTimeZone } from '../chat/chat-api';
 import { followText } from './FollowSwitch';
 import { RuleName } from './RuleName';
@@ -49,8 +50,18 @@ export function RuleRow({
           </span>
         </span>
         <span className="hidden whitespace-nowrap text-xs tabular-nums text-muted-foreground md:inline">{checkedText(rule, timeZone)}</span>
-        {hidesMore(rule) ? <span className="whitespace-nowrap text-xs font-medium text-warning">More in Zernio</span> : null}
-        {changesAlone(rule) ? <span className="whitespace-nowrap text-xs font-medium text-warning">Changes ads alone</span> : null}
+        {hidesMore(rule) ? (
+          <span className="whitespace-nowrap text-xs font-medium text-foreground">
+            <WarningMark />
+            More in Zernio
+          </span>
+        ) : null}
+        {changesAlone(rule) ? (
+          <span className="whitespace-nowrap text-xs font-medium text-foreground">
+            <WarningMark />
+            Changes ads alone
+          </span>
+        ) : null}
         {rule.follows === false ? (
           <span title={followText(false)} className="whitespace-nowrap text-xs text-muted-foreground">
             Not followed

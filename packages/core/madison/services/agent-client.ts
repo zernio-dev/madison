@@ -376,7 +376,7 @@ export async function decideAgentStaged({
       code: ErrorCodes.INVALID_RESOURCE_STATE,
       status: 409,
       message:
-        "Madison's app and her agent service have different versions, so nothing was published. The owner updates both with `npx @zernio/madison update`. Then reload the page and publish",
+        "Madison's app and her agent service have different versions, so nothing was published. The owner updates both with `npx @zernio/madison@latest update`. Then reload the page and publish",
     });
   }
 }

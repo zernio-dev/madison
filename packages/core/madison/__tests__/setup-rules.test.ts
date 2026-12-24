@@ -45,7 +45,7 @@ vi.mock('../repositories/rules-setup.repository', () => ({
   markMakingRules: h.mark,
   MAKING_RULES: -1,
 }));
-vi.mock('../services/read-own-rules', () => ({ findRulesToAdopt: h.findRulesToAdopt, hasRuleWithMadisonName: h.hasNamed }));
+vi.mock('../services/read-own-rules', () => ({ findRulesToAdopt: h.findRulesToAdopt, ruleWithMadisonName: h.hasNamed }));
 vi.mock('../services/sync-rules', () => ({ syncAccountRules: h.sync }));
 vi.mock('../user-rules/zernio-rules-api', () => ({ ownRulesApis: () => ({ api: { fake: 'api' }, v2: { fake: 'v2' } }) }));
 vi.mock('../setup/setup-access', () => ({
@@ -130,7 +130,7 @@ beforeEach(() => {
   h.findOwnRuleIds.mockResolvedValue(ids);
   h.readOnly.mockResolvedValue(null);
   h.sync.mockResolvedValue(undefined);
-  h.hasNamed.mockResolvedValue(false);
+  h.hasNamed.mockResolvedValue(null);
   h.seeConnection.mockResolvedValue(undefined);
   vi.stubEnv('ZERNIO_API_KEY', 'sk_fake_key');
 });
@@ -256,13 +256,15 @@ describe('startRulesAfterChoice', () => {
     'makes nothing, and never says ready, when a rule has one of its names that Madison does not know as its own (%s): a person must look',
     async (_name, row) => {
       h.findOwnRuleIds.mockResolvedValue(row);
-      h.hasNamed.mockResolvedValue(true);
+      h.hasNamed.mockResolvedValue('Madison: Google zero-delivery');
       await start(google);
       expect(h.sync).not.toHaveBeenCalled();
       expect(h.rows.get(google.customerId)).toMatchObject({
         state: 'failed',
         nextTryAt: null,
-        problem: expect.stringContaining('Rename it or delete it in Zernio, then choose the ad account again.'),
+        problem: expect.stringContaining(
+          '"Madison: Google zero-delivery". If nobody in your team made it, another Madison may use it. Do not delete it: rename it there, then choose the ad account again.',
+        ),
       });
       expect(lines(h.warn).at(-1)).toMatch(/: failed: .*; no next try: a person must look$/);
       // The scheduler does not take it again.
@@ -343,7 +345,7 @@ describe('startRulesAfterChoice', () => {
   it('says that Zernio is busy', async () => {
     h.sync.mockRejectedValueOnce(new ZernioApiError('429 slow down', 'rate-limited', { status: 429 }));
     await start(google);
-    expect(h.rows.get(google.customerId)?.problem).toContain('Zernio is busy');
+    expect(h.rows.get(google.customerId)?.problem).toBe('Zernio was busy, so some alerts can be missing.');
   });
   it('never throws: an ad account that is not in the settings, or a database that does not answer, is one line in the log', async () => {
     h.accounts = [];
@@ -417,6 +419,51 @@ describe('retryMissingRules', () => {
       problem: state === 'failed' ? 'x' : null,
     });
 
+    it('asks Zernio nothing while Madison still may only read there, and tries at once when that changed', async () => {
+      const only = 'Madison may only read in Zernio.';
+      h.readOnly.mockResolvedValue(only);
+      h.rows.set(google.customerId, { ...rowOf('failed', 0, at(-60)), problem: only });
+      await runAt(0);
+      expect([h.claim, h.sync, h.seeConnection].map((call) => call.mock.calls.length)).toEqual([0, 0, 0]);
+      // The time of the last wait is over, and says nothing to a person.
+      vi.stubEnv('MADISON_MODE', '');
+      expect((await readRulesStatus()).find(({ customerId }) => customerId === google.customerId)).toMatchObject({
+        nextTryAt: null,
+        problem: only,
+      });
+      vi.stubEnv('MADISON_MODE', 'cloud');
+      h.readOnly.mockResolvedValue(null);
+      syncMakes();
+      await runAt(60);
+      expect(h.sync).toHaveBeenCalledOnce();
+      expect(h.rows.get(google.customerId)?.state).toBe('ready');
+    });
+    it('says that the alerts are there when Madison knows them all, also while it may only read, with no call to Zernio', async () => {
+      const only = 'Madison may only read in Zernio.';
+      h.readOnly.mockResolvedValue(only);
+      h.findOwnRuleIds.mockResolvedValue(partMade);
+      // Rules that Madison knew by name before the choice, which failed before it made one.
+      h.rows.set(google.customerId, { ...rowOf('failed', 0, at(-60)), problem: only });
+      await runAt(0);
+      expect(h.rows.get(google.customerId)).toMatchObject({ state: 'ready', made: 0, problem: null });
+      expect([h.sync, h.seeConnection].map((call) => call.mock.calls.length)).toEqual([0, 0]);
+      // A set that is part made waits for the right.
+      h.claim.mockClear();
+      h.rows.set(google.customerId, { ...rowOf('failed', -1, at(-60)), problem: only });
+      await runAt(60);
+      expect(h.claim).not.toHaveBeenCalled();
+      expect(h.rows.get(google.customerId)?.state).toBe('failed');
+    });
+    it('tries again after another failure, and takes no row for alerts that are there', async () => {
+      h.readOnly.mockResolvedValue(null);
+      syncMakes();
+      h.rows.set(google.customerId, rowOf('ready', 3));
+      await runAt(0);
+      expect(h.claim).not.toHaveBeenCalled();
+      h.rows.set(google.customerId, { ...rowOf('failed', 0, at(-1)), problem: 'Zernio did not answer in time.' });
+      await runAt(0);
+      expect(h.sync).toHaveBeenCalledOnce();
+    });
     it('finishes a set that a stopped try left part made, with creates only: every rewrite of a known rule is declined', async () => {
       h.findOwnRuleIds.mockResolvedValue(partMade);
       h.rows.set(google.customerId, rowOf('making', -1));
@@ -432,17 +479,19 @@ describe('retryMissingRules', () => {
     it("stops for good, with no copy made, when a rule with one of Madison's names is there that it does not know by id", async () => {
       h.findOwnRuleIds.mockResolvedValue(partMade);
       h.rows.set(google.customerId, rowOf('making', -1));
-      h.hasNamed.mockResolvedValue(true);
+      h.hasNamed.mockResolvedValue('Madison: Google zero-delivery');
       await runAt(0);
       expect(h.hasNamed).toHaveBeenCalledWith(expect.objectContaining({ config: google, known: new Set(['r-1']) }));
       expect(h.sync).not.toHaveBeenCalled();
       expect(h.rows.get(google.customerId)).toMatchObject({ state: 'failed', nextTryAt: null, made: -1 });
-      expect(h.rows.get(google.customerId)?.problem).toContain('Rename it or delete it in Zernio, then choose the ad account again.');
+      expect(h.rows.get(google.customerId)?.problem).toContain(
+        '"Madison: Google zero-delivery". If nobody in your team made it, another Madison may use it. Do not delete it: rename it there, then choose the ad account again.',
+      );
       await runAt(400);
       expect(h.sync).not.toHaveBeenCalled();
       // The person deleted the copy, and chooses the ad account again: the set is finished.
       vi.useRealTimers();
-      h.hasNamed.mockResolvedValue(false);
+      h.hasNamed.mockResolvedValue(null);
       syncMakes();
       await start(google);
       expect(h.sync).toHaveBeenCalledOnce();
@@ -469,9 +518,9 @@ describe('retryMissingRules', () => {
       expect(h.readOnly).not.toHaveBeenCalled();
       expect(h.seeConnection).not.toHaveBeenCalled();
       expect(h.sync).not.toHaveBeenCalled();
-      // The next hour the claim takes nothing: the row is ready.
+      // The next hour it does not ask for the row again: it is ready.
       await runAt(60);
-      expect(h.claim).toHaveBeenCalledTimes(2);
+      expect(h.claim).toHaveBeenCalledOnce();
       expect(h.finish).toHaveBeenCalledOnce();
     });
     it('makes nothing when another run took the row before the first rule, and leaves that run its row', async () => {
@@ -510,7 +559,7 @@ describe('retryMissingRules', () => {
     it('a failed try of an earlier version that fails again for good is not taken again every hour', async () => {
       h.findOwnRuleIds.mockResolvedValue(partMade);
       h.rows.set(google.customerId, rowOf('failed', null));
-      h.hasNamed.mockResolvedValue(true);
+      h.hasNamed.mockResolvedValue('Madison: Google zero-delivery');
       await runAt(0);
       expect(h.rows.get(google.customerId)).toMatchObject({ state: 'failed', nextTryAt: null, made: -1 });
       await runAt(60);
@@ -623,7 +672,7 @@ describe('retryWaits and nextTryAfter', () => {
 
 describe('readRulesStatus', () => {
   it('gives the state of each chosen ad account that has a row, with the next try only when it failed', async () => {
-    const next = new Date('2026-12-16T10:05:00.000Z');
+    const next = new Date(Date.now() + 5 * 60_000);
     h.rows.set(google.customerId, {
       state: 'failed',
       failures: 1,

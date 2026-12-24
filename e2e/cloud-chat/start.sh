@@ -103,6 +103,19 @@ fake_answers fake-internet --cacert "$WORK/ca.pem" --resolve "shop.example:443:$
 fake_answers fake-model --fail http://127.0.0.1:4020/health
 fake_answers fake-zernio --fail http://127.0.0.1:4010/health
 
+# --- A second sandbox in a workspace.
+# Madison stops the sandbox after each turn, and the next turn starts a new one. In the cloud an intercept of a container ends with it. The
+# local runtime (workerd 1.20261210.1) keeps it, and takes the first one that matches: so the refusal of every other host would also take
+# the brain mount of the next sandbox, which has a new address each time. Here the mount has one address, which keeps its place before that
+# refusal. Each sandbox object has a list of its own, so no two workspaces meet on it.
+sandbox_sdk="$(readlink -f infra/worker/node_modules/@cloudflare/sandbox/dist/index.mjs)"
+new_address='candidateRouteId: crypto.randomUUID(),'
+if [ "$(grep -cF "$new_address" "$sandbox_sdk")" != 1 ]; then
+  echo "::error::The Sandbox SDK makes the address of a mount in another way now: look at this part of cloud-chat/start.sh"
+  exit 1
+fi
+sed -i "s/$new_address/candidateRouteId: '00000000-0000-4000-8000-000000000000',/" "$sandbox_sdk"
+
 # --- The Workers.
 node "$HERE/configs.mjs" > "$WORK/configs"
 app_config="$(sed -n 1p "$WORK/configs")"

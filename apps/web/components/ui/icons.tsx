@@ -267,6 +267,8 @@ export type { LucideIcon };
 export const Activity = /* @__PURE__ */ phosphorIcon(PhPulse);
 export const AlarmClock = /* @__PURE__ */ phosphorIcon(PhAlarm);
 export const AlertCircle = /* @__PURE__ */ phosphorIcon(PhWarningCircle);
+/** An error: full, so that nobody takes it for the open circle of a notice. */
+export const ErrorCircle = /* @__PURE__ */ phosphorIcon(PhWarningCircle, "fill");
 export const AlertTriangle = /* @__PURE__ */ phosphorIcon(PhWarning);
 export const AppWindow = /* @__PURE__ */ phosphorIcon(PhAppWindow);
 export const Archive = /* @__PURE__ */ phosphorIcon(PhArchive);

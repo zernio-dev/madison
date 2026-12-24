@@ -7,7 +7,18 @@ import { reportError } from '@madison/errors';
 
 import { BODY_LIMITS, readBytes } from '@/libs/api/body';
 import { getAuth, openSessionLook } from '@/libs/auth';
-import { SIGN_IN_BROKE } from '@/libs/auth/sign-in-errors';
+import { loggedCode, SIGN_IN_BROKE, SIGN_IN_CUT } from '@/libs/auth/sign-in-errors';
+
+/** Google's way back, and Zernio's. */
+const isReturn = (request: Request): boolean => /\/callback(\/|$)/.test(new URL(request.url).pathname);
+
+/** One line for a login that came back and did not go on: the code of the reason, and nothing else of an address. */
+function logRefused(request: Request, answered: Response): Response {
+  if (!isReturn(request)) return answered;
+  const code = new URL(answered.headers.get('location') ?? '/', request.url).searchParams.get('error');
+  if (code) logger.info('login return refused', { reason: loggedCode(code) });
+  return answered;
+}
 
 /** The same request, with its body read already and counted (libs/api/body.ts). */
 async function withSmallBody(request: Request): Promise<Request> {
@@ -33,7 +44,8 @@ async function answer(request: Request, method: 'GET' | 'POST'): Promise<Respons
   try {
     const small = await withSmallBody(request);
     if (method === 'POST' && new URL(request.url).pathname === '/api/auth/sign-out') return await signOut(small);
-    return await toNextJsHandler(getAuth())[method](small);
+    const answered = await toNextJsHandler(getAuth())[method](small);
+    return method === 'GET' ? logRefused(request, answered) : answered;
   } catch (error) {
     if (error instanceof ApiError && error.code === ErrorCodes.PAYLOAD_TOO_LARGE)
       return Response.json({ message: error.message }, { status: error.status, headers: { 'Cache-Control': 'no-store' } });
@@ -44,8 +56,11 @@ async function answer(request: Request, method: 'GET' | 'POST'): Promise<Respons
       log: (line) => logger.error(line),
     });
     // The person comes back from Google or Zernio in the browser itself: the sign-in page says what happened.
-    if (method === 'GET' && /\/callback(\/|$)/.test(new URL(request.url).pathname))
-      return new Response(null, { status: 302, headers: { Location: `/?error=${SIGN_IN_BROKE}`, 'Cache-Control': 'no-store' } });
+    if (method === 'GET' && isReturn(request)) {
+      // With a code, the other side had let the person in. What failed after it is not known here: it can be on either side.
+      const code = new URL(request.url).searchParams.get('code') ? SIGN_IN_CUT : SIGN_IN_BROKE;
+      return new Response(null, { status: 302, headers: { Location: `/?error=${code}`, 'Cache-Control': 'no-store' } });
+    }
     return Response.json({ message }, { status: 500, headers: { 'Cache-Control': 'no-store' } });
   }
 }

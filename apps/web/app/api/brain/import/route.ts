@@ -3,6 +3,8 @@ import { z } from 'zod';
 
 import { ErrorCodes } from '@madison/core/api/error-codes';
 import { ApiError } from '@madison/core/api/errors';
+import { logger } from '@madison/core/logger';
+import { brainImported } from '@madison/core/madison';
 import { brainStore } from '@madison/core/madison/brain/store';
 import { MAX_IMPORT_FILES } from '@madison/core/madison/brain/store/import-parts';
 import type { BrainStore, ZipUpload } from '@madison/core/madison/brain/store/types';
@@ -62,6 +64,9 @@ async function readZip(request: Request, limit: number): Promise<Uint8Array<Arra
   return zip;
 }
 
+/** The files are in the brain by now: a set-up that does not note it stops nobody. */
+const noteImport = () => brainImported().catch(() => logger.warn('[brain/import] the step of the brain is not kept as done'));
+
 /**
  * The import of a zip into the company brain, in two calls with the same zip as the body:
  * `?mode=preview` says what would change (nothing is written), then `?mode=merge|replace&token=<the preview's token>` does it,
@@ -104,6 +109,7 @@ export const POST = withApiErrors('brain/import', async (request: Request) => {
       throw invalid('done must be a part of total', 'done');
     const { importPart } = store;
     const result = await withZip(request, store, (zip) => importPart.call(store, { zip, seen, id, done, total, author }));
+    if (done === total) await noteImport();
     return NextResponse.json({ result }, { headers: NO_STORE });
   }
   if (mode !== 'preview' && mode !== 'merge' && mode !== 'replace') throw invalid('mode must be preview, merge, replace or undo', 'mode');
@@ -121,5 +127,6 @@ export const POST = withApiErrors('brain/import', async (request: Request) => {
     return NextResponse.json({ preview, mayReplace }, { headers: NO_STORE });
   }
   const result = await withZip(request, store, (zip) => store.importZip({ zip, mode, token, author }));
+  await noteImport();
   return NextResponse.json({ result }, { headers: NO_STORE });
 });

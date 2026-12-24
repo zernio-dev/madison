@@ -6,6 +6,7 @@ import { AnthropicKeyPanel } from './AnthropicKeyPanel';
 import { useSignInWatch } from './claude-login-api';
 import { CommandLine } from './CommandLine';
 import { signInOf } from './sign-in-steps';
+import { ErrorMark } from '@/components/ui/marks';
 
 /**
  * The one step that signs Madison in to Claude, the same on the first-run page, in Settings and in a chat: the open field of the
@@ -16,7 +17,12 @@ export function ClaudeSignIn({ login, command, titled }: { login: AgentLogin; co
   const follows = login.state === 'needed';
   return (
     <div className="space-y-3">
-      {reason && login.state === 'needed' ? <p className="text-sm text-danger">{reason}</p> : null}
+      {reason && login.state === 'needed' ? (
+        <p className="text-sm text-foreground">
+          <ErrorMark />
+          {reason}
+        </p>
+      ) : null}
       {way === 'key' ? (
         <AnthropicKeyPanel
           subscription={command !== null}

@@ -19,6 +19,13 @@ export const sql = (query: string) =>
 export const workspaceOf = (person: Person) =>
   sql(`SELECT m.workspace_id FROM madison_members m JOIN madison_auth_users u ON u.id = m.user_id WHERE u.email = '${person.email}'`);
 
+/** Caps of this workspace alone, as staff set them on the admin page. */
+export const setCaps = (workspaceId: string, caps: Record<string, number>) =>
+  sql(
+    `INSERT INTO madison_workspace_limits (workspace_id, caps, created_at, updated_at) VALUES ('${workspaceId}', '${JSON.stringify(caps)}', now(), now())
+     ON CONFLICT (workspace_id) DO UPDATE SET caps = excluded.caps`,
+  );
+
 /** Logs in and waits for the app. With the link of an invite, the person joins first. */
 export async function openApp(page: Page, person: Person, path = '/'): Promise<void> {
   await signInWithGoogle(page, person, path);
@@ -54,7 +61,7 @@ export const storeKeyThatDoesNotOpen = (person: Person) =>
   );
 export const takeKeyAway = (person: Person) =>
   sql(`DELETE FROM madison_secrets WHERE workspace_id = '${workspaceOf(person)}' AND name = 'anthropic-api-key'`);
-export const KEY_MISSING = 'Add your Anthropic API key in Settings.';
+export const KEY_MISSING = /Madison has no Anthropic API key yet\./;
 
 /** A new owner, logged in, with the set-up done and both keys saved. */
 export async function newOwner(page: Page, person: Person, anthropicKey = KEYS.anthropic): Promise<void> {

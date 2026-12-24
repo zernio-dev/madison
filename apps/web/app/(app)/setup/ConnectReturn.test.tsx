@@ -154,7 +154,7 @@ describe('coming back from the login of an ad platform', () => {
     open();
     const meta = await row('Meta Ads');
     expect((await meta.findByRole('alert')).textContent).toContain('Meta Ads is not connected. You did not allow it');
-    expect(meta.getByRole('button', { name: 'Try again' })).toBeTruthy();
+    expect(meta.getByRole('button', { name: /^Try again/ })).toBeTruthy();
     expect(meta.getByRole('link', { name: 'Contact support' })).toBeTruthy();
     expect(document.body.textContent).not.toMatch(/evil\.example/);
     expect(startedLogin()).toBeNull();
@@ -190,8 +190,8 @@ describe('coming back from the login of an ad platform', () => {
   });
 
   it.each([
-    ['Ad accounts', <AdAccountsView key="accounts" canChange />, /could not read your ad accounts/],
-    ['the first-run page', <SetupPage key="setup" firstRun />, /couldn't read its set-up/],
+    ['Ad accounts', <AdAccountsView key="accounts" canChange />, /could not load your ad accounts/],
+    ['the first-run page', <SetupPage key="setup" firstRun />, /could not load your set-up/],
   ])('shows no wait beside a set-up that cannot be read: %s', async (_name, page, problem) => {
     setupAnswers = async () => Response.json({ error: 'down' }, { status: 502 });
     comeBackTo(`?connect=${STATE}`);
@@ -234,7 +234,7 @@ describe('coming back from the login of an ad platform', () => {
     await later(30_000);
     const google = await row('Google Ads');
     expect(google.getByRole('status').textContent).toContain('The Google Ads login was not finished.');
-    expect(google.getByRole('button', { name: 'Try again' })).toBeTruthy();
+    expect(google.getByRole('button', { name: /^Try again/ })).toBeTruthy();
     const asks = looks().length;
     await later(30_000);
     expect(looks()).toHaveLength(asks);
@@ -265,9 +265,20 @@ describe('coming back from the login of an ad platform', () => {
     expect((await google.findByRole('alert')).textContent).toContain(
       'Madison could not check the Google Ads login. Zernio did not answer. Try again. (Error ID: err_1)',
     );
-    fireEvent.click(google.getByRole('button', { name: 'Try again' }));
+    fireEvent.click(google.getByRole('button', { name: /^Try again/ }));
     expect(await screen.findByRole('dialog', { name: 'Choose a Google Ads account' })).toBeTruthy();
     expect(looks()).toHaveLength(2);
+  });
+
+  it('a check that Zernio refuses, as Madison’s own connection ended, has the one button to connect it again', async () => {
+    const error = 'Madison’s connection with Zernio does not work any more. Connect Zernio again.';
+    logins = [() => Response.json({ error, details: { zernioPage: 'connection' } }, { status: 409 })];
+    rememberLogin({ state: STATE, platform: 'google', again: false });
+    comeBackTo(`?connect=${STATE}`);
+    open();
+    const problem = within(await (await row('Google Ads')).findByRole('alert'));
+    expect(problem.getByRole('link', { name: 'Connect Zernio' }).getAttribute('href')).toBe('/settings#zernio-login');
+    expect(problem.queryByRole('button')).toBeNull();
   });
 
   it('a new login for an account that is chosen already asks for no other account', async () => {
@@ -288,7 +299,7 @@ describe('coming back from the login of an ad platform', () => {
     open();
     expect(await screen.findByText(/^This login link is old or was already used\./)).toBeTruthy();
     expect(screen.queryByText(/Hello/)).toBeNull();
-    expect(screen.queryByRole('button', { name: 'Try again' })).toBeNull();
+    expect(screen.queryByRole('button', { name: /^Try again/ })).toBeNull();
   });
 
   it('an address that has no state asks nothing', async () => {
@@ -314,6 +325,102 @@ describe('back without an answer of the login page', () => {
     open();
     await row('Google Ads');
     expect(looks()).toEqual([]);
+    // After a reload the row still says it, from what the browser knows.
+    expect((await row('Google Ads')).getByText('The Google Ads login was not finished.')).toBeTruthy();
+    expect((await row('Google Ads')).getByRole('button', { name: /^Try again/ })).toBeTruthy();
+    expect((await row('Meta Ads')).queryByText(/was not finished/)).toBeNull();
+  });
+
+  it('the question that is the last one says so, for the log of the server', async () => {
+    logins = [() => login('pending')];
+    rememberLogin({ state: STATE, platform: 'google', again: false });
+    comeBackTo('');
+    open();
+    await (await row('Google Ads')).findByText(/was not finished/);
+    expect(looks()).toEqual([`/api/setup/connect?state=${STATE}&last=1`]);
+  });
+
+  it.each(['not_chosen', 'connected', 'no_access', 'not_found'] as const)(
+    'a person with a connected account of the platform (%s) reads nothing of a login that was not finished',
+    async (state) => {
+      current = { ...setup, ads: [{ ...ad('google'), state, customerId: state === 'not_chosen' ? null : '123' }, ad('meta')] };
+      logins = [() => login('pending')];
+      rememberLogin({ state: STATE, platform: 'google', again: false });
+      comeBackTo('');
+      open();
+      await vi.waitFor(() => expect(startedLogin()).toMatchObject({ told: true }));
+      await vi.waitFor(async () => expect((await row('Google Ads')).queryByText(/Checking your/)).toBeNull());
+      expect(screen.queryByText(/was not finished/)).toBeNull();
+      cleanup();
+      open();
+      await row('Google Ads');
+      expect(screen.queryByText(/was not finished/)).toBeNull();
+    },
+  );
+
+  it.each([
+    ['finished the login', () => localStorage.setItem('madison-ads-login', '{}')],
+    ['started another one', () => rememberLogin({ state: 'b'.repeat(32), platform: 'google', again: false })],
+  ])('the note goes when another tab %s, also after a reload', async (_name, inTheOtherTab) => {
+    logins = [() => login('pending')];
+    for (const told of [false, true]) {
+      rememberLogin({ state: STATE, platform: 'google', again: false, told });
+      comeBackTo('');
+      open();
+      await (await row('Google Ads')).findByText(/was not finished/);
+      inTheOtherTab();
+      act(() => void window.dispatchEvent(new StorageEvent('storage', { key: 'madison-ads-login' })));
+      await vi.waitFor(() => expect(screen.queryByText(/was not finished/)).toBeNull());
+      cleanup();
+    }
+  });
+
+  it('while the page or the look at Zernio is not ready, nothing says that the login was not finished', async () => {
+    logins = [() => login('pending')];
+    let load: () => void = () => {};
+    setupAnswers = () => new Promise((resolve) => (load = () => resolve(Response.json(current))));
+    rememberLogin({ state: STATE, platform: 'google', again: false });
+    comeBackTo('');
+    open();
+    await vi.waitFor(() => expect(startedLogin()).toMatchObject({ told: true }));
+    expect(await screen.findByText('Loading your ad accounts…')).toBeTruthy();
+    expect(screen.queryByText(/was not finished/)).toBeNull();
+    // Zernio is slow: the row does not know yet whether the platform has a login.
+    current = { ...setup, ads: [{ ...ad('google'), state: 'unknown', checking: true }, ad('meta')] };
+    await act(async () => load());
+    await row('Google Ads');
+    expect(screen.queryByText(/was not finished/)).toBeNull();
+  });
+
+  it('a login whose result comes at the last question, 20 seconds after the way back, is connected', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const from = Date.now();
+    const answer = logins[0]!;
+    logins = [
+      async () => {
+        // An answer takes a moment, so the questions do not go out at round times.
+        await new Promise((resolve) => setTimeout(resolve, 100));
+        return Date.now() - from >= 19_000 ? answer() : login('pending');
+      },
+    ];
+    rememberLogin({ state: STATE, platform: 'google', again: false });
+    comeBackTo(`?connect=${STATE}`);
+    open();
+    for (let asks = 0; asks < 9; asks++) await later(2600);
+    expect(await screen.findByRole('dialog', { name: 'Choose a Google Ads account' })).toBeTruthy();
+    expect(screen.queryByText(/was not finished/)).toBeNull();
+  });
+
+  it('after a reload, Try again takes the place of the note', async () => {
+    rememberLogin({ state: STATE, platform: 'google', again: false, told: true });
+    comeBackTo('');
+    open();
+    const google = await row('Google Ads');
+    await google.findByText(/was not finished/);
+    logins = [() => Response.json({ url: '#login', state: 'b'.repeat(32) })];
+    fireEvent.click(google.getByRole('button', { name: /^Try again/ }));
+    expect(google.queryByText(/was not finished/)).toBeNull();
+    await vi.waitFor(() => expect(startedLogin()).toMatchObject({ state: 'b'.repeat(32), told: false }));
   });
 
   it('a Reconnect that a second tab looked at stays a Reconnect: the choice does not open when it ends', async () => {
@@ -338,7 +445,7 @@ describe('back without an answer of the login page', () => {
     rememberLogin({ state: STATE, platform: 'google', again: true });
     comeBackTo(`?connect=${STATE}`);
     open();
-    fireEvent.click(await (await row('Google Ads')).findByRole('button', { name: 'Try again' }));
+    fireEvent.click(await (await row('Google Ads')).findByRole('button', { name: /^Try again/ }));
     await vi.waitFor(() => expect(startedLogin()).toMatchObject({ state: 'b'.repeat(32), again: true }));
   });
 
@@ -348,7 +455,7 @@ describe('back without an answer of the login page', () => {
     rememberLogin({ state: STATE, platform: 'google', again: false });
     comeBackTo(`?connect=${STATE}`);
     open();
-    fireEvent.click(await (await row('Google Ads')).findByRole('button', { name: 'Try again' }));
+    fireEvent.click(await (await row('Google Ads')).findByRole('button', { name: /^Try again/ }));
     await vi.waitFor(() => expect(startedLogin()).toMatchObject({ state: 'b'.repeat(32), again: false }));
   });
 
@@ -392,5 +499,10 @@ describe('back without an answer of the login page', () => {
     current = { ...setup, ads: [{ ...ad('google'), state: 'not_chosen' }, ad('meta')] };
     await act(() => client.refetchQueries({ queryKey: ['madison-setup'] }));
     await vi.waitFor(() => expect(google.queryByText(/was not finished/)).toBeNull());
+    // It is over, not only hidden: a login that ends later has nothing to do with it.
+    current = { ...setup, ads: [{ ...ad('google'), state: 'reconnect' }, ad('meta')] };
+    await act(() => client.refetchQueries({ queryKey: ['madison-setup'] }));
+    await google.findByRole('button', { name: 'Reconnect Google Ads' });
+    expect(google.queryByText(/was not finished/)).toBeNull();
   });
 });

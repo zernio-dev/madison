@@ -11,11 +11,27 @@ import { useCloudKeys } from './settings/cloud-keys-api';
 const namesOf = (platforms: readonly MadisonPlatform[]) => platforms.map((platform) => MADISON_PLATFORM_LABELS[platform]).join(' and ');
 
 /** What an empty list of problems means: nothing is wrong (`checked`), nothing on the platforms that are checked (`only`), or nothing yet. */
-export function emptyOf({ unwatched, firstCheck }: FeedResponse['status']): { checked: boolean; only: string | null } {
-  return {
-    checked: firstCheck === 'done' && !unwatched,
-    only: unwatched && unwatched.checked.length > 0 ? namesOf(unwatched.checked) : null,
-  };
+export function emptyOf({ status: { unwatched, firstCheck }, accounts }: Pick<FeedResponse, 'status' | 'accounts'>): {
+  checked: boolean;
+  only: string | null;
+} {
+  const waits = notChecked(accounts).length > 0;
+  const checked = unwatched?.checked ?? (waits ? accounts.flatMap((one) => (one.firstCheck === 'done' ? [one.platform] : [])) : []);
+  return { checked: firstCheck === 'done' && !unwatched && !waits, only: checked.length > 0 ? namesOf(checked) : null };
+}
+
+/** The ad accounts that no check has read well yet: their empty lists say nothing. */
+const notChecked = (accounts: FeedResponse['accounts']) =>
+  accounts.filter(({ firstCheck }) => firstCheck !== 'done' && firstCheck !== 'off');
+
+/** What to say about the ad accounts with no good check while another one has one; `next`: when the next check is. */
+export function notCheckedText({ accounts, next }: { accounts: FeedResponse['accounts']; next: string | null }): string | null {
+  const [one] = notChecked(accounts);
+  if (!one) return null;
+  const name = MADISON_PLATFORM_LABELS[one.platform];
+  if (one.firstCheck === 'running') return `The check of ${name} is running.`;
+  const text = one.firstCheck === 'failed' ? `The check of ${name} did not finish.` : `Madison has not checked ${name} yet.`;
+  return `${text} ${next ?? 'Run a check in Runs.'}`;
 }
 
 export const SETTING_UP = 'Madison is setting up its checks';
@@ -67,9 +83,12 @@ export function useUnwatched({ unwatched, kinds }: FeedResponse['status'], { clo
   const missing = unwatched?.state === 'missing';
   const readsOnly = useReadsOnly({ enabled: cloud && missing });
   if (!unwatched) return null;
-  const { state, platforms, problem, gone } = unwatched;
+  const { state, platforms, problem, gone, late } = unwatched;
   if (state === 'making') return { state, title: SETTING_UP, act: null };
-  if (state === 'made') return { state, title: kinds.hourly.running ? 'The check is running' : "Madison's checks are set up", act: null };
+  if (state === 'made' && kinds.hourly.running) return { state, title: 'The check is running', act: null };
+  // The alerts are there, and nothing reads them.
+  if (late) return { state, title: 'The last check did not run', text: 'Start it in Runs.', act: null };
+  if (state === 'made') return { state, title: "Madison's checks are set up", act: null };
   const act =
     readsOnly === 'asking' ? null : readsOnly === 'no' ? (
       <p>{problem ?? "Madison's alerts in Zernio are missing or turned off."}</p>

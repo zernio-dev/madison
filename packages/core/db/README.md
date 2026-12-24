@@ -25,12 +25,12 @@ A local Madison uses the one login of `compose.yaml`. A server can give each cal
 node --env-file <env file> packages/core/db/roles.ts
 ```
 
-| role                | caller                                                                        | rights                                                                  | timeouts                                            |
-| ------------------- | ----------------------------------------------------------------------------- | ----------------------------------------------------------------------- | --------------------------------------------------- |
-| `postgres`          | migrations and role management, by a person or the cloud deploy; never an app | owns every table                                                        | none                                                |
-| `madison_web`       | the web app                                                                   | read and write every table (`pg_read_all_data`, `pg_write_all_data`)    | 60 s statement, 10 s lock, 60 s idle in transaction |
-| `madison_scheduler` | the scheduler                                                                 | read and write every table                                              | same as `madison_web`                               |
-| `madison_staff`     | a hosted Madison only: the admin page and the kill switch                     | read and write every table, every workspace (never in `madison_tenant`) | same as `madison_web`                               |
+| role                | caller                                                                                                                 | rights                                                                  | timeouts                                            |
+| ------------------- | ---------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------- | --------------------------------------------------- |
+| `postgres`          | migrations and role management, by a person or the cloud deploy; never an app                                          | owns every table                                                        | none                                                |
+| `madison_web`       | the web app                                                                                                            | read and write every table (`pg_read_all_data`, `pg_write_all_data`)    | 60 s statement, 10 s lock, 60 s idle in transaction |
+| `madison_scheduler` | the scheduler                                                                                                          | read and write every table                                              | same as `madison_web`                               |
+| `madison_staff`     | a hosted Madison only: the admin page, the kill switch and one yes or no across workspaces (`own-rules.repository.ts`) | read and write every table, every workspace (never in `madison_tenant`) | same as `madison_web`                               |
 
 The env file holds `MADISON_MIGRATIONS_URL` (role `postgres`), `MADISON_WEB_PASSWORD` and `MADISON_SCHEDULER_PASSWORD`, and with
 `MADISON_MODE=cloud` also `MADISON_STAFF_PASSWORD`. After its work it reads the roles back and fails, with names only, when
@@ -51,7 +51,7 @@ waiting for a table lock and changes nothing then: run it again at a quieter tim
   tables' owner and a superuser. So the migration changes nothing for them.
 - **Turning it on (a hosted Madison with many workspaces only):** run `db/roles.ts` with `MADISON_MODE=cloud` in its env
   file. It makes `madison_tenant` (no login), makes `madison_web` and `madison_scheduler` members of it, and takes
-  `madison_staff` out of it (that login reads every workspace, for the admin page and the kill switch). Then every read
+  `madison_staff` out of it (that login reads every workspace, for the admin page, the kill switch and one yes or no across workspaces). Then every read
   and write of those roles must run in `withWorkspace`. A role and its membership belong to the whole Postgres server, not
   one database: this holds those roles in every database of that server. To turn it off, run
   `REVOKE madison_tenant FROM madison_web, madison_scheduler` as the owner; running `roles.ts` again does not. From then

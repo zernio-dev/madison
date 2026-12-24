@@ -8,10 +8,12 @@ const h = vi.hoisted(() => ({
   followSpend: vi.fn(),
   forget: vi.fn(),
   addRules: vi.fn(),
+  settleLate: vi.fn(),
 }));
 vi.mock('../run-scheduled', () => ({ sweep: h.sweep }));
 vi.mock('@madison/core/madison/setup/setup-rules', () => ({ retryMissingRules: h.retryRules }));
 vi.mock('@madison/core/madison/setup/left-out-rules', () => ({ addLeftOutRules: h.addRules }));
+vi.mock('@madison/core/madison/setup/spike-rule', () => ({ settleLateRules: h.settleLate }));
 vi.mock('@madison/core/madison/setup/follow-spend', () => ({ followSpend: h.followSpend }));
 vi.mock('@madison/core/madison/repositories/ended-sweeps', () => ({ countEndedSweeps: h.countSweeps, nextSweepPlace: h.nextPlace }));
 vi.mock('@madison/core/madison/repositories/sweep-orders', () => ({ dropSweepOrders: h.forget }));
@@ -55,6 +57,7 @@ beforeEach(() => {
   h.nextPlace.mockResolvedValue(null);
   h.retryRules.mockResolvedValue(undefined);
   h.addRules.mockResolvedValue(undefined);
+  h.settleLate.mockResolvedValue(undefined);
   h.followSpend.mockResolvedValue({ again: false });
   h.sweep.mockResolvedValue([{ sweepId: 's1', status: 'ok', counts: null, customerId: '111', platform: 'google' }]);
 });
@@ -77,6 +80,17 @@ describe('consumeSweeps', () => {
     expect(await runtime.withDb(async (db: unknown) => db)).toEqual({ workspaceId: 'acme' });
     expect(one.ack).toHaveBeenCalledTimes(1);
     expect(one.retry).not.toHaveBeenCalled();
+  });
+
+  it('drops a message whose process ended in each run, with one line, and runs no more kinds of it', async () => {
+    h.sweep.mockResolvedValue([{ sweepId: null, status: 'skipped', counts: null, gaveUp: true, customerId: '111', platform: 'google' }]);
+    const one = message(BODY, 4);
+    expect(await consumeSweeps([one], deps())).toEqual(['dropped']);
+    expect(h.sweep).toHaveBeenCalledOnce();
+    expect([one.ack.mock.calls.length, one.retry.mock.calls.length]).toEqual([1, 0]);
+    expect(logs.filter(([level]) => level === 'error').map(([, text]) => text)).toEqual([
+      'Sweep message dropped: its process ended in each run',
+    ]);
   });
 
   it('skips a kind that already ended this hour: a second delivery runs nothing twice', async () => {
@@ -162,6 +176,16 @@ describe('consumeSweeps', () => {
     expect(h.sweep.mock.calls.map(([input]) => input.kind)).toEqual(['daily']);
   });
 
+  it('counts a check that waited for hours in the hour of its message, and gives it the time of now', async () => {
+    const now = new Date('2026-12-21T11:31:00Z');
+    const run = deps({ now: () => now });
+    expect(await consumeSweeps([message({ ...BODY, kinds: ['daily'] })], run)).toEqual(['done']);
+    expect(run.limiter.startSweep).toHaveBeenCalledExactlyOnceWith({ workspaceId: 'acme', hour: new Date('2026-12-21T06:00:00Z') });
+    expect(h.sweep).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ now, turn: expect.objectContaining({ since: new Date('2026-12-21T06:00:00Z') }) }),
+    );
+  });
+
   it("tries Madison's missing rules on the message's account once, in its workspace, after the sweeps", async () => {
     const order: string[] = [];
     h.retryRules.mockImplementation(async () => void order.push('rules'));
@@ -185,6 +209,27 @@ describe('consumeSweeps', () => {
       expect.objectContaining({ error: 'the table is locked' }),
     ]);
   });
+  it('settles the late rules once an hour, only with the setting, and a failure is one line', async () => {
+    h.settleLate.mockRejectedValue(new Error('Zernio 500'));
+    const anotherWorkspaceHas = vi.fn(async () => true);
+    await consumeSweeps([message()], deps());
+    expect(h.settleLate).not.toHaveBeenCalled();
+    expect(await consumeSweeps([message()], deps({ lateRules: { setting: 'count:all', anotherWorkspaceHas } }))).toEqual(['done']);
+    expect(h.settleLate).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ db: { workspaceId: 'acme' }, config, setting: 'count:all' }),
+    );
+    expect(await h.settleLate.mock.calls[0]![0].hasOther(['x'])).toBe(true);
+    expect(anotherWorkspaceHas).toHaveBeenCalledExactlyOnceWith({ workspaceId: 'acme', customerId: '111', checks: ['x'] });
+    expect(logs).toContainEqual(['warn', 'The late rules of Madison were not settled', expect.objectContaining({ error: 'Zernio 500' })]);
+  });
+  it('leaves the late rules to the hourly message: the daily check has a message of its own', async () => {
+    const lateRules = { setting: 'count:all', anotherWorkspaceHas: vi.fn(async () => true) };
+    expect(await consumeSweeps([message({ ...BODY, kinds: ['daily'] })], deps({ lateRules }))).toEqual(['done']);
+    expect(h.sweep).toHaveBeenCalledOnce();
+    expect(h.settleLate).not.toHaveBeenCalled();
+    expect(await consumeSweeps([message({ ...BODY, kinds: ['hourly'] })], deps({ lateRules }))).toEqual(['done']);
+    expect(h.settleLate).toHaveBeenCalledOnce();
+  });
   it('adds the hourly rules that were left out only after a check that heard of hourly numbers, and a failure is one line', async () => {
     await consumeSweeps([message()], deps());
     expect(h.addRules).not.toHaveBeenCalled();
@@ -204,7 +249,13 @@ describe('consumeSweeps', () => {
     const ended = { sweepId: 's1', status: 'ok', counts: null, customerId: '111', platform: 'google' };
     h.sweep.mockImplementation(async ({ kind }: { kind: string }) => [kind === 'daily' ? { ...ended, usualSpend: 250 } : ended]);
     expect(await consumeSweeps([message()], deps())).toEqual(['done']);
-    expect(h.followSpend).toHaveBeenCalledExactlyOnceWith({ db: { workspaceId: 'acme' }, customerId: '111', measured: 250, now: NOW });
+    expect(h.followSpend).toHaveBeenCalledExactlyOnceWith({
+      db: { workspaceId: 'acme' },
+      customerId: '111',
+      measured: 250,
+      now: NOW,
+      waitUntil: new Date('2026-12-21T06:20:00Z'),
+    });
     // A day whose numbers do not say it: the alerts that waited can still move.
     h.sweep.mockResolvedValue([ended]);
     await consumeSweeps([message()], deps());
@@ -340,16 +391,21 @@ describe('consumeSweeps', () => {
     expect(h.sweep.mock.calls.map(([input]) => input.kind)).toEqual(['hourly', 'daily']);
   });
 
-  it('says that the queue is late when a message waited half an hour for its first delivery', async () => {
-    const sent = (minutes: number, attempts = 1) => ({
-      ...message(BODY, attempts),
-      timestamp: new Date(NOW.getTime() - minutes * 60_000),
-    });
-    const late = () => logs.filter(([, text]) => text.includes('queue is late'));
-    await consumeSweeps([sent(29), sent(300, 2), message()], deps());
-    expect(late()).toEqual([]);
-    await consumeSweeps([sent(95)], deps());
-    expect(late()).toEqual([['warn', expect.any(String), expect.objectContaining({ workspaceId: 'acme', waitedMinutes: 95 })]]);
+  it('says that the queue is late when a message waited half an hour, or half an hour longer than the round plans', async () => {
+    const at = (time: string) => new Date(`2026-12-21T${time}:00Z`);
+    const waitedAt = async (sent: string, now: string, attempts = 1) => {
+      logs = [];
+      await consumeSweeps([{ ...message(BODY, attempts), timestamp: at(sent) }], deps({ now: () => at(now) }));
+      return logs.flatMap(([level, text, context]) => (text.includes('queue is late') ? [[level, context?.waitedMinutes]] : []));
+    };
+    // A message that a person sent.
+    expect(await waitedAt('06:20', '06:49')).toEqual([]);
+    expect(await waitedAt('06:20', '06:50')).toEqual([['warn', 30]]);
+    // One of the round: the last one starts 55 minutes after the hour began.
+    expect(await waitedAt('06:00', '07:24')).toEqual([]);
+    expect(await waitedAt('06:00', '07:25')).toEqual([['warn', 85]]);
+    // A later delivery waited because it was told to.
+    expect(await waitedAt('06:00', '09:00', 2)).toEqual([]);
   });
 
   it('drops a message more than a day old', async () => {
@@ -418,7 +474,7 @@ describe('consumeSweeps', () => {
     expect(one.ack).toHaveBeenCalledTimes(1);
     expect(one.retry).not.toHaveBeenCalled();
     expect(h.sweep).not.toHaveBeenCalled();
-    expect(logs.map(([level]) => level)).toEqual(['info']);
+    expect(logs.map(([level]) => level)).toEqual(['info', 'info']);
   });
 
   it('tells the sweeps to stop after 12 minutes, and leaves no timer behind', async () => {

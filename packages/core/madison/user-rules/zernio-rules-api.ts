@@ -5,8 +5,18 @@ import { ErrorCodes } from '../../api/error-codes';
 import { ApiError } from '../../api/errors';
 import { currentWorkspaceId, getDb } from '../../db/client';
 import { logger } from '../../logger';
-import { envZernioKey, retryAfterOf, type ZernioApi, zernioApiFromEnv, zernioApiKey, zernioV2, zernioV2Url } from '../../zernio-api/client';
+import {
+  envZernioKey,
+  retryAfterOf,
+  tryAgainText,
+  type ZernioApi,
+  zernioApiFromEnv,
+  zernioApiKey,
+  zernioV2,
+  zernioV2Url,
+} from '../../zernio-api/client';
 import { cloudMode } from '../install-mode';
+import { ZERNIO_BOTH_WRITE } from '../setup/cloud-keys-contract';
 import { requireActiveWorkspace } from '../workspace-active';
 import { workspaceContext } from '../workspace-context';
 import { refuseDeleted } from '../workspace-exit/refuse-deleted';
@@ -14,6 +24,10 @@ import { refuseDeleted } from '../workspace-exit/refuse-deleted';
 /** The few calls of Zernio's API v2 that the Rules page makes. v2 has its own origin and its own error shape. */
 
 const TIMEOUT_MS = 30_000;
+/** All reads of one list together: a page of the app waits for them. */
+export const LIST_MS = 50_000;
+/** The time for one more read of a list that must end at `until`. */
+export const timeLeft = (until: number) => Math.max(0, Math.min(TIMEOUT_MS, until - Date.now()));
 
 const errorSchema = z.object({
   error: z.object({
@@ -88,13 +102,15 @@ function refusalOf({ response, body, isRead, gone }: { response: Response; body:
         : words('Zernio cannot do this now. Look at the list and try again.'),
     });
   }
-  if (status === 429)
+  if (status === 429) {
+    const retryAfterSeconds = retryAfterOf(response);
     return new ApiError({
       code: ErrorCodes.TEMPORARILY_UNAVAILABLE,
       status: 503,
-      message: 'Zernio is busy. Try again in a minute.',
-      retryAfterSeconds: retryAfterOf(response),
+      message: `Zernio is busy. ${tryAgainText(retryAfterSeconds)}`,
+      retryAfterSeconds,
     });
+  }
   // The ad platform said no, and Zernio passes its reason on.
   if (error?.code === 'platform_api_error')
     return unreachable(
@@ -211,13 +227,13 @@ const READ_ONLY = {
   login:
     'Madison can only read in Zernio. To make rules here, an owner presses “Allow changes” beside Zernio, in Settings or in the set-up.',
   key: 'This Zernio key can only read. Use a read-write key to make rules here.',
-  own: 'Madison can only read in Zernio. Use a read-write key, or connect Zernio again with “write” on, to make rules here.',
+  own: `Madison can only read in Zernio. To make rules here, use a read-write key, or connect Zernio again in Settings and ${ZERNIO_BOTH_WRITE} there.`,
 };
 const LIMITED = {
   login:
     'Madison may not change ad rules in Zernio. To make rules here, an owner presses “Allow changes” beside Zernio, in Settings or in the set-up.',
   key: 'This Zernio key may not change ad rules. Use a read-write key with access to Accounts and Ads to make rules here.',
-  own: 'Madison may not change ad rules in Zernio. Use a read-write key, or connect Zernio again, with access to Accounts and Ads.',
+  own: `Madison may not change ad rules in Zernio. Use a read-write key with access to Accounts and Ads, or connect Zernio again in Settings and ${ZERNIO_BOTH_WRITE} there.`,
 };
 /** The resource groups Zernio holds a change of an ad rule to: the automation operations and the rules themselves. */
 const RULES_GROUPS = ['accounts', 'ads'];

@@ -5,7 +5,15 @@ vi.mock('../../db', () => ({ getDb: h.getDb }));
 vi.mock('../brain/read-brain', () => ({ readBrain: h.readBrain }));
 
 import { isSetupComplete, type AdsConnection } from '../setup/contract';
-import { readStoryRecord, saveBrainRun, saveStoryOutcome } from '../setup/setup-story';
+import {
+  brainImported,
+  brainOutcome,
+  brainPublished,
+  readStoryRecord,
+  replaceBrainRun,
+  saveBrainRun,
+  saveStoryOutcome,
+} from '../setup/setup-story';
 import {
   keepBrainStep,
   mayFinish,
@@ -76,8 +84,9 @@ describe('storyOf', () => {
   });
 
   it('takes a skip only on the brain and the rules, and "no ad account" only on the first step', () => {
-    const takes = (outcome: 'done' | 'skipped' | 'no_ad_account') => STORY_STEPS.filter((step) => takesOutcome(step, outcome));
+    const takes = (outcome: 'done' | 'skipped' | 'running' | 'no_ad_account') => STORY_STEPS.filter((step) => takesOutcome(step, outcome));
     expect(takes('skipped')).toEqual(['brain', 'rules']);
+    expect(takes('running')).toEqual(['brain']);
     expect(takes('no_ad_account')).toEqual(['connect']);
     expect(takes('done')).toEqual([...STORY_STEPS]);
   });
@@ -295,6 +304,84 @@ describe('the stored row', () => {
     expect(text).toContain('|| $');
     expect(statements[0].values).toContain('install:setup-story');
     expect(statements[0].values).toContain(JSON.stringify({ brain: 'skipped' }));
+  });
+
+  it('is done with the brain only when the company is in it; while a build works or waits for a publish it is running', async () => {
+    const stored = (map: Record<string, string>) => h.getDb.mockReturnValue(fakeDb({ statements, rows: [[[map]], []] }));
+    const unread = async () => Promise.reject(new Error('no answer'));
+    for (const [starter, run, outcome, brokeOff] of [
+      [true, RUN, 'running', async () => false],
+      [false, RUN, 'done', async () => false],
+      // A person published a part of a build that failed, or nobody can say how it ended.
+      [false, RUN, 'running', async (id: string) => id === RUN],
+      [false, RUN, 'running', unread],
+      // A page that did not see that the build was started over: nothing is in the brain.
+      [true, '', 'running', unread],
+      [false, '', 'done', unread],
+    ] as const) {
+      statements.length = 0;
+      stored({ connect: 'done', brain: 'skipped', 'brain-run': run });
+      h.readBrain.mockResolvedValue({ starter });
+      expect(await brainOutcome(brokeOff)).toBe(outcome);
+    }
+    // A reload has the person after the step, and the build stays.
+    const reloaded = storyOf({ record: parseStoryRecord({ connect: 'done', brain: 'running', 'brain-run': RUN }), live });
+    expect([reloaded.current, reloaded.brainRun, reloaded.steps[1]!.outcome]).toEqual(['rules', RUN, 'running']);
+  });
+
+  it('a publish of a part, after the step was skipped, says again that the rest is missing', async () => {
+    for (const [broke, saved] of [
+      [true, true],
+      [false, false],
+    ]) {
+      statements.length = 0;
+      const map = { connect: 'done', brain: 'skipped', 'brain-run': RUN };
+      h.getDb.mockReturnValue(fakeDb({ statements, rows: [[[map]], [], [[map]], []] }));
+      h.readBrain.mockResolvedValue({ starter: false });
+      await brainPublished(RUN, async () => broke!);
+      expect(statements.some(({ values }) => values.includes(JSON.stringify({ brain: 'running' })))).toBe(saved);
+    }
+  });
+
+  it('a publish of the build makes a running step done, and no other one', async () => {
+    const noted = async (map: Record<string, string>, starter = false, chat = RUN, broke = false) => {
+      statements.length = 0;
+      h.getDb.mockReturnValue(fakeDb({ statements, rows: [[[map]], [], [[map]], []] }));
+      h.readBrain.mockResolvedValue({ starter });
+      await brainPublished(chat, async () => broke);
+      return statements.some(({ values }) => values.includes(JSON.stringify({ brain: 'done' })));
+    };
+    const running = { connect: 'done', brain: 'running', 'brain-run': RUN };
+    expect(await noted(running)).toBe(true);
+    expect(await noted(running, true)).toBe(false);
+    expect(await noted(running, false, 'b'.repeat(24))).toBe(false);
+    expect(await noted({ ...running, brain: 'skipped' })).toBe(false);
+    // A part of a build that broke off: the rest is missing.
+    expect(await noted(running, false, RUN, true)).toBe(false);
+    // An import fills the brain, whatever became of a build before it. With no build, a skipped step stays skipped.
+    for (const [brain, run, done] of [
+      ['running', RUN, true],
+      ['skipped', RUN, true],
+      ['skipped', undefined, false],
+    ]) {
+      statements.length = 0;
+      const map = { connect: 'done', brain, ...(run ? { 'brain-run': run } : {}) };
+      h.getDb.mockReturnValue(fakeDb({ statements, rows: [[[map]], []] }));
+      await brainImported();
+      expect(statements.some(({ values }) => values.includes(JSON.stringify({ brain: 'done' })))).toBe(done);
+    }
+  });
+
+  it('puts a new chat in the place of the old one only while that one is kept', async () => {
+    const next = 'b'.repeat(24);
+    h.getDb.mockReturnValue(fakeDb({ statements, rows: [[['install:setup-story']]] }));
+    expect(await replaceBrainRun(RUN, next)).toBe(next);
+    expect(normalize(statements[0]!.text)).toMatch(/^update "madison_state" set .* ->> \$\d+ = \$\d+/);
+    expect(statements[0]!.values).toEqual(expect.arrayContaining([JSON.stringify({ 'brain-run': next }), 'install:setup-story', RUN]));
+    statements.length = 0;
+    h.getDb.mockReturnValue(fakeDb({ statements, rows: [[], [[{ connect: 'done', brain: 'skipped', 'brain-run': 'c'.repeat(24) }]], []] }));
+    expect(await replaceBrainRun(RUN, next)).toBe('c'.repeat(24));
+    await expect(replaceBrainRun(RUN, 'nope')).rejects.toThrow('Not the id');
   });
 
   it('refuses the done step', async () => {

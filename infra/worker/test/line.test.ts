@@ -631,7 +631,7 @@ test('tokens that the model calls of now only reserve make a message wait, and e
   // Used up for real: said at once, also while a call reserves more.
   assert.ok((await limiter.canCallModel(WS, 1000)).ok);
   await fill('tokens', 90_000);
-  assert.match((await h.send('e', 'ask-e')) ?? '', /model tokens per day/);
+  assert.match((await h.send('e', 'ask-e')) ?? '', /^You reached Madison's daily limit \([\d,]+ model tokens\)/);
 });
 
 test('with too little time left beside the others, a cap that is reached still refuses an edit before the cut (the real limits)', async () => {

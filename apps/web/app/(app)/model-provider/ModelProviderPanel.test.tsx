@@ -298,7 +298,7 @@ describe('the model provider of the first-run page and of Settings', () => {
         codexKeyRefused,
       });
       show();
-      expect((await screen.findByText('Set in .env')).className.includes('success')).toBe(marks);
+      expect(Boolean((await screen.findByText('Set in .env')).querySelector('svg'))).toBe(marks);
       cleanup();
     }
   });

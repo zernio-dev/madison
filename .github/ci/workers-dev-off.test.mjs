@@ -49,6 +49,11 @@ test('no Worker of Madison has a workers.dev or a preview address in its config'
   for (const config of configs) assert.deepEqual([config.name, config.workers_dev, config.preview_urls], [config.name, false, false]);
 });
 
+test('the log of each Worker keeps no query of an address', () => {
+  for (const { name, observability } of configs)
+    assert.deepEqual([name, observability.enabled, observability.redact_query_string], [name, true, true]);
+});
+
 test('the deploy checks each of these Workers, and gives the app Worker its domain in every case', () => {
   const workflow = read('.github/workflows/cloud-deploy.yml');
   const checked = /workers-dev-off\.mjs ([a-z -]+)\n/.exec(workflow)[1].split(' ');

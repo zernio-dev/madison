@@ -29,6 +29,7 @@ import {
 import { ChangeFieldList, FieldValue } from '@/components/ads/changes/ChangeFieldList';
 import { changeTitle } from '@/components/ads/changes/change-labels';
 import type { AdChangeDiffEntry, AdChangeType } from '@/components/ads/changes/types';
+import { WarningText } from '@/components/ui/marks';
 import { actionOfChange, isKeywordWrite, keywordWriteOf, type ChangeAction } from './ad-change-summary';
 import { createPreviewOf, isStatus, type CreatePreview } from './create-preview';
 import { sharedScopeWarnings } from './shared-scope';
@@ -85,9 +86,9 @@ export const titleOf = (change: StagedAdChange) =>
   });
 
 const ACTION_PILLS: Record<Exclude<ChangeAction, 'edit'>, { label: string; variant: PillVariant }> = {
-  create: { label: 'Create', variant: 'success' },
-  pause: { label: 'Pause', variant: 'warning' },
-  resume: { label: 'Resume', variant: 'success' },
+  create: { label: 'Create', variant: 'info' },
+  pause: { label: 'Pause', variant: 'info' },
+  resume: { label: 'Resume', variant: 'info' },
   delete: { label: 'Delete', variant: 'danger' },
 };
 
@@ -267,9 +268,9 @@ function ChangeBody({ change, read, onAsk }: { change: StagedAdChange; read: Rea
   return (
     <div className="space-y-3">
       {read.shared.length > 0 ? (
-        <div className="break-words type-body-14 text-warning">
+        <div className="break-words type-body-14 text-foreground">
           {read.shared.map((warning) => (
-            <p key={warning}>{warning}</p>
+            <WarningText key={warning}>{warning}</WarningText>
           ))}
         </div>
       ) : null}
@@ -352,9 +353,11 @@ function FoldedWarnings({ read, indent }: { read: ReadChange; indent: boolean })
   const warnings = [...read.shared, ...read.fields.flatMap((field) => ('warning' in field && field.warning ? [field.warning] : []))];
   if (warnings.length === 0) return null;
   return (
-    <ul aria-label="Warnings" className={cn('break-words pb-1 pr-1 type-body-14 text-warning', indent ? 'pl-12' : 'pl-6')}>
+    <ul aria-label="Warnings" className={cn('break-words pb-1 pr-1 type-body-14 text-foreground', indent ? 'pl-12' : 'pl-6')}>
       {warnings.map((warning) => (
-        <li key={warning}>{warning}</li>
+        <li key={warning}>
+          <WarningText>{warning}</WarningText>
+        </li>
       ))}
     </ul>
   );
@@ -404,7 +407,13 @@ export function ChangeLine({
             <ChevronDown className="mt-1 size-3.5 shrink-0 -rotate-90 text-muted-foreground transition-transform group-data-[state=open]:rotate-0" />
             <span className="min-w-0 flex-1 space-y-0.5">
               <span className="flex min-w-0 flex-wrap items-center gap-1">
-                <StatusPill label={action.label} variant={action.variant} title={title} className="max-w-full look-v2:max-w-full" />
+                <StatusPill
+                  label={action.label}
+                  variant={action.variant}
+                  suffix={action.variant === 'danger' ? <Trash2 aria-hidden /> : undefined}
+                  title={title}
+                  className="max-w-full look-v2:max-w-full"
+                />
                 <StateChip chip={chip} />
               </span>
               {open ? null : <FoldedLines read={read} unread={change.unread === true} />}

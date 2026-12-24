@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
+import { tryAgainText } from '../client';
 import { createZernioApi, zernioApiFromEnv, ZernioApiError, zernioApiKey } from '../index';
 
 const okSchema = z.object({ ok: z.literal(true) });
@@ -20,6 +21,18 @@ async function failure(call: Promise<unknown>): Promise<ZernioApiError> {
 
 const json = (body: unknown, init: ResponseInit = {}) =>
   new Response(JSON.stringify(body), { status: 200, headers: { 'Content-Type': 'application/json' }, ...init });
+
+describe('tryAgainText', () => {
+  it.each([
+    [undefined, 'Try again later.'],
+    [5, 'Try again in a minute.'],
+    [61, 'Try again in 2 minutes.'],
+    [900, 'Try again in 15 minutes.'],
+    [3600, 'Try again in an hour.'],
+    [3601, 'Try again in 2 hours.'],
+    [86_400, 'Try again in 24 hours.'],
+  ])('says after %s seconds: %s', (seconds, text) => expect(tryAgainText(seconds)).toBe(text));
+});
 
 describe('createZernioApi', () => {
   it('sends the key and the query, lists comma-separated and undefined left out', async () => {

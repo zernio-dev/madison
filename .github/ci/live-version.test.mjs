@@ -83,8 +83,8 @@ test('an older version does not go over a newer one by itself', () => {
 });
 
 test('the version of another repository stays, also with a commit that this one has', () => {
-  stops({ repository: PUBLIC, live: { repository: DEV, commit: OLD } }, /another repository deploys the app/);
-  stops({ repository: DEV, live: { repository: PUBLIC, commit: OLD } }, /another repository deploys the app/);
+  stops({ repository: PUBLIC, live: { repository: DEV, commit: OLD } }, /^live now is [0-9a-f]{40} of another repository\. To change that/);
+  stops({ repository: DEV, live: { repository: PUBLIC, commit: OLD } }, /^live now is [0-9a-f]{40} of another repository\. To change that/);
   stops({ repository: 'someone/madison', live: { repository: PUBLIC, commit: OLD } }, /another repository/);
 });
 
@@ -118,7 +118,7 @@ test("whose app it is: without the marker it is another's for each repository, a
   );
 });
 
-test('cloud-db-setup.yml brings no new migration to the app of another repository, and still sets the passwords', () => {
+test('cloud-db-setup.yml brings no new migration to the app of another repository, and sets the passwords only with its login roles', () => {
   const setup = readFileSync(new URL('../workflows/cloud-db-setup.yml', import.meta.url), 'utf8');
   const steps = setup.slice(setup.indexOf('\n    steps:\n')).split(/\n(?= {6}- )/);
   const at = (text) => steps.findIndex((step) => step.includes(text));
@@ -126,6 +126,10 @@ test('cloud-db-setup.yml brings no new migration to the app of another repositor
   const migrate = at('node packages/core/db/migrate.ts');
   assert.match(steps[look], /\n {8}id: live\n/);
   assert.ok(look > 0 && look < at('cloud-setup.ts mark "') && look < migrate);
+  // Other login roles than the ones of the live version stop the run before anything changes.
+  const roles = at('live-roles.ts');
+  assert.equal(roles, look + 1);
+  assert.ok(steps[roles].includes("if: steps.live.outputs.other != 'false'\n"));
   // Only `other=false` lets a new migration in: an empty output does not.
   assert.ok(steps[migrate].includes("NO_NEW: ${{ steps.live.outputs.other != 'false' && '--no-new' || '' }}\n"));
   assert.match(steps[migrate], /node packages\/core\/db\/migrate\.ts \$NO_NEW$/m);
@@ -169,10 +173,13 @@ const noWorker = {
 
 test('the script with --owner says in its output whether another repository deploys the app', () => {
   const own = run(live(DEV), DEV, '--owner');
-  assert.deepEqual([own.status, own.output], [0, 'other=false\n']);
+  assert.deepEqual([own.status, own.output], [0, `other=false\nrepository=${DEV}\ncommit=${'c'.repeat(40)}\n`]);
   assert.equal(run(noWorker, DEV, '--owner').output, 'other=false\n');
   const other = run(live(PUBLIC), DEV, '--owner');
-  assert.deepEqual([other.status, other.output, other.stdout], [0, 'other=true\n', 'zernio-dev/madison deploys the app\n']);
+  assert.deepEqual(
+    [other.status, other.output, other.stdout],
+    [0, `other=true\nrepository=${PUBLIC}\ncommit=${'c'.repeat(40)}\n`, 'Another repository deploys the app\n'],
+  );
   // No answer that it can read: red, and no output.
   const unread = run({ status: 404, body: { success: false, errors: [{ code: 7003, message: 'x' }] } }, DEV, '--owner');
   assert.deepEqual([unread.status, unread.output], [1, '']);
@@ -182,6 +189,8 @@ test('the script without it: a version that is not in the history stops, and the
   const stopped = run(live(DEV), DEV);
   assert.equal(stopped.status, 1);
   assert.match(stopped.stdout, /^::error::Nothing was changed: live now is /);
+  // The log can be public: it names no other repository.
+  assert.ok(!run(live(DEV), PUBLIC).stdout.includes(DEV));
   assert.equal(run(noWorker, DEV).status, 0);
 });
 

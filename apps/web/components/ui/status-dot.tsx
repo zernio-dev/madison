@@ -5,9 +5,9 @@ import { cn } from "@/libs/design-system";
 const statusDotVariants = cva("inline-block size-1.5 shrink-0 rounded-full look-v2:size-1 look-v2:rounded-none", {
   variants: {
     tone: {
-      success: "bg-success",
-      warning: "bg-warning",
-      danger: "bg-danger",
+      success: "bg-muted-foreground",
+      warning: "bg-foreground",
+      danger: "bg-foreground",
       neutral: "bg-muted-foreground",
     },
   },

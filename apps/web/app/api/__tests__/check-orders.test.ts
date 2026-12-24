@@ -1,13 +1,13 @@
 import { fileURLToPath } from 'node:url';
 import { PGlite } from '@electric-sql/pglite';
-import { sql } from 'drizzle-orm';
+import { eq, sql } from 'drizzle-orm';
 import { drizzle } from 'drizzle-orm/pglite';
 import { migrate } from 'drizzle-orm/pglite/migrator';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
 // "Run now" in the cloud, with the real statements on the real migrations: one order per kind, ad account and hour.
 
-const h = vi.hoisted(() => ({ db: null as unknown, workspace: 'w1' }));
+const h = vi.hoisted(() => ({ db: null as unknown, workspace: 'w1', nextDaily: '2026-12-22T06:00:00.000Z' as string | null }));
 vi.mock('@madison/core/db', async (original) => ({ ...(await original<object>()), getDb: () => h.db }));
 vi.mock('@madison/core/madison/active-workspace', () => ({
   activeCompanyConfig: () => ({
@@ -18,13 +18,16 @@ vi.mock('@madison/core/madison/active-workspace', () => ({
   }),
   activeWorkspaceId: () => h.workspace,
 }));
+vi.mock('@madison/core/madison/setup/next-runs', () => ({ nextRunsNow: () => ({ daily: h.nextDaily }) }));
 vi.mock('@madison/core/madison/services/require-model', () => ({ requireModel: async () => {} }));
 vi.mock('@madison/core/madison/setup/read-setup', () => ({ readModelLogin: async () => ({ claude: { state: 'ok' } }) }));
 
+import { madisonRulesSetup } from '@madison/core/db/schema/madison-rules-setup';
 import { madisonSweeps } from '@madison/core/db/schema/madison-sweeps';
 import { nextSweepPlace } from '@madison/core/madison/repositories/ended-sweeps';
 import { dropSweepOrders, readFirstOrders, readSweepOrders } from '@madison/core/madison/repositories/sweep-orders';
 import { findFirstGoodSweeps } from '@madison/core/madison/repositories/sweeps.repository';
+import { startFirstChecks } from '@madison/core/madison/services/first-check';
 import { queueFirstCheck, queueSweep, setCloudSweepQueue, type SweepOrder } from '@madison/core/madison/services/sweep-queue';
 import type { MadisonDb } from '@madison/core/madison/types';
 
@@ -41,6 +44,7 @@ beforeAll(async () => {
 beforeEach(async () => {
   await pg.execute(sql`delete from madison_state`);
   await pg.execute(sql`delete from madison_sweeps`);
+  await pg.execute(sql`delete from madison_rules_setup`);
   h.workspace = 'w1';
   sent.length = 0;
   setCloudSweepQueue(async (orders) => void sent.push(...orders.map((one) => `${one.workspaceId} ${one.kinds[0]} ${one.customerId}`)));
@@ -81,11 +85,14 @@ it('starts a daily or weekly check by hand while fewer than two ran in the last 
   await pg.execute(sql`delete from madison_state`);
   // A check that ran and failed takes a place too.
   await ran(5, { status: 'failed', error: 'Zernio 500' });
-  const refused = (time: string) => ({
+  const refused = (next: string) => ({
     status: 409,
-    message: `The daily check ran at least twice in the last 20 hours. You can start one again at ${time} UTC, if no planned one runs before then.`,
+    message: `This check ran twice in the last 20 hours.${next}`,
+    details: { reason: 'ran-enough' },
   });
-  await expect(daily()).rejects.toMatchObject(refused('2026-12-21 19:21'));
+  await expect(daily()).rejects.toMatchObject(refused(' The next one starts by itself at 2026-12-22 06:00 UTC.'));
+  h.nextDaily = null;
+  await expect(daily()).rejects.toMatchObject(refused(' You can start one again at 2026-12-21 19:21 UTC.'));
   expect(sent).toHaveLength(1);
   // The person can start one at that minute, and not a minute before.
   await expect(press({ kind: 'daily', platform: 'google', now: new Date('2026-12-21T19:20:00Z') })).rejects.toMatchObject({ status: 409 });
@@ -111,6 +118,46 @@ it('starts a daily or weekly check by hand while fewer than two ran in the last 
   await ran(1 / 6);
   expect(await daily()).toEqual({ since: { google: '2026-12-21T14:10:00.000Z' } });
   expect(sent).toHaveLength(3);
+});
+
+it('starts the first check of the set-up once, for two saves and a press, and none where a check ran before', async () => {
+  await Promise.all([startFirstChecks(), startFirstChecks()]);
+  await startFirstChecks();
+  expect([...sent].sort()).toEqual(['w1 hourly 1', 'w1 hourly 2']);
+  // The first one ran, and the person comes back some hours later for the last press.
+  await pg.execute(sql`delete from madison_state`);
+  sent.length = 0;
+  await db.insert(madisonSweeps).values({
+    workspaceId: 'w1',
+    customerId: '1',
+    kind: 'hourly',
+    trigger: 'cron',
+    status: 'ok',
+    startedAt: new Date(Date.now() - 5 * 3_600_000),
+  });
+  await startFirstChecks();
+  expect(sent).toEqual(['w1 hourly 2']);
+  // The set-up goes on when the queue does not take it.
+  await pg.execute(sql`delete from madison_state`);
+  setCloudSweepQueue(null);
+  await expect(startFirstChecks()).resolves.toBeUndefined();
+});
+
+it('starts one more first check when the alerts were made after the first one began, once', async () => {
+  const startedAt = new Date();
+  const checked = { workspaceId: 'w1', kind: 'hourly' as const, trigger: 'cron' as const, status: 'ok' as const, startedAt };
+  await db.insert(madisonSweeps).values(['1', '2'].map((customerId) => ({ ...checked, customerId })));
+  const rules = (customerId: string, minutes: number) => ({
+    workspaceId: 'w1',
+    customerId,
+    platform: 'google' as const,
+    state: 'ready' as const,
+    updatedAt: new Date(startedAt.getTime() + minutes * 60_000),
+  });
+  await db.insert(madisonRulesSetup).values([rules('1', 2), rules('2', -2)]);
+  await startFirstChecks();
+  await startFirstChecks();
+  expect(sent).toEqual(['w1 hourly 1']);
 });
 
 it('starts one more check after one that died in the hour, and only one', async () => {
@@ -158,6 +205,37 @@ it('says for a minute after the set-up of a self-hosted install that its first c
   await done('w1');
   expect(await at(59)).toEqual({ 'hourly:1': '2026-12-21T14:00:00.000Z', 'hourly:2': '2026-12-21T14:00:00.000Z' });
   expect(await at(60)).toEqual({});
+});
+
+it('goes on saying so for the second ad account while the first one is checked, and for a moment after', async () => {
+  const at = (seconds: number) => new Date(NOW.getTime() + seconds * 1000);
+  // The view of one platform asks for its own account only.
+  const orders = (seconds: number) => readFirstOrders(db, { workspaceId: 'w1', customerIds: ['2'], now: at(seconds) });
+  const ran = (startedAt: Date, finishedAt: Date | null, workspaceId = 'w1') =>
+    db.insert(madisonSweeps).values({
+      workspaceId,
+      customerId: '1',
+      kind: 'hourly',
+      trigger: 'manual',
+      status: finishedAt ? 'ok' : 'running',
+      startedAt,
+      finishedAt,
+    });
+  await pg.execute(
+    sql`insert into madison_state (customer_id, workspace_id, created_at, updated_at) values ('install:setup-done', 'w1', ${NOW.toISOString()}, now())`,
+  );
+  // An older check, and one of another workspace, say nothing.
+  await ran(at(-300), at(30));
+  await ran(at(1), null, 'w2');
+  expect(await orders(80)).toEqual({});
+  await ran(at(2), null);
+  expect(await orders(200)).toEqual({ 'hourly:2': '2026-12-21T14:00:00.000Z' });
+  await db
+    .update(madisonSweeps)
+    .set({ status: 'ok', finishedAt: at(240) })
+    .where(eq(madisonSweeps.startedAt, at(2)));
+  expect(await orders(299)).toEqual({ 'hourly:2': '2026-12-21T14:00:00.000Z' });
+  expect(await orders(300)).toEqual({});
 });
 
 it('finds the first check of each ad account that ended well, however many failed since', async () => {

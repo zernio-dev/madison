@@ -5,6 +5,7 @@ import { ArrowRight } from '@/components/ui/icons';
 import { Button } from '@/components/ui/button';
 import { cn } from '@/libs/design-system';
 import { keywordSyntax, NOT_SET, type ChangeField, type ItemStatus, type KeywordsField, type ListField, type ValueField } from '@/components/ads/changes/change-fields';
+import { WarningText } from '@/components/ui/marks';
 
 /** A change shows this many of its values, and a list this many of its entries; the rest open with "Show n more". */
 const FIELDS_SHOWN = 10;
@@ -68,7 +69,7 @@ function Value({ field }: { field: ValueField }) {
 }
 
 /** What publishing takes away that the change itself does not show. */
-const Warning = ({ text }: { text: string | undefined }) => (text ? <p className="type-caption text-warning">{text}</p> : null);
+const Warning = ({ text }: { text: string | undefined }) => (text ? <WarningText className="type-caption">{text}</WarningText> : null);
 
 const SIGN: Record<ItemStatus, string> = { added: '+', removed: '−', kept: '' };
 const SPOKEN: Record<ItemStatus, string> = { added: 'Added: ', removed: 'Removed: ', kept: '' };

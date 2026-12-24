@@ -46,8 +46,22 @@ A tag must be on `main`, or the run stops. The dry run adds `--provenance` only 
 
 `cloud-deploy` in `zernio-dev/madison` deletes the built app from its run when the deploy has ended. So after a red deploy use **Re-run all jobs**, not "Re-run failed jobs": that one does not find the built app, and stops before it changes anything. The new run needs the approval again.
 
+## The way back of the hosted app
+
+A version with `"max_concurrency": 1` in `apps/scheduler/wrangler.jsonc` runs one check at a time, and its code is not made for more. `wrangler deploy` puts the code live first, and changes that setting after it. So an older version that is deployed in one step runs with several checks at a time for a moment, or for longer when the second part fails. The way back to such a version has two deploys:
+
+1. Deploy the code that is live, with one check at a time: `max_concurrency` 1 in `apps/scheduler/wrangler.jsonc`, and `HOURLY_MS` and `DAILY_MS` twice as long in `apps/scheduler/src/cloud/dispatch.ts`. In the public repository this is a release of its own; in a private repository that deploys from `main`, a push. Often this is enough, and step 2 is not needed. Not while many daily checks wait (for most workspaces they begin at 06:00 UTC, and go on for some hours): the messages that wait already were planned for more places, so new people wait too.
+2. Check in Cloudflare that the consumer of the queue `madison-sweeps` has a concurrency of 1, and wait 15 minutes: no check that began before runs longer. Then deploy the older version from the repository that deploys. The public one: `gh workflow run cloud-deploy.yml -R zernio-dev/madison --ref <older tag> -f replaces=<the commit of step 1>`. A private one: push a revert to `main`. Look in the log that the run deployed: one that says `none (build only)` changed nothing.
+
+Never do this:
+
+- Deploy the older tag or a revert, or run an older deploy again, without step 1.
+- Go back to an older version of the scheduler in the Cloudflare dashboard, or with `wrangler rollback`: that changes the code only, and the queue goes on with several checks at a time.
+
+A version whose own `max_concurrency` is more than 1 needs one deploy only.
+
 ## How it logs in to npm
 
 With npm trusted publishing (OIDC): no token is stored. The job has `id-token: write`, and npm makes the provenance. `--provenance` needs a public repository, so a real publish runs only in `zernio-dev/madison`. https://docs.npmjs.com/trusted-publishers
 
-After a release, `npx @zernio/madison@X.Y.Z --version` prints its version. npm shows a new version some minutes before it serves its file: until then the command answers 404. Do not publish again. Wait for `https://registry.npmjs.org/@zernio/madison/-/madison-X.Y.Z.tgz`.
+After a release, `npx @zernio/madison@X.Y.Z --version` prints its version. npm lists a new version one or more minutes before it serves its file: until then the command answers 404. Do not publish again. Wait until `npm view @zernio/madison version` names it and `curl -sIL -o /dev/null -w '%{http_code}' https://registry.npmjs.org/@zernio/madison/-/madison-X.Y.Z.tgz` says 200. Only then start the tests with `@latest`.

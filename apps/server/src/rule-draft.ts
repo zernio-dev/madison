@@ -21,9 +21,10 @@ import {
   ruleDraftMessage,
   ruleDraftSchema,
 } from '@madison/chat-tools'
+import { modelErrorKind, modelErrorText, type ModelProviderName } from '@madison/errors'
 import type { CodexLoginWatch } from './codex-login.ts'
 import { shortTurn } from './refused-feature.ts'
-import { type CodexServer, codexOnce, isCodexUnauthorized } from './runtime/codex.ts'
+import { type CodexServer, codexOnce, isCodexUnauthorized, NO_ENDPOINT_KEY } from './runtime/codex.ts'
 import { fromStrict, strictSchema } from './runtime/codex-schema.ts'
 import { type GeminiHost, geminiHostOf, geminiOnce, GeminiOnceError, type GeminiSource } from './runtime/gemini.ts'
 import { jsonAnswer, jsonInstructions } from './runtime/job-answer.ts'
@@ -56,6 +57,8 @@ export type RuleDraftWriter = (request: RuleDraftRequest) => Promise<RuleDraftAn
 export const NO_CLAUDE_LINE = 'Log in to Claude first: Madison needs it to write a rule from your words. The form works without it.'
 export const NO_CODEX_LINE =
   "Madison's OpenAI login does not work: the person who runs Madison logs Codex in again. The form works without it."
+export const NO_OPENAI_KEY_LINE =
+  "Madison's OpenAI API key does not work: the person who runs Madison checks it in the settings. The form works without it."
 export const NO_GEMINI_LINE =
   "Madison's Gemini API key does not work: the person who runs Madison checks it in the settings. The form works without it."
 
@@ -73,7 +76,7 @@ export function ruleDraftWriter(
   login: Pick<LoginWatch, 'needed' | 'refused'> | null = null,
   run: typeof query = query,
   codexSource: CodexSource = null,
-  codexLogin: Pick<CodexLoginWatch, 'refused' | 'accessId'> | null = null,
+  codexLogin: Pick<CodexLoginWatch, 'refused' | 'accessId' | 'accessKind'> | null = null,
   geminiSource: GeminiSource = null,
 ): RuleDraftWriter {
   const people = new Set<string>()
@@ -95,16 +98,16 @@ export function ruleDraftWriter(
     people.add(person)
     // The access this draft starts on: a refusal of it says nothing of one typed while it ran.
     const codexAccess = codexLogin?.accessId() ?? null
+    const byKey = codexLogin?.accessKind() === 'key'
     const abort = new AbortController()
     const timer = setTimeout(() => abort.abort(), DRAFT_TIMEOUT_MS)
     try {
       if (codex) return await draftOnCodex(codex, { cwd, text, customerId, context, signal: abort.signal }, log)
       if (gemini) return await draftOnGemini(gemini, { text, customerId, context, signal: abort.signal }, log)
-      const base = smallTurnOptions(cfg, (line) => log(`rule draft: claude stderr: ${line.slice(0, 500)}`), log)
       const turn = {
         prompt: ruleDraftMessage({ text, customerId, context }),
-        options: {
-          ...base,
+        options: (): Options => ({
+          ...smallTurnOptions(cfg, (line) => log(`rule draft: claude stderr: ${line.slice(0, 500)}`), log),
           cwd,
           systemPrompt: RULE_DRAFT_PROMPT,
           // No tool of its own: the CLI adds the one that carries the answer, and only that one may run.
@@ -116,7 +119,7 @@ export function ruleDraftWriter(
           maxTurns: DRAFT_MAX_TURNS,
           model: cfg.jobModel ?? undefined,
           abortController: abort,
-        } satisfies Options,
+        }),
       }
       for await (const m of shortTurn(run, turn, log)) {
         if (m.type === 'assistant' && isLoginError(m.error)) {
@@ -126,7 +129,7 @@ export function ruleDraftWriter(
         if (m.type !== 'result') continue
         if (m.subtype !== 'success' || m.is_error) {
           log(`rule draft: the run failed: ${m.subtype === 'success' ? m.result.slice(0, 300) : m.errors.join('; ') || m.subtype}`)
-          throw new HttpError(502, 'draft_failed', RULE_DRAFT_FAILED)
+          throw draftFailed('claude', m.subtype === 'success' ? m.result : m.errors.join('; '))
         }
         return ruleDraftAnswer(m.structured_output, customerId, log)
       }
@@ -145,15 +148,25 @@ export function ruleDraftWriter(
       if (isCodexUnauthorized(err)) {
         log(`rule draft: Codex is not logged in: ${(err as Error).message.slice(0, 300)}`)
         codexLogin?.refused(codexAccess)
-        throw new HttpError(409, 'login_needed', NO_CODEX_LINE)
+        throw new HttpError(409, 'login_needed', byKey ? NO_OPENAI_KEY_LINE : NO_CODEX_LINE)
       }
       log(`rule draft: ${abort.signal.aborted ? 'timed out' : (err as Error).message}`)
-      throw abort.signal.aborted ? new HttpError(504, 'timeout', RULE_DRAFT_LATE) : new HttpError(502, 'draft_failed', RULE_DRAFT_FAILED)
+      throw abort.signal.aborted
+        ? new HttpError(504, 'timeout', RULE_DRAFT_LATE)
+        : draftFailed(codex ? 'codex' : gemini ? 'gemini' : 'claude', (err as Error).message)
     } finally {
       clearTimeout(timer)
       people.delete(person)
     }
   }
+}
+
+/** Why there is no draft: what the provider's error says, in Madison's words. The error itself is in the log only. */
+function draftFailed(provider: ModelProviderName, text: string): HttpError {
+  const kind = modelErrorKind({ text })
+  if (text.includes(NO_ENDPOINT_KEY)) return new HttpError(502, 'draft_failed', `${NO_ENDPOINT_KEY} You can also fill in the form.`)
+  const why = kind === 'other' || kind === 'too-long' ? null : modelErrorText({ provider, kind, run: 'draft' })
+  return new HttpError(502, 'draft_failed', why ? `${why} You can also fill in the form.` : RULE_DRAFT_FAILED)
 }
 
 /** One draft on Codex: its answer, parsed and brought back to the schema, or a 502. A stop throws, for the caller's 504. */

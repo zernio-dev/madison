@@ -5,13 +5,14 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 const h = vi.hoisted(() => ({
   social: vi.fn(),
   workspace: null as string | null,
+  person: null as { id: string } | null,
   googleOnly: vi.fn(async () => 0),
   headers: {} as Record<string, string>,
 }));
 vi.mock('@madison/core/db/client', () => ({ getDb: () => ({}) }));
 vi.mock('@madison/core/madison/cloud/zernio-join', () => ({ countGoogleOnly: h.googleOnly }));
 vi.mock('@/libs/auth/client', () => ({ authClient: { signIn: { social: h.social } } }));
-vi.mock('@/libs/auth', () => ({ workspaceOfRequest: async () => h.workspace }));
+vi.mock('@/libs/auth', () => ({ workspaceOfRequest: async () => h.workspace, personOfRequest: async () => h.person }));
 vi.mock('next/headers', () => ({ headers: async () => new Headers(h.headers) }));
 vi.mock('next/navigation', () => ({
   redirect: (to: string) => {
@@ -44,6 +45,7 @@ beforeEach(() => {
   for (const [name, value] of Object.entries(CLOUD)) vi.stubEnv(name, value);
   h.social.mockReset();
   h.workspace = null;
+  h.person = null;
   h.headers = {};
   h.googleOnly.mockReset().mockResolvedValue(0);
   turnstile.render.mockReset().mockImplementation((_element: HTMLElement, options: { callback: (token: string) => void }) => {
@@ -98,6 +100,7 @@ describe('the login page of a hosted Madison', () => {
       ['/settings?tab=x', '?next=%2Fsettings%3Ftab%3Dx'],
       ['//other.site', ''],
     ] as const) {
+      // A new person gets the set-up first, which opens that page after its last step.
       h.social.mockClear();
       const { unmount } = render(await LandingPage({ searchParams: Promise.resolve({ error: 'signed_out', next: asked }) }));
       const button = screen.getByRole('button', { name: 'Continue with Google' }) as HTMLButtonElement;
@@ -105,9 +108,27 @@ describe('the login page of a hosted Madison', () => {
       await act(async () => fireEvent.click(button));
       expect(h.social.mock.calls[0]![0]).toMatchObject({
         callbackURL: `/join${over}`,
-        newUserCallbackURL: '/setup',
+        newUserCallbackURL: `/setup${over}`,
         errorCallbackURL: `/${over}`,
       });
+      unmount();
+    }
+  });
+
+  it('says nothing of a login in a first set-up, also when the address that the person opened does', async () => {
+    h.social.mockResolvedValue({ error: null });
+    for (const [asked, first] of [
+      ['/setup?zernio=other-workspace', '/setup'],
+      ['/setup?next=%2Frules&zernio=not-saved', '/setup?next=%2Frules'],
+      ['/?error=login_refused', '/setup'],
+      ['/chat?connect=x&error=y&tab=a', '/setup?next=%2Fchat%3Ftab%3Da'],
+    ]) {
+      h.social.mockClear();
+      const { unmount } = render(await LandingPage({ searchParams: Promise.resolve({ error: 'signed_out', next: asked }) }));
+      const button = screen.getByRole('button', { name: 'Continue with Google' }) as HTMLButtonElement;
+      await waitFor(() => expect(button.disabled).toBe(false));
+      await act(async () => fireEvent.click(button));
+      expect(h.social.mock.calls[0]![0].newUserCallbackURL).toBe(first);
       unmount();
     }
   });
@@ -145,6 +166,20 @@ describe('the login page of a hosted Madison', () => {
     expect(h.social).not.toHaveBeenCalled();
   });
 
+  it.each([
+    ['a refusal', () => Promise.resolve({ error: { status: 500 } }), /^Madison could not start the login\. Reload this page/],
+    ['too many tries', () => Promise.resolve({ error: { status: 429 } }), /^Too many tries\. Wait a minute/],
+    ['no answer', () => Promise.reject(new TypeError('Failed to fetch')), /^Madison could not start the login\. Reload this page/],
+  ])('a login that does not start says so, and the button does not stay busy: %s', async (_name, answer, text) => {
+    h.social.mockImplementation(answer);
+    await open();
+    const button = screen.getByRole('button', { name: 'Continue with Google' });
+    await waitFor(() => expect((button as HTMLButtonElement).disabled).toBe(false));
+    await act(async () => fireEvent.click(button));
+    expect(screen.getByRole('alert').textContent).toMatch(text);
+    expect(button.getAttribute('aria-busy')).toBe('false');
+  });
+
   it('asks for a new check when Turnstile did not pass', async () => {
     h.social.mockResolvedValue({ error: { code: 'VERIFICATION_FAILED', status: 403 } });
     await open();
@@ -163,7 +198,9 @@ describe('the login page of a hosted Madison', () => {
       'workspace_suspended',
       'The workspace of this account was suspended, so it gets no new one. The owner of a workspace can still invite you.',
     ],
-    ['some_new_code', 'Login failed. Try again.'],
+    ['some_new_code', 'The login was not finished. Try again.'],
+    ['sign_in_ours', 'The login worked, but Madison could not finish it. This is on our side. Try again in a minute.'],
+    ['zernio_not_finished', 'Zernio did not finish the login. Try again in a minute.'],
   ])('says why the login with %s failed', async (code, text) => {
     await open(code);
     expect(screen.getByText(text)).toBeTruthy();
@@ -344,7 +381,7 @@ describe('the login page of a hosted Madison', () => {
   });
 
   describe('the address of a login that ended already, opened again (state_mismatch)', () => {
-    const TOOK_TOO_LONG = /^This login took too long, or it began in another tab or browser\./;
+    const NO_LONGER = /^This login cannot be used any more, or it began in another browser\./;
     const openAgain = async (search: Record<string, string> = {}) =>
       render(await LandingPage({ searchParams: Promise.resolve({ error: 'state_mismatch', ...search }) }));
 
@@ -357,27 +394,37 @@ describe('the login page of a hosted Madison', () => {
 
     it('says why to a person with no session, or with one that has no workspace', async () => {
       await openAgain();
-      expect(screen.getByText(TOOK_TOO_LONG)).toBeTruthy();
+      expect(screen.getByText(NO_LONGER)).toBeTruthy();
     });
 
     it('says why to a person with an invite', async () => {
       h.workspace = 'w1';
       for (const invite of ['c'.repeat(43), 'no-token']) {
         await openAgain({ invite });
-        expect(screen.getByText(TOOK_TOO_LONG)).toBeTruthy();
+        expect(screen.getByText(NO_LONGER)).toBeTruthy();
+        // The page has the invite: nobody opens its link again.
+        expect(screen.queryByText(/open it again first/) === null).toBe(invite !== 'no-token');
         cleanup();
       }
     });
 
-    it('is the only refusal that a session goes past: the others stay on the page, so that no page sends the person in a circle', async () => {
+    it('goes where the login leads after a join with Google that is done, also with an invite and with no workspace', async () => {
+      h.person = { id: 'u1' };
+      const invite = 'c'.repeat(43);
+      await expect(openAgain({ error: 'join_again', next: '/rules' })).rejects.toThrow(/^redirect \/join\?next=%2Frules$/);
+      await expect(openAgain({ error: 'join_again', invite })).rejects.toThrow(`redirect /join?invite=${invite}`);
+    });
+
+    it('is, with the one of a join, the only refusal that a session goes past: the others stay on the page, so that no page sends the person in a circle', async () => {
       h.workspace = 'w1';
+      h.person = { id: 'u1' };
       const codes = Object.values(signInErrors).filter(
         (value) => typeof value === 'string' && /^[a-z]+(_[a-z]+)*$/.test(value),
       ) as string[];
       expect(codes).toEqual(expect.arrayContaining(['no_workspace', 'signed_out', 'access_denied', 'sign_in_failed', 'state_mismatch']));
       for (const code of [...codes, 'internal_server_error', 'account_not_linked', 'made_up']) {
         // The waitlist has a page of its own.
-        if (code === 'state_mismatch' || code === 'waitlisted') continue;
+        if (code === 'state_mismatch' || code === 'join_again' || code === 'waitlisted') continue;
         await open(code);
         expect(screen.getByRole('heading', { level: 1, name: 'Log in to Madison' })).toBeTruthy();
         cleanup();
@@ -457,6 +504,13 @@ describe('the waitlist page', () => {
         await waitFor(() => expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Continue with Google' }).disabled).toBe(false));
         await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Continue with Google' })));
         expect(h.social.mock.calls[0]![0]).toMatchObject({ provider: 'google', additionalData: { invite, join: true } });
+        // Back at Google opens the same page again, and not the login with Zernio, which would end the same way.
+        const left = new URL(window.location.href).searchParams;
+        expect([left.get('error'), left.get('invite')]).toEqual(['join_again', invite]);
+        cleanup();
+        await at(mode, { error: 'join_again', invite });
+        expect(screen.getByText(/^This address already uses Madison\./)).toBeTruthy();
+        expect(buttons()).toEqual(['Continue with Google']);
       },
     );
 

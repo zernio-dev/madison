@@ -15,7 +15,7 @@ export interface WorkspaceLimiter extends WorkspaceLimitRpc {
   check(input: { workspaceId: string; action: 'job'; now: Date }): Promise<LimitAnswer>;
   /**
    * Before the sweeps of one message: counts the workspace's sweep run of the UTC hour `hour`, once. The cap is one
-   * hourly run per workspace, and the hour has a message per ad account. The Durable Object that answers must:
+   * hourly run per workspace, and the hour has one or two messages per ad account. The Durable Object that answers must:
    *
    * - count the run in the window of `hour`, not of the hour it gets the call in (`WorkspaceLimits` built with
    *   `now: () => hour`), so a message that runs late takes nothing from the next hour;

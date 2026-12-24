@@ -78,3 +78,52 @@ export function joinAddress({ invite, next }: { invite?: string | null; next?: s
   if (back && back !== '/') query.set('next', back);
   return query.size > 0 ? `/join?${query}` : '/join';
 }
+
+/** The way back from a login at Zernio or at an ad platform, and the first visit: the set-up page reads these itself. */
+const OF_THE_SETUP = ['connect', 'zernio', 'welcome'];
+
+/**
+ * The set-up page, for a person who asked for the page `asked`: it opens that page after the last step (`next`). What the first page
+ * got for the set-up goes there as it is.
+ */
+export function setupAddress(asked: string | null): string {
+  const page = returnAddress(asked);
+  if (!page || page === '/') return '/setup';
+  const query = new URLSearchParams(page.split('?')[1]);
+  if (page.split('?')[0] === '/setup') return page;
+  if (OF_THE_SETUP.some((name) => query.has(name))) return `/setup?${query}`;
+  return `/setup?${new URLSearchParams({ next: page })}`;
+}
+
+/** The same for a person who logs in for the first time: nothing came of a login yet, so the address that they opened cannot say so. */
+export function firstSetupAddress(asked: string | null): string {
+  const page = returnAddress(asked);
+  const [path, search] = (page ?? '/').split('?');
+  const query = new URLSearchParams(search);
+  if (path === '/setup') return firstSetupAddress(query.get('next'));
+  for (const name of [...OF_THE_SETUP, 'error', 'start']) query.delete(name);
+  return setupAddress(query.size > 0 ? `${path}?${query}` : path!);
+}
+
+/** An address that is too long loses the page that the person asked for, and keeps the rest: what the login itself says. */
+export function shortAddress(address: string, longest: number = MAX_LENGTH): string {
+  if (address.length <= longest) return address;
+  const [path, search] = address.split('?');
+  const query = new URLSearchParams(search);
+  query.delete('next');
+  return query.size > 0 ? `${path}?${query}` : path!;
+}
+
+/**
+ * Where a login that did not connect the workspace to Zernio leads: the set-up, with what came of it (`?zernio=<result>`). It keeps what the
+ * address `to` of the login had for the set-up: that the workspace is new, and the page that the person asked for. A person with an invite
+ * reads the invite first (app/join).
+ */
+export function setupAfterLogin(to: string, result: string): string {
+  const [path, query] = to.split('?');
+  const join = path === '/join' ? new URLSearchParams(query) : null;
+  if (join?.has('invite')) return to;
+  const setup = new URLSearchParams(setupAddress(join ? join.get('next') : shortAddress(to)).split('?')[1]);
+  setup.set('zernio', result);
+  return `/setup?${setup}`;
+}

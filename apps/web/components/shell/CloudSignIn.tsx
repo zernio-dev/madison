@@ -2,11 +2,20 @@
 
 import { type ComponentProps, type ReactNode, useEffect, useRef, useState } from 'react';
 
-import { joinAddress, loginAddress } from '@/libs/addresses';
+import { firstSetupAddress, joinAddress, loginAddress } from '@/libs/addresses';
 import { authClient } from '@/libs/auth/client';
 import { WaitProblem } from '@/components/ui/wait-status';
+import { ErrorMark } from '@/components/ui/marks';
 import { useBackFromZernio } from '@/libs/auth/start-zernio-login';
-import { cloudSignInErrorMessage, JOIN_ENDED, SIGN_IN_FAILED, TURNSTILE_BLOCKED, TURNSTILE_FAILED } from '@/libs/auth/sign-in-errors';
+import {
+  cloudSignInErrorMessage,
+  JOIN_AGAIN,
+  JOIN_ENDED,
+  SIGN_IN_NOT_STARTED,
+  TOO_MANY_TRIES,
+  TURNSTILE_BLOCKED,
+  TURNSTILE_FAILED,
+} from '@/libs/auth/sign-in-errors';
 
 import { ZernioLogo } from './ZernioLogo';
 
@@ -142,7 +151,9 @@ export function CloudSignIn({
   // Whether the one try of `autoStart` is still to come.
   const autoTry = useRef(autoStart);
   // Back from Google or Zernio, and the browser kept the page as it was left: its check is used. Load it again.
-  useBackFromZernio(() => pending && window.location.replace(loginAddress({ invite, next })));
+  // With `join` the page still offers Google alone: the Zernio login of before waits for it.
+  const here = loginAddress({ error: join ? JOIN_AGAIN : null, invite, next });
+  useBackFromZernio(() => pending && window.location.replace(here));
   /** Each "Try again" after a check that failed loads the check again. */
   const [attempt, setAttempt] = useState(0);
 
@@ -192,24 +203,27 @@ export function CloudSignIn({
     autoTry.current = null;
     setPending(provider);
     setCode(null);
-    // The address that Back leads to: nothing starts by itself there (`start`), and it is no page of a refusal (`error`). A person who is
+    // The address that Back leads to: nothing starts by itself there (`start`), and it is no page of a refusal (`error`), but for `join`. A person who is
     // logged in by then goes on to the app from it (login/page.tsx).
-    window.history.replaceState(window.history.state, '', loginAddress({ invite, next }));
+    window.history.replaceState(window.history.state, '', here);
     // On success the browser leaves for Google or Zernio; a refusal after that comes back as /?error=<code>.
-    const { error } = await authClient.signIn.social({
-      provider,
-      // /join opens the app at once, unless an invite waits for the person, or they came with the link of one.
-      callbackURL: joinAddress({ invite, next }),
-      // A person with an invite reads whose it is; a new workspace opens its set-up.
-      newUserCallbackURL: invite ? joinAddress({ invite, next }) : '/setup',
-      // A refusal keeps the invite in the address, so a second try (with the right account) still joins.
-      errorCallbackURL: loginAddress({ invite, next }),
-      ...(invite || join ? { additionalData: { ...(invite ? { invite } : {}), ...(join ? { join } : {}) } } : {}),
-      fetchOptions: { headers: { 'x-captcha-response': captcha } },
-    });
+    const { error } = await authClient.signIn
+      .social({
+        provider,
+        // /join opens the app at once, unless an invite waits for the person, or they came with the link of one.
+        callbackURL: joinAddress({ invite, next }),
+        // A person with an invite reads whose it is; a new workspace opens its set-up, and then the page that the person asked for.
+        newUserCallbackURL: invite ? joinAddress({ invite, next }) : firstSetupAddress(next),
+        // A refusal keeps the invite in the address, so a second try (with the right account) still joins.
+        errorCallbackURL: loginAddress({ invite, next }),
+        ...(invite || join ? { additionalData: { ...(invite ? { invite } : {}), ...(join ? { join } : {}) } } : {}),
+        fetchOptions: { headers: { 'x-captcha-response': captcha } },
+      })
+      // No answer: the network, or Madison is away.
+      .catch(() => ({ error: { code: undefined, status: 0 } }));
     if (!error) return;
     if (error.code === JOIN_ENDED) return window.location.assign(loginAddress({ error: JOIN_ENDED, invite, next }));
-    setCode(error.code && CAPTCHA_CODES.has(error.code) ? TURNSTILE_FAILED : SIGN_IN_FAILED);
+    setCode(error.code && CAPTCHA_CODES.has(error.code) ? TURNSTILE_FAILED : error.status === 429 ? TOO_MANY_TRIES : SIGN_IN_NOT_STARTED);
     setPending(null);
     setToken(null);
     if (widget.current) widget.current.api.reset(widget.current.id);
@@ -235,8 +249,9 @@ export function CloudSignIn({
           Taking you to {NAMES[pending]}…
         </p>
       ) : null}
-      {!message ? null : code === SIGN_IN_FAILED ? (
-        <p id="sign-in-problem" role="alert" className="text-left text-sm text-danger">
+      {!message ? null : code === SIGN_IN_NOT_STARTED || code === TOO_MANY_TRIES ? (
+        <p id="sign-in-problem" role="alert" className="text-left text-sm font-medium text-foreground">
+          <ErrorMark />
           {message}
         </p>
       ) : (

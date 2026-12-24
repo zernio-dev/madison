@@ -83,6 +83,8 @@ type BigImport = { file: Blob; name: string; files: BigZipFile[]; list: ImportFi
 
 const checkImport = async (list: ImportFile[]) =>
   (await postZip<{ check: ImportCheck }>(JSON.stringify({ files: list }), { mode: 'check' })).check;
+/** The imports that stopped in this tab: the store takes one for running until some minutes after its last part. */
+export const stoppedHere = new Set<string>();
 /** An import in parts is over, though not all of its files came. */
 export const endImport = (id: string) => postZip<{ ok: true }>(null, { mode: 'end', id });
 
@@ -552,6 +554,7 @@ export function useBrainImport({ onImported, cloud = false }: { onImported?: () 
   const importParts = async () => {
     if (!big) return;
     setProgress({ part: 1, of: 1 });
+    stoppedHere.delete(big.id);
     try {
       const result = await sendParts(big, (part, of) => {
         if (left.current) throw new LeftError();
@@ -561,6 +564,7 @@ export function useBrainImport({ onImported, cloud = false }: { onImported?: () 
       setBig(null);
       if (result.commit) onImported?.();
     } catch (error) {
+      stoppedHere.add(big.id);
       if (left.current) {
         toast.error('The import stopped', { description: 'Import the same zip again to add the rest.' });
         return;

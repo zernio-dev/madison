@@ -691,7 +691,7 @@ main() {
     release)
       have_version=$(compose_version "$DIR/compose.yaml")
       if [ -n "$have_version" ] && [ "$have_version" != "$VERSION" ]; then
-        say "This folder has Madison $have_version, and this script is for $VERSION. It starts the one that is there. To change the release, run \`npx @zernio/madison update --dir \"$DIR\"\` (it needs Node): docs/user/self-hosting.md says more."
+        say "This folder has Madison $have_version, and this script is for $VERSION. It starts the one that is there. To change the release, run \`npx @zernio/madison@latest update --dir \"$DIR\"\` (it needs Node): docs/user/self-hosting.md says more."
       fi
       ;;
   esac

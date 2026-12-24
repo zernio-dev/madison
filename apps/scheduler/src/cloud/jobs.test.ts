@@ -160,7 +160,9 @@ describe('runAgentJobWorkflow', () => {
     );
     const told = 'Madison could not run the job. (Error ID: ABCD2345)';
     expect(await closeOf({ status: 'not-started', error: told })).toBe(told);
-    expect(await closeOf({ status: 'failed', error: 'spawn /app/x ENOENT' })).toMatch(/^Something went wrong in Madison/);
+    expect(await closeOf({ status: 'failed', error: 'spawn /app/x ENOENT' })).toMatch(
+      /^The job did not finish, and Madison does not know why\./,
+    );
   });
 
   it('closes the row as failed when the run fails, or answers in another shape', async () => {
@@ -624,6 +626,29 @@ describe('workflowJobHandOff', () => {
     });
     expect(h.insertJob.mock.invocationCallOrder[0]).toBeLessThan(workflow.create.mock.invocationCallOrder[0]);
     expect(h.markJobNotAccepted).not.toHaveBeenCalled();
+  });
+
+  it('tries again to store the row, always with the same id, and starts one Workflow', async () => {
+    const workflow = { create: vi.fn(async () => ({})) };
+    const waits: number[] = [];
+    const sleep = async (ms: number) => void waits.push(ms);
+    const handOver = () =>
+      workflowJobHandOff({ workflow, settings, sleep })({
+        db: 'db' as never,
+        request: request as never,
+        config: config as never,
+        now,
+        logger,
+      });
+    h.insertJob.mockClear();
+    h.readModelState.mockRejectedValueOnce(new Error('no connection was free'));
+    h.insertJob.mockRejectedValueOnce(new Error('the connection was cut'));
+    await handOver();
+    expect(new Set(h.insertJob.mock.calls.map(([, row]) => row.id)).size).toBe(1);
+    expect([h.insertJob.mock.calls.length, workflow.create.mock.calls.length, waits]).toEqual([2, 1, [5_000, 15_000]]);
+    h.readModelState.mockRejectedValue(new Error('the database is away'));
+    await expect(handOver()).rejects.toThrow('the database is away');
+    expect(workflow.create).toHaveBeenCalledOnce();
   });
 
   it('closes the row as not accepted when the Workflow does not start', async () => {

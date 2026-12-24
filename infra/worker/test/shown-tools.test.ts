@@ -261,6 +261,7 @@ const serve = async (body: string, scope: Scope, deps: Partial<ToolsDeps>): Prom
   const res = await serveTools(new Request('http://tools.madison.internal/mcp', { method: 'POST', body }), 'token', 'ws-test-1', scope, {
     read: async (request) => ({ bytes: new Uint8Array(await request.arrayBuffer()) }),
     room: async () => null,
+    noteCall: async () => {},
     webFetch: async () => ({ ok: true }),
     siteRefusal: async () => null,
     runAction: async () => ({ ok: true, text: '{}' }),

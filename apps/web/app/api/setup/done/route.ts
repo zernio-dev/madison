@@ -12,6 +12,7 @@ import {
   readSetup,
   readStoryRecord,
   requestSweep,
+  startFirstChecks,
   storyOf,
 } from '@madison/core/madison';
 
@@ -43,12 +44,13 @@ export const POST = withApiErrors('setup/done', async (request: Request) => {
       message: 'Choose an ad account first.',
       details: { reason: CHOOSE_AD_ACCOUNT },
     });
-  if ((await markSetupDone()) && works) {
-    const check = requestSweep({ kind: 'hourly' }).catch((error: unknown) => {
+  const first = await markSetupDone();
+  // The queue takes it at once. The step before can have asked for it already.
+  if (first && works && isCloudMode()) await startFirstChecks();
+  // A self-hosted scheduler answers when the check has ended, minutes later: nobody waits for that.
+  else if (first && works)
+    void requestSweep({ kind: 'hourly' }).catch((error: unknown) => {
       logger.warn('[setup/done] the first check did not start: the next hour runs it', { error: String(error) });
     });
-    // The queue takes it at once. A self-hosted scheduler answers when the check has ended, minutes later: nobody waits for that.
-    if (isCloudMode()) await check;
-  }
   return NextResponse.json({ ok: true }, { headers: NO_STORE });
 });

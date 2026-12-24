@@ -132,7 +132,7 @@ describe('the Anthropic API key of the first-run page and of Settings', () => {
     show();
     await screen.findByLabelText('Anthropic API key', { selector: 'input' });
     type(KEY);
-    expect(await screen.findByText(/Anthropic did not answer the check/)).toBeTruthy();
+    expect(await screen.findByText(/Madison could not check this key/)).toBeTruthy();
   });
 
   it.each([

@@ -127,7 +127,7 @@ const META_STRATEGIES: Record<string, string> = {
 const GOOGLE_AMOUNT_LABELS: Record<string, string> = { COST_CAP: 'Target CPA', LOWEST_COST_WITH_BID_CAP: 'Max CPC limit' };
 const META_AMOUNT_LABELS: Record<string, string> = { COST_CAP: 'Cost per result goal', LOWEST_COST_WITH_BID_CAP: 'Bid cap' };
 
-const MONEY_KEYS = new Set(['bidAmount', 'cpcBid', 'maxCpc', 'budgetAmount', 'amount', 'defaultBid', 'targetCpa', 'spendCap', 'lifetimeBudgetCap', 'dailyMinSpendTarget', 'lifetimeMinSpendTarget']);
+const MONEY_KEYS = new Set(['bidAmount', 'cpcBid', 'maxCpc', 'budgetAmount', 'amount', 'defaultBid', 'targetCpa', 'spendCap', 'lifetimeBudgetCap', 'dailyMinSpendTarget', 'lifetimeMinSpendTarget', 'dailyBudget', 'minBudget', 'maxBudget', 'spendingLimit', 'bid', 'unitCost', 'costPerOrder', 'dailyRaiseLimit']);
 /** True for a field that sets an amount of money: a budget, a bid or a cap. */
 export const isMoneyField = (field: string): boolean => MONEY_KEYS.has(field.split('.').at(-1)!);
 const STATUS_WORDS: Record<string, string> = { active: 'Active', enabled: 'Active', paused: 'Paused', removed: 'Removed', deleted: 'Deleted', archived: 'Archived' };
@@ -188,6 +188,10 @@ function textValue({ key, value, context }: { key: string; value: string; contex
   const view = describeChangeValue(value);
   return view.kind === 'text' ? withAcronyms(view.text) : value;
 }
+
+/** One text value of a change in words: `COST_CAP` reads "Cost per result goal" on Meta. A name or a text that a person wrote stays as it is. */
+export const valueWords = ({ key, value, platform }: { key: string; value: string; platform: string }): string =>
+  textValue({ key, value, context: { platform, currency: null, creates: false } });
 
 /** A plain value as text; null when it is a list or an object. */
 function plainText({ key, value, context }: { key: string; value: unknown; context: FieldContext }): string | null {
@@ -387,14 +391,16 @@ function budgetField({ diff, context }: { diff: AdChangeDiffEntry[]; context: Fi
   const amount = diff.find(({ field }) => field === 'budget.amount' || field === 'budgetAmount');
   if (!amount || typeof amount.after !== 'number') return null;
   const typeEntry = diff.find(({ field }) => field === 'budget.type' || field === 'budgetType');
-  /** A type that Madison does not know shows as a value of its own. */
-  const odd = typeEntry !== undefined && typeEntry.after !== null && typeEntry.after !== undefined && budgetTypeOf(typeEntry.after) === null;
-  const type = odd ? null : budgetTypeOf(typeEntry?.after) ?? (context.creates ? 'daily' : context.budgetType ?? null);
+  const isOdd = (value: unknown) => value !== null && value !== undefined && budgetTypeOf(value) === null;
+  /** A type that Madison does not know, the new or the old one, shows as a value of its own. */
+  const newOdd = isOdd(typeEntry?.after);
+  const odd = newOdd || (typeEntry?.beforeAvailable === true && isOdd(typeEntry.before));
+  const type = newOdd ? null : budgetTypeOf(typeEntry?.after) ?? (context.creates ? 'daily' : context.budgetType ?? null);
   const comparable = !context.creates && amount.beforeAvailable;
   const typeBefore = typeEntry?.beforeAvailable ? budgetTypeOf(typeEntry.before) : type;
   const read = (value: number, period: BudgetType | null) => `${formatMoney(value, context.currency)}${period ? PERIOD[period] : ''}`;
   const before = comparable && typeof amount.before === 'number' ? amount.before : null;
-  const change = before && typeBefore === type ? Math.round(((amount.after - before) / before) * 100) : 0;
+  const change = before && typeBefore === type && !odd ? Math.round(((amount.after - before) / before) * 100) : 0;
   return {
     used: new Set([amount.field, ...(typeEntry && !odd ? [typeEntry.field] : [])]),
     field: {

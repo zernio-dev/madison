@@ -897,7 +897,7 @@ describe('the abuse filter', () => {
     vi.stubEnv('MADISON_STAFF_DATABASE_URL', '');
     try {
       auth = createCloudAuth(config, db, MEMBERSHIPS);
-      expect((await signIn(auth, BEN)).error).toBe('sign_in_failed');
+      expect((await signIn(auth, BEN)).error).toBe('sign_in_ours');
       expect(await workspaces()).toHaveLength(1);
       expect(log).toHaveBeenCalledWith(
         '[cloud-auth] the sign-up check failed:',

@@ -38,6 +38,12 @@ describe('buildHistory', () => {
     ]);
     expect(new Set(items.map((i) => i.text))).toEqual(new Set(['Bike bags is spending much faster than usual']));
   });
+  it('says of a problem that closed by its age how old it got, and not that it is back to normal', () => {
+    const closed = (severity: 'critical' | 'info') =>
+      run([event({ id: 'e', type: 'resolved', severity, details: { reason: 'expired' } })]).map(({ label }) => label);
+    expect(closed('critical')).toEqual(['Closed after 7 days']);
+    expect(closed('info')).toEqual(['Closed after 1 day']);
+  });
   it('says "you" for the owner of a self-hosted Madison, never the internal email', () => {
     const items = run([
       event({ id: 'b', type: 'snoozed', actor: 'local-owner', details: { until: '2026-10-09T17:00:00.000Z' } }),

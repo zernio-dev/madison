@@ -9,9 +9,25 @@ const h = vi.hoisted(() => ({
   readStoryRecord: vi.fn(),
   hasAdAccountToChoose: vi.fn(),
   requestSweep: vi.fn(),
+  startFirstChecks: vi.fn(),
+  cloud: false,
 }));
 vi.mock('@madison/core/logger', () => ({ logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() } }));
 vi.mock('@/libs/auth', () => ({ requireStaffApi: h.requireStaffApi }));
+vi.mock('@/libs/auth/cloud-staff', async (original) => ({ ...(await original<object>()), isCloudMode: () => h.cloud }));
+vi.mock('@madison/core/db/client', async (actual) => ({
+  ...(await actual<typeof import('@madison/core/db/client')>()),
+  withWorkspace: async (_id: string, run: (db: unknown) => Promise<unknown>) => run({}),
+}));
+vi.mock('@madison/core/madison/members/members', async (actual) => ({
+  ...(await actual<typeof import('@madison/core/madison/members/members')>()),
+  roleOf: async () => 'owner',
+}));
+// withApiErrors opens the member's workspace in the cloud (request-workspace.test.ts tests that); here it only runs the handler.
+vi.mock('@madison/core/madison/workspaces', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@madison/core/madison/workspaces')>()),
+  withMadisonRequest: (_workspaceId: string, run: () => Promise<unknown>) => run(),
+}));
 vi.mock('@madison/core/madison', async () => ({
   ...(await import('@madison/core/madison/setup/story')),
   hasWorkingAdAccount: (await import('@madison/core/madison/setup/contract')).hasWorkingAdAccount,
@@ -20,6 +36,7 @@ vi.mock('@madison/core/madison', async () => ({
   readStoryRecord: h.readStoryRecord,
   hasAdAccountToChoose: h.hasAdAccountToChoose,
   requestSweep: h.requestSweep,
+  startFirstChecks: h.startFirstChecks,
 }));
 
 import { POST } from '../done/route';
@@ -36,6 +53,7 @@ const request = (origin: string | null = SITE) =>
 
 beforeEach(() => {
   vi.resetAllMocks();
+  h.cloud = false;
   vi.stubEnv('MADISON_AUTH', 'local');
   h.requireStaffApi.mockResolvedValue({ workspaceId: 'zernio' });
   h.readSetup.mockResolvedValue(READY);
@@ -107,6 +125,15 @@ describe('POST /api/setup/done', () => {
     h.markSetupDone.mockResolvedValue(false);
     await POST(request());
     expect(h.requestSweep.mock.calls).toEqual([[{ kind: 'hourly' }]]);
+  });
+  it('asks in the cloud for the first check of each ad account that had none, also at the first press only', async () => {
+    h.cloud = true;
+    vi.stubEnv('MADISON_AUTH', 'local');
+    expect((await POST(request())).status).toBe(200);
+    h.markSetupDone.mockResolvedValue(false);
+    expect((await POST(request())).status).toBe(200);
+    expect(h.startFirstChecks).toHaveBeenCalledOnce();
+    expect(h.requestSweep).not.toHaveBeenCalled();
   });
   it('is done also when the first check cannot start: the next hour runs it', async () => {
     h.requestSweep.mockRejectedValue(new Error('no scheduler'));

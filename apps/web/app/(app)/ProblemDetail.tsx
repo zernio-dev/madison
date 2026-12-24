@@ -10,10 +10,10 @@ import { problemAsk, useAskMadison } from './ask-madison';
 import { comparisonOf } from './comparison';
 import { ComparisonBars } from './ComparisonBars';
 import { ErrorBanner } from './paged-list';
-import { ruledOut, stateNote, VERDICT } from './problem-notes';
+import { endedLabel, ruledOut, stateNote, VERDICT } from './problem-notes';
 import { problemWords } from './problem-words';
 import { SEVERITY_TAG } from './severity-tag';
-import { Tag } from './tone';
+import { Tag, type Tone } from './tone';
 import { useClearSignal } from './use-clear-signal';
 import { useMoment } from './use-moment';
 import { useSignalReview } from './use-signal-review';
@@ -76,7 +76,9 @@ function MadisonReview({ problem }: { problem: Problem }) {
 export function ProblemDetail({ problem, checkLabel }: { problem: Problem; checkLabel: string }) {
   const moment = useMoment();
   const words = problemWords(problem);
-  const severity = SEVERITY_TAG[problem.severity];
+  // One that is over says so in the place of how serious it was.
+  const tag: { label: string; tone: Tone } =
+    problem.state === 'resolved' ? { label: endedLabel(problem), tone: 'neutral' } : SEVERITY_TAG[problem.severity];
   const verdict = ruledOut(problem);
   const comparison = comparisonOf(problem);
   const askMadison = useAskMadison();
@@ -87,7 +89,7 @@ export function ProblemDetail({ problem, checkLabel }: { problem: Problem; check
   return (
     <article className="space-y-6">
       <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1">
-        <Tag tone={verdict ? 'neutral' : severity.tone}>{severity.label}</Tag>
+        <Tag tone={verdict ? 'neutral' : tag.tone}>{tag.label}</Tag>
         <span className="text-sm text-muted-foreground">
           {checkLabel}
           {verdict ? '. Madison does not think it needs a fix.' : ''}
@@ -132,7 +134,7 @@ export function ProblemDetail({ problem, checkLabel }: { problem: Problem; check
         <h3 className="text-xl font-medium leading-snug text-foreground">{words.headline}</h3>
         <p className="text-sm text-muted-foreground">{stateNote(problem, moment)}</p>
       </div>
-      {comparison ? <ComparisonBars comparison={comparison} tone={verdict ? 'neutral' : severity.tone} /> : null}
+      {comparison ? <ComparisonBars comparison={comparison} tone={verdict ? 'neutral' : tag.tone} /> : null}
       {words.detail ? (
         <section aria-label="What happened" className="space-y-3">
           <SectionTitle icon={Activity}>What happened</SectionTitle>

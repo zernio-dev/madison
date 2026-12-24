@@ -39,6 +39,8 @@ interface Props {
   published?: PublishedFiles[];
   /** True until the conversation is read: what it staged and published is not known before. */
   loading?: boolean;
+  /** The conversation cannot be read, and the chat says so: the errors of its lists alone are nothing to show. */
+  unread?: boolean;
   /** True while Madison is answering: the set may still change, so nobody decides on it yet. */
   busy: boolean;
   /** True while a decision is being sent. */
@@ -242,6 +244,7 @@ export function StagedChangesSidebar({
   lastDecision,
   published = NONE_PUBLISHED,
   loading = false,
+  unread = false,
   busy,
   deciding,
   decisionError,
@@ -300,11 +303,11 @@ export function StagedChangesSidebar({
     plan === null &&
     reports.length === 0 &&
     pushed.changes.length === 0 &&
-    !pushed.isError &&
+    (unread || !pushed.isError) &&
     // The first confirm of a conversation empties Pending a moment before Pushed has it.
     !(drawerOpen && pushed.isFetching) &&
     published.length === 0 &&
-    !adChanges.error &&
+    (unread || !adChanges.error) &&
     !adBatchRunning;
   // The navigation folds while the panel is beside the chat. It waits with a panel that can come: while the changes are read, and,
   // once the panel was here, until Madison has answered (an approved plan goes, then the changes come, the files after the answer).
@@ -461,7 +464,8 @@ export function StagedChangesBar({
   plan: boolean;
   onReview: () => void;
 }) {
-  const ads = useStagedAdChanges({ sessionId, busy }).data?.changes.length ?? 0;
+  const staged = useStagedAdChanges({ sessionId, busy }).data;
+  const ads = staged?.changes.length ?? 0;
   const changes = changeWords({ ads, files });
   const pushed = usePushedChanges(sessionId);
   const done = pushed.isLoadingError
@@ -470,7 +474,7 @@ export function StagedChangesBar({
   const waits = Boolean(changes) || plan;
   if (!waits && !done) return null;
   const waiting = changes
-    ? `${changes}${plan ? ' and a plan' : ''} ${ads + files === 1 && !plan ? 'waits' : 'wait'} for your approval`
+    ? `${changes}${plan ? ' and a plan' : ''} ${ads + files === 1 && !plan ? 'waits' : 'wait'} for ${ads > 0 && staged?.canDecide === false ? '' : 'your '}approval`
     : 'A plan waits for your approval';
   return (
     <section

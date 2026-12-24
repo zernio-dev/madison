@@ -3,12 +3,13 @@
 import { useState, type ReactNode } from 'react';
 import type { BundledLanguage } from 'shiki';
 import type { LucideIcon } from '@/components/ui/icons';
-import { Bot, Check, ChevronDown, Circle, CircleCheck, FileText, Globe, Loader2, Plug, Search, Sparkles, X } from '@/components/ui/icons';
+import { Bot, Check, ChevronDown, Circle, CircleCheck, FileText, Globe, Loader2, Plug, Search, Sparkles } from '@/components/ui/icons';
 import { FilePen, ListTodo, ShieldQuestion, SquareTerminal, Wrench } from '@/components/shell/madison-icons';
 import type { ChatContentBlock } from '@madison/core/madison';
 import { CodeBlock } from '@/components/ai-elements/code-block';
 import { MessageResponse } from '@/components/ai-elements/message';
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible';
+import { ErrorMark } from '@/components/ui/marks';
 import { RuleProposalCard } from '../rules/RuleProposalCard';
 import { MadisonChart } from './MadisonChart';
 import { cellText, isPrimitive, RowsTable, type Row } from './RowsTable';
@@ -52,9 +53,9 @@ const languageOf = (path: string): BundledLanguage | undefined => LANGUAGES[path
 const STATUS: Record<Status, { label: string; icon: ReactNode }> = {
   running: { label: 'Running', icon: <Loader2 className="size-3.5 animate-spin text-muted-foreground" /> },
   waiting: { label: 'Waiting for approval', icon: <ShieldQuestion className="size-3.5 text-muted-foreground" /> },
-  done: { label: 'Completed', icon: <Check className="size-3.5 text-success" /> },
-  failed: { label: 'Failed', icon: <X className="size-3.5 text-danger" /> },
-  denied: { label: 'Denied', icon: <X className="size-3.5 text-danger" /> },
+  done: { label: 'Completed', icon: <Check className="size-3.5 text-foreground" /> },
+  failed: { label: 'Failed', icon: <ErrorMark className="mr-0 size-3.5" /> },
+  denied: { label: 'Denied', icon: <ErrorMark className="mr-0 size-3.5" /> },
 };
 /** Shown as words, not just an icon: the card is closed and the permission card below holds the details. */
 const SPOKEN: ReadonlySet<Status> = new Set(['waiting', 'denied']);
@@ -93,7 +94,13 @@ function Step({
 
 function Output({ result, markdown = false }: { result: ToolResult; markdown?: boolean }) {
   if (!result?.content) return null;
-  if (result.isError) return <p className="text-xs text-danger">{result.content}</p>;
+  if (result.isError)
+    return (
+      <p className="text-xs text-foreground">
+        <ErrorMark />
+        {result.content}
+      </p>
+    );
   if (markdown)
     return (
       <div className="max-h-80 overflow-auto text-xs">
@@ -112,40 +119,55 @@ function CommandLine({ command }: { command: string }) {
   );
 }
 
-function Diff({ oldText, newText, path }: { oldText: string; newText: string; path: string }) {
+/** A text with no colours: every line in the box, and the signs that do not show as their codes. */
+function PlainText({ text, fileStart, label }: { text: string; fileStart?: boolean; label?: string }) {
+  return (
+    <pre className={PRE} aria-label={label}>
+      <ShownText text={text} fileStart={fileStart} />
+    </pre>
+  );
+}
+
+type Exact = { exact: boolean };
+
+function Diff({ oldText, newText, path, exact }: { oldText: string; newText: string; path: string } & Exact) {
   const lines = [...oldText.split('\n').map((line) => `-${line}`), ...newText.split('\n').map((line) => `+${line}`)];
+  if (exact) return <PlainText text={lines.join('\n')} label={`Changes to ${path}`} />;
   return <CodeBlock code={lines.join('\n')} language="diff" className="max-h-80 overflow-auto text-xs" aria-label={`Changes to ${path}`} />;
 }
 
-function FileContent({ content, path }: { content: string; path: string }) {
+function FileContent({ content, path, exact }: { content: string; path: string } & Exact) {
   const language = languageOf(path);
-  if (!language) return <pre className={PRE}>{content}</pre>;
+  if (exact || !language) return <PlainText text={content} fileStart />;
   return <CodeBlock code={content} language={language} className="max-h-80 overflow-auto text-xs" />;
 }
 
 const filePath = (input: Record<string, unknown>) => str(input.file_path) || str(input.notebook_path) || str(input.path);
 
-/** What a tool is about to do, for the steps that have a better view than their raw input. Null means show the JSON. */
-export function toolPreview({ name, input }: { name: string; input: Record<string, unknown> }): ReactNode {
+/**
+ * What a tool is about to do, for the steps that have a better view than their raw input. Null means show the JSON. `exact`: a person
+ * allows it from this view, so it has no colours and leaves nothing out.
+ */
+export function toolPreview({ name, input, exact = false }: { name: string; input: Record<string, unknown>; exact?: boolean }): ReactNode {
   if (name === 'Bash') return <CommandLine command={str(input.command)} />;
-  if (name === 'Edit') return <Diff oldText={str(input.old_string)} newText={str(input.new_string)} path={filePath(input)} />;
+  if (name === 'Edit') return <Diff oldText={str(input.old_string)} newText={str(input.new_string)} path={filePath(input)} exact={exact} />;
   if (name === 'MultiEdit') {
     const edits = Array.isArray(input.edits) ? (input.edits as Array<Record<string, unknown>>) : [];
     return (
       <>
         {edits.map((edit, index) => (
-          <Diff key={index} oldText={str(edit.old_string)} newText={str(edit.new_string)} path={filePath(input)} />
+          <Diff key={index} oldText={str(edit.old_string)} newText={str(edit.new_string)} path={filePath(input)} exact={exact} />
         ))}
       </>
     );
   }
-  if (name === 'Write') return <FileContent content={str(input.content)} path={filePath(input)} />;
-  if (name === 'NotebookEdit') return <FileContent content={str(input.new_source)} path="" />;
+  if (name === 'Write') return <FileContent content={str(input.content)} path={filePath(input)} exact={exact} />;
+  if (name === 'NotebookEdit') return <FileContent content={str(input.new_source)} path="" exact={exact} />;
   return null;
 }
 
 const TODO_ICONS: Record<string, ReactNode> = {
-  completed: <CircleCheck className="size-3.5 shrink-0 text-success" />,
+  completed: <CircleCheck className="size-3.5 shrink-0 text-foreground" />,
   in_progress: <Loader2 className="size-3.5 shrink-0 animate-spin text-muted-foreground" />,
 };
 
@@ -192,24 +214,25 @@ function rowsOf(value: unknown): Row[] | null {
 
 const inlineJson = (value: unknown) => JSON.stringify(value);
 
-/** Arguments or a record as a two-column list: keys muted, plain values in mono, nested ones as compact JSON. */
-export function ArgumentList({ values }: { values: Record<string, unknown> }) {
+/** Arguments or a record as a two-column list: keys muted, plain values in mono, nested ones as compact JSON. `exact`: with each space, line and `null`. */
+export function ArgumentList({ values, exact = false }: { values: Record<string, unknown>; exact?: boolean }) {
   const entries = Object.entries(values);
+  const spaces = exact ? 'whitespace-pre-wrap ' : '';
   if (entries.length === 0) return <p className="text-xs text-muted-foreground">No arguments</p>;
   return (
     <dl className="grid grid-cols-[minmax(0,auto)_minmax(0,1fr)] gap-x-3 gap-y-1 text-xs">
       {entries.map(([key, value]) => (
         <div key={key} className="contents">
-          <dt className="min-w-0 break-words text-muted-foreground">
+          <dt className={`${spaces}min-w-0 break-words text-muted-foreground`}>
             <ShownText text={key} />
           </dt>
           <dd className="min-w-0 break-words">
             {isPrimitive(value) ? (
-              <span className="font-mono text-foreground">
-                <ShownText text={cellText(value) || '""'} />
+              <span className={`${spaces}font-mono text-foreground`}>
+                <ShownText text={exact && value === null ? 'null' : cellText(value) || '""'} />
               </span>
             ) : (
-              <code className="break-all text-[11px] text-muted-foreground">
+              <code className={`${spaces}break-all text-[11px] text-muted-foreground`}>
                 <ShownText text={inlineJson(value)} />
               </code>
             )}
@@ -328,7 +351,12 @@ export function ToolSteps({
       <CollapsibleTrigger className="flex w-full items-center gap-2 py-1 text-left text-xs text-muted-foreground hover:text-foreground">
         {active ? <Loader2 className="size-3.5 shrink-0 animate-spin" /> : <Check className="size-3.5 shrink-0" />}
         <span>{active ? `Running ${blocks.length} steps` : `Ran ${blocks.length} steps`}</span>
-        {failed > 0 ? <span className="text-danger">{failed} failed</span> : null}
+        {failed > 0 ? (
+          <span className="text-foreground">
+            <ErrorMark />
+            {failed} failed
+          </span>
+        ) : null}
         <ChevronDown className="size-3.5 shrink-0 transition-transform group-data-[state=open]/steps:rotate-180" />
       </CollapsibleTrigger>
       <CollapsibleContent className="ml-1.5 border-l border-border pl-3.5">{steps}</CollapsibleContent>

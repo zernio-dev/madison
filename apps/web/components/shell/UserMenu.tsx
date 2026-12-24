@@ -13,6 +13,7 @@ import {
 } from '@/components/ui/dropdown-menu';
 import { Download, LifeBuoy, LogOut, Settings } from '@/components/ui/icons';
 import { useSidebar } from '@/components/ui/sidebar';
+import { usePageRuns } from '@/hooks/use-page-runs';
 import { ZERNIO_SUPPORT } from '@/libs/site-links';
 import { cn } from '@/libs/utils/cn';
 
@@ -87,11 +88,14 @@ export function UserMenu({
   const id = useId();
   const { isMobile, setOpenMobile } = useSidebar();
   const openSupportChat = useSupportChat();
+  const runs = usePageRuns();
   return (
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
         <button
           type="button"
+          disabled={!runs}
+          aria-busy={!runs || undefined}
           id={`${id}-button`}
           aria-label={`Account of ${user.name || user.email}`}
           // Its own name, then the name of the mark when there is one.

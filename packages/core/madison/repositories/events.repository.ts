@@ -105,12 +105,14 @@ function matching({
 
 export async function listEvents(
   db: MadisonDb,
-  { limit, offset = 0, ...filter }: EventFilter & { limit: number; offset?: number },
+  { limit, offset = 0, after, ...filter }: EventFilter & { limit: number; offset?: number; after?: Pick<EventRow, 'at' | 'id'> },
 ): Promise<EventRow[]> {
+  // The events that come after this one in the list, whatever was added since at its top.
+  const later = after && or(lt(madisonEvents.at, after.at), and(eq(madisonEvents.at, after.at), lt(madisonEvents.id, after.id)));
   return db
     .select()
     .from(madisonEvents)
-    .where(matching(filter))
+    .where(and(matching(filter), later))
     .orderBy(desc(madisonEvents.at), desc(madisonEvents.id))
     .limit(limit)
     .offset(offset);

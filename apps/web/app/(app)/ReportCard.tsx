@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import {
   ChevronDown,
   Coins,
@@ -145,7 +145,8 @@ function Proposals({ proposals }: { proposals: ReportItem['actions'] }) {
     <ReportSection title="Actions">
       <ol className="divide-y divide-border border border-border">
         {proposals.map((proposal, index) => (
-          <li key={proposal.label} className="flex gap-3 px-4 py-3">
+          // Two proposals can have the same label.
+          <li key={index} className="flex gap-3 px-4 py-3">
             <span aria-hidden className="w-3 shrink-0 text-sm tabular-nums text-muted-foreground">
               {index + 1}
             </span>
@@ -173,7 +174,7 @@ function Watchlist({ watchlist }: { watchlist: Writeup['watchlist'] }) {
       <ul className="divide-y divide-border border-y border-border">
         {watchlist.map((watch) => (
           <li key={`${watch.campaignId}:${watch.concern}`} className="flex flex-wrap items-baseline gap-x-2 gap-y-1 py-3 text-sm">
-            <Tag tone={watch.level === 'act' ? 'warning' : 'neutral'}>{watch.level === 'act' ? 'Act' : 'Watch'}</Tag>
+            <Tag tone={watch.level === 'act' ? 'strong' : 'neutral'}>{watch.level === 'act' ? 'Act' : 'Watch'}</Tag>
             <span className="text-xs text-muted-foreground">{sentenceEnum(watch.concern)}</span>
             <span className="text-foreground">{watch.reason}</span>
             <span className="text-xs text-muted-foreground">since {formatDay(watch.since)}</span>
@@ -284,6 +285,7 @@ export function ReportCard({
   timeZone,
   footer,
   defaultOpen = true,
+  onShown,
   ...page
 }: {
   entry: ReportEntry;
@@ -291,13 +293,21 @@ export function ReportCard({
   timeZone: string;
   footer?: ReactNode;
   defaultOpen?: boolean;
+  /** A person asked for this report: it comes into view, and says so once. */
+  onShown?: () => void;
 }) {
   const { item, figures, writeUp, campaign } = entry;
   const currency = entry.currency || page.currency;
   const [open, setOpen] = useState(defaultOpen);
+  const card = useRef<HTMLElement>(null);
+  useEffect(() => {
+    if (!onShown) return;
+    card.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    onShown();
+  }, [onShown]);
   if (!open) {
     return (
-      <article className="overflow-hidden rounded-lg border border-border bg-card">
+      <article ref={card} className="scroll-mt-20 overflow-hidden rounded-lg border border-border bg-card">
         <ReportHeader entry={entry} currency={currency} timeZone={timeZone} open={false} onToggle={() => setOpen(true)} />
       </article>
     );
@@ -309,7 +319,7 @@ export function ReportCard({
     </div>
   ) : null;
   return (
-    <article className="overflow-hidden rounded-lg border border-border bg-card">
+    <article ref={card} className="scroll-mt-20 overflow-hidden rounded-lg border border-border bg-card">
       <ReportHeader entry={entry} currency={currency} timeZone={timeZone} open onToggle={() => setOpen(false)} />
       <div className={revealMotion}>
         {item ? (

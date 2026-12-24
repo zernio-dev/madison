@@ -108,6 +108,16 @@ export function retryAfterOf(response: Response): number | undefined {
   return Number.isFinite(seconds) && seconds > 0 ? Math.ceil(seconds) : undefined;
 }
 
+/** When a person can try again, for a sentence on the page. Zernio can ask for a longer wait than a minute, up to a day. */
+export function tryAgainText(retryAfterSeconds: number | undefined): string {
+  if (retryAfterSeconds === undefined) return 'Try again later.';
+  const minutes = Math.ceil(retryAfterSeconds / 60);
+  if (minutes <= 1) return 'Try again in a minute.';
+  if (minutes < 60) return `Try again in ${minutes} minutes.`;
+  const hours = Math.ceil(minutes / 60);
+  return hours === 1 ? 'Try again in an hour.' : `Try again in ${hours} hours.`;
+}
+
 export function createZernioApi({ baseUrl, apiKey, timeoutMs = DEFAULT_TIMEOUT_MS, fetchImpl = fetch }: ZernioApiOptions): ZernioApi {
   async function request<T>({ method, path, query, body, idempotencyKey, schema, stop }: ZernioApiRequest<T>): Promise<T> {
     const name = `${method} ${path}`;

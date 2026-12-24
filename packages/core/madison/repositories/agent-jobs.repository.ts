@@ -10,9 +10,12 @@ import type { AgentJobInsert, AgentJobRow, MadisonDb, MadisonQueries } from '../
 
 const t = madisonAgentJobs;
 
-/** The row goes in before the POST to madison-agentd, so a job that never answers is still on record. */
+/** The row goes in before the POST to madison-agentd, so a job that never answers is still on record. A second try with the same id writes nothing. */
 export async function insertJob(db: MadisonQueries, row: AgentJobInsert): Promise<void> {
-  await db.insert(t).values({ ...row, status: 'requested' });
+  await db
+    .insert(t)
+    .values({ ...row, status: 'requested' })
+    .onConflictDoNothing({ target: t.id });
 }
 
 /** Only a job still requested: when agentd took a request whose answer never came, its callback may already have closed the job. */

@@ -11,6 +11,7 @@ import type { ApprovalOutcome, RuleApproval } from '@madison/core/madison/user-r
 import { withUnseenShown } from '@/libs/unseen-signs';
 import { browserTimeZone } from '../chat/chat-api';
 import { sameProblem } from '@/components/ui/wait-status';
+import { ErrorMark } from '@/components/ui/marks';
 import { ErrorBanner, MADISON_QUERY_KEY, POLLING } from '../paged-list';
 import { useAccountCurrencies } from '../platform';
 import { RuleName } from './RuleName';
@@ -71,8 +72,8 @@ export function RuleApprovals({
   const send = (approval: RuleApproval, made: 'approve' | 'reject') =>
     decision.mutate({ approval, decision: made, requestId: crypto.randomUUID() });
   const currencyOf = useAccountCurrencies();
-  const changeLine = ({ customerId }: RuleApproval, change: RuleApproval['changes'][number]) =>
-    withUnseenShown(`${change.name}: ${approvalText({ change, currency: currencyOf(customerId) })}`);
+  const changeLine = ({ customerId, platform }: RuleApproval, change: RuleApproval['changes'][number]) =>
+    withUnseenShown(`${change.name}: ${approvalText({ change, platform, currency: currencyOf(customerId) })}`);
   const { items, unread, complete } = (asking && approvals.data) || { items: [], unread: [], complete: true };
   // The dialog stays outside the list: the request can leave the list while the dialog still has an error to show.
   return (
@@ -93,7 +94,7 @@ export function RuleApprovals({
       {items.length > 0 ? (
         <section aria-labelledby="rule-approvals" className="overflow-hidden rounded-lg border border-border bg-card">
           <header className="flex h-10 items-center gap-2 border-b border-border px-4">
-            <span className="h-1.5 w-1.5 rounded-full bg-warning" aria-hidden />
+            <span className="h-1.5 w-1.5 rounded-full bg-foreground" aria-hidden />
             <h2 id="rule-approvals" className="text-sm font-medium">
               Waiting for approval
             </h2>
@@ -167,7 +168,8 @@ export function RuleApprovals({
           <>
             Zernio changes your live ads now. It leaves out a change that no longer fits the rule.
             {decision.error ? (
-              <span role="alert" className="mt-2 block text-danger">
+              <span role="alert" className="mt-2 block text-foreground">
+                <ErrorMark />
                 {decision.error.message}
               </span>
             ) : null}

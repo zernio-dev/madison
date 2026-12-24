@@ -44,7 +44,7 @@ describe('chat turns', () => {
     expect(await workspace.startTurn()).toEqual({ ok: true });
     const over = refused(await workspace.startTurn());
     expect(over).toMatchObject({ reason: 'turnsPerHour', queue: false, retryAt: new Date('2026-12-21T15:00:00.000Z') });
-    expect(over?.message).toBe('Limit reached (60 chat turns per hour), try again at 2026-12-21 15:00 UTC.');
+    expect(over?.message).toBe("You reached Madison's limit (60 chat turns per hour). It starts again at 2026-12-21 15:00 UTC.");
     // The refused turn is not counted.
     expect(await store.get(WS, 'turns', 'hour', NOW)).toBe(60);
     clock = new Date('2026-12-21T15:00:00.000Z');
@@ -58,7 +58,7 @@ describe('chat turns', () => {
     expect((await workspace.startTurn()).ok).toBe(true);
     const over = refused(await workspace.startTurn());
     expect(over).toMatchObject({ reason: 'turnsPerDay', retryAt: new Date('2026-12-22T00:00:00.000Z') });
-    expect(over?.message).toBe('Limit reached (300 chat turns per day), try again at 2026-12-22 00:00 UTC.');
+    expect(over?.message).toBe("You reached Madison's limit (300 chat turns per day). It starts again at 2026-12-22 00:00 UTC.");
   });
 
   it('a raised cap for the workspace counts', async () => {
@@ -143,7 +143,7 @@ describe('sandbox time', () => {
     await fill('sandboxSeconds', 1);
     const wake = refused(await workspace.canWakeSandbox(0));
     expect(wake).toMatchObject({ reason: 'sandboxHoursPerDay', retryAt: new Date('2026-12-22T00:00:00.000Z') });
-    expect(wake?.message).toBe('Limit reached (2 hours of agent time per day), try again at 2026-12-22 00:00 UTC.');
+    expect(wake?.message).toBe("You reached Madison's limit (2 hours of agent time per day). It starts again at 2026-12-22 00:00 UTC.");
     expect(refused(await workspace.canStartTurn())?.reason).toBe('sandboxHoursPerDay');
     // A job waits in its queue instead.
     expect(refused(await workspace.canStartJob())).toMatchObject({ reason: 'sandboxHoursPerDay', queue: true });
@@ -249,8 +249,7 @@ describe('model tokens', () => {
     await workspace.recordTokens(1);
     expect(refused(await workspace.canCallModel())).toMatchObject({
       reason: 'modelTokensPerDay',
-      message:
-        "Madison's daily limit is reached (2,000,000 model tokens per day), try again at 2026-12-22 00:00 UTC. This is not a problem with your key.",
+      message: "You reached Madison's daily limit (2,000,000 model tokens). It starts again at 2026-12-22 00:00 UTC. Your key is fine.",
     });
   });
 

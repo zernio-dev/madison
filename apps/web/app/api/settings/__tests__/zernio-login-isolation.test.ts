@@ -803,7 +803,7 @@ describe('a Madison in use keeps its Zernio workspace', () => {
       );
     await expect(withLoginChange('two', 'zw-2')).rejects.toMatchObject({
       status: 409,
-      message: expect.stringContaining('changed meanwhile'),
+      message: expect.stringContaining('Your Zernio login changed'),
     });
     await expect(withLoginChange('three', 'zw-2')).resolves.toMatchObject({ ok: true });
   });

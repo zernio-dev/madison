@@ -93,6 +93,57 @@ export async function saveStoryOutcome(step: StoryStepId, outcome: StoryOutcome)
   await merge({ [step]: outcome });
 }
 
+/** Whether the build in this chat failed or was stopped before its end. */
+type BrokeOff = (sessionId: string) => Promise<boolean>;
+
+/**
+ * What Continue on the step of the brain is worth: `done` only when the company is in the brain and its build ended well. A build that
+ * still works, whose files nobody published yet, or that broke off is `running`: the person goes on, and a publish after a good end makes
+ * it `done` (`brainPublished`). With an answer that says nothing of the end, it is `running` too.
+ */
+export async function brainOutcome(brokeOff: BrokeOff): Promise<'done' | 'running'> {
+  if (!(await brainFilled())) return 'running';
+  const { brainRun } = await readStoryRecord();
+  return brainRun && (await brokeOff(brainRun).catch(() => true)) ? 'running' : 'done';
+}
+
+/**
+ * After a publish of the files of this chat: the step of the brain is done when its build ended well, for a person who went on while it
+ * worked. After one that broke off, the brain has a part only: the Brain page goes on saying so.
+ */
+export async function brainPublished(sessionId: string, brokeOff: BrokeOff): Promise<void> {
+  const { brainRun, outcomes } = await readStoryRecord();
+  if (brainRun !== sessionId) return;
+  if (outcomes.brain === 'running' && (await brainOutcome(brokeOff)) === 'done') await saveStoryOutcome('brain', 'done');
+  // The person skipped the step, and published a part of the build all the same.
+  if (outcomes.brain === 'skipped' && (await brokeOff(sessionId).catch(() => false))) await saveStoryOutcome('brain', 'running');
+}
+
+/** After an import: the brain has its content from there, whatever became of a build before it. */
+export async function brainImported(): Promise<void> {
+  const { outcomes, brainRun } = await readStoryRecord();
+  // Also after a skip: files of an earlier build that are published later are no part that is missing.
+  if (outcomes.brain === 'running' || (outcomes.brain === 'skipped' && brainRun)) await saveStoryOutcome('brain', 'done');
+}
+
+/** Puts another chat in the place of the one that built the brain, only while that one is kept. Gives the chat that is kept now. */
+export async function replaceBrainRun(from: string, to: string): Promise<string | null> {
+  if (!CHAT_ID.test(to)) throw new Error('Not the id of a chat');
+  const stored = sql`coalesce(${madisonState.pendingFindings}, '{}'::jsonb)`;
+  const [row] = await getDb()
+    .update(madisonState)
+    .set({ pendingFindings: sql`${stored} || ${JSON.stringify({ [BRAIN_RUN]: to })}::jsonb`, updatedAt: new Date() })
+    .where(
+      and(
+        eq(madisonState.workspaceId, activeWorkspaceId()),
+        eq(madisonState.customerId, STORY_ROW),
+        sql`${madisonState.pendingFindings} ->> ${BRAIN_RUN} = ${from}`,
+      ),
+    )
+    .returning({ id: madisonState.customerId });
+  return row ? to : (await readStoryRecord()).brainRun;
+}
+
 /** Keeps the chat of a brain build, or forgets it with null. `website`: the address that the person typed for it, which stays. */
 export async function saveBrainRun(id: string | null, website?: string): Promise<void> {
   if (id !== null && !CHAT_ID.test(id)) throw new Error('Not the id of a chat');

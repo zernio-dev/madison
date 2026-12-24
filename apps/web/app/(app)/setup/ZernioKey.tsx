@@ -27,6 +27,8 @@ type Step = 'idle' | 'typing' | 'saving' | 'leaving';
 const LOGIN_WORDS: Partial<Record<ZernioKeyStatus['source'], string>> = {
   reconnect: 'Reconnect Zernio',
   stored: 'Use your Zernio login',
+  // It works, but the person can want to give Madison more at Zernio, such as the right to write.
+  login: 'Connect again',
   none: 'Log in with Zernio',
   unreadable: 'Log in with Zernio',
 };
@@ -177,7 +179,7 @@ export function ZernioKey({ status, from, alone = false }: { status: ZernioKeySt
             <Button
               type="button"
               size={alone ? 'lg' : 'sm'}
-              variant={status.source === 'stored' ? 'outline' : 'default'}
+              variant={status.source === 'stored' || status.source === 'login' ? 'outline' : 'default'}
               loading={leaving}
               onClick={() => void connect()}
             >

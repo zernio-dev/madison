@@ -9,7 +9,9 @@ const h = vi.hoisted(() => ({
   listRuleFollows: vi.fn(),
   setRuleFollow: vi.fn(),
   active: vi.fn(async () => {}),
+  recordAudit: vi.fn(async (_db: unknown, _entry: unknown) => {}),
 }));
+vi.mock('../audit-log', () => ({ recordAudit: h.recordAudit }));
 vi.mock('../workspace-active', () => ({ requireActiveWorkspace: h.active }));
 vi.mock('@madison/core/db', () => ({ getDb: () => ({}) }));
 vi.mock('../repositories/rules-setup.repository', () => ({ findRulesSetup: h.findRulesSetup }));
@@ -40,7 +42,7 @@ import { automationSchema, ruleBuilderUrl, ruleEditUrl, toUserRule } from '../us
 
 const [google] = madisonAccounts();
 const meta = madisonAccounts().find(({ platform }) => platform === 'meta')!;
-const caller = { workspaceId: google.workspaceId, email: 'person@example.com', isOwner: async () => true };
+const caller = { workspaceId: google.workspaceId, userId: 'u1', email: 'person@example.com', isOwner: async () => true };
 /** A member of a cloud workspace who does not own it. */
 const member = { ...caller, isOwner: async () => false };
 const REQUEST_ID = '5f0c6a52-3a2e-4d0b-9d0c-0d8b4f1f2a10';
@@ -115,8 +117,16 @@ const verifiedKey = (access: Record<string, unknown> = {}) => ({
 });
 const OWNER = { ...verifiedKey(), user: { id: 'u', name: null, email: 'owner@example.com' } };
 const writes = () => sent.filter(({ method }) => method !== 'GET');
+/** The rules that a pause turned off, by id: the next list shows them so. */
+const paused = new Set<string>();
+const withPaused = (answer: unknown) => {
+  const { data } = answer as { data?: unknown };
+  if (!Array.isArray(data)) return answer;
+  return { ...(answer as object), data: data.map((rule) => (paused.has(rule?.id) ? { ...rule, status: 'paused' } : rule)) };
+};
 /** The fake Zernio: an answer per `METHOD path`, with a status when it is a refusal. */
 function zernio(answers: Record<string, unknown | [status: number, body: unknown]>) {
+  paused.clear();
   vi.stubGlobal(
     'fetch',
     vi.fn(async (url: string, init: RequestInit) => {
@@ -135,7 +145,10 @@ function zernio(answers: Record<string, unknown | [status: number, body: unknown
       const answer = answers[name] ?? (name === 'GET /auth/verify' ? verifiedKey() : reached);
       if (answer === undefined)
         return Response.json({ error: { code: 'resource_not_found', message: 'Automation not found' } }, { status: 404 });
-      return Array.isArray(answer) ? Response.json(answer[1], { status: answer[0] }) : Response.json(answer);
+      if (Array.isArray(answer)) return Response.json(answer[1], { status: answer[0] });
+      const pause = /^POST \/automations\/([^/]+)\/pause$/.exec(name);
+      if (pause && (answer as { status?: string }).status === 'paused') paused.add(pause[1]!);
+      return Response.json(name.startsWith('GET /automations') ? withPaused(answer) : answer);
     }),
   );
 }
@@ -147,7 +160,7 @@ beforeEach(() => {
   looks.length = 0;
   h.findOwnRuleIds.mockResolvedValue({ [OWN]: 'spend-pace' });
   h.findRulesSetup.mockResolvedValue(null);
-  for (const mock of [h.addOwnRuleId, h.listRuleFollows, h.setRuleFollow, h.active]) mock.mockReset();
+  for (const mock of [h.addOwnRuleId, h.listRuleFollows, h.setRuleFollow, h.active, h.recordAudit]) mock.mockReset();
   h.listRuleFollows.mockResolvedValue([]);
   h.setRuleFollow.mockResolvedValue([]);
   vi.stubEnv('ZERNIO_URL', 'https://zernio.test');
@@ -545,7 +558,8 @@ describe('listUserRules', () => {
         false,
       );
       expect(verified).toEqual([]);
-      // The stop asks after the pauses, and only to say which rules it can see.
+      // The stop asks after the pauses, and only to say which rules it can see. The rule is on again.
+      paused.clear();
       expect(await stopAutomaticRules({ caller })).toEqual({
         stopped: ['Spend watch'],
         failed: [],
@@ -565,6 +579,8 @@ describe('listUserRules', () => {
       });
       const on = { customerId: google.customerId, active: true, version: 'v1' } as const;
       await setUserRuleStatus({ caller, ruleId: MINE, input: { customerId: google.customerId, active: false } });
+      // On again, for the stop.
+      paused.clear();
       expect(await stopAutomaticRules({ caller })).toEqual({ stopped: ['Spend watch'], failed: [], unsure: null });
       const before = writes().length;
       for (const write of [
@@ -1399,8 +1415,8 @@ describe('a rule that changes ads', () => {
     ])('never says that all are off with a key that sees only some profiles: %s', async (key, said, unsure) => {
       vi.stubEnv('ZERNIO_RULES_API_KEY', `stop-${key}`);
       zernio({ 'GET /automations': list(named('a', actsAlone())), ...pausesOf('a'), 'GET /auth/verify': { ...verifiedKey(), ...said } });
-      expect(await stop()).toEqual({ stopped: ['a'], failed: [], unsure });
       expect(await countRulesOn({ workspaceId: google.workspaceId })).toEqual({ on: 1, automatic: 1, complete: unsure === null });
+      expect(await stop()).toEqual({ stopped: ['a'], failed: [], unsure });
     });
 
     it('names no ad account that is only built into the code', async () => {
@@ -1491,8 +1507,8 @@ describe('a rule that changes ads', () => {
       const ids = Array.from({ length: 9 }, (_, index) => `r${index}`);
       const odd = { ...named('odd', actsAlone()), subjects: undefined };
       zernio({ 'GET /automations': list(odd, ...ids.map((id) => named(id, actsAlone()))), ...pausesOf(...ids) });
-      expect(await stop()).toEqual({ stopped: ids, failed: ['odd'], unsure: null });
       expect(await countRulesOn({ workspaceId: google.workspaceId })).toEqual({ on: 9, automatic: 9, complete: false });
+      expect(await stop()).toEqual({ stopped: ids, failed: ['odd'], unsure: null });
     });
 
     it('stops a rule whose other fields cannot be read, and names only the rules that can be automatic', async () => {
@@ -1575,6 +1591,110 @@ describe('a rule that changes ads', () => {
       expect(writes().map(({ path }) => path)).toEqual(['POST /automations/b/pause']);
     });
 
+    /** Zernio keeps what is on: a pause turns a rule off, and `during` runs once, in the middle of the first pause. */
+    function liveRules(rules: ReturnType<typeof named>[], during: (rules: Map<string, Record<string, unknown>>) => void) {
+      const kept = new Map<string, Record<string, unknown>>(rules.map((rule) => [rule.id, rule]));
+      zernio({});
+      const answer = globalThis.fetch;
+      let first = true;
+      vi.stubGlobal('fetch', async (...call: Parameters<typeof fetch>) => {
+        const { pathname } = new URL(String(call[0]));
+        if (pathname.endsWith('/automations')) return Response.json(list(...kept.values()));
+        const id = /automations\/([^/]+)\/pause$/.exec(pathname)?.[1];
+        if (!id) return answer(...call);
+        kept.set(id, { ...kept.get(id), status: 'paused' });
+        if (first) during(kept);
+        first = false;
+        return Response.json({ id, status: 'paused' });
+      });
+      return kept;
+    }
+    const onNow = (kept: Map<string, Record<string, unknown>>) => [...kept.values()].filter(({ status }) => status === 'active');
+
+    it('also stops a rule that a person turns on, or on again, while it runs', async () => {
+      const late = { ...named('late', actsAlone()), status: 'paused' };
+      const kept = liveRules([named('a', actsAlone()), named('b', actsAlone()), late], (rules) => {
+        rules.set('late', { ...late, status: 'active' });
+        rules.set('new', named('new', actsAlone()));
+        rules.set('a', named('a', actsAlone()));
+      });
+      expect(await stop()).toEqual({ stopped: ['a', 'b', 'late', 'new'], failed: [], unsure: null });
+      expect(onNow(kept)).toEqual([]);
+    });
+
+    it('names a rule that is on again and cannot be paused, and does not say that it is stopped', async () => {
+      let pauses = 0;
+      const [a, b] = [named('a', actsAlone()), named('b', actsAlone())];
+      zernio({ 'GET /automations': list(a, b), ...pausesOf('b') });
+      const answer = globalThis.fetch;
+      let looks = 0;
+      vi.stubGlobal('fetch', async (...call: Parameters<typeof fetch>) => {
+        const url = String(call[0]);
+        if (url.endsWith('/automations/a/pause'))
+          return ++pauses === 1 ? Response.json({ status: 'paused' }) : Response.json({}, { status: 500 });
+        if (url.includes('/automations?')) return Response.json(++looks === 1 ? list(a, b) : list(a, { ...b, status: 'paused' }));
+        return answer(...call);
+      });
+      expect(await stop()).toEqual({ stopped: ['b'], failed: ['a'], unsure: null });
+      expect(pauses).toBe(2);
+    });
+
+    it.each([
+      ['Zernio does not answer', () => Response.json({}, { status: 503 })],
+      [
+        'Madison itself fails',
+        () => {
+          throw new Error('no database');
+        },
+      ],
+    ])('is not sure that all are off when it cannot look again after the pauses: %s', async (_name, fails) => {
+      zernio({ 'GET /automations': list(named('a', actsAlone())), ...pausesOf('a') });
+      const answer = globalThis.fetch;
+      let looks = 0;
+      vi.stubGlobal('fetch', async (...call: Parameters<typeof fetch>) =>
+        String(call[0]).includes('/automations?') && ++looks > 1 ? fails() : answer(...call),
+      );
+      expect(await stop()).toEqual({
+        stopped: ['a'],
+        failed: [],
+        unsure: 'Madison could not look again after the pauses: a rule that was turned on in that time can still change your ads.',
+      });
+    });
+
+    it('is not sure that all are off when a rule is turned on again after each pause', async () => {
+      zernio({ 'GET /automations': list(named('a', actsAlone())), ...pausesOf('a') });
+      const answer = globalThis.fetch;
+      vi.stubGlobal('fetch', async (...call: Parameters<typeof fetch>) => {
+        paused.clear();
+        return answer(...call);
+      });
+      expect(await stop()).toEqual({ stopped: [], failed: ['a'], unsure: null });
+      expect(writes()).toHaveLength(3);
+    });
+
+    it('writes one line in the audit log: who stopped the rules, and which rules are off and still on', async () => {
+      zernio({
+        'GET /automations': list(named('a', actsAlone()), named('b', actsAlone())),
+        ...pausesOf('a'),
+        'POST /automations/b/pause': [500, {}],
+      });
+      await stop();
+      expect(h.recordAudit.mock.calls.map(([, entry]) => entry)).toEqual([
+        {
+          workspaceId: google.workspaceId,
+          action: 'rules.stopped',
+          actorUserId: 'u1',
+          detail: { paused: 1, stillOn: 1, ids: { paused: ['a'], stillOn: ['b'] }, sure: true },
+        },
+      ]);
+    });
+
+    it('answers the person also when the audit line cannot be written', async () => {
+      h.recordAudit.mockRejectedValueOnce(new Error('no database'));
+      zernio({ 'GET /automations': list(named('a', actsAlone())), ...pausesOf('a') });
+      expect(await stop()).toEqual({ stopped: ['a'], failed: [], unsure: null });
+    });
+
     it('does not count a rule as stopped without an answer that says it', async () => {
       const ids = ['silent', 'still-on', 'new-status', 'empty', 'refused'];
       zernio({
@@ -1601,17 +1721,20 @@ describe('a rule that changes ads', () => {
         zernio({ 'GET /automations': list(...rules) });
         const answer = globalThis.fetch;
         vi.stubGlobal('fetch', async (...call: Parameters<typeof fetch>) => {
-          if (!String(call[0]).endsWith('/pause')) return answer(...call);
+          const id = /automations\/([^/]+)\/pause$/.exec(String(call[0]))?.[1];
+          if (!id) return answer(...call);
           await new Promise((resolve) => setTimeout(resolve, ms));
-          return pause();
+          const said = pause();
+          if (said.ok) paused.add(id);
+          return said;
         });
       }
       const rules = Array.from({ length: 60 }, (_, index) => named(`r${index}`, actsAlone()));
-      const paused = () => Response.json({ status: 'paused' });
+      const saysPaused = () => Response.json({ status: 'paused' });
 
       it('waits as long as a busy Zernio says, and goes on', async () => {
         let calls = 0;
-        slowPauses(rules, () => (++calls === 3 ? Response.json({}, { status: 429, headers: { 'Retry-After': '20' } }) : paused()));
+        slowPauses(rules, () => (++calls === 3 ? Response.json({}, { status: 429, headers: { 'Retry-After': '20' } }) : saysPaused()));
         const start = Date.now();
         const answer = stop();
         await vi.runAllTimersAsync();
@@ -1632,11 +1755,11 @@ describe('a rule that changes ads', () => {
           ...pausesOf('a', 'b'),
         });
         const answer = globalThis.fetch;
-        let busy = true;
+        const freeAt = Date.now() + Number(seconds ?? 5) * 1000;
         vi.stubGlobal('fetch', async (...call: Parameters<typeof fetch>) => {
           const url = new URL(String(call[0]));
-          if (!busy || !url.pathname.endsWith('/automations') || (url.searchParams.get('cursor') ?? '') !== page) return answer(...call);
-          busy = false;
+          if (Date.now() >= freeAt || !url.pathname.endsWith('/automations') || (url.searchParams.get('cursor') ?? '') !== page)
+            return answer(...call);
           return Response.json({}, { status: 429, headers: seconds ? { 'Retry-After': seconds } : {} });
         });
         const start = Date.now();
@@ -1670,7 +1793,7 @@ describe('a rule that changes ads', () => {
         let waits: number[] = [];
         slowPauses(rules.slice(0, 1), () => {
           waits = timeout.mock.calls.map(([ms]) => ms);
-          return paused();
+          return saysPaused();
         });
         const answer = stop();
         await vi.runAllTimersAsync();
@@ -1681,7 +1804,7 @@ describe('a rule that changes ads', () => {
       });
 
       it('ends in time, and names the rules that it did not come to', async () => {
-        slowPauses(rules, paused, 20_000);
+        slowPauses(rules, saysPaused, 20_000);
         const start = Date.now();
         const answer = stop();
         await vi.runAllTimersAsync();

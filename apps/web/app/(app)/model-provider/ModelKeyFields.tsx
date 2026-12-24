@@ -2,6 +2,7 @@
 
 import { useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
+import { toast } from 'sonner';
 
 import {
   CLOUD_KEY_LABELS,
@@ -18,7 +19,7 @@ import { Label } from '@/components/ui/label';
 import { cn } from '@/libs/utils/cn';
 
 import { CLOUD_KEYS_KEY, saveCloudKey, saveCloudModel, useCloudKeys } from '../settings/cloud-keys-api';
-import { CLOUD_KEY_PLACEHOLDERS, GetKeyLink } from '../settings/CloudKeyField';
+import { CLOUD_KEY_PLACEHOLDERS, GetKeyLink, UNCHECKED } from '../settings/CloudKeyField';
 import { SETUP_KEY } from '../setup/use-setup';
 
 /** The key that was typed in these fields. It is out of the page at once, also when it is refused later. */
@@ -40,7 +41,10 @@ export function useModelKey({ enabled, only = null }: { enabled: boolean; only?:
   const [picked, setPicked] = useState<CloudProvider | null>(null);
   const provider = only ?? picked ?? keys?.model.provider ?? 'claude';
   async function save(key: string) {
-    queryClient.setQueryData(CLOUD_KEYS_KEY, (await saveCloudKey(CLOUD_PROVIDER_KEYS[provider], key)).keys);
+    const saved = await saveCloudKey(CLOUD_PROVIDER_KEYS[provider], key);
+    queryClient.setQueryData(CLOUD_KEYS_KEY, saved.keys);
+    // The panel closes a moment after the save, so its own text would be gone.
+    if (!saved.checked) toast(UNCHECKED, { duration: 10_000 });
     if (!only && keys?.model.provider !== provider)
       queryClient.setQueryData(CLOUD_KEYS_KEY, await saveCloudModel({ provider, model: null }));
     void queryClient.invalidateQueries({ queryKey: SETUP_KEY });

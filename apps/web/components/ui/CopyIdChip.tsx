@@ -108,7 +108,7 @@ export default function CopyIdChip({
       <button type="button" onClick={onClick} title={`Click to copy ${id}`} className="group/copyid inline-flex min-w-0 max-w-full rounded-sm transition-opacity active:opacity-70 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1 focus-visible:ring-offset-background">
         {/* The classic look sizes no icon in a Badge: keep the copy icon text-sized, with a gap before the label (look-v2 already does). */}
         <Badge variant="outline" className={cn("min-w-0 max-w-full gap-1.5 font-mono transition-colors group-hover/copyid:text-foreground [&_svg]:size-3.5 look-v2:[&_svg]:size-4 [&_svg]:shrink-0 look-v2:gap-0.5", className)}>
-          {copied ? <SquareCheck aria-hidden className="text-success" /> : <Copy aria-hidden />}
+          {copied ? <SquareCheck aria-hidden className="text-foreground" /> : <Copy aria-hidden />}
           {label && <span className="mr-1 shrink-0 font-sans text-muted-foreground">{label}</span>}
           <span className="min-w-0 truncate">{inlineDisplay ?? display}</span>
         </Badge>
@@ -127,7 +127,7 @@ export default function CopyIdChip({
       >
         <span className="min-w-0 truncate">{inlineDisplay ?? id}</span>
         {copied ? (
-          <SquareCheck aria-hidden className="size-3.5 look-v2:size-4 shrink-0 text-success" />
+          <SquareCheck aria-hidden className="size-3.5 look-v2:size-4 shrink-0 text-foreground" />
         ) : (
           <Copy aria-hidden className={cn("size-3.5 look-v2:size-4 shrink-0 text-muted-foreground", !showCopyIcon && "opacity-0 transition-opacity group-hover/copyid:opacity-100 max-sm:opacity-100 [@media(hover:none)]:opacity-100")} />
         )}
@@ -145,7 +145,7 @@ export default function CopyIdChip({
       {label && <span className="shrink-0 text-muted-foreground/70">{label}</span>}
       <span className="min-w-0 truncate">{display}</span>
       {copied ? (
-        <SquareCheck className="size-3 shrink-0 look-v2:size-4 text-success" />
+        <SquareCheck className="size-3 shrink-0 look-v2:size-4 text-foreground" />
       ) : (
         <Copy className="size-3 shrink-0 look-v2:size-4 opacity-70" />
       )}

@@ -40,6 +40,7 @@ import { isMissingTable } from '@madison/core/madison/repositories/own-rules.rep
 import { followedAgain, listRuleFollows, type RuleFollow } from '@madison/core/madison/repositories/rule-follows.repository';
 import { saveSnapshot } from '@madison/core/madison/repositories/snapshots.repository';
 import { pruneHistory } from '@madison/core/madison/repositories/retention.repository';
+import { SweepOverError, type SweepTurn, takeSweepTurn, whileSweepRuns } from '@madison/core/madison/repositories/sweep-turns.repository';
 import { upsertScorecards } from '@madison/core/madison/repositories/scorecards.repository';
 import { findState, saveState } from '@madison/core/madison/repositories/state.repository';
 import { saveSweepResults, type ChangesRead } from '@madison/core/madison/repositories/sweep-results.repository';
@@ -87,6 +88,10 @@ export interface SweepOutcome {
   hourlyNumbers?: true;
   /** The checks that cannot run until a person sets them up. */
   notSetUp?: CheckKey[];
+  /** With `skipped`: a sweep of the kind ended meanwhile, so the message of this one has nothing left to do. */
+  ended?: true;
+  /** With `skipped`: the message lost its process too often (`takeSweepTurn`), so it must not come again. */
+  gaveUp?: true;
   error?: string;
 }
 
@@ -374,6 +379,7 @@ export async function runSweep({
   requestJob,
   classifier,
   readBrainFile,
+  turn,
 }: {
   kind: SweepKind;
   trigger: SweepTrigger;
@@ -390,14 +396,13 @@ export async function runSweep({
   requestJob?: (request: JobRequest) => Promise<void>;
   classifier?: ClassifierTransport;
   readBrainFile?: ReadBrainFile;
+  /** The queue message of the sweep, where several run at the same time (cloud/consume.ts). Absent: only the lock of the kind. */
+  turn?: SweepTurn;
 }): Promise<SweepOutcome> {
   const { workspaceId, customerId } = config;
-  const abandoned = await markAbandonedSweeps(db, {
-    workspaceId,
-    customerId,
-    olderThan: new Date(now.getTime() - config.staleRunningSweepMs),
-    now,
-  });
+  const olderThan = new Date(now.getTime() - config.staleRunningSweepMs);
+  const taken = turn && (await takeSweepTurn(db, { workspaceId, customerId, kind, trigger, now, olderThan, turn }));
+  const abandoned = taken ? taken.died : await markAbandonedSweeps(db, { workspaceId, customerId, olderThan, now });
   for (const sweep of abandoned) {
     const error = storedCheckError({
       where: `check ${sweep.id} (${sweep.kind}) never finished`,
@@ -414,15 +419,25 @@ export async function runSweep({
       at: now,
     });
   }
+  if (taken?.state === 'gave-up') return { sweepId: null, status: 'skipped', counts: null, gaveUp: true };
+  if (taken?.state === 'ended') return { sweepId: null, status: 'skipped', counts: null, ended: true };
+  if (taken?.state === 'busy') {
+    logger.info('Sweep waits: another one runs on the ad account', { kind, runningSweepId: taken.runningId });
+    return { sweepId: taken.runningId, status: 'skipped', counts: null };
+  }
   // The insert is the lock: it returns no id while a sweep of this kind on this account runs.
-  const sweepId = await insertRunningSweep(db, { workspaceId, kind, trigger, customerId, startedAt: now });
+  const sweepId = taken?.sweepId ?? (await insertRunningSweep(db, { workspaceId, kind, trigger, customerId, startedAt: now }));
   if (!sweepId) {
     const running = await findRunningSweep(db, { workspaceId, kind, customerId });
     logger.warn('Sweep skipped: another one is running', { kind, runningSweepId: running?.id ?? null });
     return { sweepId: running?.id ?? null, status: 'skipped', counts: null };
   }
-  const { outcome, requests } = await execute({
+  // All that a sweep stores: in its turn it is one transaction, and only while the sweep still has its row.
+  const store: StoreSweep = turn ? (write) => whileSweepRuns(db, { workspaceId, sweepId }, write) : (write) => write(db);
+  const ended = await execute({
     sweepId,
+    store,
+    dueSince: turn?.since,
     kind,
     now,
     config,
@@ -435,26 +450,31 @@ export async function runSweep({
     sleep,
     classifier,
     readBrainFile,
-  }).catch(async (error: unknown) => {
-    // Its row goes with the workspace.
-    if (isWorkspaceDeleted(error)) throw error;
-    const message = storedCheckError({
-      where: `check ${sweepId} (${kind}) failed`,
-      error,
-      log: (line) => logger.error(line, { kind, sweepId }),
+  })
+    .catch(async (error: unknown) => {
+      // Its row goes with the workspace. And a sweep that has no row any more has no failure to tell.
+      if (isWorkspaceDeleted(error) || error instanceof SweepOverError) throw error;
+      const message = storedCheckError({
+        where: `check ${sweepId} (${kind}) failed`,
+        error,
+        log: (line) => logger.error(line, { kind, sweepId }),
+      });
+      await store(async (tx) => {
+        const failed = { status: 'failed' as const, error: message };
+        await finishSweep(tx, { workspaceId, sweepId, finishedAt: new Date(), summary: null, report: null, ...failed });
+        await recordRunFailure(tx, { workspaceId, customerId, sweepId, kind, at: new Date(), ...failed });
+      });
+      return { outcome: { sweepId, status: 'failed' as const, counts: null, error: message }, requests: [] };
+    })
+    .catch((error: unknown) => {
+      if (!(error instanceof SweepOverError)) throw error;
+      return null;
     });
-    await finishSweep(db, {
-      workspaceId,
-      sweepId,
-      status: 'failed',
-      finishedAt: new Date(),
-      summary: null,
-      report: null,
-      error: message,
-    });
-    await recordRunFailure(db, { workspaceId, customerId, sweepId, kind, status: 'failed', error: message, at: new Date() });
-    return { outcome: { sweepId, status: 'failed' as const, counts: null, error: message }, requests: [] };
-  });
+  if (!ended) {
+    logger.warn('Sweep stopped: its row is closed. It stores nothing more', { kind, sweepId });
+    return { sweepId, status: 'skipped', counts: null };
+  }
+  const { outcome, requests } = ended;
   if (outcome.status === 'checks-not-set-up')
     logger.warn('Sweep finished, but not every check is set up: run pnpm sync-rules --apply', { kind, customerId, ...outcome });
   else if (outcome.status !== 'failed') logger.info('Sweep finished', { kind, customerId, ...outcome });
@@ -462,6 +482,12 @@ export async function runSweep({
     if (kind === 'hourly' && requests.length === 0) logger.info('No triage needed', { sweepId });
     for (const request of requests) await handOffJob({ request, requestJob, logger });
   }
+  // Last, because it can take long the first time: the review has started, and old rows are not a reason to lose the results.
+  if (kind === 'daily' && outcome.status !== 'failed')
+    await pruneHistory(db, { workspaceId, customerId, now, retention: config.retention }).then(
+      (pruned) => logger.info('History pruned', pruned),
+      (cause: unknown) => logger.warn('History not pruned', { error: cause instanceof Error ? cause.message : String(cause) }),
+    );
   return outcome;
 }
 
@@ -493,11 +519,10 @@ async function hourlyTriage(
 ): Promise<TriageDecision> {
   const { workspaceId, customerId } = config;
   const since = new Date(now.getTime() - config.triage.staleAfterMs);
-  const [live, changed, jobs] = await Promise.all([
-    listLiveFindings(db, { workspaceId, customerId }),
-    listSweepFindingChanges(db, { workspaceId, sweepId, customerId }),
-    listRecentJobs(db, { workspaceId, customerId, since, limit: TRIAGE_JOBS_READ, kind: 'hourly-triage' }),
-  ]);
+  // One after the other: they share the connection of the transaction that stores the sweep.
+  const live = await listLiveFindings(db, { workspaceId, customerId });
+  const changed = await listSweepFindingChanges(db, { workspaceId, sweepId, customerId });
+  const jobs = await listRecentJobs(db, { workspaceId, customerId, since, limit: TRIAGE_JOBS_READ, kind: 'hourly-triage' });
   const choice = { live: live.filter((finding) => finding.checkKey !== CHANGE_CHECK_KEY), changed, jobs, now, config };
   const decision = decideTriage(choice);
   // Only an account with so many problems needs to know it.
@@ -575,8 +600,13 @@ async function ruleFollowsForSweep({
   });
 }
 
+const HOUR_MS = 3_600_000;
+type StoreSweep = <T>(write: (tx: MadisonDb) => Promise<T>) => Promise<T>;
+
 async function execute({
   sweepId,
+  store,
+  dueSince,
   kind,
   now,
   config: settings,
@@ -591,6 +621,9 @@ async function execute({
   readBrainFile,
 }: {
   sweepId: string;
+  store: StoreSweep;
+  /** The start of the hour that its queue message is of. */
+  dueSince: Date | undefined;
   kind: SweepKind;
   now: Date;
   config: MadisonConfig;
@@ -605,7 +638,10 @@ async function execute({
   readBrainFile: ReadBrainFile | undefined;
 }): Promise<{ outcome: SweepOutcome; requests: JobRequest[] }> {
   const { workspaceId, customerId } = settings;
-  const clock = accountClock({ now, timeZone: settings.timeZone });
+  // A daily or weekly sweep of the queue can wait for hours. It keeps the day of its own hour, so that a wait over midnight does not leave
+  // out a day and count another one twice.
+  const lastOfHour = dueSince && kind !== 'hourly' ? dueSince.getTime() + HOUR_MS - 1 : Infinity;
+  const clock = accountClock({ now: new Date(Math.min(now.getTime(), lastOfHour)), timeZone: settings.timeZone });
   const [state, live, resolved, follows] = await Promise.all([
     findState(db, { workspaceId, customerId }),
     listLiveFindings(db, { workspaceId, customerId }),
@@ -641,8 +677,11 @@ async function execute({
   const parked = attempted.length > 0 && attempted.every((r) => r?.status === 'failed');
   if (inputs.campaigns?.timeZone) logger.info('Account time zone', { reported: inputs.campaigns.timeZone, configured: config.timeZone });
 
-  const staffChanged = await recentStaffChangedCampaignIds(db, { kind, config, now, events: inputs['change-events'] ?? [] });
-  const goalChangedAt = await recentGoalChanges(db, { kind, now, events: inputs['change-events'] ?? [], config });
+  const events = inputs['change-events'] ?? [];
+  const [staffChanged, goalChangedAt] = await Promise.all([
+    recentStaffChangedCampaignIds(db, { kind, config, now, events }),
+    recentGoalChanges(db, { kind, now, events, config }),
+  ]);
   const searchIntents = await readSearchIntents(db, { kind, sweepId, inputs, config, clock, classifier, stop });
   const missing = missingRulesOf({ kind, config, rules: inputs['rule-checks'] });
   // A rule that is there and turned off is another thing: a person can turn it on.
@@ -679,24 +718,7 @@ async function execute({
     pending,
     confirmChecks: confirmChecksOf(config),
   });
-  await saveSweepResults(db, {
-    workspaceId,
-    plan,
-    changes: kind === 'hourly' ? changesRead({ events: inputs['change-events'] ?? [], readFrom: carriedCursor, now, config }) : null,
-    sweepId,
-    customerId,
-    now,
-  });
-  await storeScorecards(db, { kind, inputs, config, clock });
   const audit = draftKeywordAudit({ kind, sweepId, inputs, intents: searchIntents, config, clock });
-  const auditId = audit ? await replaceAudit(db, audit) : null;
-  if (kind === 'daily')
-    logger.info('History pruned', await pruneHistory(db, { workspaceId, customerId, now, retention: config.retention }));
-  if (kind === 'hourly' && inputs.campaigns) {
-    await saveSnapshot(db, { workspaceId, customerId, takenAt: now, payload: { campaigns: inputs.campaigns.campaigns } });
-  }
-  if (!samePending(pending, plan.pending)) await saveState(db, { workspaceId, customerId, state: { pendingFindings: plan.pending } });
-
   const skipReasons = skipReasonsOf({ detection, results });
   const summary: SweepSummary = {
     checks: Object.fromEntries([...detection.ran.map((k) => [k, 'ran']), ...detection.skipped.map((k) => [k, 'skipped'])]),
@@ -707,9 +729,25 @@ async function execute({
   const report = kind === 'hourly' ? null : buildReport({ kind, today: clock.date, config });
   const status = parked ? 'parked' : 'ok';
   const error = parked ? NOTHING_READ : null;
-  await finishSweep(db, { workspaceId, sweepId, status, finishedAt: new Date(), summary, report, error });
-  if (parked) await recordRunFailure(db, { workspaceId, customerId, sweepId, kind, status: 'parked', error, at: new Date() });
-  const requests = parked ? [] : await jobRequestsOf(db, { sweepId, kind, clock, now, config, auditId });
+  const requests = await store(async (tx) => {
+    await saveSweepResults(tx, {
+      workspaceId,
+      plan,
+      changes: kind === 'hourly' ? changesRead({ events: inputs['change-events'] ?? [], readFrom: carriedCursor, now, config }) : null,
+      sweepId,
+      customerId,
+      now,
+    });
+    await storeScorecards(tx, { kind, inputs, config, clock });
+    const auditId = audit ? await replaceAudit(tx, audit) : null;
+    if (kind === 'hourly' && inputs.campaigns)
+      await saveSnapshot(tx, { workspaceId, customerId, takenAt: now, payload: { campaigns: inputs.campaigns.campaigns } });
+    if (!samePending(pending, plan.pending)) await saveState(tx, { workspaceId, customerId, state: { pendingFindings: plan.pending } });
+    await finishSweep(tx, { workspaceId, sweepId, status, finishedAt: new Date(), summary, report, error });
+    if (parked) await recordRunFailure(tx, { workspaceId, customerId, sweepId, kind, status: 'parked', error, at: new Date() });
+    // In the same step: with results that are stored and a review that nobody knows of, a problem that is said only once would be lost.
+    return parked ? [] : jobRequestsOf(tx, { sweepId, kind, clock, now, config, auditId });
+  });
   const notSetUp = detection.skipped.filter((key) => skipReasons[key] === 'rule-missing');
   const outcome: SweepOutcome =
     !parked && notSetUp.length > 0

@@ -222,6 +222,28 @@ function refusalOf({ messages = [] }) {
   return asked ? JSON.parse(Buffer.from(asked, 'base64').toString('utf8')) : null;
 }
 
+/**
+ * A build of the brain in the hosted Madison that the provider refuses, by the page of the brand: `/refused-key`, `/no-credit`, and
+ * `/no-credit-later` once the first file is written. The next message of the build ("Try again") is answered; `/no-credit-then-feature`
+ * refuses that one too, for another reason, and answers the one after it.
+ */
+const BRAIN_REFUSALS = {
+  'refused-key': [401, 'authentication_error', 'invalid x-api-key'],
+  'no-credit': [400, 'invalid_request_error', 'Your credit balance is too low to access the Anthropic API.'],
+  feature: [400, 'invalid_request_error', 'The requested features are not available for HIPAA-configured organizations: code_execution.'],
+};
+function brainRefusal({ messages = [], tools = [] }) {
+  const texts = messages.flatMap(blocksOf).map((block) => (block.type === 'text' ? (block.text ?? '') : ''));
+  const site = texts.map((text) => BRAIN_SITE.exec(text)?.[1]).find(Boolean);
+  const [, name, when] = /\/(refused-key|no-credit)(-later|-then-feature)?$/.exec(site ?? '') ?? [];
+  const again = texts.filter((text) => text.includes('stopped before its end')).length;
+  if (!name || tools.length === 0 || again > (when === '-then-feature' ? 1 : 0)) return null;
+  const wrote = messages.flatMap(blocksOf).some((block) => block.type === 'tool_use' && block.name === 'Write');
+  if (when === '-later' && !wrote) return null;
+  const [status, type, message] = BRAIN_REFUSALS[again > 0 ? 'feature' : name];
+  return { status, body: { type: 'error', error: { type, message } } };
+}
+
 /** The content block the model "writes" for a request. Claude Code can add messages of its own after the person's. */
 function reply({ messages = [], tools = [], system }) {
   const brain = process.env.CLOUD === '1' ? cloudBrainStep({ messages, tools, system }) : brainStep({ messages, tools });
@@ -291,7 +313,7 @@ const server = createServer(async (request, response) => {
     return json(401, { type: 'error', error: { type: 'authentication_error', message: 'invalid x-api-key' } });
 
   const input = JSON.parse(body);
-  const refusal = refusalOf(input);
+  const refusal = refusalOf(input) ?? brainRefusal(input);
   if (refusal) return json(refusal.status, refusal.body);
   const wait = (input.messages ?? [])
     .slice(-1)

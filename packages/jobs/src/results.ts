@@ -181,17 +181,40 @@ export const JOB_KINDS: Record<string, JobKind> = {
 
 const SIZE_KEYWORDS = new Set(['minLength', 'maxLength', 'minimum', 'maximum', 'minItems', 'maxItems', 'pattern'])
 
+const jsonType = (value: unknown) => (value === null ? 'null' : typeof value)
+
+/** The JSON type of the values of an `enum`: a list when they have more than one. */
+function typeOfValues(values: unknown[]): string | string[] {
+  const types = [...new Set(values.map(jsonType))]
+  return types.length === 1 ? types[0]! : types
+}
+
+/** What can only be null, as a value that can be a text too: OpenAI's guide shows null beside another type, never alone. */
+const ALWAYS_NULL = { anyOf: [{ type: 'null' }, { type: 'string' }], description: 'Always null.' }
+const isNull = (schema: unknown) => (schema as { type?: unknown } | null)?.type === 'null'
+
 /**
  * The schema as the structured-output API accepts it: a deep copy without the size and pattern keywords
- * it rejects. Ajv validates the full schema afterwards (`checkJobResult`), so nothing is lost.
+ * it rejects. OpenAI asks for a `type` beside the values of an `enum`, and `const` is not in its list of supported types:
+ * a fixed value goes out as an `enum` of one. Ajv validates the full schema afterwards (`checkJobResult`), so nothing is lost.
  */
 export function forModel<T>(schema: T): T {
   if (Array.isArray(schema)) return schema.map(forModel) as T
   if (schema === null || typeof schema !== 'object') return schema
+  if (isNull(schema)) return structuredClone(ALWAYS_NULL) as T
   const out: Record<string, unknown> = {}
+  const { const: only, enum: listed, type } = schema as { const?: unknown; enum?: unknown; type?: unknown }
+  // An object here is a property with that name, not the word of a schema.
+  const fixed = only !== undefined && (only === null || typeof only !== 'object')
+  const values = fixed ? [only] : Array.isArray(listed) ? listed : null
+  if (values && type === undefined) out.type = typeOfValues(values)
   for (const [key, value] of Object.entries(schema)) {
     if (SIZE_KEYWORDS.has(key)) continue
-    out[key] = forModel(value)
+    if (key === 'const' && fixed) out.enum = values
+    // In a union, null stands beside another type.
+    else if ((key === 'anyOf' || key === 'oneOf') && Array.isArray(value))
+      out[key] = value.map((branch) => (isNull(branch) ? { ...branch } : forModel(branch)))
+    else out[key] = forModel(value)
   }
   // The limits still reach the model as words, so it writes to them instead of finding out from Ajv.
   const { maxLength, maxItems } = schema as { maxLength?: number; maxItems?: number }
@@ -232,6 +255,10 @@ function fit(schema: Node, value: unknown, path: string, trimmed: string[]): unk
     const branch = branchOf(schema.anyOf, value)
     return branch ? fit(branch, value, path, trimmed) : value
   }
+  if (schema.type === 'null' && value !== null) {
+    trimmed.push(`${path || '/'} (only null)`)
+    return null
+  }
   if (typeof value === 'string' && schema.maxLength !== undefined && value.length > schema.maxLength) {
     trimmed.push(`${path || '/'} (${value.length} > ${schema.maxLength} chars)`)
     return clip(value, schema.maxLength)
@@ -253,8 +280,9 @@ function fit(schema: Node, value: unknown, path: string, trimmed: string[]): unk
 }
 
 /**
- * The model cannot be held to the size limits (see `forModel`), so text over a limit is clipped and lists over a limit are
- * cut before Ajv checks the result: a review is not thrown away over one long line. Returns what was trimmed, for the log.
+ * The model cannot be held to the size limits (see `forModel`), so text over a limit is clipped, lists over a limit are
+ * cut and a value that can only be null is made null, before Ajv checks the result: a review is not thrown away over one
+ * long line. Returns what was trimmed, for the log.
  */
 export function fitJobResult(kind: string, result: unknown): { result: unknown; trimmed: string[] } {
   const def = JOB_KINDS[kind]

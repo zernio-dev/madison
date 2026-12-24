@@ -29,5 +29,6 @@ test('npm packs the program and its page, and not the text for developers', () =
   assert.equal(run.status, 0, run.stderr)
   const packed = JSON.parse(run.stdout)[0].files.map((file) => file.path)
   const src = readdirSync(join(cli, 'src')).map((name) => `src/${name}`)
-  assert.deepEqual(packed.sort(), ['README.md', 'bin.mjs', 'package.json', ...src].sort())
+  // A pack on this computer leaves the license here (release-files.mjs), and npm takes it by itself.
+  assert.deepEqual(packed.filter((path) => path !== 'LICENSE').sort(), ['README.md', 'bin.mjs', 'package.json', ...src].sort())
 })

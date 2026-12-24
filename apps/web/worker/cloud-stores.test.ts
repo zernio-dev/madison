@@ -72,6 +72,26 @@ describe('workspaceStorageCaps', () => {
     expect(await workspaceStorageCaps.deleted!('w1')).toBe(false);
     h.loadWorkspaceLimits.mockResolvedValue({ status: 'deleting', caps: { storageMb: 50, fileMb: 2 }, overrides: {} });
     expect(await workspaceStorageCaps.deleted!('w1')).toBe(true);
+    h.loadWorkspaceLimits.mockResolvedValue({ status: 'suspended', caps: { storageMb: 50, fileMb: 2 }, overrides: {} });
+    const suspended = { status: 403, message: expect.stringMatching(/^This workspace is suspended/) };
+    await expect(workspaceStorageCaps.maxFileBytes('w1')).rejects.toMatchObject(suspended);
+    // Its files stay readable, with the page of the storage, and may be deleted. A new one is refused.
+    const bucket = new FakeR2();
+    bucket.seed('ws/w1/brain/knowledge/a.md', 'a');
+    const store = new R2BrainStore({ bucket, workspaceId: 'w1', caps: workspaceStorageCaps });
+    expect(await store.storage()).toMatchObject({ files: 1, maxBytes: 50 * 1024 * 1024 });
+    const etag = (await store.list()).get('knowledge/a.md')!.etag;
+    const change = { author: 'a@example.org', subject: 'x', source: 'chat' as const };
+    const added = {
+      ...change,
+      writes: [{ path: 'knowledge/b.md', data: new TextEncoder().encode('b') }],
+      deletes: [],
+      base: { 'knowledge/b.md': null },
+    };
+    await expect(store.publish(added)).rejects.toMatchObject(suspended);
+    await store.publish({ ...change, writes: [], deletes: ['knowledge/a.md'], base: { 'knowledge/a.md': etag } });
+    expect((await store.list()).size).toBe(0);
+    expect(await workspaceStorageCaps.deleted!('w1')).toBe(false);
     h.loadWorkspaceLimits.mockResolvedValue(null);
     await expect(workspaceStorageCaps.maxBytes('w1')).rejects.toMatchObject({ status: 403 });
   });

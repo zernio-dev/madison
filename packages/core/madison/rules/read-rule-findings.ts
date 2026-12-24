@@ -12,6 +12,7 @@ import {
   readsHourlyWindow,
   rulesPerCheck,
   ruleSaysOf,
+  SPEND_PACE_UNDER,
   SPEND_PACE_WINDOW,
   ZERO_DELIVERY_DAY_WINDOW,
   ZERO_DELIVERY_HOURS,
@@ -53,12 +54,12 @@ const minutesOf = (time: string) => Number(time.slice(0, 2)) * 60 + Number(time.
 
 /**
  * The account day a daily rule last came due: today once its time has passed, yesterday before it. The time is the rule's own in
- * Zernio, because a person may have changed it there.
+ * Zernio, because a person may have changed it there. From now, not from the day of the sweep: one that waited over midnight has the day before.
  */
-function dueDayOf({ state, context: { now, clock, config } }: { state: RuleCheckState; context: DetectorContext }): string {
-  const time = accountDateTime({ now, timeZone: config.timeZone }).slice(11, 16);
-  const due = minutesOf(time) >= minutesOf(state.runsAt ?? config.rulesRunAt) + RUN_TAKES_MINUTES;
-  return due ? clock.date : shiftDate(clock.date, -1);
+function dueDayOf({ state, context: { now, config } }: { state: RuleCheckState; context: DetectorContext }): string {
+  const at = accountDateTime({ now, timeZone: config.timeZone });
+  const due = minutesOf(at.slice(11, 16)) >= minutesOf(state.runsAt ?? config.rulesRunAt) + RUN_TAKES_MINUTES;
+  return due ? at.slice(0, 10) : shiftDate(at.slice(0, 10), -1);
 }
 
 /** A daily or weekly rule (both run each day) is current only when it ran on the day it last came due: an older run judged other days. */
@@ -67,8 +68,15 @@ function isStale({ state, lastRun, context }: { state: RuleCheckState; lastRun: 
   return context.now.getTime() - Date.parse(lastRun.ranAt) > FRESH_HOURLY_RUN_MS;
 }
 
+/** A new rule runs for the first time within its hour, and a daily one within its day. */
+function waitsForFirstRun({ checkKey, lastRun, madeAt }: RuleCheckState, now: Date): boolean {
+  if (lastRun !== null || !madeAt) return false;
+  return now.getTime() - Date.parse(madeAt) < (RULE_CHECK_KIND[checkKey] === 'hourly' ? FRESH_HOURLY_RUN_MS : 24 * HOUR_MS);
+}
+
 function runSkipReason({ state, context }: { state: RuleCheckState; context: DetectorContext }): RuleSkipReason | null {
   const { lastRun } = state;
+  if (waitsForFirstRun(state, context.now)) return 'first-run';
   if (lastRun?.outcome === 'failed') return 'run-failed';
   return lastRun === null || isStale({ state, lastRun, context }) ? 'run-stale' : null;
 }
@@ -97,7 +105,7 @@ function gapReasonOf({
   return states.length === 0 ? 'not-available' : null;
 }
 
-const SKIP_REASON_ORDER: RuleSkipReason[] = ['run-failed', 'run-stale'];
+const SKIP_REASON_ORDER: RuleSkipReason[] = ['run-failed', 'run-stale', 'first-run'];
 
 function skipReasonOf({
   checkKey,
@@ -377,9 +385,9 @@ function onePerKey(findings: DetectedFinding[]): DetectedFinding[] {
   return [...byKey.values()];
 }
 
-// Budget-limited goes last: it reads the CPC findings of the same run.
-const judgedInOrder = (checks: readonly RuleCheckKey[]) =>
-  [...checks].sort((a, b) => Number(a === 'budget-limited') - Number(b === 'budget-limited'));
+// These read the findings of the checks before them: a pace the campaigns that stopped, and budget-limited the prices.
+const JUDGED_LAST: readonly RuleCheckKey[] = ['spend-pace', 'budget-limited'];
+const judgedInOrder = (checks: readonly RuleCheckKey[]) => [...checks].sort((a, b) => JUDGED_LAST.indexOf(a) - JUDGED_LAST.indexOf(b));
 
 // The hourly rule a campaign moves to opens its own alert on its second match: until then the alert left behind holds the finding.
 const HANDOVER_MS = 3 * HOUR_MS;
@@ -416,19 +424,24 @@ function findingsOfState({
 }
 
 /**
- * A campaign that stopped also spends less than usual: that is one problem. While the check of the impressions tells it, the pace opens
- * no second one. One that was open before stays until its own rule closes it, and a pace that is still slow when the impressions are back
- * opens then. An alert without a match opens nothing itself, so it holds nothing back.
+ * A campaign that stopped also spends less than usual: that is one problem. While the check of the impressions tells it, the slower pace
+ * tells nothing, and one that was open before closes. A pace that is still slow when the impressions are back opens then. An alert of the
+ * impressions without a match takes nothing away, and a rule of the pace that a person changed always tells what it finds.
  */
-function onePerStop(findings: DetectedFinding[]): DetectedFinding[] {
+function onePerStop({
+  found,
+  states,
+  before,
+}: {
+  found: DetectedFinding[];
+  states: RuleCheckState[];
+  before: DetectedFinding[];
+}): DetectedFinding[] {
+  const slower = new Set(states.flatMap(({ variant, asMade, ruleId }) => (variant === SPEND_PACE_UNDER && asMade ? [ruleId] : [])));
   const stopped = new Set(
-    findings.flatMap(({ checkKey, strength, scope }) => (checkKey === 'zero-delivery' && strength === 'open' ? [scope.campaignId] : [])),
+    before.flatMap(({ checkKey, strength, scope }) => (checkKey === 'zero-delivery' && strength === 'open' ? [scope.campaignId] : [])),
   );
-  return findings.map((finding) => {
-    const { ratio, overBudget } = finding.evidence;
-    const isSlower = finding.checkKey === 'spend-pace' && typeof ratio === 'number' && ratio < 1 && overBudget !== true;
-    return isSlower && stopped.has(finding.scope.campaignId) ? { ...finding, strength: 'hold' } : finding;
-  });
+  return found.filter(({ evidence, scope }) => !(slower.has(String(evidence.ruleId)) && stopped.has(scope.campaignId)));
 }
 
 export interface RuleFindings {
@@ -461,12 +474,13 @@ export function readRuleFindings({
       result.skipReasons[checkKey] = skipReason;
       continue;
     }
-    const findings = onePerKey(states.flatMap((state) => findingsOfState({ state, inputs, context })));
+    const found = states.flatMap((state) => findingsOfState({ state, inputs, context }));
+    const findings = onePerKey(checkKey === 'spend-pace' ? onePerStop({ found, states, before: result.findings }) : found);
     const pricedOut = new Set([...(context.pricedOutCampaignIds ?? []), ...pricedOutCampaignIds(result.findings)]);
     result.findings.push(
       ...(checkKey === 'budget-limited' ? findings.map((finding) => judgeBudgetLimited({ finding, pricedOut })) : findings),
     );
     result.ran.push(checkKey);
   }
-  return { ...result, findings: onePerStop(result.findings) };
+  return result;
 }

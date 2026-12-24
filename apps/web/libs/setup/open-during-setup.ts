@@ -28,6 +28,7 @@ const OPEN_DURING_SETUP: ReadonlySet<string> = new Set([
   'settings/model',
   // The brain.
   'setup/brain',
+  'setup/brain/again',
   'brain/import',
   // The starter alerts, and "New rule" under them.
   'rules/suggestions/decide',

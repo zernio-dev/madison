@@ -1,7 +1,7 @@
 import { expect, type Page, test } from '@playwright/test';
 
 import { fake, usual } from '../lib/fake';
-import { chooseAdAccount, modelBar, modelPanel } from '../lib/flow';
+import { adsRow, chooseAdAccount, modelBar, modelPanel } from '../lib/flow';
 import { fakeTurnstile, type Person, signInWithGoogle } from '../lib/google';
 import { ANSWERS, KEYS } from '../lib/provider-keys';
 import { shot } from '../lib/ui';
@@ -21,6 +21,8 @@ const WRONG = KEYS.anthropic.replace('onboarding', 'wrong');
 let inviteLink = '';
 
 const box = (page: Page) => page.getByRole('textbox', { name: 'Message Madison' });
+/** Over the box after the panel was closed. */
+const wayBack = (page: Page) => page.getByRole('region', { name: 'No model' });
 const chats = () => sql(`SELECT count(*) FROM madison_chat_sessions WHERE workspace_id = '${workspaceOf(LENA)}'`);
 
 test.beforeAll(async () => {
@@ -38,6 +40,7 @@ test('with no model the app is open: one grey bar over Monitoring, and nothing s
   inviteLink = await invite(page, FINN);
   await page.goto('/ad-accounts');
   await chooseAdAccount(page, 'Google Ads', /Example Shop/);
+  await expect(adsRow(page, 'Google Ads')).toContainText('1234567890', { timeout: 60_000 });
   await page.goto('/');
   await expect(modelBar(page)).toBeVisible({ timeout: 60_000 });
   await expect(page.getByRole('button', { name: 'Choose a model' })).toHaveCount(1);
@@ -60,6 +63,10 @@ test('a member reads who adds the key, and has nothing to press', async ({ page 
   await expect(modelPanel(page)).toBeVisible({ timeout: 60_000 });
   await expect(modelPanel(page).getByLabel('Anthropic API key')).toHaveCount(0);
   await shot(page, 'member-panel');
+  await page.keyboard.press('Escape');
+  await expect(wayBack(page)).toContainText('Madison needs an AI key to answer.');
+  await expect(wayBack(page).getByRole('button')).toHaveCount(0);
+  await shot(page, 'member-way-back');
   expect(chats()).toBe('0');
 });
 
@@ -78,8 +85,9 @@ test('the first message waits for a key that works, and goes once', async ({ pag
   await expect(panel).toHaveCount(0);
   await expect(box(page)).toHaveText(QUESTION);
   expect(chats()).toBe('0');
+  await shot(page, 'way-back');
 
-  await page.getByRole('button', { name: 'Send' }).click();
+  await wayBack(page).getByRole('button', { name: 'Add AI key' }).click();
   await panel.getByLabel('Anthropic API key').fill(WRONG);
   await panel.getByRole('button', { name: 'Save', exact: true }).click();
   await expect(panel.getByRole('alert')).toBeVisible({ timeout: 60_000 });
@@ -89,6 +97,7 @@ test('the first message waits for a key that works, and goes once', async ({ pag
   await panel.getByLabel('Anthropic API key').fill(KEYS.anthropic);
   await panel.getByRole('button', { name: 'Save', exact: true }).click();
   await expect(panel).toHaveCount(0, { timeout: 60_000 });
+  await expect(wayBack(page)).toHaveCount(0);
   await expect(page.locator('#app-content').getByText(ANSWERS.claude).first()).toBeVisible({ timeout: 150_000 });
   await expect(box(page)).toHaveText('');
   expect(chats()).toBe('1');

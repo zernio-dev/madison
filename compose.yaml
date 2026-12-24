@@ -17,7 +17,7 @@
 name: madison
 
 x-app: &app
-  image: ghcr.io/zernio-dev/madison-web:${MADISON_VERSION:-0.1.4}
+  image: ghcr.io/zernio-dev/madison-web:${MADISON_VERSION:-0.1.5}
   restart: unless-stopped
   networks: [app, database]
   volumes:
@@ -30,7 +30,7 @@ x-app: &app
         # A missing folder stops the start, in place of an empty one that Docker makes.
         create_host_path: false
 
-x-agent-image: &agent-image ghcr.io/zernio-dev/madison-agent:${MADISON_VERSION:-0.1.4}
+x-agent-image: &agent-image ghcr.io/zernio-dev/madison-agent:${MADISON_VERSION:-0.1.5}
 
 x-app-environment: &app-environment
   DATABASE_URL: postgres://madison:${MADISON_POSTGRES_PASSWORD:?Run scripts/setup first}@postgres:5432/madison
@@ -176,6 +176,8 @@ services:
     # stay are for sudo, which starts Claude Code and the agent's commands as users of their own (infra/docker/sudoers).
     cap_drop: [ALL]
     cap_add: [SETUID, SETGID]
+    # Threads count too. Far above what the chats of an install use: it stops only a command that starts others without end.
+    pids_limit: 4096
     environment:
       MADISON_AGENT_TOKEN: ${MADISON_AGENT_TOKEN:-}
       MADISON_APP_CALLBACK_URL: http://web:${MADISON_PORT:-3000}

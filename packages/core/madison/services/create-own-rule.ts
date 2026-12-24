@@ -105,7 +105,7 @@ async function send({ api, rule }: { api: Pick<ZernioApi, 'post'>; rule: NewOwnR
 }
 
 /**
- * Makes one rule in Zernio and stores its id. A rule that exists in Zernio and not in Madison's database would be a person's rule to
+ * Makes one rule in Zernio, stores its id and gives it. A rule that exists in Zernio and not in Madison's database would be a person's rule to
  * the next look, which would make another: so the error of a store that fails names it. Throws Zernio's own error when it refused.
  */
 export async function createOwnRule({
@@ -118,7 +118,7 @@ export async function createOwnRule({
   db: MadisonDb;
   api: Pick<ZernioApi, 'post'>;
   rule: NewOwnRule;
-}): Promise<void> {
+}): Promise<string> {
   assertOnlyTells(rule);
   const ruleId = await send({ api, rule });
   try {
@@ -129,4 +129,5 @@ export async function createOwnRule({
       { cause: error },
     );
   }
+  return ruleId;
 }

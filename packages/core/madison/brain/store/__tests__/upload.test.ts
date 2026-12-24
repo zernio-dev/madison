@@ -204,7 +204,7 @@ describe('the zip of an import', () => {
     const zip = await zipOf({ 'knowledge/a.md': text('one') });
     for (const name of ['1', '2', '3', '4']) left(name, { size: 26 * MB, age: 1000 });
     const error = await refusal(upload(zip, (sent) => store.previewImport(sent)));
-    expect([error.status, error.message]).toEqual([409, 'Other imports of this workspace are running. Try again in a moment']);
+    expect([error.status, error.message]).toEqual([409, 'Other imports of this workspace are running. Try again when they are finished']);
     expect(uploads()).toHaveLength(4);
     expect((await store.storage()).bytes).toBe(0);
     bucket.objects.delete('ws/w1/brain-upload/1');

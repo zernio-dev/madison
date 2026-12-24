@@ -451,7 +451,7 @@ describe('exportChanges', () => {
     const csv = await exportChanges({ workspaceId: 'zernio', days: 'all', actor: 'mia@acme.example.com', now: NOW });
     expect(h.listEvents).toHaveBeenCalledWith(
       DB,
-      expect.objectContaining({ since: null, type: 'change', actor: 'mia@acme.example.com', limit: 1000, offset: 0 }),
+      expect.objectContaining({ since: null, type: 'change', actor: 'mia@acme.example.com', limit: 1000 }),
     );
     expect(csv.charCodeAt(0)).toBe(0xfeff);
     expect(csv.slice(1).split('\r\n')).toEqual([
@@ -490,11 +490,39 @@ describe('exportChanges', () => {
     h.findLatestSnapshot.mockResolvedValue(null);
     h.listAdSetNames.mockResolvedValue(new Map());
     const csv = await exportChanges({ workspaceId: 'zernio', days: 7, now: NOW });
-    expect(h.listEvents).toHaveBeenLastCalledWith(DB, expect.objectContaining({ limit: 1000, offset: 1000 }));
+    expect(h.listEvents).toHaveBeenLastCalledWith(DB, expect.objectContaining({ limit: 1000, after: { at: full[999]!.at, id: 'e999' } }));
     expect(csv.trimEnd().split('\r\n')).toHaveLength(1004);
     // Exactly a thousand: the next read is empty, and the file has no more than them.
     h.listEvents.mockResolvedValueOnce(full).mockResolvedValueOnce([]);
     expect((await exportChanges({ workspaceId: 'zernio', days: 7, now: NOW })).trimEnd().split('\r\n')).toHaveLength(1001);
+  });
+  it('holds each change once, also when a check adds one while the file is made', async () => {
+    const change = (id: string, minute: number) =>
+      eventRow({
+        id,
+        at: new Date(NOW.getTime() - minute * 60_000),
+        type: 'change',
+        findingId: null,
+        actor: `${id}@acme.example.com`,
+        details: { change: { operation: 'UPDATE', resourceType: 'CAMPAIGN', resourceName: null, client: null } },
+      });
+    const stored = Array.from({ length: 1500 }, (_, index) => change(`e${index}`, index + 1));
+    h.listEvents.mockImplementation(async (_db, { limit, offset = 0, after }) => {
+      const from = after ? stored.findIndex(({ id }) => id === after.id) + 1 : offset;
+      const read = stored.slice(from, from + limit);
+      stored.unshift(change('new', 0));
+      return read;
+    });
+    h.findLatestSnapshot.mockResolvedValue(null);
+    h.listAdSetNames.mockResolvedValue(new Map());
+    const csv = await exportChanges({ workspaceId: 'zernio', days: 7, now: NOW });
+    const people = csv
+      .trimEnd()
+      .split('\r\n')
+      .slice(1)
+      .map((row) => row.split(',')[1]);
+    expect(people).toHaveLength(1500);
+    expect(new Set(people).size).toBe(1500);
   });
   it('gives no file when a later read fails', async () => {
     const full = Array.from({ length: 1000 }, (_, i) =>

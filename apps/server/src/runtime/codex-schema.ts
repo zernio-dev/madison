@@ -88,16 +88,21 @@ const objectBranches = (branches: unknown[]): Schema[] =>
     return b.type === 'object' || isSchema(b.properties) ? [b] : []
   })
 
+/** Whether `value` is not the one value that `schema` allows: a `const`, or an `enum` of one (forModel). */
+function isAnother(schema: unknown, value: unknown): boolean {
+  if (!isSchema(schema)) return false
+  if ('const' in schema) return value !== schema.const
+  return Array.isArray(schema.enum) && schema.enum.length === 1 && value !== schema.enum[0]
+}
+
 /**
- * The one object branch of `branches` that `value` is, by its `const` properties. None when no branch or more than one
+ * The one object branch of `branches` that `value` is, by its properties with one fixed value. None when no branch or more than one
  * matches: the value is then left as it is, and the caller's check decides.
  */
 function branchFor(branches: unknown[], value: unknown): Schema | undefined {
   if (!isSchema(value)) return undefined
   const matching = objectBranches(branches).filter((b) =>
-    Object.entries((b.properties ?? {}) as Record<string, unknown>).every(
-      ([name, sub]) => !isSchema(sub) || !('const' in sub) || value[name] === sub.const,
-    ),
+    Object.entries((b.properties ?? {}) as Record<string, unknown>).every(([name, sub]) => !isAnother(sub, value[name])),
   )
   return matching.length === 1 ? matching[0] : undefined
 }

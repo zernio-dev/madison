@@ -24,6 +24,7 @@ import {
 import { diagramOfDraft } from '@madison/core/madison/user-rules/draft-diagram';
 import { withCurrency } from '@madison/core/madison/user-rules/rule-diagram';
 import { RuleDiagram } from '@/components/rule-diagram/RuleDiagram';
+import { ErrorMark } from '@/components/ui/marks';
 import { browserTimeZone } from '../chat/chat-api';
 import { MADISON_PLATFORM_ICONS, MADISON_PLATFORM_LABELS, useAccountFacts } from '../platform';
 import { QuietHoursField } from './QuietHoursField';
@@ -305,7 +306,8 @@ export function RuleDialog({
         noRule !== null && {
           type: 'custom',
           render: () => (
-            <p role="alert" className="text-sm text-danger">
+            <p role="alert" className="text-sm text-foreground">
+              <ErrorMark />
               {noRule}
             </p>
           ),
@@ -616,7 +618,9 @@ export function RuleDialog({
     await refresh();
     onSaved?.(saved);
     if (!saved.active && (!rule || values.action !== ALERT_ONLY))
-      return { toast: 'Rule saved, paused. Use its switch on the Rules page to turn it on.' };
+      return {
+        toast: rule ? 'Rule saved, paused. Turn it on with its switch.' : 'Rule saved, paused. Open it on the Rules page to turn it on.',
+      };
   };
 
   return (

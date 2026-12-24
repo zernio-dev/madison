@@ -116,11 +116,8 @@ function ReviewControl({ audit, pending, onReview }: { audit: KeywordAuditSummar
     reviewed: audit.reviewedAt ? (
       <span className="text-xs text-muted-foreground">Reviewed {moment(audit.reviewedAt, 'google')}</span>
     ) : null,
-    failed: (
-      <Tooltip className="max-w-md" content={withLocalMoments(audit.job?.error ?? 'No reason was recorded.')}>
-        <span className="text-xs text-danger">Madison&apos;s review failed</span>
-      </Tooltip>
-    ),
+    // The reason stands under the row, as text.
+    failed: null,
     'not-asked': null,
   };
   const label: Record<Exclude<KeywordAuditState, 'waiting'>, string> = {
@@ -172,7 +169,7 @@ function campaignColumns({ currency }: { currency: string }): DataTableColumn<Ke
       align: 'right',
       className: NUMBER,
       hideBelow: 'md',
-      cell: (row) => (row.keywords.flagged > 0 ? <span className="text-danger">{formatNumber(row.keywords.flagged)}</span> : '–'),
+      cell: (row) => (row.keywords.flagged > 0 ? <span className="text-foreground">{formatNumber(row.keywords.flagged)}</span> : '–'),
     },
     {
       id: 'kwSpend',
@@ -488,6 +485,9 @@ export function KeywordsTab({
         <ReviewControl audit={audit} pending={review.isPending} onReview={() => review.mutate(audit.id)} />
       </div>
       {error ? <ErrorBanner message={error.message} /> : null}
+      {audit.state === 'failed' && !review.isPending ? (
+        <ErrorBanner message={`Madison's review failed: ${withLocalMoments(audit.job?.error ?? 'No reason was recorded.')}`} />
+      ) : null}
       <MadisonSummary audit={audit} currency={data.currency} />
       <section aria-label="Campaigns">
         <DataTable

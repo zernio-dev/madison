@@ -72,7 +72,6 @@ export function CloudModelChoice({
       icon={<ProviderTile provider={keys.model.provider} />}
       title={CLOUD_PROVIDER_LABELS[keys.model.provider]}
       label="Model in use"
-      mono
       tight={!keys.canChange || open}
       detail={keys.model.model ?? 'Default model'}
       actions={

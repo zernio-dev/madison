@@ -6,6 +6,7 @@ import { Button } from '@/components/ui/button';
 import { Eye, EyeOff } from '@/components/ui/icons';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
+import { usePageRuns } from '@/hooks/use-page-runs';
 import { authClient } from '@/libs/auth/client';
 import { LOCAL_SIGN_IN_FAILED, SIGNED_OUT, signInErrorMessage, TOO_MANY_TRIES } from '@/libs/auth/sign-in-errors';
 
@@ -17,6 +18,7 @@ import { LOCAL_SIGN_IN_FAILED, SIGNED_OUT, signInErrorMessage, TOO_MANY_TRIES } 
  */
 export function LocalSignInForm({ reason = null, next = null }: { reason?: string | null; next?: string | null }) {
   const [pending, setPending] = useState(false);
+  const runs = usePageRuns();
   const [shown, setShown] = useState(false);
   const [code, setCode] = useState<string | null>(reason);
   const field = useRef<HTMLInputElement>(null);
@@ -48,7 +50,8 @@ export function LocalSignInForm({ reason = null, next = null }: { reason?: strin
     setTimeout(() => field.current?.focus(), 0);
   };
   return (
-    <form onSubmit={signIn} className="w-full space-y-3 text-left">
+    // A press before the page runs sends the form itself: as a POST the key is in no address.
+    <form method="post" onSubmit={signIn} className="w-full space-y-3 text-left">
       <Label htmlFor="zernio-key">Zernio API key</Label>
       <div className="relative">
         <Input
@@ -82,12 +85,12 @@ export function LocalSignInForm({ reason = null, next = null }: { reason?: strin
         <p
           id="sign-in-problem"
           role={code === SIGNED_OUT ? 'status' : 'alert'}
-          className={code === SIGNED_OUT ? 'text-sm text-muted-foreground' : 'text-sm text-danger'}
+          className={code === SIGNED_OUT ? 'text-sm text-muted-foreground' : 'text-sm text-foreground'}
         >
           {message}
         </p>
       ) : null}
-      <Button type="submit" className="h-11 w-full text-base" disabled={pending} aria-busy={pending}>
+      <Button type="submit" className="h-11 w-full text-base" disabled={pending || !runs} aria-busy={pending || !runs}>
         {pending ? 'Checking…' : 'Open Madison'}
       </Button>
     </form>

@@ -18,9 +18,9 @@ import { containersNow, sandboxesSince } from './sandboxes';
 // Chats of the hosted Madison (MADISON_MODE=cloud), on the Workers as the cloud runs them (start.sh): the app Worker, the workspace's
 // Durable Object, and a sandbox container that runs the real Claude Code against a fake model. The people are made up.
 //
-// One sandbox a workspace: Madison stops the sandbox after each turn, and the next turn starts a new one. In the cloud an intercept of a
-// container ends with it; the local runtime (workerd 1.20261210.1) keeps it, so the refusal of every other host would also take the brain
-// mount of the second sandbox. So each test that needs an answer of the agent has an owner, and a workspace, of its own.
+// Madison stops the sandbox after each turn, and the next turn starts a new one. In the cloud an intercept of a container ends with it; the
+// local runtime (workerd 1.20261210.1) keeps it, and start.sh has the way round that for the brain mount. Most tests that need an answer of
+// the agent have an owner, and a workspace, of their own.
 // The turns that work for minutes, or next to each other, are in turns.spec.ts: a job of its own (../parts.mjs).
 test.describe.configure({ mode: 'serial' });
 
@@ -43,7 +43,7 @@ const MAYA: Person = { sub: 'g-maya', email: 'maya@example.org', email_verified:
 const DORA: Person = { sub: 'g-dora', email: 'dora@example.org', email_verified: true, name: 'Dora Example' };
 const ZOE: Person = { sub: 'g-zoe', email: 'zoe@example.org', email_verified: true, name: 'Zoe Example' };
 const JUNE: Person = { sub: 'g-june', email: 'june@example.org', email_verified: true, name: 'June Example' };
-const VERA: Person = { sub: 'g-vera', email: 'vera@example.org', email_verified: true, name: 'Vera Example' };
+const RHEA: Person = { sub: 'g-rhea', email: 'rhea@example.org', email_verified: true, name: 'Rhea Example' };
 const ALMA: Person = { sub: 'g-alma', email: 'alma@example.org', email_verified: true, name: 'Alma Example' };
 /** The campaign that the fake Zernio can change (.github/fake-zernio). */
 const CAMPAIGN = { id: 'c0ffee000000000000000001', name: 'Summer Sale' };
@@ -340,13 +340,14 @@ test('a person picks a tool and a file in the menus of the message field, and Ma
   await box.pressSequentially('/');
   const commands = page.getByRole('listbox', { name: 'Skills and tools' });
   await expect(commands.getByRole('option', { name: /campaign-analysis/ })).toBeVisible({ timeout: 60_000 });
-  await expect(commands.getByRole('option', { name: /sync_codebase/ })).toHaveCount(0);
+  await expect(commands.getByRole('option', { name: /Sync codebase/ })).toHaveCount(0);
   await shot(page, 'menu-of-tools');
   await box.pressSequentially('render_chart');
-  // The skill for charts names the tool too: the row is the one with the tool's own name.
+  // A tool has its title in the menu, not its own name.
+  await expect(commands.getByText('/render_chart')).toHaveCount(0);
   await commands
     .getByRole('option')
-    .filter({ has: page.getByText('/render_chart', { exact: true }) })
+    .filter({ has: page.getByText('Chart', { exact: true }) })
     .click();
   await box.pressSequentially('of last week, by @guidelines');
   await shot(page, 'menu-of-files');
@@ -394,8 +395,7 @@ test('Madison publishes a report: the card, the Reports tab and its page, for th
   await other.context().close();
 });
 
-// The turn that goes on with the answer needs a second sandbox of the workspace, which the local runtime cannot give (the top of this
-// file): infra/worker/test/shown-tools.test.ts proves that turn, for each CLI.
+// The turn that goes on with the answer: infra/worker/test/shown-tools.test.ts proves it, for each CLI.
 test('Madison asks a question: a card that waits, which a member answers and another workspace cannot', async ({ page, browser }) => {
   await newOwner(page, IVY);
   await ask(page, callTool('mcp__madison__ask_question', { questions: [QUESTION] }), 'Madison has a question');
@@ -437,7 +437,7 @@ test('Madison asks a question: a card that waits, which a member answers and ano
   await member.context().close();
 });
 
-// The turn after the answer needs a second sandbox too: infra/worker/test/plan.test.ts proves it, for each CLI.
+// The turn after the answer: infra/worker/test/plan.test.ts proves it, for each CLI.
 test('a chat in plan mode hands over a plan: a card that waits, no change before it, and another workspace cannot approve it', async ({
   page,
   browser,
@@ -493,8 +493,7 @@ test('a person edits a message: the chat goes back to before it, and Madison ans
   await page.waitForURL('**/setup', { timeout: 60_000 });
   skipSetup(MAYA);
   storeKeyThatDoesNotOpen(MAYA);
-  // With a key that does not open the first message starts no sandbox: the edited one gets the only one that this workspace can have here
-  // (the top of this file). What Madison knows of the earlier messages is in infra/worker/test/rewind.test.ts.
+  // With a key that does not open the first message starts no sandbox. What Madison knows of the earlier messages is in infra/worker/test/rewind.test.ts.
   await ask(page, 'How did last week go?', KEY_MISSING);
   const address = page.url();
   takeKeyAway(MAYA);
@@ -525,7 +524,7 @@ test('a person edits a message: the chat goes back to before it, and Madison ans
   await shot(page, 'message-edited');
 });
 
-// The run that goes on after the Allow needs a second sandbox too: infra/worker/test/actions.test.ts proves that run, and
+// The run that goes on after the Allow: infra/worker/test/actions.test.ts proves it, and
 // cloud-action-isolation.test.ts of the web app what the change writes, for each workspace.
 test('Madison reads the routines, and asks before it saves one: a member sees the card, another workspace cannot answer it', async ({
   page,
@@ -826,9 +825,9 @@ test('a delete stops the chat and the job that run, each with its sandbox', asyn
 });
 
 test('a delete that stopped halfway: the owner reads it on every page and after a new login, and finishes it', async ({ page }) => {
-  await signInWithGoogle(page, VERA);
+  await signInWithGoogle(page, RHEA);
   await page.waitForURL((url) => url.pathname === '/setup', { timeout: 60_000 });
-  const workspaceId = workspaceOf(VERA);
+  const workspaceId = workspaceOf(RHEA);
   // As a delete leaves it when a store fails: marked, with its rows and its members (workspace-exit/delete.ts).
   sql(`UPDATE madison_workspaces SET status = 'deleting' WHERE id = '${workspaceId}'`);
   await page.goto('/chat');
@@ -836,7 +835,7 @@ test('a delete that stopped halfway: the owner reads it on every page and after 
   await expect(page.getByRole('heading', { name: 'The delete is not finished' })).toBeVisible();
   await shot(page, 'delete-halfway');
   await page.context().clearCookies();
-  await signInWithGoogle(page, VERA);
+  await signInWithGoogle(page, RHEA);
   await page.waitForURL('**/delete-workspace', { timeout: 60_000 });
   await page.getByRole('button', { name: 'Finish the delete' }).click();
   await page.waitForURL(/\/workspace-deleted\?new=tomorrow$/, { timeout: 120_000 });

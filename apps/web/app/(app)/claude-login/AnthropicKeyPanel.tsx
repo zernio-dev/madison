@@ -11,6 +11,7 @@ import { SavedMark } from '@/components/ui/saved-mark';
 import { WaitStatus } from '@/components/ui/wait-status';
 import { useWait } from '@/hooks/use-wait';
 import { Skeleton } from '@/components/ui/skeleton';
+import { ErrorMark } from '@/components/ui/marks';
 
 import { SubscriptionWay } from '../model-provider/SubscriptionWay';
 import { SETUP_KEY } from '../setup/use-setup';
@@ -19,7 +20,7 @@ import { CLAUDE_LOGIN_KEY } from './claude-login-api';
 import { SubscriptionLogin, useThisComputer } from './SubscriptionLogin';
 
 /** Shown as text. The other messages are for a screen reader: the check mark, or the empty field, shows the rest. */
-const UNCHECKED = 'Saved. Anthropic did not answer the check, so Madison tries the key at its first message.';
+const UNCHECKED = 'Saved. Madison could not check this key. The first chat shows if it works.';
 
 /**
  * The Anthropic API key of a self-hosted Madison, in the Claude row of the first-run page and of Settings. With no key it has a
@@ -118,7 +119,7 @@ export function AnthropicKeyPanel({
         <p className="text-sm text-muted-foreground">
           A key saved in Madison is not used: the Claude login of the agent&apos;s settings wins.
         </p>
-        <Button type="button" size="sm" variant="ghost-danger" loading={busy} onClick={() => void remove()}>
+        <Button type="button" size="sm" variant="ghost" loading={busy} onClick={() => void remove()}>
           {busy ? 'Removing…' : 'Remove saved key'}
         </Button>
       </div>
@@ -188,7 +189,12 @@ export function AnthropicKeyPanel({
                 </Button>
               ) : null}
             </div>
-            {key.canStore ? null : <p className="text-sm text-danger">Madison can store no key: MADISON_SECRET_KEY is not set.</p>}
+            {key.canStore ? null : (
+              <p className="text-sm text-foreground">
+                <ErrorMark />
+                Madison can store no key: MADISON_SECRET_KEY is not set.
+              </p>
+            )}
           </form>
         ) : (
           <div className="space-y-2">
@@ -222,7 +228,7 @@ export function AnthropicKeyPanel({
                 >
                   Change
                 </Button>
-                <Button type="button" size="sm" variant="ghost-danger" onClick={() => setAsksRemove(true)}>
+                <Button type="button" size="sm" variant="ghost" onClick={() => setAsksRemove(true)}>
                   Remove
                 </Button>
               </div>

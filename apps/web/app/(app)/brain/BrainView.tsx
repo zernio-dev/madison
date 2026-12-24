@@ -12,6 +12,7 @@ import { FilterDropdown } from '@/components/ui/filter-dropdown';
 import { SearchInput } from '@/components/ui/search-input';
 import { Skeleton } from '@/components/ui/skeleton';
 import { SubNav } from '@/components/ui/sub-nav';
+import { WarningMark } from '@/components/ui/marks';
 import type { Brain } from '@madison/core/madison/brain/contract';
 import { brainSchema } from '@madison/core/madison/brain/contract';
 import { cn } from '@/libs/design-system';
@@ -92,7 +93,8 @@ function Summary({ stats }: { stats: BrainStats }) {
         >
           <span className={cn('block h-full', nearCap ? 'bg-warning' : 'bg-foreground')} style={{ width: `${share * 100}%` }} />
         </span>
-        <span className={cn('text-foreground', nearCap && 'text-warning')}>
+        <span className="text-foreground">
+          {nearCap ? <WarningMark /> : null}
           {formatBytes(bytes)} of {formatBytes(cap)}
         </span>
       </span>
@@ -145,7 +147,8 @@ function Toolbar({
               onClick={() => toggle(value)}
             >
               <Icon aria-hidden /> {label}
-              <span className={cn('tabular-nums text-muted-foreground', value === 'broken' && !empty && 'text-warning')}>
+              <span className={cn('tabular-nums text-muted-foreground', value === 'broken' && !empty && 'text-foreground')}>
+                {value === 'broken' && !empty ? <WarningMark className="size-3.5" /> : null}
                 {unsure ? '–' : count(stats)}
               </span>
             </Button>
@@ -163,11 +166,14 @@ export function BrainView({
   transfer = false,
   cloud = false,
   openStorage = false,
+  mayBuild = false,
 }: {
   demo?: boolean;
   transfer?: boolean;
   cloud?: boolean;
   openStorage?: boolean;
+  /** This person does the set-up, so also a build of the brain again. */
+  mayBuild?: boolean;
 }) {
   const brain = useQuery({
     // Not the set-up's key ('live'): that map is the company's files only.
@@ -219,7 +225,7 @@ export function BrainView({
           Some texts, links or learnings are left out.
         </NoticeBar>
       ) : null}
-      {demo ? null : <BrainWaiting />}
+      {demo ? null : <BrainWaiting starter={brain.data?.starter === true} mayBuild={mayBuild} />}
       {brain.isPending ? <Skeleton className="h-20 w-full" /> : null}
       {storage.data && view !== 'storage' ? <StorageCallout storage={storage.data} onOpen={() => setView('storage')} /> : null}
       {storage.data?.importing.map((importing) => (

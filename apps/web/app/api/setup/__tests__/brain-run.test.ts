@@ -56,6 +56,21 @@ describe('the Brain step run on a self-hosted Madison', () => {
     expect(h.readChatSession.mock.calls.map(([input]) => (input as { after: number }).after)).toEqual([0, 1000]);
   });
 
+  it('says that the run failed, and why, also when the end of its turn is on the next page', async () => {
+    const first = Array.from({ length: 1000 }, (_, i) => event(i + 1, 'tool.result'));
+    first[10] = event(11, 'session.staged', { files: [file('knowledge/a.md')] });
+    first[999] = event(1000, 'error', { code: 'cloud_notice', message: 'No credit left. Then send your message again.' });
+    h.readChatSession
+      .mockResolvedValueOnce({ session: { status: 'idle' }, events: first })
+      .mockResolvedValueOnce({ session: { status: 'idle' }, events: [event(1001, 'turn.completed', { status: 'error' })] });
+    expect(await (await read()).json()).toEqual({
+      status: 'idle',
+      staged: [file('knowledge/a.md')],
+      version: null,
+      end: { text: 'No credit left. Then try again.', error: true, failed: true },
+    });
+  });
+
   it('404s a chat that is gone', async () => {
     h.readChatSession.mockResolvedValue(null);
     expect((await read()).status).toBe(404);

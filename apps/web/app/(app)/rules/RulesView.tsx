@@ -163,8 +163,11 @@ export function RulesView({ readOnly = false }: { readOnly?: boolean }) {
 
   const notReached = rules.data?.notReached ? <NoticeBar tone="neutral" title={rules.data.notReached} /> : null;
   const own = rules.data?.own ?? [];
+  /** Rules that are in no list yet. "0" beside the tab would say that there are none. */
+  const hidesRules =
+    rules.data !== undefined && (rules.data.notShown !== null || rules.data.unchecked.some((account) => account.rules > 0));
   const tabs: SubNavItem<Tab>[] = [
-    { value: 'rules', label: 'Rules', count: rules.data?.items.length },
+    { value: 'rules', label: 'Rules', count: hidesRules && rules.data?.items.length === 0 ? undefined : rules.data?.items.length },
     ...(own.length ? [{ value: 'checks' as const, label: "Madison's checks", count: own.length }] : []),
     ...(readOnly ? [] : [{ value: 'changes' as const, label: 'Changes' }]),
   ];
@@ -326,7 +329,12 @@ export function RulesView({ readOnly = false }: { readOnly?: boolean }) {
       {/* The person's own rules come first, the suggestions after them: folded under one line once there are rules. They wait for the
           list, so they do not show open for a moment and then fold. */}
       {shown === 'rules' && !readOnly && (rules.data || rules.error) ? (
-        <RuleSuggestions folded={Boolean(rules.data?.items.length)} shownError={said} />
+        <RuleSuggestions
+          folded={Boolean(rules.data?.items.length)}
+          shownError={said}
+          // With an ad account that is not reached, the notice of the page names only that.
+          saysReadOnly={Boolean(rules.data?.readOnlyBecause) && !rules.data?.notReached}
+        />
       ) : null}
       {shown === 'checks' ? <RuleList rules={own} empty={null} open={show} focused={returnedTo} /> : null}
       {shown === 'changes' && !readOnly ? <RuleLog refresh={refreshChanges} canChangeAds={canChangeAds} shownError={said} /> : null}

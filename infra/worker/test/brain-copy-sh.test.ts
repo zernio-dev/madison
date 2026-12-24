@@ -8,12 +8,14 @@ import { execFileSync } from 'node:child_process';
 import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import {
+  chmodSync,
   existsSync,
   lstatSync,
   mkdirSync,
   mkdtempSync,
   readdirSync,
   readFileSync,
+  readlinkSync,
   rmSync,
   statSync,
   symlinkSync,
@@ -21,7 +23,7 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, relative } from 'node:path';
 import { Readable } from 'node:stream';
 import { after, test } from 'node:test';
 import { copyBrain, copyHashes, layDefaults, overlayStaged, readCopyFile } from '../src/brain-copy.ts';
@@ -276,4 +278,103 @@ test("a new workspace's empty brain gets the whole of Madison, and the templates
     all.filter((name) => !skills.includes(name)),
     [],
   );
+});
+
+/** Every entry below a folder: its kind, its rights, where a link leads, and the content of a file. */
+const treeOf = (dir: string) =>
+  readdirSync(dir, { recursive: true, withFileTypes: true })
+    .map((entry) => {
+      const path = join(entry.parentPath, entry.name);
+      const { mode } = lstatSync(path);
+      const what = entry.isSymbolicLink() ? readlinkSync(path) : entry.isFile() ? sha(readFileSync(path)) : 'folder';
+      return `${relative(dir, path)} ${entry.isSymbolicLink() ? 'link' : (mode & 0o777).toString(8)} ${what}`;
+    })
+    .sort();
+
+/** Runs `work` with a `cp` in front of the real one: the lines of a shell script. */
+async function withCp(lines: string, work: () => Promise<void>): Promise<void> {
+  const bin = join(root, 'bin');
+  mkdirSync(bin, { recursive: true });
+  writeFileSync(join(bin, 'cp'), `#!/bin/sh\n${lines}\nPATH="\${PATH#*:}" exec cp "$@"\n`);
+  chmodSync(join(bin, 'cp'), 0o755);
+  const before = process.env.PATH;
+  process.env.PATH = `${bin}:${before}`;
+  try {
+    await work();
+  } finally {
+    process.env.PATH = before;
+  }
+}
+
+function freshMount(): void {
+  rmSync(mount, { recursive: true, force: true });
+  rmSync(folder, { recursive: true, force: true });
+  mkdirSync(join(mount, 'knowledge'), { recursive: true });
+}
+
+test('the copy is the same tree as `cp -R`: odd names, empty folders, links, rights and an empty file', async () => {
+  freshMount();
+  for (const path of ['knowledge/-r/--help', 'knowledge/empty/also empty', 'skills/a b/sub', 'assets/new\nline']) {
+    mkdirSync(join(mount, path), { recursive: true });
+  }
+  const files = ['CLAUDE.md', 'knowledge/-rf', 'knowledge/-r/--help/-n', 'knowledge/it\'s "so" $HOME `x` \\.md', 'knowledge/new\nline.md'];
+  for (const path of [...files, 'knowledge/ü 日本.md', 'skills/a b/sub/SKILL.md', 'assets/new\nline/ .png', 'not-of-the-brain.md'])
+    writeFileSync(join(mount, path), path);
+  writeFileSync(join(mount, 'knowledge/nothing.md'), '');
+  writeFileSync(join(mount, 'skills/run.sh'), 'x', { mode: 0o700 });
+  writeFileSync(join(mount, 'knowledge/closed.md'), 'x', { mode: 0o400 });
+  symlinkSync('closed.md', join(mount, 'knowledge/link.md'));
+  symlinkSync('empty', join(mount, 'knowledge/link to a folder'));
+  symlinkSync('nowhere', join(mount, 'knowledge/link to nothing'));
+
+  const wanted = join(root, 'wanted');
+  mkdirSync(join(wanted, '.claude'), { recursive: true });
+  for (const [name, at] of Object.entries({ 'CLAUDE.md': '', knowledge: '', assets: '', skills: '.claude/' })) {
+    execFileSync('cp', ['-R', '--', join(mount, name), join(wanted, `${at}${name}`)]);
+    execFileSync('chmod', ['-R', 'a+rwX', '--', join(wanted, `${at}${name}`)]);
+  }
+  const copied = await copyBrain(local);
+  assert.deepEqual(treeOf(folder), treeOf(wanted));
+  assert.equal(copied.files, 11);
+  // Again, over what is there: no folder inside the folder of before.
+  assert.deepEqual(await copyBrain(local), copied);
+  assert.deepEqual(treeOf(folder), treeOf(wanted));
+});
+
+test('the copy reads several files at a time, and never more than its number', async () => {
+  freshMount();
+  for (let i = 0; i < 40; i++) writeFileSync(join(mount, `knowledge/${i}.md`), 'x');
+  const now = join(root, 'now');
+  mkdirSync(now);
+  await withCp(`touch ${now}/$$; ls ${now} | wc -l >> ${root}/counts; sleep 0.1; rm ${now}/$$`, async () => {
+    assert.equal((await copyBrain(local)).files, 40);
+  });
+  const most = Math.max(...readFileSync(join(root, 'counts'), 'utf8').trim().split('\n').map(Number));
+  assert.ok(most > 2 && most <= 8, `${most} at a time`);
+});
+
+test('one file of many that is not read ends the copy with an error', async () => {
+  freshMount();
+  for (let i = 0; i < 40; i++) writeFileSync(join(mount, `knowledge/${i}.md`), 'x');
+  await withCp('case "$*" in *17.md*) exit 1;; esac', () => assert.rejects(copyBrain(local), /the brain copy failed/));
+  // A folder that is not listed.
+  mkdirSync(join(mount, 'knowledge/closed'), { mode: 0o000 });
+  if (process.getuid?.() !== 0) await assert.rejects(copyBrain(local), /the brain copy failed/);
+  chmodSync(join(mount, 'knowledge/closed'), 0o755);
+  assert.equal((await copyBrain(local)).files, 40);
+});
+
+test('past the time limit no program of the copy writes any more', async () => {
+  freshMount();
+  for (let i = 0; i < 40; i++) writeFileSync(join(mount, `knowledge/${i}.md`), 'x');
+  // The same command with a limit of one second.
+  const short = {
+    ...local,
+    exec: (argv: string[], options?: ExecOptions) => local.exec(argv[0] === 'timeout' ? ['timeout', '1', ...argv.slice(2)] : argv, options),
+  } as ContainerLike;
+  await withCp('sleep 0.4', () => assert.rejects(copyBrain(short), /the brain copy failed \(124\)/));
+  const left = treeOf(folder);
+  assert.ok(left.length > 1 && left.length < 40);
+  await new Promise((resolve) => setTimeout(resolve, 700));
+  assert.deepEqual(treeOf(folder), left);
 });

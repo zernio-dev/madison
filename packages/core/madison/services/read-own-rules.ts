@@ -82,17 +82,16 @@ export async function findRulesToAdopt({ config, client, logger }: Omit<ReadOwnR
 }
 
 /**
- * Whether the account has any rule or automation with one of Madison's names, also one that `findRulesToAdopt` does not take as
+ * The name of a rule or automation on the account that has one of Madison's names, or null. Also one that `findRulesToAdopt` does not take as
  * Madison's (two with one name, or one that does more than notify). It only reads. A person may have such rules, so they are
  * not "no rule". `known`: the ids Madison knows as its own, which do not count.
  */
-export async function hasRuleWithMadisonName({ config, client, known }: ReadZernio & { known?: ReadonlySet<string> }): Promise<boolean> {
-  const { matches, others } = matchRulesByName({
-    config,
-    rules: await readRules({ config, client }),
-    automations: await readAutomations({ config, client }),
-  });
-  return [...[...matches.values()].flat(), ...others.map(({ id }) => id)].some((id) => !known?.has(id));
+export async function ruleWithMadisonName({ config, client, known }: ReadZernio & { known?: ReadonlySet<string> }): Promise<string | null> {
+  const rules = await readRules({ config, client });
+  const automations = await readAutomations({ config, client });
+  const { matches, others } = matchRulesByName({ config, rules, automations });
+  const id = [...[...matches.values()].flat(), ...others.map((other) => other.id)].find((one) => !known?.has(one));
+  return id === undefined ? null : ([...rules, ...automations].find((rule) => rule.id === id)?.name ?? null);
 }
 
 /**

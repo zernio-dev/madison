@@ -1,6 +1,7 @@
-import { eq } from 'drizzle-orm';
+import { and, eq, gte, max } from 'drizzle-orm';
 import { getDb, withWorkspace } from '@madison/core/db/client';
 import { isWorkspaceDeleted } from '@madison/core/db/workspace-deleted';
+import { madisonSweeps } from '@madison/core/db/schema/madison-sweeps';
 import { madisonWorkspaceSettings, madisonWorkspaces } from '@madison/core/db/schema/madison-tenancy';
 import { parseCompanyConfig } from '@madison/core/madison/company-schema';
 import { cloudMode } from '@madison/core/madison/install-mode';
@@ -14,9 +15,13 @@ export interface WorkspaceReadLogger {
 export interface WorkspaceReads {
   /** The ids of the `active` workspaces. */
   listIds(): Promise<string[]>;
-  /** A workspace's company settings, read in that workspace; null before set-up writes them. */
-  readSettings(workspaceId: string): Promise<unknown>;
+  /** A workspace's company settings, read in that workspace; null before set-up writes them. And its last hourly checks. */
+  readSettings(workspaceId: string): Promise<{ settings: unknown; lastChecks: LastChecks }>;
 }
+
+/** When the last hourly check of each ad account started. One with none in the last days is not in it. */
+export type LastChecks = ReadonlyMap<string, Date>;
+const LAST_CHECKS_MS = 3 * 24 * 3_600_000;
 
 /**
  * The reads of a runtime with core's pool (`DATABASE_URL` in `process.env`, as in Node). `settings` says the mode
@@ -45,7 +50,22 @@ export function poolWorkspaceReads(settings: Record<string, string | undefined>)
             .from(madisonWorkspaceSettings)
             .where(eq(madisonWorkspaceSettings.workspaceId, workspaceId))
             .limit(1);
-          return row?.settings ?? null;
+          if (!row?.settings) return { settings: null, lastChecks: new Map() };
+          const checks = await db
+            .select({ customerId: madisonSweeps.customerId, startedAt: max(madisonSweeps.startedAt) })
+            .from(madisonSweeps)
+            .where(
+              and(
+                eq(madisonSweeps.workspaceId, workspaceId),
+                eq(madisonSweeps.kind, 'hourly'),
+                gte(madisonSweeps.startedAt, new Date(Date.now() - LAST_CHECKS_MS)),
+              ),
+            )
+            .groupBy(madisonSweeps.customerId);
+          return {
+            settings: row.settings,
+            lastChecks: new Map(checks.flatMap(({ customerId, startedAt }) => (startedAt ? [[customerId, startedAt]] : []))),
+          };
         },
         settings,
       );
@@ -64,17 +84,17 @@ export async function readCloudWorkspaces(
   logger: WorkspaceReadLogger,
   { readSettings }: Pick<WorkspaceReads, 'readSettings'>,
 ): Promise<CloudWorkspace[]> {
-  const workspaces: CloudWorkspace[] = [];
-  for (const id of ids) {
-    let settings: unknown;
+  const read = async (id: string): Promise<CloudWorkspace | null> => {
+    let found: Awaited<ReturnType<WorkspaceReads['readSettings']>>;
     try {
-      settings = await readSettings(id);
+      found = await readSettings(id);
     } catch (error) {
       // Its delete began after the list was read.
-      if (isWorkspaceDeleted(error)) continue;
+      if (isWorkspaceDeleted(error)) return null;
       throw error;
     }
-    if (!isObject(settings) || !Array.isArray(settings.accounts) || settings.accounts.length === 0) continue;
+    const { settings, lastChecks } = found;
+    if (!isObject(settings) || !Array.isArray(settings.accounts) || settings.accounts.length === 0) return null;
     let company: ReturnType<typeof parseCompanyConfig>;
     try {
       company = parseCompanyConfig({
@@ -86,9 +106,9 @@ export async function readCloudWorkspaces(
         workspaceId: id,
         error: error instanceof Error ? error.message : String(error),
       });
-      continue;
+      return null;
     }
-    workspaces.push({
+    return {
       id,
       schedules: {
         timeZone: company.schedules.timeZone,
@@ -96,10 +116,20 @@ export async function readCloudWorkspaces(
         daily: company.schedules.daily,
         weekly: company.schedules.weekly,
       },
-      accounts: (company.accounts ?? []).map((account) => ({ customerId: account.customerId, enabled: account.enabled ?? true })),
-    });
-  }
-  return workspaces;
+      accounts: (company.accounts ?? []).map(({ customerId, enabled }) => ({
+        customerId,
+        enabled: enabled ?? true,
+        lastCheckAt: lastChecks.get(customerId) ?? null,
+      })),
+    };
+  };
+  const workspaces: Array<CloudWorkspace | null> = [];
+  for (let first = 0; first < ids.length; first += READS_AT_A_TIME)
+    workspaces.push(...(await Promise.all(ids.slice(first, first + READS_AT_A_TIME).map(read))));
+  return workspaces.filter((workspace) => workspace !== null);
 }
+
+/** Each read holds a connection for its short transaction. The checks of an hour before may still run, and the database has few. */
+const READS_AT_A_TIME = 2;
 
 const isObject = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value);

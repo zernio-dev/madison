@@ -10,7 +10,7 @@ import { readZernioIdentity } from '@madison/core/madison/zernio-login/identity'
 import { mayWrite, readZernioLogin } from '@madison/core/madison/zernio-login/login';
 import { withMadisonRequest } from '@madison/core/madison/workspaces';
 
-import { loginAddress } from '@/libs/addresses';
+import { loginAddress, setupAfterLogin } from '@/libs/addresses';
 import { requireStaffApi } from '@/libs/auth';
 import { isCloudMode } from '@/libs/auth/cloud-staff';
 import { knownBrowserCookie } from '@/libs/auth/known-browser';
@@ -19,9 +19,6 @@ import { endZernioConnect, openZernioConnect, ZERNIO_CONNECT_COOKIE, zernioConne
 import { zernioConnectOf } from '@/libs/setup/zernio-connect-config';
 
 export const maxDuration = 60;
-
-/** Where the login leads a new person (cloud-zernio.ts). */
-const NEW_WORKSPACE = `${ZERNIO_CONNECT_PATHS.setup}?welcome=new`;
 
 const cookieOf = (request: Request) =>
   (request.headers.get('cookie') ?? '')
@@ -50,37 +47,37 @@ export async function GET(request: Request): Promise<Response> {
   const { workspaceId, userId } = staff;
   const config = await zernioConnectOf(workspaceId).catch(() => null);
   if (!config) return go(ZERNIO_CONNECT_PATHS.settings);
-  const back = (result: ZernioConnectResult, from: ZernioConnectFrom, isNew = false) =>
-    go(`${ZERNIO_CONNECT_PATHS[from]}?${isNew ? 'welcome=new&' : ''}zernio=${result}`, [endZernioConnect(config.baseUrl)]);
+  const back = (result: ZernioConnectResult, from: ZernioConnectFrom, to?: string) =>
+    go(to === undefined ? `${ZERNIO_CONNECT_PATHS[from]}?zernio=${result}` : setupAfterLogin(to, result), [
+      endZernioConnect(config.baseUrl),
+    ]);
 
   const query = new URL(request.url).searchParams;
   const pending = openZernioConnect(config.secret, cookieOf(request), { workspaceId, userId, state: query.get('state') });
   // An old tab, perhaps: the cookie may be of a newer way to Zernio, which must still work.
   if (!pending) return go(`${ZERNIO_CONNECT_PATHS.settings}?zernio=expired`);
   const { from, verifier, login } = pending;
-  // The set-up of a workspace that the login just made says so (setup/page.tsx), also when it is not connected.
-  const isNew = login?.to === NEW_WORKSPACE;
-  if (query.get('error')) return back(query.get('error') === 'access_denied' ? 'denied' : 'failed', from, isNew);
+  if (query.get('error')) return back(query.get('error') === 'access_denied' ? 'denied' : 'failed', from, login?.to);
   const code = query.get('code');
-  if (!code) return back('failed', from, isNew);
+  if (!code) return back('failed', from, login?.to);
   try {
     const role = await withWorkspace(workspaceId, (db) => roleOf(db as unknown as MembersDb, workspaceId, userId));
-    if (role !== 'owner') return back('not-owner', from, isNew);
+    if (role !== 'owner') return back('not-owner', from, login?.to);
     const answer = await exchangeZernioCode(config.client, {
       code,
       redirectUri: zernioConnectRedirect(config.baseUrl),
       codeVerifier: verifier,
     });
-    if (!answer.ok) return back('failed', from, isNew);
+    if (!answer.ok) return back('failed', from, login?.to);
     const { tokens } = answer;
     const identity = await readZernioIdentity(config.client.zernioUrl, tokens.accessToken);
     if (!identity) {
       await endZernioTokens(tokens, process.env);
-      return back('failed', from, isNew);
+      return back('failed', from, login?.to);
     }
     if (login && login.zernioUserId !== identity.userId) {
       await endZernioTokens(tokens, process.env);
-      return back('other-account', from, isNew);
+      return back('other-account', from, login?.to);
     }
     const intent = login ? 'sign-in' : 'connect';
     // Only for the word on the page: a read that fails must not leave the new login behind, stored nowhere.
@@ -95,12 +92,13 @@ export async function GET(request: Request): Promise<Response> {
       const isSame = before.login.zernioWorkspaceId === identity.workspace.id;
       if (isSame) return back(couldOnlyRead && !mayWrite(tokens) ? 'still-read-only' : 'renewed', from);
     }
-    if (!login || outcome === 'no-ads' || outcome === 'other-workspace') return back(outcome, from, isNew);
+    if (!login || outcome === 'no-ads' || outcome === 'other-workspace') return back(outcome, from, login?.to);
     const secure = new URL(config.baseUrl).protocol === 'https:';
     return go(login.to, [endZernioConnect(config.baseUrl), knownBrowserCookie(true, { secure })]);
   } catch (error) {
-    if (error instanceof MembersError && error.problem === 'not-owner') return back('not-owner', from, isNew);
+    if (error instanceof MembersError && error.problem === 'not-owner') return back('not-owner', from, login?.to);
+    // Zernio had said yes, and answers with a value when it fails: what throws is Madison's own.
     console.error('[settings/zernio-login] the login was not stored:', errorForLog(error));
-    return back('failed', from, isNew);
+    return back('not-saved', from, login?.to);
   }
 }

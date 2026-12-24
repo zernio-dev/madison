@@ -4,11 +4,11 @@ import { describe, expect, it, vi } from 'vitest';
 import { bindingSweepQueue, consumeMessageBatch } from './bindings';
 
 describe('the platform adapter', () => {
-  it('sends each message as a JSON body', async () => {
+  it('sends each message as a JSON body, with its delay', async () => {
     const binding = { sendBatch: vi.fn(async () => ({})) };
     const message = { v: 1 as const, workspaceId: 'acme', customerId: '111', hour: '2026-12-21T06:00:00.000Z', kinds: ['hourly' as const] };
-    await bindingSweepQueue(binding).sendBatch([message]);
-    expect(binding.sendBatch).toHaveBeenCalledWith([{ body: message, contentType: 'json' }]);
+    await bindingSweepQueue(binding).sendBatch([{ message, delaySeconds: 14 }]);
+    expect(binding.sendBatch).toHaveBeenCalledWith([{ body: message, contentType: 'json', delaySeconds: 14 }]);
   });
 
   it("acks a batch's messages one by one", async () => {

@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { ApiError } from '@madison/core/api/errors';
 import { MAX_FILE_BYTES } from '../../company-files-types';
 import { brainMount, BRAIN_MOUNT_PATH } from '../mount';
@@ -219,10 +219,27 @@ describe('publish', () => {
 
   it('waits for another change, and takes over a lock that its holder left', async () => {
     bucket.seed('ws/w1/brain-lock', JSON.stringify({ until: clock + 60_000 }));
-    expect((await refusal(store.publish(change()))).status).toBe(409);
+    const refused = await refusal(store.publish(change()));
+    expect([refused.status, refused.message]).toEqual([
+      409,
+      'Another change of the brain is running. Try again when it is finished, within 1 minute',
+    ]);
     clock += 61_000;
     expect((await store.publish(change())).id).not.toBeNull();
     expect(bucket.objects.has('ws/w1/brain-lock')).toBe(false);
+  });
+
+  it('reads again after a fault of R2 that passes, and writes nothing twice', async () => {
+    const passing = () => new Error('We encountered an internal error. Please try again. (10001)');
+    const list = vi.spyOn(bucket, 'list').mockRejectedValueOnce(passing()).mockRejectedValueOnce(passing());
+    expect((await store.list()).size).toBeGreaterThan(0);
+    expect(list).toHaveBeenCalledTimes(3);
+    list.mockRejectedValueOnce(new Error('no right to this bucket'));
+    await expect(store.list()).rejects.toThrow('no right');
+    expect(list).toHaveBeenCalledTimes(4);
+    const put = vi.spyOn(bucket, 'put').mockRejectedValueOnce(passing());
+    await expect(store.publish(change())).rejects.toThrow('10001');
+    expect(put).toHaveBeenCalledTimes(1);
   });
 
   it('changes nothing for an empty change', async () => {

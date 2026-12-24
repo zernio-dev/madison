@@ -12,11 +12,11 @@ import { SignInButton } from '@/components/shell/SignInButton';
 import { SignInFrame } from '@/components/shell/SignInFrame';
 import { Callout } from '@/components/ui/callout';
 import { ContactSupport } from '@/components/ui/wait-status';
-import { offersZernioLogin, workspaceOfRequest } from '@/libs/auth';
+import { offersZernioLogin, personOfRequest, workspaceOfRequest } from '@/libs/auth';
 import { type CloudSignIn as CloudSignInMode, isCloudAuth, isLocalAuth, readAuthConfig } from '@/libs/auth/config';
 import { isLoopbackHost, localAddress } from '@/libs/auth/local-request';
 import { PAGE_ADDRESS } from '@/libs/auth/page-address';
-import { loginAddress, returnAddress } from '@/libs/addresses';
+import { joinAddress, loginAddress, returnAddress } from '@/libs/addresses';
 import { ZERNIO_PRIVACY, ZERNIO_TERMS } from '@/libs/site-links';
 import {
   asksGoogleOnce,
@@ -25,6 +25,7 @@ import {
   INVITE_NOT_VALID,
   SIGNED_OUT,
   signInErrorMessage,
+  JOIN_AGAIN,
   STATE_MISMATCH,
   WAITLISTED,
 } from '@/libs/auth/sign-in-errors';
@@ -68,12 +69,12 @@ export default async function LandingPage({
   const hosted = config?.mode === 'cloud' ? config : null;
   const waysIn = WAYS_IN[hosted?.signIn ?? 'google'];
   const withZernio = waysIn.includes('zernio');
-  const message = cloud ? cloudSignInErrorMessage(code, { zernio: withZernio }) : signInErrorMessage(code);
   // An invite link (`/?invite=<token>`, Settings › Members): the sign-in carries it to the server, which checks it.
   // After a refusal that another account cannot change (a link that does not work) the page drops it: the next try is an
   // ordinary sign-in.
   const invite =
     cloud && code !== INVITE_NOT_VALID && typeof inviteParam === 'string' && INVITE_TOKEN_PATTERN.test(inviteParam) ? inviteParam : null;
+  const message = cloud ? cloudSignInErrorMessage(code, { zernio: withZernio, invited: invite !== null }) : signInErrorMessage(code);
   // Back from Zernio with the address of a user who is there already: one sign-in with Google joins them (libs/auth/cloud-auth.ts).
   const join = withZernio && asksGoogleOnce(code);
   const googleBefore = !join && hosted?.signIn === 'zernio' && (await googleIsOpen());
@@ -85,9 +86,11 @@ export default async function LandingPage({
   const asksToStart = cloud && !code && WAYS_IN.both.some((one) => one === start);
   // The same for one who comes with the page that they asked for (`next`): Back at Zernio leads here after the login is done. Not with an
   // `error`: the person reads it first, and a page that sent an old session here with one (join/page.tsx) would else get it back.
-  // One `error` goes on too: the address that a login came back to, opened again after that login. It says nothing about the session, and
-  // no page sends one here with it. With an invite the person reads the page.
+  // Only the address that a login came back to, opened again after it, goes on too. It says nothing about the session, and no page sends one
+  // here with it. With an invite the person reads the page.
   const openedAgain = cloud && code === STATE_MISMATCH && inviteParam === undefined;
+  // The page of a join with Google, opened again after that login: the join is done, and the person goes where the login leads.
+  if (cloud && code === JOIN_AGAIN && (await personOfRequest().catch(() => null)) !== null) redirect(joinAddress({ invite, next }));
   const goesOn = asksToStart || openedAgain || (cloud && !code && nextParam !== undefined);
   if (goesOn && !invite && (await workspaceOfRequest().catch(() => null)) !== null) redirect(next ?? '/');
   return (

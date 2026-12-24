@@ -84,7 +84,7 @@ test('Claude Code: a refusal full of private values is one plain line; its synth
     { type: 'result', subtype: 'success', is_error: true, result: text, num_turns: 1, duration_ms: 5, total_cost_usd: 0 },
   ]
   for (const message of sdk) for (const event of claudeEvents(message as any)) c.says(event)
-  assert.match(c.lastError().message, /^Madison could not finish this answer\. Send your message again\./)
+  assert.match(c.lastError().message, /^This answer is not finished, and Madison does not know why\. Try again\./)
   assert.equal(c.events().filter((e) => e.type === 'assistant.message').length, 0)
   const end = c.events().find((e) => e.type === 'turn.completed')!.payload as { status: string; result: string | null }
   assert.deepEqual([end.status, end.result], ['error', null], 'the raw text is not the result of the turn')
@@ -96,13 +96,13 @@ test("Claude Code: the program's own word for the error picks the text", () => {
   for (const one of claudeEvents({ ...event, message: { id: 'm1', model: '<synthetic>', content: [{ type: 'text', text: 'x' }] } } as any))
     c.says(one)
   c.says(failed('x'))
-  assert.match(c.lastError().message, /^Madison's Anthropic account reached its limit or has no credit left\. Wait until/)
+  assert.match(c.lastError().message, /^Anthropic refused this request\. The owner can check the key, its quota and its billing/)
 })
 
 test('Codex and Gemini: the same, by the kind of the error and the name of the company', () => {
   const codex = chat('codex')
   codex.says(failed(`exceeded retry limit, last status: 429 Too Many Requests, url: http://127.0.0.1:8787/x ${ALL}`))
-  assert.match(codex.lastError().message, /^OpenAI gets too many requests/)
+  assert.match(codex.lastError().message, /^OpenAI got too many calls from your key/)
   const gemini = chat('gemini')
   gemini.says(failed(`Internal error: The service is currently unavailable. {"code":503,"status":"UNAVAILABLE"} ${ALL}`))
   assert.match(gemini.lastError().message, /^Google did not answer\./)
@@ -126,7 +126,7 @@ test("Madison's own words for a failure stay: they say what to do", () => {
 test('an agent program that ends or fails, and a rewind that fails: plain words, the cause in the log', () => {
   const ended = chat()
   ended.manager.failTurn(ended.live, 'the agent process failed', new Error(`spawn /usr/local/bin/claude ENOENT ${ALL}`))
-  assert.match(ended.lastError().message, /^Madison could not finish this answer/)
+  assert.match(ended.lastError().message, /^This answer is not finished/)
   assert.equal(ended.logs.filter((l) => l.includes('ENOENT')).length, 1, 'the cause is logged once, masked')
   const rewound = chat()
   rewound.manager.abandonRewind({ sessionId: S, rewinding: true }, `boom ${ALL}`)

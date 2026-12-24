@@ -4,17 +4,21 @@ import { z } from 'zod';
 import { ErrorCodes } from '@madison/core/api/error-codes';
 import { ApiError } from '@madison/core/api/errors';
 import {
+  brainOutcome,
   hasAdAccountToChoose,
   readSetup,
   readStoryRecord,
   saveBrainRun,
   saveStoryOutcome,
+  startFirstChecks,
   storyOf,
   takesOutcome,
 } from '@madison/core/madison';
 import { CHAT_ID } from '@madison/core/madison/setup/story';
 
+import { brokeOff } from '@/libs/setup/broke-off';
 import { NO_STORE, readJsonBody, withApiErrors, zodToApiError } from '@/libs/api/route';
+import { isCloudMode } from '@/libs/auth/cloud-staff';
 import { requireOnboardingChange } from '@/libs/setup/require-setup-api';
 
 const bodySchema = z.union([
@@ -36,7 +40,7 @@ const notYet = (message: string) => new ApiError({ code: ErrorCodes.INVALID_RESO
 /**
  * A press of Continue or Skip on a step of the first-run page: the story is stored, so a reload or a second window opens the next
  * step. Only the brain and the rules can be skipped. Continue on the Zernio and ad accounts step needs its live state to work first. `no_ad_account` goes on from the first step with Zernio alone, for a person who has no ad account to
- * choose. `{ brainRun: null }` forgets the chat of a brain build. Answers the story.
+ * choose. Continue on the brain while Madison builds it is kept as `running`. `{ brainRun: null }` forgets the chat of a brain build. Answers the story.
  */
 export const POST = withApiErrors('setup/story', async (request: Request) => {
   await requireOnboardingChange(request);
@@ -60,7 +64,9 @@ export const POST = withApiErrors('setup/story', async (request: Request) => {
       if (live.zernio !== 'connected') throw notYet('Connect Zernio first.');
       if (await hasAdAccountToChoose(live.ads)) throw notYet('Choose an ad account first.');
     }
-    await saveStoryOutcome(step, outcome);
+    await saveStoryOutcome(step, step === 'brain' && outcome === 'done' ? await brainOutcome(await brokeOff()) : outcome);
+    // The last step says "First check: Now". A self-hosted scheduler starts it with "Open Madison".
+    if (step === 'rules' && isCloudMode()) await startFirstChecks();
   }
   return NextResponse.json({ story: storyOf({ record: await readStoryRecord(), live }) }, { headers: NO_STORE });
 });

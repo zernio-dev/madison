@@ -107,8 +107,8 @@ function StagedChange() {
       </div>
       <p className="w-change__note">Google Ads gets nothing until a person says yes.</p>
       <div className="w-change__actions">
-        <span>Discard</span>
-        <span>Approve</span>
+        <span>Discard 1</span>
+        <span>Confirm 1 change</span>
       </div>
     </div>
   );

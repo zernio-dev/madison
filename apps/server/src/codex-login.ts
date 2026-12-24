@@ -151,6 +151,11 @@ export class CodexLoginWatch {
     return this.refusedKey !== undefined && this.refusedKey === this.accessId()
   }
 
+  /** What Codex uses now: an API key (also one that it signed in with), or the ChatGPT login. */
+  accessKind(): 'key' | 'login' {
+    return this.opts.access?.().kind === 'key' || this.state === 'api_key' ? 'key' : 'login'
+  }
+
   /**
    * The id of the access in use now, kept by a turn at its start and given back with its refusal or its success. A key's is
    * its digest (another key, address or login is another access); the login's adds the stamp of its file, so a sign-in made

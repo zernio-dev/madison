@@ -2,7 +2,7 @@
 
 import { useState, type DragEvent, type ReactNode } from 'react';
 import {
-  AlertCircle,
+  ErrorCircle,
   CalendarDays,
   ChevronRight,
   CircleStop,
@@ -27,7 +27,6 @@ import { Checkbox } from '@/components/ui/checkbox';
 import { ResizeHandle, type ResizableWidth } from '@/components/ui/resize-handle';
 import { SectionHeader } from '@/components/ui/section-header';
 import { Spinner } from '@/components/ui/spinner';
-import { StatusDot } from '@/components/ui/status-dot';
 import { RetryCallout } from '@/components/ui/callout';
 import {
   DropdownMenu,
@@ -187,7 +186,7 @@ function SelectionHeader({
             </DropdownMenuContent>
           </DropdownMenu>
         ) : null}
-        <Button variant="ghost" size="sm" className="font-sans normal-case text-danger hover:text-danger" onClick={onDelete}>
+        <Button variant="ghost" size="sm" className="font-sans normal-case" onClick={onDelete}>
           <Trash2 /> Delete
         </Button>
         <Button variant="ghost" size="icon-xs" aria-label="Clear selection" className={ROW_ACTION} onClick={onClear}>
@@ -259,7 +258,7 @@ function RowActions({
             Rename
           </DropdownMenuItem>
           <DropdownMenuSeparator />
-          <DropdownMenuItem variant="destructive" onSelect={onDelete}>
+          <DropdownMenuItem onSelect={onDelete}>
             <Trash2 />
             Delete
           </DropdownMenuItem>
@@ -276,9 +275,9 @@ function AttentionMark({ state, unread }: Attention) {
     <span title={label} className="flex min-w-5 shrink-0 items-center justify-center gap-1">
       {state === 'working' ? <Spinner /> : null}
       {state === 'waiting' ? <MessageCircleQuestion className="h-3.5 w-3.5 text-foreground" /> : null}
-      {state === 'failed' ? <AlertCircle className="h-3.5 w-3.5 text-danger" /> : null}
+      {state === 'failed' ? <ErrorCircle className="h-3.5 w-3.5 text-foreground" /> : null}
       {state === 'stopped' ? <CircleStop className="h-3.5 w-3.5 text-muted-foreground" /> : null}
-      {unread ? <span className="size-1.5 rounded-full bg-info" /> : null}
+      {unread ? <span className="size-1.5 rounded-full bg-foreground" /> : null}
       <span className="sr-only">{label}</span>
     </span>
   );
@@ -590,16 +589,14 @@ function RoutineMenu({
             </DropdownMenuItem>
           ) : null}
           <DropdownMenuItem onSelect={() => onEdit(routine)}>Edit</DropdownMenuItem>
-          <DropdownMenuItem variant="destructive" onSelect={() => onDelete(routine)}>
-            Delete
-          </DropdownMenuItem>
+          <DropdownMenuItem onSelect={() => onDelete(routine)}>Delete</DropdownMenuItem>
         </DropdownMenuContent>
       </DropdownMenu>
     </div>
   );
 }
 
-/** When the routine runs next, or that it is paused; a dot when its last run failed. */
+/** When the routine runs next, or that it is paused; the mark of an error when its last run failed. */
 function RoutineStatus({ routine }: { routine: ChatRoutine }) {
   const next =
     routine.schedule && routine.enabled && routine.nextRunAt
@@ -611,7 +608,7 @@ function RoutineStatus({ routine }: { routine: ChatRoutine }) {
     <>
       {routine.lastError ? (
         <span title={`Last run: ${routine.lastError}`} className="flex w-4 shrink-0 items-center justify-center">
-          <StatusDot tone="warning" />
+          <ErrorCircle className="h-3.5 w-3.5 text-foreground" />
           <span className="sr-only">Last run: {routine.lastError}</span>
         </span>
       ) : null}

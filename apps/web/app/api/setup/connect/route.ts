@@ -2,8 +2,9 @@ import { NextResponse } from 'next/server';
 
 import { ErrorCodes } from '@madison/core/api/error-codes';
 import { ApiError } from '@madison/core/api/errors';
+import { logger } from '@madison/core/logger';
 import { readAdsLogin, startAdsLogin } from '@madison/core/madison';
-import { CONNECT_RETURN_PATHS, connectStateSchema, paymentWordsOf, startConnectSchema } from '@madison/core/madison/setup/connect-contract';
+import { CONNECT_RETURN_PATHS, connectStateSchema, refusalWordsOf, startConnectSchema } from '@madison/core/madison/setup/connect-contract';
 
 import { requireStaffApi } from '@/libs/auth';
 import { isCloudMode } from '@/libs/auth/cloud-staff';
@@ -59,6 +60,16 @@ function cloudReturnUrlOf(baseUrl: string, from: keyof typeof CONNECT_RETURN_PAT
   return url.toString();
 }
 
+/** How many logins start, and how many come back with a result. The platform only: no person, workspace, address or state. */
+const logStart = (platform: string) => logger.info('[setup/connect] the login of an ad platform starts', { platform });
+const logReturn = (platform: string, status: string, last: boolean) => {
+  if (status === 'pending' && !last) return;
+  logger.info('[setup/connect] back from the login of an ad platform', {
+    platform,
+    outcome: status === 'pending' ? 'no result' : 'result',
+  });
+};
+
 const cookieOptions = (baseUrl: string) => ({
   httpOnly: true,
   secure: new URL(baseUrl).protocol === 'https:',
@@ -82,11 +93,13 @@ export const POST = withApiErrors('setup/connect', async (request: Request) => {
   if (!cloud) {
     const { url, connectionId } = await startAdsLogin(platform, returnUrlOf(origin, from, state));
     rememberConnect(state, platform, connectionId);
+    logStart(platform);
     return NextResponse.json({ url, state }, { headers: NO_STORE });
   }
   const { workspaceId, userId } = await requireStaffApi();
   const { baseUrl, secret } = cloudAuth();
   const { url, connectionId } = await startAdsLogin(platform, cloudReturnUrlOf(baseUrl, from, state));
+  logStart(platform);
   const response = NextResponse.json({ url, state }, { headers: NO_STORE });
   response.cookies.set(CLOUD_CONNECT_COOKIE, sealCloudConnect(secret, { workspaceId, userId, state, platform, connectionId }), {
     ...cookieOptions(baseUrl),
@@ -99,7 +112,8 @@ export const POST = withApiErrors('setup/connect', async (request: Request) => {
  * How the login that the page started has ended. A state that this Madison did not make is a 404, and Zernio is not asked. In the
  * cloud the cookie of the login must name this state and the person's workspace, and Zernio is asked with the workspace's own key,
  * which reaches only its own connections. A result is read once; a login that has none yet can be asked about again. From the address of
- * the way back the page may add two words of a fixed list, the reason of a refusal of Zernio's billing (`paymentWordsOf`).
+ * the way back the page may add words of a fixed list, the reason of a refusal (`refusalWordsOf`). `last` says that
+ * the page does not ask again.
  */
 export const GET = withApiErrors('setup/connect/read', async (request: Request) => {
   const cloud = isCloudMode();
@@ -108,13 +122,13 @@ export const GET = withApiErrors('setup/connect/read', async (request: Request) 
   const parsed = connectStateSchema.safeParse(searchParams.get('state'));
   if (!parsed.success) throw zodToApiError(parsed.error);
   const unknown = () => new ApiError({ code: ErrorCodes.RESOURCE_NOT_FOUND, status: 404, message: 'Madison did not start this login' });
+  const last = searchParams.get('last') === '1';
   if (!staff) {
     const known = recallConnect(parsed.data);
     if (!known) throw unknown();
-    return NextResponse.json(
-      { platform: known.platform, ...(await readAdsLogin(known.connectionId, paymentWordsOf(searchParams))) },
-      { headers: NO_STORE },
-    );
+    const outcome = await readAdsLogin(known.platform, known.connectionId, refusalWordsOf(searchParams));
+    logReturn(known.platform, outcome.status, last);
+    return NextResponse.json({ platform: known.platform, ...outcome }, { headers: NO_STORE });
   }
   const { baseUrl, secret } = cloudAuth();
   // Every cookie of the name: another site of the same parent domain could set one too, and only ours opens.
@@ -127,7 +141,8 @@ export const GET = withApiErrors('setup/connect/read', async (request: Request) 
       .map((part) => openCloudConnect(secret, part.slice(CLOUD_CONNECT_COOKIE.length + 1), where))
       .find((login) => login !== null) ?? null;
   if (!known) throw unknown();
-  const outcome = await readAdsLogin(known.connectionId, paymentWordsOf(searchParams));
+  const outcome = await readAdsLogin(known.platform, known.connectionId, refusalWordsOf(searchParams));
+  logReturn(known.platform, outcome.status, last);
   const response = NextResponse.json({ platform: known.platform, ...outcome }, { headers: NO_STORE });
   // The page asks again while the login has no result, so its cookie stays until then.
   if (outcome.status === 'pending') return response;

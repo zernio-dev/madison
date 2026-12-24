@@ -63,7 +63,7 @@ test('a new install: one main button, and the key as a small second way', async 
 test('a no at Zernio brings the person back, with one sentence', async () => {
   await fake.scenario({ login: { person: PERSON, refuse: true } });
   await continueWithZernio();
-  await expect(page.getByRole('alert').filter({ hasText: 'cancelled in Zernio' })).toBeVisible();
+  await expect(page.getByRole('alert').filter({ hasText: 'You did not finish at Zernio.' })).toBeVisible();
   await shot(page, 'cancelled');
   expect(secrets()).toEqual(['zernio-install-client']);
 });

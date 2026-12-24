@@ -207,13 +207,18 @@ describe('KeywordsTab', () => {
       ],
     };
     show();
-    expect(await screen.findByText("Madison's review failed")).toBeTruthy();
-    expect(screen.getByRole('button', { name: 'Try again' })).toBeTruthy();
+    // As text on the page: a phone has no mouse to hold over it.
+    expect((await screen.findByRole('alert')).textContent).toContain(
+      "Madison's review failed: Madison ran out of time. (Error ID: ABCD2345)",
+    );
+    expect(screen.getAllByText(/review failed/)).toHaveLength(1);
+    expect(screen.getAllByRole('button', { name: 'Try again' })).toHaveLength(1);
     cleanup();
     answers['/api/keyword-audits'] = { items: [audit({ summary: null, reviewedAt: null, state: 'not-asked', job: null })] };
     show();
     expect(await screen.findByRole('button', { name: 'Ask Madison to review' })).toBeTruthy();
     expect(screen.queryByText('Madison was not asked')).toBeNull();
+    expect(screen.queryByRole('alert')).toBeNull();
   });
   it('says so before the first weekly run', async () => {
     answers['/api/keyword-audits'] = { items: [] };

@@ -197,6 +197,12 @@ export function Connections({
     </>
   );
 
+  const picksZernio =
+    cloud && zernio === 'connected' && cloudKeys.data?.canChange && zernioLogin?.state === 'connected' ? zernioLogin : null;
+  const mayPick = ads.every(({ customerId }) => customerId === null);
+  // The button of ZernioWorkspaceRow, or the main one of the step (`asksRight`).
+  const zernioAgain = picksZernio && !picksZernio.mayWrite ? 'Allow changes' : picksZernio && mayPick ? 'Change' : undefined;
+
   // Settings of a self-hosted Madison: a row for the model, one for each login or key of a model, and Zernio.
   if (!guided)
     return (
@@ -258,11 +264,16 @@ export function Connections({
 
           {keyWorks || held ? (
             <div role="group" aria-label="Choose your ad accounts" className="space-y-3">
-              {cloud && zernio === 'connected' && cloudKeys.data?.canChange && zernioLogin?.state === 'connected' && !asksRight ? (
-                <ZernioWorkspaceRow login={zernioLogin} mayPick={ads.every(({ customerId }) => customerId === null)} busy={held} />
+              {picksZernio && !asksRight ? (
+                <ZernioWorkspaceRow
+                  login={picksZernio}
+                  mayPick={mayPick}
+                  isEmpty={ads.every(({ state, customerId }) => state === 'missing' && customerId === null)}
+                  busy={held}
+                />
               ) : null}
               {/* A login that this browser did not start: only Madison's server knows the platform. */}
-              {login.returned?.platform === null ? <LoginReturnStatus login={login} /> : null}
+              {login.returned?.platform === null ? <LoginReturnStatus login={login} zernioAgain={zernioAgain} /> : null}
               <Card padding="none" className="divide-y divide-border">
                 {ads.map((connection) => (
                   <ConnectAds
@@ -276,10 +287,13 @@ export function Connections({
                     holdPage={holdPage}
                     login={login}
                     from="setup"
-                    // With the button "Allow changes" under the rows, the reason of a failed try is said once.
+                    zernioAgain={zernioAgain}
+                    // Beside the button "Allow changes", over or under the rows, the reason of a failed try is said once.
                     rules={
-                      rulesStatus?.find(({ platform, state }) => platform === connection.platform && !(asksRight && state === 'failed')) ??
-                      null
+                      rulesStatus?.find(
+                        ({ platform, state }) =>
+                          platform === connection.platform && !(picksZernio && !picksZernio.mayWrite && state === 'failed'),
+                      ) ?? null
                     }
                   />
                 ))}

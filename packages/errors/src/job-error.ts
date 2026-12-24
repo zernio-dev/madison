@@ -27,6 +27,6 @@ const FAILURES: ReadonlyArray<readonly [RegExp, string]> = [
 ];
 
 /** The words for an error that no rule knows. */
-const NOT_FINISHED = 'Something went wrong in Madison, so the job did not finish.';
+const NOT_FINISHED = 'The job did not finish, and Madison does not know why. Later checks run as planned.';
 
 export const jobFailureWords = (error: string): string => FAILURES.find(([pattern]) => pattern.test(error))?.[1] ?? NOT_FINISHED;

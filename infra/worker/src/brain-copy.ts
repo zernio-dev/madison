@@ -26,6 +26,11 @@ const LIST_MAX = 8 * 1024 * 1024;
 const HASH_MAX = 25 * 1024 * 1024;
 /** Seconds the sandbox gives the copy and the hash list (the object's own deadline, BRAIN_COPY_MS, is a little longer). */
 const COPY_SECONDS = 150;
+/** The mount gives one file in about 0.12 s, and a sandbox has a quarter of a CPU: this many programs copy this many files each. */
+const COPIES_AT_ONCE = 8;
+const FILES_PER_COPY = 2;
+/** The most bytes of the sizes of the copied files, one line each: many more files than a brain has. */
+const SIZES_MAX = 1024 * 1024;
 /** Seconds the sandbox gives the script that lays the defaults (about 60 small files; Node starts slowly on a quarter of a CPU). */
 const FOLDER_SECONDS = 60;
 /** Seconds the sandbox gives the read of one file (a file swapped for a pipe would block it). */
@@ -33,7 +38,7 @@ const READ_SECONDS = 20;
 
 type Ran = { code: number; out: Uint8Array };
 
-async function readUpTo(stream: ReadableStream<Uint8Array> | null | undefined, max: number): Promise<Uint8Array> {
+export async function readUpTo(stream: ReadableStream<Uint8Array> | null | undefined, max: number): Promise<Uint8Array> {
   if (!stream) return new Uint8Array();
   const reader = stream.getReader();
   const chunks: Uint8Array[] = [];
@@ -82,23 +87,40 @@ async function run(container: ContainerLike, argv: string[], opts: { stdin?: Uin
 /**
  * The brain at the agent's paths in WORK_DIR, in place of what was there. `assets: 'link'`: the asset files are the read-only mount
  * itself, for a job (which changes nothing) and for a brain that is too big to copy in time; the agent's texts are always copied.
+ * Gives how much it copied, for the log.
  */
-export async function copyBrain(container: ContainerLike, assets: 'copy' | 'link' = 'copy'): Promise<void> {
+export async function copyBrain(container: ContainerLike, assets: 'copy' | 'link' = 'copy'): Promise<{ files: number; bytes: number }> {
   const script = [
     'set -e',
-    'from="$1"; to="$2"; mkdir -p -- "$to/.claude"; cd -- "$to"',
+    'from="$1"; to="$2"; many="$3"; each="$4"; assets="$5"; mkdir -p -- "$to/.claude"; cd -- "$to"',
     // `images`: those of an earlier message, maybe of another chat (cli.ts).
     'rm -rf -- CLAUDE.md knowledge assets .claude/skills images',
     // By the mount's own list: a read that fails ends the copy here. `[ -e ]` would say that the company has no such file.
     'names=$(ls -A -- "$from")',
     'has() { printf "%s\\n" "$names" | grep -qxF -- "$1"; }',
-    'put() { if has "$1"; then cp -R -- "$from/$1" "$2"; chmod -R a+rwX -- "$2"; fi; }',
-    'put CLAUDE.md CLAUDE.md; put knowledge knowledge; put skills .claude/skills',
-    'if [ "$3" = link ]; then if has assets; then ln -s -- "$from/assets" assets; fi; else put assets assets; fi',
+    `lists=$(mktemp -d); trap 'rm -rf -- "$lists"' EXIT; cd -- "$from"`,
+    // `put <folder> <name>…`, the same tree as `cp -R` of each name: the folders first, then the files, several at a time. `find`, or one
+    // `cp` of many, that fails ends the copy.
+    'put() {',
+    '  into="$1"; shift; for name; do shift; if has "$name"; then set -- "$@" "./$name"; fi; done',
+    '  [ "$#" -gt 0 ] || return 0',
+    '  find "$@" -type d -fprint0 "$lists/folders" -o -fprint0 "$lists/files"',
+    '  (cd -- "$into" && xargs -0 -r mkdir -p -- < "$lists/folders")',
+    '  xargs -0 -r -P "$many" -n "$each" cp -R --parents -t "$into" -- < "$lists/files"',
+    '  (cd -- "$into" && chmod -R a+rwX -- "$@" && find "$@" -type f -printf "%s\\n")',
+    '}',
+    'if [ "$assets" = link ]; then',
+    '  put "$to" CLAUDE.md knowledge; if has assets; then ln -s -- "$from/assets" "$to/assets"; fi',
+    'else put "$to" CLAUDE.md knowledge assets; fi',
+    'put "$to/.claude" skills',
   ].join('\n');
   // One limit for all of it, with every program that it starts: nothing still writes in the folder when it is built again.
-  const { code } = await run(container, ['timeout', String(COPY_SECONDS), 'sh', '-c', script, 'sh', BRAIN_DIR, WORK_DIR, assets]);
+  const limits = [String(COPIES_AT_ONCE), String(FILES_PER_COPY)];
+  const argv = ['timeout', String(COPY_SECONDS), 'sh', '-c', script, 'sh', BRAIN_DIR, WORK_DIR, ...limits, assets];
+  const { code, out } = await run(container, argv, { max: SIZES_MAX });
   if (code !== 0) throw new Error(`the brain copy failed (${code})`);
+  const sizes = new TextDecoder().decode(out).split('\n').filter(Boolean);
+  return { files: sizes.length, bytes: sizes.reduce((sum, size) => sum + Number(size), 0) };
 }
 
 /** The exit code of agent-folder.mts when it emptied HOME. */
@@ -209,15 +231,17 @@ const jsonBytes = (value: unknown): number => new TextEncoder().encode(JSON.stri
 /**
  * The files for the chat's card: every staged file (the card must show all that an Approve publishes), each with its diff
  * while the event stays under CARD_BYTES_MAX, and a note in place of the rest. The files without their diffs always fit:
- * at most 1000 paths of at most 800 bytes.
+ * at most 1000 paths of at most 800 bytes. The small diffs go first, so a big one takes no room from them.
  */
 export function cardFiles(files: StagedBrainFile[]): StagedBrainFile[] {
   const short = files.map((file) => ({ ...file, diff: NO_DIFF }));
   let left = CARD_BYTES_MAX - jsonBytes(short);
-  return files.map((file, i) => {
-    const more = jsonBytes(file.diff) - jsonBytes(NO_DIFF);
-    if (more > left) return short[i]!;
+  const sized = files.map((file, i) => ({ i, more: jsonBytes(file.diff) - jsonBytes(NO_DIFF) }));
+  const whole = new Set<number>();
+  for (const { i, more } of sized.toSorted((a, b) => a.more - b.more)) {
+    if (more > left) break;
     left -= more;
-    return file;
-  });
+    whole.add(i);
+  }
+  return files.map((file, i) => (whole.has(i) ? file : short[i]!));
 }

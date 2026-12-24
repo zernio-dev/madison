@@ -41,6 +41,32 @@ test('a wrong report says what to fix', () => {
   assert.match(problemOf({ ...REPORT, blocks: [{ type: 'chart', chart }] }), /key "clicks" appears in no row/)
 })
 
+test('a report has no picture, in any form', () => {
+  const said = /markdown images are not allowed/
+  for (const text of [
+    'See ![chart](https://files.example/x.png)',
+    'See ![chart][p]\n\n[p]: https://files.example/x.png',
+    'See ![a [b] c](https://files.example/x.png)',
+    'See ![p]\n\n[p]: https://files.example/x.png',
+    'See <img src="https://files.example/x.png">',
+    'See <IMG\nsrc="https://files.example/x.png">',
+    'See `![p](https://files.example/x.png)`',
+    'See ![a\\] b](https://files.example/x.png)',
+    'See ![p]\n\n> [p]: https://files.example/x.png',
+    'See <img alt=">" src="https://files.example/x.png">',
+    "See <img alt=it's src=https://files.example/x.png>",
+    `See <img alt="${'long '.repeat(500)}" src="https://files.example/x.png">`,
+    'See <picture><source srcset="https://files.example/x.png"></picture>',
+  ])
+    assert.match(problemOf({ ...REPORT, blocks: [{ type: 'markdown', text }] }), said, text)
+  for (const text of [
+    'Spend rose! [The page](https://shop.example/a) has 3 < 4 images.',
+    '12 `<img>` tags have no alt text, and the <video> tag plays by itself.',
+    'It reads rows![0] of the sheet, and Sale![1] too. See [the page](https://shop.example/a) and a note[^1].\n\n[^1]: A note.',
+  ])
+    assert.ok(readReport({ ...REPORT, blocks: [{ type: 'markdown', text }] }).ok, text)
+})
+
 test('the answer opens with the id and the revision, which the chat reads', () => {
   const reportId = 'a'.repeat(24)
   const [first, second] = publishedAnswer({ reportId, revision: 2 }).content[0]!.text.split('\n')

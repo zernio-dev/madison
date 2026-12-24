@@ -148,6 +148,7 @@ test('a Zernio key in .env, or in the web app that runs, stops it before anythin
   for (const [with_, said] of [
     [{ env: `A=1\nZERNIO_API_KEY=${made}\n` }, /your \.env has a Zernio key/],
     [{ env: `export ZERNIO_RULES_API_KEY = "${made}"\n` }, /your \.env has a Zernio key/],
+    [{ env: `ZERNIO_API_KEY='${made}'\n` }, /your \.env has a Zernio key/],
     [{ webKey: made }, /the web app that runs still has a Zernio key/],
   ]) {
     const madison = install(with_);
@@ -158,7 +159,9 @@ test('a Zernio key in .env, or in the web app that runs, stops it before anythin
     assert.equal(madison.sent(), null);
     assert.ok(!madison.calls().some((call) => / stop /.test(call)), 'the agent goes on');
   }
-  const empty = install({ env: 'ZERNIO_API_KEY=\n# ZERNIO_API_KEY=x\nZERNIO_RULES_API_KEY= # none\n' });
+  const empty = install({
+    env: 'ZERNIO_API_KEY=\n# ZERNIO_API_KEY=x\nZERNIO_RULES_API_KEY= # none\nZERNIO_API_KEY=""\nZERNIO_STAFF_API_KEY = \'\'\n',
+  });
   assert.equal(empty.run('--yes').status, 0);
   assert.equal(empty.sent(), SQL);
 });

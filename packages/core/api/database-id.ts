@@ -17,8 +17,14 @@ function secondsHex(seconds: number): string {
 
 export function newDatabaseId(): string {
   processUnique ??= toHex(crypto.getRandomValues(new Uint8Array(5)));
+  return databaseIdWith(processUnique);
+}
+
+/** A new id with `middle` (10 hex characters) in the place of the process's own part, for a row that must be known by it again. */
+export function databaseIdWith(middle: string): string {
+  if (!/^[a-f0-9]{10}$/.test(middle)) throw new Error('databaseIdWith: the middle part must be 10 hex characters');
   counter = ((counter ?? crypto.getRandomValues(new Uint32Array(1))[0]) + 1) % 0xffffff;
-  return secondsHex(Math.floor(Date.now() / 1000)) + processUnique + counter.toString(16).padStart(6, '0');
+  return secondsHex(Math.floor(Date.now() / 1000)) + middle + counter.toString(16).padStart(6, '0');
 }
 
 // Strict 24-hex on purpose: a looser check let 12-char slugs through and turned

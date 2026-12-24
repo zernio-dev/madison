@@ -122,6 +122,19 @@ describe('the connections in the cloud Settings', () => {
     expect(screen.queryAllByRole('link')).toHaveLength(0);
   });
 
+  it('says that it checks while the first look did not wait for Zernio', async () => {
+    const ads = [{ ...google, state: 'unknown' as const, checking: true as const }];
+    setup = setupOf({ zernio: 'unknown', ads });
+    show();
+    expect((await row('Google Ads')).getByText('Checking…')).toBeTruthy();
+    expect((await row('Zernio')).getByText('Checking…')).toBeTruthy();
+    expect(screen.queryByText('No answer')).toBeNull();
+    cleanup();
+    keys = keysOf({ zernioLogin: { state: 'connected', workspaceName: 'Acme', mayWrite: true, connectedBy: 'u1' } });
+    show();
+    expect((await row('Zernio')).getByText('Checking…')).toBeTruthy();
+  });
+
   it('sends an owner to connect Zernio again where Zernio is a login', async () => {
     setup = setupOf({ zernio: 'no_key' });
     keys = keysOf({ zernioLogin: { state: 'reconnect', workspaceName: 'Acme', mayWrite: true, connectedBy: 'u1' } });

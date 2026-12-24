@@ -26,6 +26,7 @@ describe('QueuedMessages', () => {
     const onRetry = vi.fn();
     render(<QueuedMessages messages={MESSAGES} refusedId="a" onRetry={onRetry} onRemove={vi.fn()} />);
     expect(screen.getByText('Not sent')).toBeTruthy();
+    expect(screen.getByText('3 messages wait')).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: 'Send again' }));
     expect(onRetry).toHaveBeenCalled();
   });

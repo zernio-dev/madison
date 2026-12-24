@@ -1,12 +1,14 @@
 import { type NextRequest, NextResponse } from 'next/server';
 import { z } from 'zod';
 
-import { agentBackend } from '@madison/core/madison';
+import { logger } from '@madison/core/logger';
+import { agentBackend, brainPublished } from '@madison/core/madison';
 
 import { BODY_LIMITS } from '@/libs/api/body';
 import { NO_STORE, readJsonBody, withApiErrors, zodToApiError } from '@/libs/api/route';
 import { ownsWorkspace } from '@/libs/auth/workspace-owner';
 import { type IdSegment, parseSessionId, requireChatSession } from '@/libs/chat/params';
+import { brokeOff } from '@/libs/setup/broke-off';
 import { requireStagedBrainDecision } from '@/libs/setup/require-setup-api';
 
 const stagedDecisionBodySchema = z.object({
@@ -38,5 +40,10 @@ export const POST = withApiErrors('chat/staged', async (req: NextRequest, segmen
     seen: parsed.data.seen,
     isOwner: () => ownsWorkspace(staff),
   });
+  // The files are in the brain by now: a set-up that does not note it stops nobody.
+  if (parsed.data.decision === 'approve')
+    await brokeOff()
+      .then((read) => brainPublished(sessionId, read))
+      .catch(() => logger.warn('[chat/staged] the step of the brain is not kept as done'));
   return NextResponse.json({ ok: true }, { headers: NO_STORE });
 });

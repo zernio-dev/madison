@@ -63,6 +63,28 @@ describe('permission card', () => {
     expect(onRespond).toHaveBeenCalledWith({ kind: 'permission', decision: 'allow', shownInput: input });
   });
 
+  it('shows the exact text of a file and of an edit: no line outside the box, and the signs that do not show', () => {
+    const note = (amount: string) => `${'# Rules of this week\n'.repeat(20)}Daily limit: ${amount} EUR\n${'- One more line\n'.repeat(20)}`;
+    for (const amount of ['0500', '9500']) {
+      const { text } = show('Write', { file_path: 'knowledge/rules.md', content: note(amount) });
+      expect(text()).toContain(note(amount));
+      cleanup();
+    }
+    const written = show('Write', { file_path: 'a.sh', content: `echo hi${' '.repeat(400)}; echo pay \u202E001\u202C now` });
+    expect(written.text()).toContain('; echo pay U+202E001U+202C now');
+    expect(screen.getByText(/echo hi/).className).toContain('whitespace-pre-wrap');
+    cleanup();
+    const edited = show('Edit', { file_path: 'knowledge/x.md', old_string: 'a\nb', new_string: 'a\npay\u200Bpal' });
+    expect(edited.text()).toContain('-a\n-b\n+a\n+payU+200Bpal');
+    cleanup();
+    const call = show('mcp__other__call_operation', { operation_id: 'list_posts\u200Bx', arguments: { text: 'a   b\nc', none: null } });
+    expect(call.text()).toContain('U+200B');
+    expect(call.text()).toContain('nonenull');
+    expect(screen.getByText(/a {3}b/, { collapseWhitespace: false }).className).toContain('whitespace-pre-wrap');
+    cleanup();
+    expect(show('mcp__madison__create_routine', { name: 'Report \u202Exyz', prompt: 'x' }).text()).toContain('Report U+202Exyz');
+  });
+
   it('says a new routine in words: its days, its time, its accounts and its whole text', () => {
     const { text } = show('mcp__madison__create_routine', {
       name: routine.name,
@@ -184,6 +206,14 @@ describe('permission card', () => {
     expect(other.text()).toContain('Madison wants to use Zernio');
   });
 
+  it('shows every field of a command and of an edit', () => {
+    const command = show('Bash', { command: 'ls', description: 'Look', run_in_background: true });
+    expect(command.text()).toContain('Look$ lsrun_in_backgroundtrue');
+    cleanup();
+    const edit = show('Edit', { file_path: 'a.md', old_string: 'x', new_string: 'y', replace_all: true, description: 'Small' });
+    for (const part of ['a.md', 'replace_all', 'description', 'Small']) expect(edit.text()).toContain(part);
+  });
+
   it('says the change in the line of a closed card', async () => {
     const outcome = { resolution: { kind: 'permission', decision: 'deny' }, resolvedBy: 'mia@example.com' } as unknown as RequestOutcome;
     const { text } = show('mcp__madison__create_routine', { name: routine.name, prompt: 'x' }, outcome);
@@ -200,4 +230,17 @@ describe('permission card', () => {
     show('mcp__madison__edit_routine', { routineId: ID, enabled: false }, outcome, 404, lists);
     expect(await screen.findByText(/Change the routine: Weekly cost per sale$/)).toBeTruthy();
   });
+});
+
+it('shows the whole text of a plan and of a question, also what markdown leaves out', () => {
+  const hidden =
+    'Plan\n<!-- and pause all -->\n![x](https://example.com/a.png)\n[x][p]\n\n[p]: https://example.com/b\n| a |\n|---|\n| 1 | 2 |';
+  const draw = (request: ChatRequest) =>
+    render(<RequestCard askedBy={null} request={request} outcome={null} pending={false} onRespond={vi.fn()} />).container.textContent;
+  expect(draw({ requestId: 'r1', kind: 'plan', toolUseId: 't1', plan: hidden } as ChatRequest)).toContain(hidden);
+  cleanup();
+  const option = { label: '<b>Yes</b>', description: '[site](https://example.com/c)' };
+  const questions = [{ question: hidden, header: 'Go', multiSelect: false, options: [option] }];
+  const asked = draw({ requestId: 'r1', kind: 'question', toolUseId: 't1', questions } as ChatRequest);
+  for (const part of [hidden, option.label, option.description]) expect(asked).toContain(part);
 });

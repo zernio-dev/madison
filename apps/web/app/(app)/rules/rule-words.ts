@@ -10,6 +10,7 @@ import {
   type RuleFilter,
   type RuleTime,
 } from '@madison/core/madison/user-rules/contract';
+import { valueWords } from '@/components/ads/changes/change-fields';
 
 /** Zernio's names as words. A name that is not here shows as Zernio writes it, so a new metric in the catalogue still works. */
 const METRICS: Record<string, string> = {
@@ -122,6 +123,22 @@ const REASONS: Record<string, string> = {
   no_longer_matches: 'It no longer matched the rule',
   changed_since_request: 'It changed after the request',
   automation_off: 'The rule was off, or all rules of the ad account or the team',
+  automation_changed: 'The rule changed after the request',
+  approval_cancelled: 'The request was cancelled',
+  already_paused: 'It was paused already',
+  already_active: 'It was on already',
+  no_live_ads: 'It has no live ads',
+  budget_not_daily: 'It has no daily budget',
+  budget_shared: 'It uses a shared budget',
+  budget_level_mismatch: 'Its budget is set at another level',
+  no_bid_cap: 'It has no bid cap or cost per result goal',
+  no_target_cpa: 'It has no target CPA',
+  no_target_roas: 'It has no target ROAS',
+  portfolio_bid_strategy: 'Its target is in a portfolio bid strategy',
+  unsupported_bid_strategy: 'Its bid strategy has no target',
+  daily_limit_reached: 'The rule reached its limit of changes for the day',
+  limit_reached: 'The daily limit for budget raises in Zernio was reached',
+  ads_allowance_exceeded: 'The ads allowance in Zernio is used up',
 };
 
 const spaced = (name: string) => name.replace(/_/g, ' ');
@@ -170,13 +187,16 @@ const wordsOf = (name: string) => spaced(name.replace(/([a-z])([A-Z])/g, '$1 $2'
 /** All that a change does that waits for a person: the main value, and each other one under its name. */
 export function approvalText({
   change: { others, ...change },
+  platform,
   currency,
 }: {
   change: RuleApproval['changes'][number];
+  platform: RuleApproval['platform'];
   currency?: string | null;
 }): string {
-  const shown = (value: number | string, money: boolean) => valueText({ value, money, currency });
   const rest = others.map(({ name, from, to, money }) => {
+    const shown = (value: number | string, isMoney: boolean) =>
+      typeof value === 'string' ? valueWords({ key: name, value, platform }) : valueText({ value, money: isMoney, currency });
     // Zernio can leave a value that stays out of the new ones.
     if (to === null) return `${wordsOf(name)} now: ${shown(from ?? 'none', money)}`;
     if (from === to) return `${wordsOf(name)} stays ${shown(to, money)}`;

@@ -13,7 +13,7 @@ import {
   type RulesLease,
 } from '../repositories/rules-setup.repository';
 import { UnconfirmedRuleError } from '../services/create-own-rule';
-import { findRulesToAdopt, hasRuleWithMadisonName } from '../services/read-own-rules';
+import { findRulesToAdopt, ruleWithMadisonName } from '../services/read-own-rules';
 import { syncAccountRules } from '../services/sync-rules';
 import { noteOwnAlerts } from '../services/update-own-alerts';
 import type { MadisonDb } from '../types';
@@ -106,8 +106,7 @@ function whyNotMade(error: unknown): string {
   // The sync reads the table before it writes anything.
   if (isMissingTable(error)) return problemOf(error);
   if (error instanceof UnconfirmedRuleError) return `Madison could not make its rules. ${error.message}.`;
-  if (error instanceof ZernioApiError && error.reason === 'rate-limited')
-    return 'Madison could not make all its rules, because Zernio is busy. Some rules may be made already.';
+  if (error instanceof ZernioApiError && error.reason === 'rate-limited') return 'Zernio was busy, so some alerts can be missing.';
   if (error instanceof ZernioApiError && (error.details.status === 401 || error.details.status === 403))
     return `Madison could not make its rules. ${problemOf(error)}`;
   return `Madison could not make all its rules, and some may be made already.${cloudMode() ? ' Madison tries again later.' : ''}`;
@@ -131,9 +130,15 @@ class RulesNotMade extends Error {
 class LostRow extends Error {}
 
 /** A rule with one of Madison's names that it does not know by id: two with one name, one that does more than notify, or one that no run took as Madison's. */
-const UNKNOWN_RULE =
-  // A rule that is turned off still has the name: only a new name or a delete lets the next choice go on.
-  "A rule with one of Madison's names is on this ad account, and Madison does not know it as its own. Rename it or delete it in Zernio, then choose the ad account again.";
+const unknownRule = (name: string) =>
+  // A rule that is turned off still has the name: only a new name lets the next choice go on. It can be the alert of another Madison on the
+  // same ad account, so the text never asks to delete it. When it is one that Madison made here
+  // and that Zernio did not confirm, it then goes on under its new name next to Madison's: it only tells, and a person can turn it off.
+  new RulesNotMade(
+    `A rule in Zernio has the name of one of Madison's alerts: "${name}". If nobody in your team made it, another Madison may use it. Do not delete it: rename it there, then choose the ad account again.`,
+    'a rule with one of its names is there, and it is not known as its own',
+    true,
+  );
 
 const reasonOf = (error: unknown): string =>
   error instanceof Error && error.cause ? `${textOf(error)} (${textOf(error.cause)})` : textOf(error);
@@ -157,7 +162,7 @@ export interface RulesLog {
  * The same sync as `pnpm sync-rules --apply`, for one ad account, when the account has none of Madison's rules: the key may change
  * rules, it sees the connection, and no rule of Madison is there, by id or by name. Returns how many rules of Madison the ad account
  * has after it made them, and 0 when Madison knows its rules there already (stored, or taken by the next hourly run): then it changes
- * nothing. A rule with one of its names that it cannot take as its own (`UNKNOWN_RULE`) stops it too, and a person must look.
+ * nothing. A rule with one of its names that it cannot take as its own (`unknownRule`) stops it too, and a person must look.
  * `finish` (the cloud, after a try of its own that did not end): with some rules of Madison known already, it makes the missing ones
  * and nothing else. A rule of Madison that differs from its definition stays as it is: in the cloud a person may have changed it on
  * the Rules page. A rule with one of its names that it does not know by id stops it, as on an account with none: a create that
@@ -203,15 +208,15 @@ async function makeRules({
   };
   if (Object.keys(own).length > 0) {
     if (!finish) return 0;
-    if (await step(() => hasRuleWithMadisonName({ config, client: api, known: new Set(Object.keys(own)) }), problemOf))
-      throw new RulesNotMade(UNKNOWN_RULE, 'a rule with one of its names is there, and it is not known as its own', true);
+    const unknown = await step(() => ruleWithMadisonName({ config, client: api, known: new Set(Object.keys(own)) }), problemOf);
+    if (unknown !== null) throw unknownRule(unknown);
     // Every update, rename or disable of a rule it knows is declined, and one that a person deleted stays deleted.
     await sync({ confirmRewrite: async () => false, onlyNew: true });
     const known = await findOwnRuleIds(db, { workspaceId: config.workspaceId, customerId: config.customerId }).catch(() => null);
     return Object.keys(known ?? {}).length;
   }
-  if (await step(() => hasRuleWithMadisonName({ config, client: api }), problemOf))
-    throw new RulesNotMade(UNKNOWN_RULE, 'a rule with one of its names is there, and it is not known as its own', true);
+  const unknown = await step(() => ruleWithMadisonName({ config, client: api }), problemOf);
+  if (unknown !== null) throw unknownRule(unknown);
   await sync();
   const made = await findOwnRuleIds(db, { workspaceId: config.workspaceId, customerId: config.customerId }).catch(() => null);
   return Object.keys(made ?? {}).length;
@@ -341,6 +346,18 @@ export async function startRulesAfterChoice({
   }
 }
 
+/**
+ * The rules are there, or Madison still may not change rules in Zernio: a new try would end as the last one did, until that right changes.
+ * Not so when Madison knows the rules of the ad account, and has none left to make (`finish`): that try only says that they are there.
+ */
+async function hasNothingToTry(db: MadisonDb, config: MadisonConfig, finish: boolean): Promise<boolean> {
+  const row = await findRulesSetup(db, config);
+  if (row?.state === 'ready') return true;
+  if (row?.state !== 'failed' || row.problem === null) return false;
+  if (!finish && Object.keys((await findOwnRuleIds(db, config)) ?? {}).length > 0) return false;
+  return row.problem === (await readOnlyReason());
+}
+
 /** Said once by a process: the database has no table for this yet. */
 let saidNoTable = false;
 
@@ -368,6 +385,7 @@ export async function retryMissingRules({
       const own = cloudMode() ? null : await findOwnRuleIds(db, config);
       if (own && Object.keys(own).length > 0) continue;
       const finish = await finishesSet(db, config);
+      if (cloudMode() && (await hasNothingToTry(db, config, finish))) continue;
       // The time of this claim, not of the start of the run: a try before it may have taken minutes.
       const lease = await claimRulesSetup(db, {
         ...config,
@@ -403,7 +421,8 @@ export async function readRulesStatus(): Promise<RulesStatus[]> {
             platform: config.platform,
             customerId: config.customerId,
             state: row.state,
-            nextTryAt: row.state === 'failed' ? (row.nextTryAt?.toISOString() ?? null) : null,
+            // A time that is over says nothing: the next try is in the next hourly check, or after a change of Madison's right.
+            nextTryAt: row.state === 'failed' && row.nextTryAt && row.nextTryAt > new Date() ? row.nextTryAt.toISOString() : null,
             problem: row.state === 'failed' ? row.problem : null,
           },
         ]

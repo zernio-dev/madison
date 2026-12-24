@@ -5,6 +5,7 @@ import Link from 'next/link';
 import { useMemo, useState } from 'react';
 import { Button } from '@/components/ui/button';
 import { ListChecks } from '@/components/ui/icons';
+import { ErrorMark, WarningMark } from '@/components/ui/marks';
 import { earlierCopy, proposedRule, type RuleAccount, type RuleDraft, type UserRule } from '@madison/core/madison/user-rules/contract';
 import { SETTING_UP } from '../unwatched';
 import { RuleDialog } from './RuleDialog';
@@ -114,12 +115,14 @@ export function RuleProposalCard({ input }: { input: Record<string, unknown> }) 
               Open in the form
             </Button>
             {attempt?.state === 'problem' ? (
-              <p role="alert" className="text-xs text-danger">
+              <p role="alert" className="text-xs text-foreground">
+                <ErrorMark />
                 {attempt.message}
               </p>
             ) : null}
             {attempt?.state === 'copy' ? (
-              <p role="alert" className="text-xs text-warning">
+              <p role="alert" className="text-xs text-foreground">
+                <WarningMark />
                 {`This ad account already has a rule like this one: ${attempt.name}. Look at it`} on the <RulesLink />, or{' '}
                 <button type="button" className="underline underline-offset-2 hover:text-foreground" onClick={() => another(attempt)}>
                   make another one
@@ -128,7 +131,8 @@ export function RuleProposalCard({ input }: { input: Record<string, unknown> }) 
               </p>
             ) : null}
             {attempt?.state === 'unread' ? (
-              <p role="alert" className="text-xs text-warning">
+              <p role="alert" className="text-xs text-foreground">
+                <WarningMark />
                 {attempt.notShown} One of them can be this rule.{' '}
                 <button type="button" className="underline underline-offset-2 hover:text-foreground" onClick={() => another(attempt)}>
                   Open the form

@@ -2,7 +2,13 @@
 
 import { useRef } from 'react';
 
-import type { CloudKeys, CloudZernioLogin } from '@madison/core/madison/setup/cloud-keys-contract';
+import {
+  type CloudKeys,
+  type CloudZernioLogin,
+  ZERNIO_BOTH_FOR_ALERTS,
+  ZERNIO_BOTH_WRITE,
+  ZERNIO_FOR_ALERTS,
+} from '@madison/core/madison/setup/cloud-keys-contract';
 
 import { Button } from '@/components/ui/button';
 import { Callout } from '@/components/ui/callout';
@@ -16,16 +22,20 @@ import { needsFix, usesZernioKey } from './connection-states';
 import { useOpenFocus } from './CloudKeyRow';
 import { Problem } from './Problem';
 import { RulesStayOn } from './RulesStayOn';
-import { useZernioConnection } from './ZernioLoginField';
+import { NOT_CONNECTED, NOT_TAKEN, useZernioConnection } from './ZernioLoginField';
 
 /** What an owner needs to know to do the next step, in place of the help that every member reads. */
 function helpFor(login: CloudZernioLogin, { label, help }: StateText, { canChange, byKey }: { canChange: boolean; byKey: boolean }) {
   if (label === 'No answer' && login.state !== 'none')
     return help && `${help} If this stays for an hour, ${canChange ? 'connect again' : 'tell an owner'}.`;
-  if (!canChange || byKey) return byKey ? null : help;
-  if (login.state === 'none') return 'On Zernio’s page, leave “Ads” and “Accounts and profiles” on.';
+  if (byKey) return null;
+  if (label === 'Not working') help = NOT_TAKEN;
+  if (!canChange) return help;
+  if (login.state === 'none') return NOT_CONNECTED;
   if (login.state === 'connected' && !login.mayWrite && label === 'Can only read')
-    return 'Madison cannot change your ads. On Zernio’s page, turn on the right to spend your ad budget.';
+    return `Madison may only read, so it cannot make its alerts. On Zernio’s page, ${ZERNIO_BOTH_WRITE}.`;
+  if (login.state === 'reconnect') return [help, ZERNIO_FOR_ALERTS].filter(Boolean).join(' ');
+  if (login.state === 'connected' && !login.mayWrite) return [help, ZERNIO_BOTH_FOR_ALERTS].filter(Boolean).join(' ');
   return help;
 }
 
@@ -61,10 +71,10 @@ export function ZernioRow({
     ? ['Use your Zernio login', false]
     : login.state === 'none'
       ? ['Connect', true]
-      : connected && !login.mayWrite
-        ? ['Allow changes', true]
-        : orphan
-          ? ['Connect yours', true]
+      : orphan
+        ? ['Connect yours', true]
+        : connected && !login.mayWrite && !['Not working', 'No answer'].includes(state.label)
+          ? ['Allow changes', true]
           : ['Connect again', !connected || needsFix(state)];
 
   return (
@@ -73,7 +83,6 @@ export function ZernioRow({
         icon={<PlatformTile platform="zernio" glyph={Plug} />}
         title="Zernio"
         label="Zernio connection"
-        mono
         tight={!canChange || asksDisconnect}
         name={login.workspaceName}
         detail={byKey ? 'API key' : null}
@@ -117,6 +126,7 @@ export function ZernioRow({
           <Callout className="look-v2:text-foreground">
             The person who connected Zernio is no owner of this workspace any more.{' '}
             {canChange ? 'Connect yours' : 'An owner must connect theirs'}, or checks stop when that person removes Madison at Zernio.
+            {canChange && login.mayWrite ? ` ${ZERNIO_FOR_ALERTS}` : null}
           </Callout>
         ) : null}
         {note ? <Callout className="look-v2:text-foreground">{note}</Callout> : null}
@@ -134,7 +144,7 @@ export function ZernioRow({
                 ? 'Disconnect Zernio? Madison then works with your API key, if it is of the same Zernio workspace.'
                 : 'Disconnect Zernio? Chats and checks then stop.'}
             </p>
-            <RulesStayOn ended={login.state === 'reconnect'} problemClass="text-foreground" />
+            <RulesStayOn ended={login.state === 'reconnect'} />
             <Button type="button" size="sm" loading={busy} disabled={stopsRules} onClick={() => void disconnect()}>
               {busy ? 'Disconnecting…' : 'Disconnect'}
             </Button>

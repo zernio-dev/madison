@@ -34,6 +34,7 @@ export {
   madisonSweepBodySchema,
 } from './schemas';
 export { setCampaignNote } from './services/set-campaign-note';
+export { startFirstChecks } from './services/first-check';
 export { requestSweep } from './services/request-sweep';
 export { requestReview, requestSignalReview } from './services/request-review';
 export { type AlertFacts, readAlertFacts } from './services/read-alert-facts';
@@ -87,7 +88,15 @@ export { readAdsLogin, startAdsLogin } from './setup/connect-login';
 export { readRulesStatus } from './setup/setup-rules';
 export type { RuleView } from './setup/rule-view';
 export { markSetupDone, wasSetupDone } from './setup/setup-done';
-export { readStoryRecord, saveBrainRun, saveStoryOutcome } from './setup/setup-story';
+export {
+  brainImported,
+  brainOutcome,
+  brainPublished,
+  readStoryRecord,
+  replaceBrainRun,
+  saveBrainRun,
+  saveStoryOutcome,
+} from './setup/setup-story';
 export { mayFinish, storyOf, takesOutcome } from './setup/story';
 export type { SetupStory, StoryOutcome, StoryStep, StoryStepId } from './setup/story';
 export { changeCompanyName, readCompanyStatus } from './setup/company-name';

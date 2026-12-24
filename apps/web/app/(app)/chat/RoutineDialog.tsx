@@ -5,6 +5,7 @@ import { Button } from '@/components/ui/button';
 import { FormView } from '@/components/ui/form-view';
 import type { FormViewField } from '@/components/ui/form-view-types';
 import type { FilterOption } from '@/components/ui/filter-dropdown';
+import { WarningMark } from '@/components/ui/marks';
 import type { ChatRoutine } from '@madison/core/madison';
 import { PROVIDER_LABELS } from '@madison/core/madison/providers/providers';
 import { useWatchedAccounts, type WatchedAccount } from '../platform';
@@ -95,7 +96,11 @@ export function RoutineDialog({
       timeZone,
       noneLabel: 'As the prompt says',
       datesHelp: (values) =>
-        isFixedRange(values) ? <span className="text-warning">A fixed range covers the same days on every scheduled run.</span> : null,
+        isFixedRange(values) ? (
+          <span className="text-foreground">
+            <WarningMark />A fixed range covers the same days on every scheduled run.
+          </span>
+        ) : null,
     }),
     { type: 'select', name: 'every', label: 'Repeat', required: true, group: 'Schedule', options: CADENCE_OPTIONS },
     daysField<RoutineForm>(),
@@ -118,7 +123,10 @@ export function RoutineDialog({
           <span className="flex flex-col items-start gap-1">
             {otherRuntime ? (
               <>
-                <span className="text-warning">{otherRuntime}</span>
+                <span className="text-foreground">
+                  <WarningMark />
+                  {otherRuntime}
+                </span>
                 <Button type="button" variant="outline" size="sm" onClick={() => setValue('thread', 'new')}>
                   A new chat each run
                 </Button>

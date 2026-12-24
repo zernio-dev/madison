@@ -81,6 +81,8 @@ export const MAX_BUSY_WAITS = 12;
 const BUSY_WAIT_MS = 10 * 60 * 1000;
 /** Jobs that wake at the same time wake up to this much apart (`spreadMs`). */
 const SPREAD_MS = 5 * 60 * 1000;
+/** The wait before the second try to store a job's row; three times as long before the third. */
+const HAND_OFF_AGAIN_MS = 5_000;
 /**
  * The run of the job in the sandbox. The Durable Object runs a job once (WorkspaceJobRpc): a second `runJob` of the same
  * job gets its stored answer, or `busy` while it runs, so a retry after a lost call or a step that ran out of time reads
@@ -431,19 +433,29 @@ export interface WorkflowStarter {
 export function workflowJobHandOff({
   workflow,
   settings,
+  sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
 }: {
   workflow: WorkflowStarter;
   settings: Record<string, string | undefined>;
+  sleep?: (ms: number) => Promise<void>;
 }): JobHandOff {
   return async ({ db, request, config, now, logger }) => {
     const { kind, params, sweepId, reason, candidates } = request;
     const { workspaceId, customerId } = config;
-    if ((await readModelState(db, workspaceId, { settings })) === 'none') {
+    const jobId = newDatabaseId();
+    const storeRow = async () => {
+      if ((await readModelState(db, workspaceId, { settings })) === 'none') return false;
+      await insertJob(db, { id: jobId, workspaceId, customerId, kind, sweepId, params, reason, candidates, requestedAt: now });
+      return true;
+    };
+    // The sweep is stored and does not run again: without this row nobody would know of its review.
+    const stored = await storeRow()
+      .catch(() => sleep(HAND_OFF_AGAIN_MS).then(storeRow))
+      .catch(() => sleep(3 * HAND_OFF_AGAIN_MS).then(storeRow));
+    if (!stored) {
       logger.info('No review: the workspace has no model key. The checks go on without it', { kind, sweepId, workspaceId, customerId });
       return;
     }
-    const jobId = newDatabaseId();
-    await insertJob(db, { id: jobId, workspaceId, customerId, kind, sweepId, params, reason, candidates, requestedAt: now });
     const context = { kind, jobId, sweepId, reason, workspaceId, customerId };
     try {
       await workflow.create({
@@ -454,8 +466,8 @@ export function workflowJobHandOff({
       logger.info('Agent job started', context);
     } catch (error) {
       const raw = `The job's Workflow did not start: ${errorForLog(error)}`;
-      const stored = storedJobError({ where: `job ${jobId} (${kind})`, error: raw, log: (line) => logger.warn(line, context) });
-      await markJobNotAccepted(db, { workspaceId, jobId, now: new Date(), error: stored });
+      const told = storedJobError({ where: `job ${jobId} (${kind})`, error: raw, log: (line) => logger.warn(line, context) });
+      await markJobNotAccepted(db, { workspaceId, jobId, now: new Date(), error: told });
     }
   };
 }

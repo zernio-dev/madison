@@ -378,6 +378,8 @@ async function update(ctx, opts) {
     throw new Stop(
       `${dir} was not made by this program, so it may be a git clone, and an update would write over your files. Update it with git: docs/user/self-hosting.md ("Update").`,
     )
+  // Before the backup and the new files: a backup of such data is not one to go back to.
+  dataIsWhole(dir, 'updated')
   const have = installedVersion(dir)
   const start = () => runSetup(ctx, { ...opts, yes: true, web: false, fresh: false }, dir, null)
   // `--from` (the tests) stands for the download of the newest release: it is applied as it is.
@@ -431,22 +433,26 @@ function compose(ctx, dir, args) {
   if (code !== 0) throw new Stop('That did not work. The lines above say why.', code)
 }
 
-/** All of Madison, or all but the Claude login of the page: a port that another program has must not keep Madison down. */
-function startAll(ctx, dir) {
-  // As data_is_whole of scripts/setup, which has the same words.
+/** Stops when a backup or a restore did not come to its end. As data_is_whole of scripts/setup, which has the same words. */
+function dataIsWhole(dir, done) {
   const writer = join(dir, 'backups', '.running', 'container')
   if (existsSync(writer))
     throw new Stop(
-      `A container of a restore that was stopped can still write, so Madison was not started. Run docker rm -f ${quoted(readFileSync(writer, 'utf8').trim())}, then rm -r ${quoted(join(dir, 'backups', '.running'))}, and try again.`,
+      `A container of a restore that was stopped can still write, so Madison was not ${done}. Run docker rm -f ${quoted(readFileSync(writer, 'utf8').trim())}, then rm -r ${quoted(join(dir, 'backups', '.running'))}, and try again.`,
     )
   if (has(dir, join('backups', '.running')))
     throw new Stop(
-      `A backup or restore runs, so Madison was not started. Wait until it ends. If this computer was restarted since, none runs: then run rmdir ${quoted(join(dir, 'backups', '.running'))} and try again.`,
+      `A backup or restore runs, so Madison was not ${done}. Wait until it ends. If this computer was restarted since, none runs: then run rmdir ${quoted(join(dir, 'backups', '.running'))} and try again.`,
     )
   if (has(dir, join('backups', '.half-way')))
     throw new Stop(
       `A restore stopped half way, so Madison stays off: its data is partly old and partly new. Run scripts/restore in ${dir} again with a good backup. To delete all data instead, run scripts/setup --fresh there, in a terminal.`,
     )
+}
+
+/** All of Madison, or all but the Claude login of the page: a port that another program has must not keep Madison down. */
+function startAll(ctx, dir) {
+  dataIsWhole(dir, 'started')
   const up = ['up', '-d', '--wait']
   try {
     compose(ctx, dir, up)

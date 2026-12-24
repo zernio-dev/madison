@@ -404,6 +404,38 @@ describe('the hourly rules that were left out', () => {
   });
 });
 
+describe('a page that shows an hourly check of an ad account whose hourly rules come', () => {
+  /** The words of now for each reason that the check stored. */
+  const shown = async (skipReasons: Record<string, string>) => {
+    const sweep = { kind: 'hourly', status: 'ok', summary: { checks: {}, counts: {}, sources: {}, skipReasons } } as unknown as SweepRow;
+    return (await withReasonsOfNow(db, google, sweep)).summary!.skipReasons;
+  };
+  const COMES = { 'spend-pace': 'rule-comes', 'zero-delivery': 'rule-comes', 'cpc-blowout': 'not-made' };
+  const WAITS = { 'spend-pace': 'rule-waits', 'zero-delivery': 'rule-waits', 'cpc-blowout': 'not-made' };
+
+  it('says at once that they wait for the right, and at once that they come when a person gave it', async () => {
+    await finished(google);
+    expect(await shown(COMES)).toEqual(COMES);
+    h.readOnly = 'Madison may only read.';
+    await run();
+    expect(await shown(COMES)).toEqual(WAITS);
+    await tryLeftOutRulesAgain(db, { ...google, now: at(1) });
+    expect(await shown(WAITS)).toEqual(COMES);
+  });
+
+  it('says that they come when they were made since the check: their first run did not come yet', async () => {
+    await finished(google);
+    await run();
+    expect(await shown(WAITS)).toEqual(COMES);
+  });
+
+  it('never changes what a check said of a rule that is gone or turned off, or of a missing place at Zernio', async () => {
+    await finished(google, { ids: { gone: 'zero-delivery' } });
+    const said = { 'spend-pace': 'not-available', 'zero-delivery': 'rule-missing', 'cpc-blowout': 'not-made' };
+    expect(await shown(said)).toEqual(said);
+  });
+});
+
 describe('a page that shows an hourly check from before Madison added these rules by itself', () => {
   const HOURLY = ['spend-pace', 'zero-delivery', 'cpc-blowout'];
   /** What that check stored when Zernio began to keep the hourly numbers. */
@@ -445,7 +477,7 @@ describe('a page that shows an hourly check from before Madison added these rule
     await finished(google);
     h.readOnly = 'Madison may only read.';
     await run();
-    const waits = ['not-run', 'Madison may only read in Zernio. It adds this alert when it may change rules.'];
+    const waits = ['not-run', 'Madison may only read in Zernio. An owner can allow changes in Settings, then Madison adds this alert.'];
     expect(await shown(google)).toEqual({ 'spend-pace': waits, 'zero-delivery': waits, 'cpc-blowout': NOT_MADE });
     await tryLeftOutRulesAgain(db, { ...google, now: at(1) });
     expect((await shown(google))['zero-delivery']).toEqual(COMES);

@@ -61,7 +61,7 @@ export interface GivenWorkspace {
  * ad account one of Madison's rules: a person can have deleted the others.
  *
  * One of another workspace is taken only when it sees every chosen ad account and every rule of Madison. A connection is of one workspace,
- * so this lets a Madison back that was moved away from its ad accounts before this rule was there, and leaves no rule behind.
+ * so these are all of the new one: Madison goes to where its ad accounts are, and leaves no rule behind.
  */
 export function keepsWorkspace(use: ZernioUse, known: string | null, given: GivenWorkspace): boolean {
   if (!inUse(use)) return true;

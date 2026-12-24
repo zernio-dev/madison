@@ -17,6 +17,7 @@ import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { SavedMark } from '@/components/ui/saved-mark';
 import { WaitStatus } from '@/components/ui/wait-status';
+import { ErrorMark } from '@/components/ui/marks';
 import { useWait } from '@/hooks/use-wait';
 
 import { useStopsRules } from '../rules/StopAutomatic';
@@ -57,7 +58,7 @@ export const isLastWayToZernio = (name: CloudKeyName, keys: CloudKeys) =>
   name === 'zernio' && (keys.zernioLogin?.state ?? 'none') === 'none';
 
 /** Shown as text. The other messages are for a screen reader: the check mark, or the empty field, shows the rest. */
-const UNCHECKED = 'Saved. The check got no answer, so Madison tries the key at its first use.';
+export const UNCHECKED = 'Saved. Madison could not check this key. The first chat shows if it works.';
 
 export const REMOVED = 'Removed.';
 
@@ -132,6 +133,8 @@ export function CloudKeyField({
   const id = `workspace-key-${name}`;
   const { state } = keys.keys[name];
   const stored = state === 'set';
+  // The key can change elsewhere: another owner removes it, or Zernio refuses it.
+  const saysDone = done === REMOVED ? state === 'none' : stored && !refused;
   const lastWay = isLastWayToZernio(name, keys);
   const stopsRules = useStopsRules();
 
@@ -159,7 +162,7 @@ export function CloudKeyField({
   return (
     <div id={`key-${name}`} className="scroll-mt-4 space-y-2 px-4 py-3" role="group" aria-label={label}>
       {heading}
-      {done && !problem ? (
+      {done && saysDone && !problem ? (
         <p role="status" className={done === UNCHECKED ? 'text-sm text-muted-foreground' : 'sr-only'}>
           {done}
         </p>
@@ -185,7 +188,7 @@ export function CloudKeyField({
               {busy ? 'Checking…' : 'Save key'}
             </Button>
             {state === 'unreadable' ? (
-              <Button type="button" variant="ghost-danger" disabled={busy} onClick={() => void remove()}>
+              <Button type="button" variant="ghost" disabled={busy} onClick={() => void remove()}>
                 Remove
               </Button>
             ) : null}
@@ -195,7 +198,12 @@ export function CloudKeyField({
               </Button>
             ) : null}
           </div>
-          {keys.canStore ? null : <p className="text-sm text-danger">Madison cannot save keys right now. Try again in a few minutes.</p>}
+          {keys.canStore ? null : (
+            <p className="text-sm text-foreground">
+              <ErrorMark />
+              Madison cannot save keys right now. Try again in a few minutes.
+            </p>
+          )}
         </form>
       ) : (
         <div>
@@ -222,7 +230,7 @@ export function CloudKeyField({
               <Button type="button" size="sm" variant="outline" onClick={() => (clear(), setTyping(true))}>
                 Change
               </Button>
-              <Button type="button" size="sm" variant="ghost-danger" onClick={() => setAsksRemove(true)}>
+              <Button type="button" size="sm" variant="ghost" onClick={() => setAsksRemove(true)}>
                 Remove
               </Button>
             </div>

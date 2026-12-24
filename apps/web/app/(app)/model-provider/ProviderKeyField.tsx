@@ -13,6 +13,7 @@ import { Label } from '@/components/ui/label';
 import { SavedMark } from '@/components/ui/saved-mark';
 import { StatusPill } from '@/components/ui/status-pill';
 import { WaitStatus } from '@/components/ui/wait-status';
+import { ErrorMark } from '@/components/ui/marks';
 import { useWait } from '@/hooks/use-wait';
 
 import { MODEL_KEY, type ModelStatus, providerKeyProblem, removeProviderKey, saveProviderKey } from './model-api';
@@ -20,7 +21,7 @@ import { MODEL_KEY, type ModelStatus, providerKeyProblem, removeProviderKey, sav
 const PLACEHOLDERS: Record<ProviderKeyName, string> = { openai: 'sk-…', gemini: 'AIza…', endpoint: 'The key of the endpoint' };
 
 /** Shown as text. The other messages are for a screen reader: the check mark, or the empty field, shows the rest. */
-const UNCHECKED = 'Saved. The check got no answer, so Madison tries the key at its first use.';
+const UNCHECKED = 'Saved. Madison could not check this key. The first chat shows if it works.';
 
 /**
  * One key of a provider (`openai`, `gemini` or the custom `endpoint`), as AnthropicKeyPanel does it: a hidden field, read from the
@@ -100,7 +101,7 @@ export function ProviderKeyField({
           </p>
         ) : null}
         {status.source === 'none' ? null : (
-          <Button type="button" size="sm" variant="ghost-danger" loading={busy} onClick={() => void remove()}>
+          <Button type="button" size="sm" variant="ghost" loading={busy} onClick={() => void remove()}>
             {busy ? 'Removing…' : 'Remove saved key'}
           </Button>
         )}
@@ -163,7 +164,12 @@ export function ProviderKeyField({
               </Button>
             ) : null}
           </div>
-          {status.canStore ? null : <p className="text-sm text-danger">Madison can store no key: MADISON_SECRET_KEY is not set.</p>}
+          {status.canStore ? null : (
+            <p className="text-sm text-foreground">
+              <ErrorMark />
+              Madison can store no key: MADISON_SECRET_KEY is not set.
+            </p>
+          )}
         </form>
       ) : (
         <div className="space-y-2">
@@ -188,7 +194,7 @@ export function ProviderKeyField({
               <Button type="button" size="sm" variant="outline" onClick={() => (setDone(null), setProblem(null), setTyping(true))}>
                 Change
               </Button>
-              <Button type="button" size="sm" variant="ghost-danger" onClick={() => setAsksRemove(true)}>
+              <Button type="button" size="sm" variant="ghost" onClick={() => setAsksRemove(true)}>
                 Remove
               </Button>
             </div>
