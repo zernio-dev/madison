@@ -1,5 +1,6 @@
 'use client';
 
+import { useAccess } from './access';
 import { useState, type ReactNode } from 'react';
 import { whoIs } from '@madison/core/madison/owner-identity';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
@@ -32,8 +33,24 @@ function Section({ title, children }: { title: string; children: ReactNode }) {
 
 function StaffNote({ notes, saving, onSave }: { notes: CampaignNotes; saving: boolean; onSave: (note: string | null) => void }) {
   const moment = useMoment();
+  const { canChat } = useAccess();
   const [draft, setDraft] = useState(notes.staffNote ?? '');
   const changed = draft.trim() !== (notes.staffNote ?? '');
+  const saved =
+    notes.staffNoteBy && notes.staffNoteAt ? (
+      <span className="text-xs text-muted-foreground">
+        Saved by {whoIs(notes.staffNoteBy)}, {moment(notes.staffNoteAt)}
+      </span>
+    ) : null;
+  if (!canChat)
+    return (
+      <Section title="Staff note">
+        <p className={notes.staffNote ? 'whitespace-pre-wrap text-sm text-foreground' : 'text-sm text-muted-foreground'}>
+          {notes.staffNote ?? 'No note yet.'}
+        </p>
+        {saved}
+      </Section>
+    );
   return (
     <Section title="Staff note">
       <Textarea
@@ -54,11 +71,7 @@ function StaffNote({ notes, saving, onSave }: { notes: CampaignNotes; saving: bo
           {saving ? <Spinner className="h-3.5 w-3.5" /> : null}
           Save note
         </Button>
-        {notes.staffNoteBy && notes.staffNoteAt ? (
-          <span className="text-xs text-muted-foreground">
-            Saved by {whoIs(notes.staffNoteBy)}, {moment(notes.staffNoteAt)}
-          </span>
-        ) : null}
+        {saved}
       </div>
     </Section>
   );

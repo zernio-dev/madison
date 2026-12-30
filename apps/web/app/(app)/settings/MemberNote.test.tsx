@@ -68,7 +68,7 @@ describe('the member note', () => {
     cleanup();
     serve(asMax([MAX]));
     show(<MemberNote />);
-    expect((await screen.findByRole('note')).textContent).toContain('An owner of the workspace sets it up');
+    expect((await screen.findByRole('note')).textContent).toContain('The owner of the workspace sets it up');
   });
 
   it('is not there for an owner', async () => {

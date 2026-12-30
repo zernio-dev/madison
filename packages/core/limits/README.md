@@ -6,23 +6,40 @@ The hosting platform has no hard billing cap, so Madison enforces its own caps. 
 
 ## The caps
 
-The defaults are public and live in `policy.ts`. The hosted service sets its own values with the `MADISON_CAP_*` variables (`packages/config/.env.schema`), as variables or secrets of the Workers that read them: the app Worker (the admin page, the sign-up) and the workspace Worker (the object's turns, jobs and sweeps). Give a per-workspace cap the same value on both, or the admin page shows another number than the object enforces. The hosted deploy (`.github/workflows/cloud-deploy.yml`) sets only `MADISON_CAP_SIGNUPS_PER_DAY`, on the app Worker, from its GitHub variable, and 200 (the default) when that is not set; 0 closes sign-ups (only members and invite links get in). A wrong value throws `CapConfigError`; it never becomes "no cap".
+The defaults are public and live in `policy.ts`. The hosted service sets its own values with the `MADISON_CAP_*` variables (`packages/config/.env.schema`), as variables or secrets of the Workers that read them: the app Worker (the admin page, the sign-up) and the workspace Worker (the object's turns, jobs and sweeps). Give a per-workspace cap the same value on both, or the admin page shows another number than the object enforces. The hosted deploy (`.github/workflows/cloud-deploy.yml`) sets only `MADISON_CAP_SIGNUPS_PER_DAY`, on the app Worker, from its GitHub variable, and 200 (the default) when that is not set; 0 closes sign-ups (only members and invite links get in). A wrong value throws `CapConfigError`; it never becomes "no cap". A cap of 0 lets nothing run; it never means "no limit". The defaults are safety caps, far above what a workspace uses: they stop a loop or an abuse, not a person.
 
-| Cap                          | Default                                     | When it is reached                                                                |
-| ---------------------------- | ------------------------------------------- | --------------------------------------------------------------------------------- |
-| Infra spend per workspace    | $2 per month                                | Chat and jobs pause until next month; reads stay open                             |
-| Sandbox time                 | 2 h awake per day, 4 sandboxes at once      | A turn or job is stopped with a message; a new one is refused until 00:00 UTC     |
-| Turn and job length          | 10 min per turn, 15 min per job             | It is stopped with a message                                                      |
-| Turns                        | 60 per hour, 300 per day                    | "This workspace reached its limit of 60 messages an hour. It starts again at ..." |
-| Sweeps and jobs              | 1 sweep per hour, 20 job runs per day       | The run waits in its queue (`queue: true`)                                        |
-| Storage                      | 500 MB brain and images, 25 MB per file     | The upload is refused                                                             |
-| Web fetches                  | 200 pages per day (web_fetch)               | web_fetch is refused until 00:00 UTC                                              |
-| Web searches                 | 5 per chat turn, on the workspace's own key | The model request is refused for the rest of the run                              |
-| Model tokens                 | 2M per day, on the workspace's own key      | The call is refused until 00:00 UTC                                               |
-| Sign-ups (all workspaces)    | 200 per day                                 | New people join the waitlist                                                      |
-| Kill switch (all workspaces) | $100 of infra per day                       | Sign-ups pause, new jobs queue, staff get one page that day; chat keeps working   |
+| Cap                          | Default                                     | When it is reached                                                              |
+| ---------------------------- | ------------------------------------------- | ------------------------------------------------------------------------------- |
+| Infra spend per workspace    | $50 per month                               | Chat and jobs pause until next month; reads stay open                           |
+| Sandbox time                 | 48 h awake per day, 4 sandboxes at once     | A turn or job is stopped with a message; a new one is refused until 00:00 UTC   |
+| Turn and job length          | 20 min per turn, 25 min per job             | It is stopped with a message                                                    |
+| Turns                        | 1,000 per hour, 10,000 per day              | The message is refused with the text for a paused workspace                     |
+| Sweeps and jobs              | 1 sweep per hour, 500 job runs per day      | The run waits in its queue (`queue: true`)                                      |
+| Storage                      | 500 MB brain and images, 25 MB per file     | The upload is refused                                                           |
+| Web fetches                  | 5,000 pages per day (web_fetch)             | web_fetch is refused until 00:00 UTC                                            |
+| Web searches                 | 5 per chat turn, on the workspace's own key | The model request is refused for the rest of the run                            |
+| Model tokens                 | 200 million per day                         | The call is refused until 00:00 UTC                                             |
+| Sign-ups (all workspaces)    | 200 per day                                 | New people join the waitlist                                                    |
+| Kill switch (all workspaces) | $100 of infra per day                       | Sign-ups pause, new jobs queue, staff get one page that day; chat keeps working |
+
+People never read a cap: no page, message or answer of the API names one or shows a share of it. A person whose message or job did not run reads that Madison is paused for the workspace because of unusually high use, that our team was told, when it starts again, and where to write (`packages/errors/src/paused.ts`). The numbers are on the admin page only.
 
 A message says the exact moment in UTC, with the zone (`It starts again at 2026-12-22 00:00 UTC`), so it is right in a history or an email too. The app's pages show it in the person's own time, with the day when it is not today (`retry-time.ts`). The windows themselves are UTC hours, days and months.
+
+## Staff alerts
+
+People see no number, so staff hear of very high use before it stops anyone (`staff-alert.ts`):
+
+| What                                                               | First alert     | Second alert                         |
+| ------------------------------------------------------------------ | --------------- | ------------------------------------ |
+| Model tokens, agent time, messages (hour and day), jobs, web pages | 10% of the cap  | At the cap                           |
+| Infra of the month                                                 | $5              | At the cap                           |
+| Storage, and the files in the brain                                | 50% of the most | Full, or a change that found no room |
+| New chats, stored chats and brain reads of a day                   | None            | At the most                          |
+
+One alert for each workspace, cap, window (hour, day or month in UTC; the storage by month, a change that found no room by day) and stage. It is an error line in the log, `PAGE STAFF: workspace <id>: high use: …` or `PAGE STAFF: workspace <id>: safety cap reached: …`, with the use, the cap and our estimated cost (after a change that found no room, `safety cap reached: a change was refused, it would have made it …`); an audit row, `limits.high_use` or `limits.cap_reached`; and for seven days a mark on the admin page, where the workspace comes before the ones without one. It has the workspace's id, and no name, address or text. A cap of 0 gives none: staff set it.
+
+The object checks its counters each time it counts, after a run is refused, and leaves out what the runs that go now only hold. Its marks are in its SQLite, so a line is written once also when Postgres is down; then the audit row is missing, and the log says so. The web app has no marks of its own: the audit row has an id made of the workspace, cap, window and stage, and only the request that wrote it logs the line. A failed alert is logged and never stops a message, a job or a change of the brain.
 
 ## Stop the whole service
 
@@ -68,7 +85,20 @@ This is the contract of each caller.
 
 ## The admin page
 
-`/admin` in the web app, cloud mode only. Only staff see it: each way to log in that the person has must be one of staff, a Google account by its address on `MADISON_STAFF_EMAILS`, a Zernio account by its id on `MADISON_STAFF_ZERNIO_IDS` (also one that an older Madison left; the app's log names the id when it is the only thing missing; ask the person for the id of their Zernio account, and add that one). Anyone else, and every self-hosted install, gets a 404. Both lists are secrets of the GitHub environment (`gh secret set MADISON_STAFF_EMAILS --env production`). When someone leaves, take them off and deploy: a session can live for 15 days. The next deploy brings a change in, and its log says how many entries each list has. With both lists empty nobody opens the page, and only the workflow `cloud-stop` can stop the service. The page shows the people of each workspace, how each one logs in, and whether they logged in with Google with this address. To give a workspace back: the person logs in with Google with that address first. It also counts the people with a Google login and no Zernio login: with `MADISON_SIGN_IN=zernio`, Google stays open for them (`apps/web/README.md`). Staff can suspend and resume a workspace, set its own caps, clear a flag, and stop the whole service (above). Each action writes a `limits.*` row in `madison_audit` in the same transaction as the change (`PgLimitsRepository`). The kill switch and the stop of the whole service write their rows under the workspace id `_global`.
+`/admin` in the web app, cloud mode only. Only staff see it: each way to log in that the person has must be one of staff, a Google account by its address on `MADISON_STAFF_EMAILS`, a Zernio account by its id on `MADISON_STAFF_ZERNIO_IDS` (also one that an older Madison left; the app's log names the id when it is the only thing missing; ask the person for the id of their Zernio account, and add that one). Anyone else, and every self-hosted install, gets a 404. Both lists are secrets of the GitHub environment (`gh secret set MADISON_STAFF_EMAILS --env production`). When someone leaves, take them off and deploy: a session can live for 15 days. The next deploy brings a change in, and its log says how many entries each list has. With both lists empty nobody opens the page, and only the workflow `cloud-stop` can stop the service. The page shows the people of each workspace, how each one logs in, and whether they logged in with Google with this address. To give a workspace back: the person logs in with Google with that address first. It also counts the people with a Google login and no Zernio login: with `MADISON_SIGN_IN=zernio`, Google stays open for them (`apps/web/README.md`). Staff can suspend and resume a workspace, set its own caps, clear a flag, and stop the whole service (above). The staff alerts of the last seven days are on their workspace. Each action writes a `limits.*` row in `madison_audit` in the same transaction as the change (`PgLimitsRepository`). The kill switch and the stop of the whole service write their rows under the workspace id `_global`.
+
+## Staff actions from Zernio's admin
+
+`POST /api/staff/workspace-actions` of the web app does staff actions for the server of Zernio's own admin: pause or resume a workspace, clear its flag, set its caps. It calls the same functions as the admin page (`staff-request.ts`) and does nothing else. It cannot stop the whole service, and its answer has only the id, the status, the caps and the flag of that workspace. A self-hosted install answers 404, and so does a hosted one without the secret `MADISON_STAFF_ACTIONS_SECRET` (32 characters or more).
+
+- **Who is staff:** Zernio decides that. Madison trusts each request with a right signature, and does not compare the person with the lists of `/admin`. So who has the secret can do these actions on every workspace, in the name of any staff member.
+- **Signature:** the caller sends `X-Madison-Timestamp` (Unix seconds, at most 300 off) and `X-Madison-Signature`: `v1=` and the hex HMAC-SHA256 of `v1.<timestamp>.<raw body>`. The secret itself never travels.
+- **Body:** `requestId` (a new UUID for each click), `workspaceId`, `staffZernioId`, `reason` and `action` (`pause`, `resume`, `clear_flag`, or `set_caps` with `caps` and `clear`).
+- **Audit:** each request writes a row `limits.staff_request` with who (`zernio:<id>`) and why, in the same transaction as the change and the row of that change.
+- **Once:** the id of that row comes from `requestId`, so the database takes a request once. A request that failed left nothing, and can come again.
+- **Wrong tries:** ten wrong signatures from one address stop that address until the next minute. Each copy of the app counts for itself.
+
+Set-up: `openssl rand -hex 32` makes the secret. Give the same one to Zernio's admin and to the GitHub environment (`gh secret set MADISON_STAFF_ACTIONS_SECRET --env production`), then deploy both. To turn it off, delete the GitHub secret and deploy; the log of the deploy says on or off.
 
 ## Data
 

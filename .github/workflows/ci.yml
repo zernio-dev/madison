@@ -79,7 +79,7 @@ jobs:
           node --test scripts/release/version-check.test.mjs
           node scripts/release/version-check.mjs
       - name: Test the cloud's scripts
-        run: node --test scripts/cloud/hyperdrive.test.mjs scripts/cloud/gateway-token.test.mjs scripts/cloud/zernio-client.test.mjs
+        run: node --test scripts/cloud/hyperdrive.test.mjs scripts/cloud/gateway-token.test.mjs scripts/cloud/zernio-client.test.mjs scripts/cloud/log-sender.test.mjs
       # The suite itself runs in e2e.yml. A spec that is in no part of it, or in two, fails here.
       - name: Test the parts of the browser suite
         run: node --test e2e/parts.test.mjs e2e/after-deploy.test.mjs
@@ -103,6 +103,9 @@ jobs:
       # Unused files, exports and dependencies (knip). `pnpm knip` runs the same by hand.
       - name: Unused code
         run: pnpm knip
+      # What of the logs may leave for a log destination, over the whole source: here because it needs the install and every file.
+      - name: Nothing private leaves with the logs
+        run: node --test scripts/cloud/log-words.test.mjs
 
   core:
     needs: changes

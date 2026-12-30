@@ -5,7 +5,20 @@ import { checkOf, madisonRules, readsHourlyWindow, statusAutomationOf } from '..
 import type { StoredRule } from '../rules/plan-rule-sync';
 import type { MadisonDb } from '../types';
 
-const h = vi.hoisted(() => ({ rows: new Map<string, Record<string, string>>(), failAdd: false, noTable: false }));
+const h = vi.hoisted(() => ({
+  rows: new Map<string, Record<string, string>>(),
+  asked: new Map<string, object>(),
+  failAdd: false,
+  noTable: false,
+}));
+// What Madison asked Zernio for, until the id is stored. With the real statements: apps/scheduler/src/cloud/lost-alerts.test.ts.
+vi.mock('../repositories/check-save.repository', async (original) => ({
+  ...(await original<object>()),
+  readAskedRules: async () => new Map(h.asked),
+  replaceAskedRule: async (_db: unknown, { check }: { check: string }, { next }: { next: object }) => h.asked.set(check, next) && next,
+  endAskedRule: async (_db: unknown, { check }: { check: string }) => void h.asked.delete(check),
+}));
+
 // madison_own_rules, as the repository leaves it: an adoption never replaces a row, an added rule joins the ones there.
 vi.mock('../repositories/own-rules.repository', async (original) => ({
   isMissingTable: (await original<typeof import('../repositories/own-rules.repository')>()).isMissingTable,
@@ -142,6 +155,7 @@ const lookalikes = (config: MadisonConfig) => {
 
 beforeEach(() => {
   h.rows.clear();
+  h.asked.clear();
   h.failAdd = false;
   h.noTable = false;
   vi.clearAllMocks();
@@ -164,6 +178,7 @@ describe("Madison's rules known by id", () => {
     const other = { ...live.automations[0], id: 'flip-other', ...statusAutomationOf({ ...config, customerId: 'another' }) };
     expect(Object.keys(await adopt({ config, ...fakeZernio({ automations: [other] }) }))).toEqual([]);
     h.rows.clear();
+    h.asked.clear();
     expect(await adopt({ config, ...fakeZernio({ automations: [other, live.automations[0]] }) })).toEqual({ 'flip-google': 'status-flip' });
     h.noTable = true;
     const { api } = fakeZernio({ automations: [other, live.automations[0]] });
@@ -207,6 +222,7 @@ describe("Madison's rules known by id", () => {
     ];
     for (const twin of twins) {
       h.rows.clear();
+      h.asked.clear();
       warn.mockClear();
       const live = liveAccount(config);
       const ownIds = await adopt({
@@ -570,6 +586,8 @@ describe('syncAccountRules', () => {
     await expect(sync({ config: madisonConfig(), api: failing(new ZernioApiError('no answer', 'timeout')) })).rejects.toThrow(
       /^Zernio did not confirm that it created ".+"$/,
     );
+    // Another ad account, with no call before.
+    h.asked.clear();
     await expect(
       sync({ config: madisonConfig(), api: failing(new ZernioApiError('POST: 400 bad rule', 'http', { status: 400 })) }),
     ).rejects.toThrow('400 bad rule');

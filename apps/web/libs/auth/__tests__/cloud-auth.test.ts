@@ -190,7 +190,8 @@ describe('a login with an invite link (/?invite=<token>)', () => {
     await db
       .insert(madisonMembers)
       .values({ id: 'm-owner', organizationId: 'team', userId: OWNER, role: 'owner', createdAt: now, updatedAt: now });
-    return (await inWorkspace('team', (tx) => createInvite(tx, { workspaceId: 'team', inviterId: OWNER, email }, now))).token;
+    return (await inWorkspace('team', (tx) => createInvite(tx, { workspaceId: 'team', inviterId: OWNER, email, level: 'chat' }, now)))
+      .token;
   }
   // As the button sends it (CloudSignIn.tsx): the page /join asks before the person joins.
   const withInvite = (invite: unknown) => ({
@@ -286,7 +287,7 @@ describe('a login with an invite link (/?invite=<token>)', () => {
     await invited('someone-else@example.org');
     expect((await signIn(auth, BEN)).error).toBeNull();
     expect(await workspaces()).toHaveLength(2);
-    await inWorkspace('team', (tx) => createInvite(tx, { workspaceId: 'team', inviterId: OWNER, email: 'ana@example.org' }));
+    await inWorkspace('team', (tx) => createInvite(tx, { workspaceId: 'team', inviterId: OWNER, email: 'ana@example.org', level: 'chat' }));
     await db.update(madisonInvites).set({ status: 'canceled' });
     expect((await signIn(auth, ANA)).error).toBeNull();
     expect(await workspaces()).toHaveLength(3);
@@ -534,7 +535,9 @@ describe('after the owner deletes the workspace (madison/workspace-exit)', () =>
     await signIn(auth, BEN);
     const team = (await workspaces()).find((workspace) => workspace.id !== own!.id)!.id;
     const [ben] = await db.select().from(madisonAuthUsers).where(eq(madisonAuthUsers.email, BEN.email));
-    const { token } = await inWorkspace(team, (tx) => createInvite(tx, { workspaceId: team, inviterId: ben!.id, email: ANA.email }));
+    const { token } = await inWorkspace(team, (tx) =>
+      createInvite(tx, { workspaceId: team, inviterId: ben!.id, email: ANA.email, level: 'chat' }),
+    );
     for (const options of [undefined, { ...PAGE_BODY, newUserCallbackURL: '/', additionalData: { invite: token } }]) {
       expect((await signIn(auth, ANA, options)).error).toBeNull();
       expect((await sessions()).filter((session) => session.userId !== ben!.id).every((s) => s.activeOrganizationId === own!.id)).toBe(

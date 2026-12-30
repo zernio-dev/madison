@@ -490,7 +490,7 @@ describe('the Zernio connection of a workspace', () => {
   it.each([
     ['is not there any more', [{ userId: 'u-max', role: 'owner' }], true],
     ['is only a member now', [{ userId: 'u-olga', role: 'member' }], true],
-    ['is an owner', [{ userId: 'u-olga', role: 'owner' }], false],
+    ['is the owner', [{ userId: 'u-olga', role: 'owner' }], false],
   ])('says it when the person who connected it %s: %#', async (_name, members, warns) => {
     people.members = members;
     card(CONNECTED);
@@ -506,7 +506,7 @@ describe('the Zernio connection of a workspace', () => {
     ['no connection', login(), {}, 'Not connected'],
     ['an API key', login(), { key: true }, 'API key'],
     ['an ended login', login({ state: 'reconnect' }), {}, 'Chats and checks cannot read your ads.'],
-    ['a login that does not work now', login({ state: 'unavailable' }), { key: true }, /tell an owner/],
+    ['a login that does not work now', login({ state: 'unavailable' }), { key: true }, /tell the owner/],
     ['a login that may only read', { ...CONNECTED, mayWrite: false }, {}, 'View only'],
     ['a login that works', CONNECTED, {}, 'Acme'],
   ])('with %s: a member reads the state, and nothing that only an owner can do', async (_name, state, options, text) => {
@@ -685,7 +685,7 @@ describe('what came of a connect', () => {
   it('offers both ways on when Madison did not take a login that may change ads', async () => {
     nav.search = 'zernio=kept-read-only';
     show(<ZernioConnectNotice from="rules" />);
-    expect(document.body.textContent).toContain('Madison can still only view your ads, because an owner chose “View only” in Settings.');
+    expect(document.body.textContent).toContain('Madison can still only view your ads, because the owner chose “View only” in Settings.');
     // The login of before works: there is nothing to connect.
     expect(names()).toEqual(['Allow changes', 'Close']);
     cleanup();
@@ -754,7 +754,7 @@ describe('the notice over the app', () => {
   it('tells a member who connects it', async () => {
     answers.keys = keysWith(login(), { canChange: false });
     show(<CloudKeysNotice />);
-    expect(await screen.findByText(/Ask an owner of the workspace to connect it\./)).toBeTruthy();
+    expect(await screen.findByText(/Ask the owner of the workspace to connect it\./)).toBeTruthy();
     expect(screen.queryByRole('link')).toBeNull();
   });
 });

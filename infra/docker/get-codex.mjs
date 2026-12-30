@@ -3,8 +3,9 @@
  *
  *   node get-codex.mjs <amd64|arm64> <folder>
  *
- * The version and the checksums are fixed in codex.json. The folder gets the program `codex`, and Codex's LICENSE and
- * NOTICE. A file whose checksum is not the one in codex.json stops the build.
+ * The version and the checksums are fixed in codex.json. The folder gets the program `codex`, the program
+ * `codex-code-mode-host` (Codex starts it from its own folder to run tools), and Codex's LICENSE and NOTICE. A file whose
+ * checksum is not the one in codex.json stops the build.
  */
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
@@ -44,15 +45,15 @@ async function get(url, sha256) {
 }
 
 const tag = `rust-v${pin.version}`;
-const name = `codex-${arch}-unknown-linux-musl`;
 const work = mkdtempSync(join(tmpdir(), 'codex-'));
-writeFileSync(
-  join(work, 'codex.tar.gz'),
-  await get(`https://github.com/openai/codex/releases/download/${tag}/${name}.tar.gz`, pin.sha256[arch]),
-);
-execFileSync('tar', ['-xzf', join(work, 'codex.tar.gz'), '-C', work, name]);
 mkdirSync(folder, { recursive: true });
-renameSync(join(work, name), join(folder, 'codex'));
+for (const program of ['codex', 'codex-code-mode-host']) {
+  const name = `${program}-${arch}-unknown-linux-musl`;
+  const archive = join(work, `${program}.tar.gz`);
+  writeFileSync(archive, await get(`https://github.com/openai/codex/releases/download/${tag}/${name}.tar.gz`, pin.sha256[program][arch]));
+  execFileSync('tar', ['-xzf', archive, '-C', work, name]);
+  renameSync(join(work, name), join(folder, program));
+}
 for (const file of ['LICENSE', 'NOTICE'])
   writeFileSync(join(folder, file), await get(`https://raw.githubusercontent.com/openai/codex/${tag}/${file}`, pin.sha256[file]));
 console.log(`Codex ${pin.version} (${arch}): checked against codex.json`);

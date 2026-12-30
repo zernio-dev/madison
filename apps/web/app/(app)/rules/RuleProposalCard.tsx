@@ -1,5 +1,6 @@
 'use client';
 
+import { useAccess } from '../access';
 import { useQueryClient } from '@tanstack/react-query';
 import Link from 'next/link';
 import { useMemo, useState } from 'react';
@@ -41,6 +42,7 @@ type Attempt =
  */
 export function RuleProposalCard({ input }: { input: Record<string, unknown> }) {
   const queryClient = useQueryClient();
+  const { canChat } = useAccess();
   const proposal = useMemo(() => proposedRule(input), [input]);
   const draft = proposal?.draft;
   const [attempt, setAttempt] = useState<Attempt | null>(null);
@@ -64,7 +66,7 @@ export function RuleProposalCard({ input }: { input: Record<string, unknown> }) 
         };
       const canChangeAds = rules.canChangeAds !== false;
       if (proposed.change && !canChangeAds)
-        return { state: 'problem', message: `${OWNER_CHANGES_ADS} An owner can open this chat and save it, or ask Madison for an alert.` };
+        return { state: 'problem', message: `${OWNER_CHANGES_ADS} The owner can open this chat and save it, or ask Madison for an alert.` };
       if (!accounts.some(({ customerId }) => customerId === proposed.customerId))
         return { state: 'problem', message: 'Madison does not watch this ad account, so no rule can be made on it.' };
       const copy = earlierCopy({ draft: proposed, rules: rules.items });
@@ -119,9 +121,11 @@ export function RuleProposalCard({ input }: { input: Record<string, unknown> }) 
           <>
             <p>{withUnseenShown(proposal?.why ?? '')}</p>
             <RuleFacts draft={draft} />
-            <Button size="sm" loading={attempt?.state === 'reading'} onClick={() => void show(draft)}>
-              Open in the form
-            </Button>
+            {canChat ? (
+              <Button size="sm" loading={attempt?.state === 'reading'} onClick={() => void show(draft)}>
+                Open in the form
+              </Button>
+            ) : null}
             {attempt?.state === 'problem' ? (
               <p role="alert" className="text-xs text-foreground">
                 <ErrorMark />

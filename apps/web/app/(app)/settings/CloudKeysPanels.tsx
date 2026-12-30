@@ -24,7 +24,7 @@ import { SettingsPanel } from './SettingsPanel';
 import { useKeysFollowSetup, useZernioAnswer } from './use-zernio-answer';
 import { ZernioRow } from './ZernioRow';
 
-const OWNER_ONLY = 'Only an owner of the workspace can change these.';
+const OWNER_ONLY = 'Only the owner of the workspace can change these.';
 const IN_USE: StateText = { label: 'In use', variant: 'success', help: null };
 const NOT_USED: StateText = { label: 'Not used', variant: 'neutral', help: null };
 

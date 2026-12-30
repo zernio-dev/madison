@@ -17,10 +17,10 @@ export const unreadOf = (kind: SweepKind): string => (kind === 'weekly' ? 'any d
 /** In History, when the checks of an ad account started again. */
 export const changesMissed = (from: string, to: string): string => `Changes made between ${from} and ${to} are not in this list`;
 
-/** Why the daily review gave no report. `own-limit`: a cap of the workspace, for a day or a month, with the time when it starts again. */
+/** Why the daily review gave no report. `own-limit`: a safety cap of the workspace, with the time when it starts again. */
 export type ReviewFailure =
   | { reason: JobFailure['kind']; provider: ModelProviderName | null }
-  | { reason: 'own-limit'; provider: null; per: 'day' | 'month' | null; startsAgain: string | null };
+  | { reason: 'own-limit'; provider: null; startsAgain: string | null };
 type Reason = ReviewFailure['reason'];
 
 /** What a person can end, in this order: one message for all of them names the first. */
@@ -93,7 +93,7 @@ function reviewWords(message: NoReview, { isOwner, at, now }: { isOwner: boolean
   const { reason, provider, nextAt } = message;
   const company = provider ? companyOf(provider) : 'the model provider';
   const plan = provider ? planOf(provider) : 'model';
-  const say = (owner: string, member: string) => (isOwner ? owner : `an owner must ${member}`);
+  const say = (owner: string, member: string) => (isOwner ? owner : `the owner must ${member}`);
   const next = !nextAt ? '' : ` The next one comes ${new Date(nextAt) > now ? at(nextAt) : 'soon'}.`;
   switch (reason) {
     case 'credit':
@@ -135,11 +135,11 @@ function reviewWords(message: NoReview, { isOwner, at, now }: { isOwner: boolean
     case 'other':
       return `the review did not finish.${next}`;
     case 'own-limit': {
-      const { per, startsAgain } = message;
-      const used = per ? `this workspace used its limit for the ${per}.` : 'this workspace reached its limit.';
-      if (!startsAgain) return used;
-      // A limit can last longer than the next check.
-      return nextAt && startsAgain > nextAt ? `${used} Madison starts again ${at(startsAgain)}.` : `${used}${next}`;
+      const { startsAgain } = message;
+      if (!startsAgain) return 'Madison is paused for this workspace.';
+      const paused = 'Madison is paused for this workspace because of unusually high use.';
+      // It can last longer than the next check.
+      return nextAt && startsAgain > nextAt ? `${paused} It starts again ${at(startsAgain)}.` : `${paused}${next}`;
     }
   }
 }
@@ -177,7 +177,7 @@ export function messageWords(
       if (!isBack)
         return {
           title: `Madison stopped the checks of ${name}, because it ${NOT_FOUND}.`,
-          text: mayConnect === null ? null : mayConnect ? 'Connect it again to start the checks.' : 'Ask an owner to connect it again.',
+          text: mayConnect === null ? null : mayConnect ? 'Connect it again to start the checks.' : 'Ask the owner to connect it again.',
         };
       return {
         title: `${name} is connected again`,

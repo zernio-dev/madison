@@ -126,7 +126,7 @@ The signs in `docs/images/logos/meta.svg`, `claude.svg`, `codex.svg` and `gemini
 
 The images on GitHub's registry have Madison, Node.js, Debian packages and npm packages. Each one keeps its own licence: Debian's are in `/usr/share/doc` in the image, and those of the npm packages are in their folders below `/app`.
 
-The agent image has OpenAI's Codex (`/usr/local/bin/codex`, the version in `infra/docker/codex.json`), © OpenAI, under the [Apache License 2.0](https://github.com/openai/codex/blob/main/LICENSE). Its licence and its NOTICE are in `/usr/share/doc/codex` in the image. Madison runs Codex as OpenAI publishes it. OpenAI does not make or endorse Madison.
+The agent image has OpenAI's Codex (`/usr/local/bin/codex` and `/usr/local/bin/codex-code-mode-host`, the version in `infra/docker/codex.json`), © OpenAI, under the [Apache License 2.0](https://github.com/openai/codex/blob/main/LICENSE). Its licence and its NOTICE are in `/usr/share/doc/codex` in the image. Madison runs Codex as OpenAI publishes it. OpenAI does not make or endorse Madison.
 
 The agent image has Google's Gemini CLI (`/opt/gemini-cli`, the version in `infra/docker/gemini-cli.json`), © Google LLC, under the [Apache License 2.0](https://github.com/google-gemini/gemini-cli/blob/main/LICENSE). Its licence is in `/usr/share/doc/gemini-cli` in the image, and the notices of the code it bundles are in `/opt/gemini-cli/bundle/bundled/third_party`. Madison runs the Gemini CLI as Google publishes it on npm, without its optional parts. Google does not make or endorse Madison.
 

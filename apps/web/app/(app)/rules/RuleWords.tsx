@@ -35,7 +35,7 @@ export function modelNeedOf({ setup, owner }: { setup: SetupAnswer | undefined; 
   const name = CLOUD_KEY_LABELS[key];
   return owner
     ? { text: `Madison needs your ${name} to write a rule.`, action: { label: 'Add the key' } }
-    : { text: `Madison needs the ${name} of an owner of the workspace to write a rule.`, action: null };
+    : { text: `Madison needs the ${name} of the owner of the workspace to write a rule.`, action: null };
 }
 
 /**

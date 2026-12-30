@@ -12,11 +12,13 @@ export function ChatView({
   userEmail,
   cloud = false,
   ofSetup = false,
+  ownMcp = false,
 }: {
   userId: string;
   userEmail: string;
   cloud?: boolean;
   ofSetup?: boolean;
+  ownMcp?: boolean;
 }) {
   const token = useSearchParams().get('ask');
   const ask = useMemo(() => (token ? readAsk(token) : null), [token]);
@@ -32,6 +34,7 @@ export function ChatView({
       onAskStarted={started}
       cloud={cloud}
       ofSetup={ofSetup}
+      ownMcp={ownMcp}
     />
   );
 }

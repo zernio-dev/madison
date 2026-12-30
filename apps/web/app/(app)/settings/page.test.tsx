@@ -83,7 +83,9 @@ describe('Settings', () => {
   });
   it('is there on a self-hosted install', async () => {
     vi.stubEnv('MADISON_AUTH', 'local');
-    expect((await SettingsPage()).type).toBe(SettingsView);
+    expect(await SettingsPage()).toMatchObject({ type: SettingsView, props: { mcpServers: false, apps: false } });
+    vi.stubEnv('MADISON_MCP_ADDRESS', 'true');
+    expect((await SettingsPage()).props).toEqual({ mcpServers: false, apps: true });
     expect(await badge()).toMatchObject({ type: SetupBadge });
   });
 });

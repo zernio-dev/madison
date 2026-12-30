@@ -138,8 +138,12 @@ describe.each(MODES)('without a session, %s', (mode) => {
     h.mode = mode;
     vi.stubEnv('MADISON_MODE', mode === 'cloud' ? 'cloud' : '');
     vi.stubEnv('MADISON_AUTH', mode === 'local' ? 'local' : '');
+    // Where it is on, it asks for a key. Everywhere else it is not there.
+    vi.stubEnv('MADISON_MCP_ADDRESS', 'true');
     // Its routes are there only with it, and then they ask who calls.
     vi.stubEnv('MADISON_OPENROUTER', 'true');
+    // The way in of Zernio’s admin is there only with its secret, and then it asks for a signature.
+    vi.stubEnv('MADISON_STAFF_ACTIONS_SECRET', 'only-for-this-test-and-no-real-secret');
     vi.stubGlobal('fetch', async (input: unknown) => {
       h.reads.push(`fetch ${String(input)}`);
       throw new Error('a call to another service without a session');

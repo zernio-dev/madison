@@ -5,7 +5,7 @@ import { isValidObjectId } from '@madison/core/api/database-id';
 import { rewindChatSession } from '@madison/core/madison';
 
 import { NO_STORE, readJsonBody, withApiErrors, zodToApiError } from '@/libs/api/route';
-import { requireStaffApi } from '@/libs/auth';
+import { requireRight } from '@/libs/auth/member-level';
 import { type IdSegment, parseSessionId, sessionNotFound } from '@/libs/chat/params';
 
 const rewindBodySchema = z.object({
@@ -16,7 +16,7 @@ const rewindBodySchema = z.object({
 
 /** Editing a message: the chat goes back to just before it, then the browser sends the edited text as a new message. */
 export const POST = withApiErrors('chat/rewind', async (req: NextRequest, segment: IdSegment) => {
-  const staff = await requireStaffApi();
+  const staff = await requireRight('chat');
   const sessionId = await parseSessionId(segment);
   const input = await readJsonBody(req);
   const parsed = rewindBodySchema.safeParse(input);

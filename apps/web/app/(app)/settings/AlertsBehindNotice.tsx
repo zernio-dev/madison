@@ -19,7 +19,7 @@ export function AlertsBehindNotice() {
   if (!settings.canChange)
     return (
       <NoticeBar tone="warning" title={BEHIND}>
-        An owner of the workspace can update them.
+        The owner of the workspace can update them.
       </NoticeBar>
     );
   return (

@@ -43,6 +43,7 @@ const h = vi.hoisted(() => ({
       onSend: (draft: MessageDraft) => Promise<boolean>;
       onPlanMode?: unknown;
       onFollowUp?: unknown;
+      onShowMcp?: (id: string) => void;
       sendNow: string | null;
       model: ModelButtonProps;
     },
@@ -83,7 +84,7 @@ const h = vi.hoisted(() => ({
   },
 }));
 vi.mock('../setup/use-setup', () => ({ SETUP_KEY: ['setup'], useSetup: () => ({ data: h.setup }) }));
-vi.mock('../settings/CloudKeysNotice', () => ({ AskOwner: ({ to }: { to: string }) => <>Ask an owner to {to}.</> }));
+vi.mock('../settings/CloudKeysNotice', () => ({ AskOwner: ({ to }: { to: string }) => <>Ask the owner to {to}.</> }));
 vi.mock('../model-provider/ModelPanel', () => ({
   ModelPanel: (props: typeof h.panel.current) => {
     h.panel.current = props;
@@ -165,6 +166,7 @@ vi.mock('./ReportArtifact', () => ({
   reportViewOf: () => null,
 }));
 
+import { AccessProvider } from '../access';
 import { ModelNeedProvider } from '../model-provider/model-need';
 import { MadisonChat } from './MadisonChat';
 
@@ -180,12 +182,14 @@ const stream = (events: ChatEvent[]) => {
   h.session.current = { ...h.session.current, transcript: play(events) };
 };
 
-function show(cloud = false, ofSetup = false, userEmail = 'staff@example.com') {
+function show(cloud = false, ofSetup = false, userEmail = 'staff@example.com', role: string | null = null, ownMcp = false) {
   const client = new QueryClient();
   const chat = () => (
     <QueryClientProvider client={client}>
       <ModelNeedProvider>
-        <MadisonChat userId="user-1" userEmail={userEmail} cloud={cloud} ofSetup={ofSetup} />
+        <AccessProvider role={role}>
+          <MadisonChat userId="user-1" userEmail={userEmail} cloud={cloud} ofSetup={ofSetup} ownMcp={ownMcp} />
+        </AccessProvider>
       </ModelNeedProvider>
     </QueryClientProvider>
   );
@@ -212,6 +216,7 @@ async function sendAndAnswer(rerender: () => void): Promise<{ events: ChatEvent[
 beforeEach(() => {
   vi.resetAllMocks();
   h.active.current = SESSION_ID;
+  h.composer.current = null as never;
   h.keys = undefined;
   h.setup = undefined;
   h.models.menu = undefined;
@@ -229,6 +234,34 @@ describe('MadisonChat in the cloud', () => {
       expect(h.thread.current.edit).not.toBeNull();
       cleanup();
     }
+  });
+});
+
+describe('MadisonChat and the own MCP servers', () => {
+  it('has them in the message box only with the setting, and not in the conversation of the set-up', async () => {
+    const fetched = vi.fn(async (_url: string) => Response.json({ servers: [] }));
+    vi.stubGlobal('fetch', fetched);
+    show();
+    expect(h.composer.current.onShowMcp).toBeUndefined();
+    cleanup();
+    show(false, true, undefined, null, true);
+    expect(h.composer.current.onShowMcp).toBeUndefined();
+    expect(fetched.mock.calls.filter(([url]) => url.includes('mcp-servers'))).toEqual([]);
+    cleanup();
+    show(false, false, undefined, null, true);
+    act(() => h.composer.current.onShowMcp?.('new'));
+    expect(await screen.findByRole('dialog', { name: 'Add an MCP server' })).toBeTruthy();
+    vi.unstubAllGlobals();
+  });
+
+  it.each(['viewer', 'member', 'approver'])('gives a teammate no way to change them: %s', (role) => {
+    const fetched = vi.fn(async (_url: string) => Response.json({ you: role, people: [] }));
+    vi.stubGlobal('fetch', fetched);
+    show(false, false, 'vera@example.com', role, true);
+    expect(h.composer.current?.onShowMcp).toBeUndefined();
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(fetched.mock.calls.filter(([url]) => url.includes('mcp-servers'))).toEqual([]);
+    vi.unstubAllGlobals();
   });
 });
 
@@ -287,6 +320,21 @@ describe('MadisonChat and the model of the chat', () => {
     h.models.menu = { ...h.models.menu!, chosen: false };
     rerender();
     expect(h.thread.current.fix).toBeNull();
+  });
+});
+
+describe('MadisonChat for a teammate', () => {
+  it('has no message box for a person who only views, and says whom to ask', () => {
+    show(true, false, 'vera@example.com', 'viewer');
+    expect(h.composer.current).toBeNull();
+    expect(screen.getByRole('note').textContent).toContain('let you send messages');
+    expect(h.thread.current.edit).toBeNull();
+  });
+
+  it('has the message box for a person who chats', () => {
+    show(true, false, 'max@example.com', 'member');
+    expect(h.composer.current).not.toBeNull();
+    expect(screen.queryByRole('note')).toBeNull();
   });
 });
 
@@ -615,7 +663,7 @@ describe('MadisonChat with no model', () => {
     h.sendMessage.mockRejectedValueOnce(none());
     await send();
     await act(async () => h.panel.current.onClose());
-    expect(line()?.textContent).toBe('Madison needs an AI key to answer. Ask an owner to add it.');
+    expect(line()?.textContent).toBe('Madison needs an AI key to answer. Ask the owner to add it.');
     expect(screen.queryByRole('button', { name: 'Add AI key' })).toBeNull();
   });
 

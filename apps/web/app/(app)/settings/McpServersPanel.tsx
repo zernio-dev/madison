@@ -1,33 +1,22 @@
 'use client';
 
 import { useState } from 'react';
-import { useMutation, useQueryClient } from '@tanstack/react-query';
 
 import { Button } from '@/components/ui/button';
 import { ChevronRight, Plug, Plus } from '@/components/ui/icons';
 import { ErrorMark } from '@/components/ui/marks';
 import { Skeleton } from '@/components/ui/skeleton';
-import { toast } from '@/components/ui/sonner';
 import { Switch } from '@/components/ui/switch';
 
-import { changeMcpServer, type McpServerView, readMcpServersAgain, showMcpServer, useMcpServers } from './mcp-servers-api';
+import { MCP_SERVERS_MAX, type McpServerView, useMcpServers } from './mcp-servers-api';
 import { McpNotHeard } from './McpNotHeard';
 import { McpServerDrawer } from './McpServerDrawer';
 import { Problem } from './Problem';
 import { SettingsPanel } from './SettingsPanel';
-
-const SERVERS_MAX = 10;
+import { useMcpSwitch } from './use-mcp-switch';
 
 function ServerRow({ server, onOpen }: { server: McpServerView; onOpen: () => void }) {
-  const queryClient = useQueryClient();
-  const change = useMutation({
-    mutationFn: (enabled: boolean) => changeMcpServer(server.id, { enabled }),
-    onSuccess: (now) => showMcpServer(queryClient, now),
-    onError: (error) => {
-      toast.error(error instanceof Error ? error.message : 'It was not saved. Try again.');
-      void readMcpServersAgain(queryClient);
-    },
-  });
+  const { on, saving, turn } = useMcpSwitch(server);
   return (
     <li className="flex items-center gap-3 pr-4">
       <button
@@ -48,12 +37,7 @@ function ServerRow({ server, onOpen }: { server: McpServerView; onOpen: () => vo
         </span>
         <ChevronRight aria-hidden className="size-4 shrink-0 text-muted-foreground" />
       </button>
-      <Switch
-        aria-label={`Use ${server.name}`}
-        checked={change.isPending ? change.variables : server.enabled}
-        disabled={change.isPending}
-        onCheckedChange={(on) => change.mutate(on)}
-      />
+      <Switch aria-label={`Use ${server.name}`} checked={on} disabled={saving} onCheckedChange={(next) => turn(next)} />
     </li>
   );
 }
@@ -69,7 +53,7 @@ export function McpServersPanel() {
         title="MCP servers"
         action={
           servers ? (
-            <Button type="button" size="sm" variant="outline" disabled={servers.length >= SERVERS_MAX} onClick={() => setShown('new')}>
+            <Button type="button" size="sm" variant="outline" disabled={servers.length >= MCP_SERVERS_MAX} onClick={() => setShown('new')}>
               <Plus />
               Add server
             </Button>

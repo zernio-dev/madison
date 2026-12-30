@@ -11,6 +11,9 @@ import { getJson } from '../paged-list';
 export type { McpServerChange, McpServerView };
 export type ToolRule = McpServerView['tools'][number]['rule'];
 
+/** The service takes no more. */
+export const MCP_SERVERS_MAX = 10;
+
 const MCP_SERVERS_KEY = ['madison-mcp-servers'];
 const PATH = '/api/mcp-servers';
 

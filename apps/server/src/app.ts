@@ -3,8 +3,10 @@ import { customHeaders, customUrl } from '@madison/chat-tools'
 import { Hono } from 'hono'
 import { PROXY_PATH } from './mcp-proxy.ts'
 import { streamSSE } from 'hono/streaming'
+import { adChangeBatches, type AdChangeBatches, ON_ITS_WAY } from './ad-change-batches.ts'
 import { adChangesClient, stagedChangeIdsOf, type AdChangesClient } from './ad-changes.ts'
 import type { SessionManager } from './agent.ts'
+import { APP_CHATS_ONLY, appMessageText } from './app-chats.ts'
 import { AccountsError, isAdPlatform, readAdAccount, readCompanyName, type AdPlatform, type CompanyAccounts } from './company-accounts.ts'
 import { selfHosted } from './features.ts'
 import { readAssetFile, readBrainText } from './asset-file.ts'
@@ -32,6 +34,7 @@ import {
   parseReply,
   parseRewind,
   parseRuleDraft,
+  parseAdChangeBatch,
   parseAdChangeDecision,
   parseAdChangeResults,
   parseStagedDecision,
@@ -53,6 +56,8 @@ export type Deps = {
   log: (msg: string) => void
   /** Lists and decides staged ad changes on Zernio; defaults to a client on the service's Zernio key. */
   adChanges?: AdChangesClient
+  /** Sends the changes that a person confirmed together (`adChangeSender`). */
+  adBatches?: AdChangeBatches
   /** Writes a chat title; defaults to one turn of a small model, with the same Claude login as the chats. */
   titles?: TitleWriter
   /** Writes one rule draft from a person's words; defaults to one run with no tools, with the same Claude login as the chats. */
@@ -178,9 +183,37 @@ export function currentAdChanges(
   return {
     listStaged: (only) => client().listStaged(only),
     campaignsOf: (id) => client().campaignsOf(id),
-    decide: (id, decision, seen, before) => client().decide(id, decision, seen, before),
+    decide: (id, decision, seen) => client().decide(id, decision, seen),
     results: (confirms) => client().results(confirms),
+    compare: (asked) => client().compare(asked),
+    get together() {
+      return client().together
+    },
   }
+}
+
+/** The batches of this service, with a timer. `run` on it goes on with those that the last stop left. */
+export function adChangeSender({
+  store,
+  adChanges,
+  log,
+}: {
+  store: Pick<Store, 'adBatches' | 'keepAdBatch' | 'dropAdBatches'>
+  adChanges: AdChangesClient
+  log: (msg: string) => void
+}): AdChangeBatches {
+  let timer: NodeJS.Timeout | undefined
+  const batches = adChangeBatches({
+    store,
+    client: async () => adChanges,
+    log,
+    wake: (at) => {
+      clearTimeout(timer)
+      timer = setTimeout(() => void batches.run(), Math.max(0, at - Date.now()))
+      timer.unref()
+    },
+  })
+  return batches
 }
 
 export function createApp({
@@ -191,6 +224,7 @@ export function createApp({
   version,
   log,
   adChanges = currentAdChanges(cfg),
+  adBatches = adChangeSender({ store, adChanges, log }),
   titles = titleWriter(cfg, log),
   login,
   ruleDrafts = ruleDraftWriter(cfg, log, login ?? null),
@@ -524,7 +558,8 @@ export function createApp({
   app.post('/ad-changes/:changeId', async (c) => {
     const changeId = c.req.param('changeId')
     const body = parseAdChangeDecision(await readJson(c.req.raw))
-    const reply = await adChanges.decide(changeId, body.decision, body.seen, body.before)
+    if (adBatches.isOnItsWay(changeId)) throw conflict((ON_ITS_WAY.body as { error: string }).error)
+    const reply = await adChanges.decide(changeId, body.decision, body.seen)
     log(`ad change ${changeId}: ${body.decision} by ${body.userEmail ?? 'unknown'} -> ${reply.status}`)
     // `confirmed`: the change as it was read right before its confirm, for the web app's record of the decision.
     const answer = typeof reply.body === 'object' && reply.body !== null ? reply.body : { ok: true }
@@ -538,7 +573,38 @@ export function createApp({
   /** How confirms stand that had not ended when the web app last asked. It keeps each answer that ended. */
   app.post('/ad-change-results', async (c) => {
     const { confirms } = parseAdChangeResults(await readJson(c.req.raw))
-    return c.json({ results: await adChanges.results(confirms) })
+    const together = confirms.filter(({ batchId }) => batchId)
+    const alone = confirms.filter(({ batchId }) => !batchId)
+    const results = [...(await adBatches.results(together)), ...(await adChanges.results(alone))]
+    // A batch that this service does not have any more: the change itself says how it stands.
+    const known = new Set(results.map(({ changeId }) => changeId))
+    results.push(...(await adChanges.results(together.filter(({ changeId }) => !known.has(changeId)))))
+    return c.json({ results })
+  })
+
+  /**
+   * Several changes that a person confirmed with one click. The service compares and keeps them, and sends nothing: the web app writes down who
+   * confirmed what, and then starts the batch. From there the service goes on alone.
+   */
+  app.post('/ad-change-batches', async (c) => {
+    const { changes, userEmail } = parseAdChangeBatch(await readJson(c.req.raw))
+    const prepared = await adBatches.prepare({ changes, by: userEmail ?? null })
+    if (!prepared.oneByOne)
+      log(
+        `ad changes, batch ${prepared.batchId}: ${prepared.accepted.length} confirmed by ${userEmail ?? 'unknown'}, ${prepared.refused.length} refused`,
+      )
+    return c.json(prepared)
+  })
+
+  /** Takes back what is not sent yet. */
+  app.post('/ad-change-batches/stop', async (c) => {
+    const { confirms } = parseAdChangeResults(await readJson(c.req.raw))
+    return c.json({ stopped: adBatches.stop(confirms) })
+  })
+
+  app.post('/ad-change-batches/:id/start', (c) => {
+    if (!adBatches.start(c.req.param('id'))) throw notFound('no such batch')
+    return c.json({ started: true })
   })
 
   // ---- brain: the map of the knowledge files, assets, skills and jobs, for the admin's Brain view
@@ -658,6 +724,7 @@ export function createApp({
       if (seq !== null) return seq
       const session = mustGet(id)
       if (session.status === 'closed') throw conflict(CHAT_CLOSED)
+      if (body.fromApp && store.startedByPerson(id)) throw conflict(APP_CHATS_ONLY)
       if (session.status !== 'idle') throw conflict('Madison is still answering. Send your message again when the answer has ended.')
       return null
     }
@@ -690,6 +757,7 @@ export function createApp({
         // A service that keeps no images has none to show for a file.
         ...(files.length > 0 ? { files: kept ? files : files.map((file) => ({ ...file, image: null })) } : {}),
         ...(body.note ? { note: body.note } : {}),
+        ...(body.fromApp ? { fromApp: body.fromApp } : {}),
         userEmail: body.userEmail,
       })
     } catch (err) {
@@ -700,9 +768,10 @@ export function createApp({
     store.recordMessage(id, body.messageId, event.seq, store.getChainPoint(id))
     store.forgetChainPoint(id)
 
-    // The event above keeps the text as typed; the agent also gets what its `/` and `@` tokens stand for.
+    // The event above keeps the text as typed; the agent also gets what its `/` and `@` tokens stand for. Those of an app stand for nothing.
+    const said = body.fromApp ? appMessageText(body.fromApp, text) : text.trim() ? forClaude(text) : ''
     manager.submit(id, {
-      text: [body.note, body.filesNote, text.trim() ? forClaude(text) : ''].filter(Boolean).join('\n\n'),
+      text: [body.note, body.filesNote, said].filter(Boolean).join('\n\n'),
       images: decoded.map((img) => ({ mediaType: img.mediaType, data: img.data })),
     })
     return c.json({ seq: event.seq }, 202)

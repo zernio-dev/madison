@@ -8,7 +8,7 @@ import { expectNoSideScroll, signedIn } from '../lib/ui';
 
 /** What a person sees after the confirm of ads that take their time. Every answer about ads is made up. */
 
-const [FIRST, SECOND] = ['Receipts launch', 'Receipts launch again'];
+const [FIRST, SECOND, THIRD] = ['Receipts launch', 'Receipts launch again', 'Receipts for teams'];
 const REASON = 'Another ad was still being created in this ad account. Nothing was created. Ask Madison to make it again.';
 const WIDE = { width: 1280, height: 800 };
 const PHONE = { width: 360, height: 780 };
@@ -71,50 +71,65 @@ test('one ad: in progress with no notice, then done with one line', async () => 
   await expect(panel().getByRole('list', { name: 'Pushed ad changes' })).toContainText(FIRST);
 });
 
-test('two ads of one ad account: the second waits, then goes by itself; the one that failed has its reason, and goes by Dismiss', async () => {
+test('two ads of one ad account go with one click, and each one ends on its own; the one that failed has its reason, and goes by Dismiss', async () => {
   const writer = await adWriter(page, session, [FIRST, SECOND]);
   await openLongChat(page, session);
   await confirmAll(2);
-  await expect(signs().filter({ hasText: 'Waits for the ad before it' })).toHaveCount(1);
-  await expect(signs().filter({ hasText: 'In progress' })).toHaveCount(1);
-  await expect(panel().getByRole('button', { name: 'Waiting to send 2 of 2…' })).toBeVisible();
+  await expect(signs().filter({ hasText: 'In progress' })).toHaveCount(2);
+  await expect(panel().getByRole('button', { name: 'Stop' })).toHaveCount(0);
   await expect(notices()).toHaveCount(0);
-  expect(writer.taken()).toEqual([FIRST]);
+  expect(writer.asked()).toBe(1);
+  expect(writer.taken()).toEqual([FIRST, SECOND]);
 
   writer.end(FIRST, 'failed', REASON);
   await expect(confirmed()).toContainText(REASON, { timeout: 15_000 });
-  await expect.poll(writer.taken, { timeout: 30_000 }).toEqual([FIRST, SECOND]);
+  await expect(signs().filter({ hasText: 'In progress' })).toHaveCount(1);
   await expect(notices()).toHaveCount(0);
   await expect(panel().getByRole('tab', { name: 'Ads' })).toHaveAttribute('title', 'An ad change failed');
 
   writer.end(SECOND, 'pushed');
   await expect(notices()).toHaveText('1 of 2 changes failed.', { timeout: 15_000 });
   expect(await linesOf()).toBe(1);
+  expect(writer.asked()).toBe(1);
   await panel()
     .getByRole('button', { name: `Dismiss ${FIRST}` })
     .click();
   await expect(page.getByText(REASON)).toHaveCount(0);
 });
 
-test('the page is closed while the first one runs: the second one is still staged and selected, and was never sent', async () => {
+test('the page is closed while the ads are written: they go on, and the page shows how each one stands when it is open again', async () => {
   const writer = await adWriter(page, session, [FIRST, SECOND]);
   await openLongChat(page, session);
   await confirmAll(2);
-  await expect(signs().filter({ hasText: 'Waits for the ad before it' })).toHaveCount(1);
+  await expect(signs().filter({ hasText: 'In progress' })).toHaveCount(2);
 
   await page.goto('about:blank');
-  const asked = writer.asked();
+  writer.end(FIRST, 'failed', REASON);
   await openLongChat(page, session);
-  await expect(confirmed()).toContainText('In progress');
-  await expect(confirmed()).toContainText(FIRST);
-  await expect(signs().filter({ hasText: 'Staged' })).toHaveCount(1);
-  await expect(panel().getByText('1 of 1 change selected')).toBeVisible();
-  await expect(panel().getByRole('button', { name: 'Confirm 1 change' })).toBeEnabled();
-  writer.end(FIRST, 'pushed');
-  // Longer than a waiting change waits for its next try.
-  await page.waitForTimeout(12_000);
-  expect(writer.asked()).toBe(asked);
-  expect(writer.taken()).toEqual([FIRST]);
+  await expect(confirmed()).toContainText(REASON);
+  await expect(signs().filter({ hasText: 'In progress' })).toHaveCount(1);
+  await expect(signs().filter({ hasText: 'Staged' })).toHaveCount(0);
+  writer.end(SECOND, 'pushed');
+  await expect(signs().filter({ hasText: 'In progress' })).toHaveCount(0, { timeout: 15_000 });
+  expect(writer.asked()).toBe(1);
+});
+
+test('more ads than go at once: the others wait in Madison, also after a reload, and Stop leaves them staged and selected', async () => {
+  const writer = await adWriter(page, session, [FIRST, SECOND, THIRD], { atOnce: 1 });
+  await openLongChat(page, session);
+  await confirmAll(3);
+  await expect(signs().filter({ hasText: 'In progress' })).toHaveCount(1);
+  await expect(signs().filter({ hasText: 'Waiting' })).toHaveCount(2);
+  await openLongChat(page, session);
+  await expect(signs().filter({ hasText: 'Waiting' })).toHaveCount(2);
+  await expect(panel().getByRole('button', { name: 'Waiting to send 2 changes…' })).toBeVisible();
+
+  await panel().getByRole('button', { name: 'Stop' }).click();
+  await expect(signs().filter({ hasText: 'Staged' })).toHaveCount(2);
+  await expect(signs().filter({ hasText: 'In progress' })).toHaveCount(1);
+  await expect(panel().getByText('2 of 2 changes selected')).toBeVisible();
+  await expect(panel().getByRole('button', { name: 'Stop' })).toHaveCount(0);
+  expect(writer.asked()).toBe(1);
 });
 
 test('on a phone the notice has two lines at most, and the rows fit', async () => {
@@ -123,10 +138,9 @@ test('on a phone the notice has two lines at most, and the rows fit', async () =
   await openLongChat(page, session);
   await page.getByRole('region', { name: 'Waiting for approval' }).getByRole('button', { name: 'Review' }).click();
   await confirmAll(2);
-  await expect(signs().filter({ hasText: 'Waits for the ad before it' })).toHaveCount(1);
+  await expect(signs().filter({ hasText: 'In progress' })).toHaveCount(2);
   writer.end(FIRST, 'failed', REASON);
   await expect(confirmed()).toContainText(REASON, { timeout: 15_000 });
-  await expect.poll(writer.taken, { timeout: 30_000 }).toEqual([FIRST, SECOND]);
   writer.end(SECOND, 'failed', REASON);
   await expect(notices()).toHaveText('2 of 2 changes failed.', { timeout: 15_000 });
   expect(await linesOf()).toBeLessThanOrEqual(2);

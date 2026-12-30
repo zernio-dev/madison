@@ -307,25 +307,27 @@ export async function createFollowup({ sessionId, draft }: { sessionId: string; 
 const AD_CHANGES_API = '/api/ad-changes';
 
 /** The ad changes Madison staged in one conversation and nobody has decided on yet, with their before and after. */
-/** `canDecide`: whether this person may confirm the changes (in the cloud, an owner of the workspace; a member only sees them). */
+/** `canDecide`: whether this person may confirm the changes (in the cloud, the owner and each teammate whose level approves ad changes). */
 export const listAdChanges = (sessionId: string) =>
   getJson<{ changes: StagedAdChange[]; canDecide?: boolean }>(`${CHAT_API}/sessions/${sessionId}/ad-changes`, {
     limitMs: LONG_LIMIT_MS,
   });
 
-export type PushedChange = Omit<ConfirmedChangeRow, 'at'> & { at: string; currency: string | null };
+export type PushedChange = Omit<ConfirmedChangeRow, 'at' | 'chatId'> & { at: string; currency: string | null };
 
 /**
  * The ad changes of one conversation that a person confirmed, newest first: a page from `offset` of those on the ad network, and in `open` the
- * others, which are in progress, failed, or have no known result.
+ * others, which wait, are in progress, failed, or have no known result. `pushedIds`: all that are on the ad network. `returned`: those
+ * that were not sent, and are staged again; one that a person stopped has no reason.
  */
 export const listPushedChanges = ({ sessionId, offset }: { sessionId: string; offset: number }) =>
-  getJson<{ changes: PushedChange[]; more: boolean; open?: PushedChange[] }>(
-    `${CHAT_API}/sessions/${sessionId}/pushed-changes?offset=${offset}`,
-  );
-
-/** Nothing was sent: the change has to wait for the one before it in its ad account. */
-export class AdAccountBusy extends ChatApiError {}
+  getJson<{
+    changes: PushedChange[];
+    more: boolean;
+    open?: PushedChange[];
+    pushedIds?: string[];
+    returned?: { changeId: string; reason: string | null }[];
+  }>(`${CHAT_API}/sessions/${sessionId}/pushed-changes?offset=${offset}`);
 
 /** Madison held the confirm back itself, by the code of its own refusal: nothing was sent. */
 export class ConfirmNotSent extends ChatApiError {}
@@ -354,6 +356,10 @@ export async function decideAdChange({
   });
   if (response.status === 202) return 'in_progress';
   if (response.ok) return;
+  throw await confirmRefusal(response);
+}
+
+async function confirmRefusal(response: Response): Promise<ChatApiError> {
   const body = (await response
     .clone()
     .json()
@@ -361,8 +367,69 @@ export async function decideAdChange({
   // `plainError` (staged-change-view.ts) puts a status without words in words.
   const { message } = await failedRequest(response, { fallback: `Request failed (${response.status})` });
   const refusal = { message, status: response.status, param: null };
-  if (body?.code === 'ad_account_busy') throw new AdAccountBusy(refusal);
-  throw response.status === 503 && body?.code === 'temporarily_unavailable' ? new ConfirmNotSent(refusal) : new ChatApiError(refusal);
+  return response.status === 503 && body?.code === 'temporarily_unavailable' ? new ConfirmNotSent(refusal) : new ChatApiError(refusal);
+}
+
+/** So many changes go in one request. */
+const TOGETHER_MAX = 500;
+
+/** `mayBeSent`: no answer said if Madison took it. */
+interface RefusedChange {
+  changeId: string;
+  error: string;
+  notSent: boolean;
+  mayBeSent?: boolean;
+}
+
+export type ConfirmedTogether = { oneByOne: true } | { oneByOne?: false; refused: RefusedChange[] };
+
+/**
+ * Confirms several staged changes with one click, in this order. Madison sends them alone from here on, and the list of the confirmed changes says
+ * how each one stands. `refused`: those that she did not take. `oneByOne`: she cannot take them together, and nothing was done.
+ */
+export async function confirmAdChanges({
+  sessionId,
+  changes,
+}: {
+  sessionId: string;
+  changes: { changeId: string; seen: string }[];
+}): Promise<ConfirmedTogether> {
+  const refused: RefusedChange[] = [];
+  for (let at = 0; at < changes.length; at += TOGETHER_MAX) {
+    try {
+      const answer = await confirmSome({ sessionId, changes: changes.slice(at, at + TOGETHER_MAX) });
+      if (answer.oneByOne) return answer;
+      refused.push(...answer.refused);
+    } catch (failure) {
+      // What went before is on its way, and the list shows it.
+      if (at === 0) throw failure;
+      const error = failure instanceof Error ? failure.message : String(failure);
+      const mayBeSent = !(failure instanceof ChatApiError) || (failure.status >= 500 && failure.status !== 503);
+      refused.push(
+        ...changes.slice(at).map(({ changeId }) => ({ changeId, error, notSent: failure instanceof ConfirmNotSent, mayBeSent })),
+      );
+      break;
+    }
+  }
+  return { refused };
+}
+
+async function confirmSome(input: { sessionId: string; changes: { changeId: string; seen: string }[] }): Promise<ConfirmedTogether> {
+  const response = await timedFetch(`${AD_CHANGES_API}/confirmations`, {
+    ...withJson('POST', input),
+    limitMs: LONG_LIMIT_MS,
+    next: 'Check the ad account before you try again: the changes may be done.',
+  });
+  if (response.ok) return (await response.json()) as ConfirmedTogether;
+  throw await confirmRefusal(response);
+}
+
+/** Takes back the confirmed changes of a chat that Madison did not send yet: their ids. */
+export async function stopAdChanges({ sessionId }: { sessionId: string }): Promise<string[]> {
+  const response = await timedFetch(`${AD_CHANGES_API}/stop`, withJson('POST', { sessionId }));
+  if (response.ok) return ((await response.json()) as { stopped: string[] }).stopped;
+  const { message } = await failedRequest(response, { writes: true });
+  throw new ChatApiError({ message, status: response.status, param: null });
 }
 
 /** Takes a confirmed change that failed, or whose result nobody knows, out of the list of its chat. */

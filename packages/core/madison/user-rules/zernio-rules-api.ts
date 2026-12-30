@@ -225,13 +225,13 @@ export function zernioRulesApi(env: Env = process.env): ZernioRulesApi {
  */
 const READ_ONLY = {
   login:
-    'Madison can only read in Zernio. To make rules here, an owner presses “Allow changes” beside Zernio, in Settings or in the set-up.',
+    'Madison can only read in Zernio. To make rules here, the owner presses “Allow changes” beside Zernio, in Settings or in the set-up.',
   key: 'This Zernio key can only read. Use a read-write key to make rules here.',
   own: `Madison can only read in Zernio. To make rules here, use a read-write key, or connect Zernio again in Settings: ${ZERNIO_NEEDS_WRITE}.`,
 };
 const LIMITED = {
   login:
-    'Madison may not change ad rules in Zernio. To make rules here, an owner presses “Allow changes” beside Zernio, in Settings or in the set-up.',
+    'Madison may not change ad rules in Zernio. To make rules here, the owner presses “Allow changes” beside Zernio, in Settings or in the set-up.',
   key: 'This Zernio key may not change ad rules. Use a read-write key with access to Accounts and Ads to make rules here.',
   own: `Madison may not change ad rules in Zernio. Use a read-write key with access to Accounts and Ads, or connect Zernio again in Settings: ${ZERNIO_NEEDS_WRITE}.`,
 };

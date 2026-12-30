@@ -38,7 +38,7 @@ RUN apt-get update \
 # test checks both); the digest is the one of that tag for linux/amd64.
 COPY --from=docker.io/cloudflare/sandbox:1.0.3@sha256:fc1740c3cba26461f0ab1771287c84018ab2cca43a70ebb823087c85d780aaec \
   /usr/local/bin/sandbox-shim /usr/local/bin/sandbox-shim
-COPY --from=codex /codex/codex /usr/local/bin/codex
+COPY --from=codex /codex/codex /codex/codex-code-mode-host /usr/local/bin/
 COPY --from=codex /codex/LICENSE /codex/NOTICE /usr/share/doc/codex/
 COPY --from=gemini-cli --chown=0:0 /gemini-cli /opt/gemini-cli
 COPY --from=gemini-cli --chown=0:0 /gemini-cli/LICENSE /usr/share/doc/gemini-cli/

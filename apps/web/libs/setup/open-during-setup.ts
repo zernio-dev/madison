@@ -37,6 +37,7 @@ const OPEN_DURING_SETUP: ReadonlySet<string> = new Set([
   'rules/draft',
   'rules/create',
   // What only takes a right away or stops something. Each route checks the person itself.
+  'workspace/members/level',
   'workspace/members/remove',
   'workspace/invites/cancel',
   'rules/stop-automatic',

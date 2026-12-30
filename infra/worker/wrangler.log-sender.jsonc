@@ -1,0 +1,11 @@
+// The log sender (src/log-sender/), part of the hosted service and off by default: cloud-deploy.yml deploys it only when a log
+// destination is set, and then adds it to the three other Workers as their `tail_consumers`. It has no binding: no database, no
+// workspace, no key but the destination's token (LOG_DESTINATION_URL and LOG_DESTINATION_TOKEN are its Worker secrets).
+{
+  "name": "madison-log-sender",
+  "main": "src/log-sender/index.ts",
+  "compatibility_date": "2026-12-21",
+  "workers_dev": false,
+  "preview_urls": false,
+  "observability": { "enabled": true, "head_sampling_rate": 1, "redact_query_string": true },
+}

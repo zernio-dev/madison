@@ -51,7 +51,7 @@ function OwnerFirst() {
       {isPending ? (
         <Skeleton className="h-5 w-80 max-w-full" aria-label="Loading the owner" />
       ) : (
-        <p className="type-body">{(people && ownersNamed(people)) || 'An owner of this workspace'} must finish the set-up first.</p>
+        <p className="type-body">{(people && ownersNamed(people)) || 'The owner of this workspace'} must finish the set-up first.</p>
       )}
     </div>
   );

@@ -1,12 +1,12 @@
 import { type MadisonConfig, readAccounts, RULE_CHECK_KIND } from '../config';
 import { cloudMode } from '../install-mode';
-import { endAskedRule, findAskedRule, noteAskedRule } from '../repositories/check-save.repository';
-import { addOwnRuleId, findOwnRuleIds, isMissingTable, type RuleIds } from '../repositories/own-rules.repository';
+import { readAskedRules } from '../repositories/check-save.repository';
+import { findOwnRuleIds, isMissingTable, type RuleIds } from '../repositories/own-rules.repository';
 import { claimLeftOutRules, findRulesSetup, finishLeftOutRules, tryLeftOutRulesAgain } from '../repositories/rules-setup.repository';
 import { hadNoHourlyNumbers } from '../repositories/sweeps.repository';
 import { checkOf, checkOfRuleName, madisonRules, type MadisonRuleDefinition, makesNow, readsHourlyWindow } from '../rules/definitions';
-import { comparable, sameJson } from '../rules/plan-rule-sync';
-import { createOwnRule, hasNoPlace, newRule, UnconfirmedRuleError } from '../services/create-own-rule';
+import { createOwnRule, hasNoPlace, newRule } from '../services/create-own-rule';
+import { type IsElsewhere, takeAskedAlerts } from '../services/lost-alerts';
 import { readStoredRules } from '../services/sync-rules';
 import { noteOwnAlerts } from '../services/update-own-alerts';
 import type { CheckKey, MadisonDb, SweepRow } from '../types';
@@ -30,15 +30,6 @@ import { HOLD_MS, nextTryAfter, retryWaits, type RulesLog } from './setup-rules'
 const LAST_WAIT_MS = 24 * 3_600_000;
 /** Something that is no failure stands in the way (Zernio has no place now, or Madison may only read): then it looks again. */
 const LOOK_AGAIN_MS = 6 * 3_600_000;
-
-/** Zernio's clock and Madison's can differ by this much. */
-const CLOCKS_DIFFER_MS = 2 * 60_000;
-/** Zernio makes a rule long before this, also when Madison did not wait for the answer. */
-const MADE_WITHIN_MS = 5 * 60_000;
-const isOfThatTime = (createdAt: string, asked: Date): boolean => {
-  const after = Date.parse(createdAt) - asked.getTime();
-  return after >= -CLOCKS_DIFFER_MS && after <= MADE_WITHIN_MS + CLOCKS_DIFFER_MS;
-};
 
 const mostTries = () => retryWaits().length + 2;
 const nextTry = (failures: number, now: Date): Date =>
@@ -127,51 +118,46 @@ export async function withReasonsOfNow(db: MadisonDb, config: MadisonConfig, swe
 /**
  * Makes the rules one after the other. `no-place`: Zernio took another ad account first, or stopped to keep the numbers. `none-here`: the
  * other alerts are not on this login.
- * A rule with the name of one of them that Madison does not know stops only that one: a second one would tell everything twice. It is
- * Madison's own only when Madison asked Zernio for it and got no clear answer, and the one rule there is exactly that one, made at that time.
+ * A rule with the name of one of them that Madison does not know stops only that one: a second one would tell everything twice. One that
+ * Madison asked Zernio for, with no clear answer, is its own (lost-alerts.ts).
  */
 async function addRules({
   db,
   config,
   log,
   clock,
+  isElsewhere,
 }: {
   db: MadisonDb;
   config: MadisonConfig;
   log: RulesLog;
   clock: () => Date;
+  isElsewhere?: IsElsewhere;
 }): Promise<'added' | 'no-place' | 'none-here'> {
   const { api, v2 } = ownRulesApis();
   // A login that cannot see the connection gets an empty list of rules.
   await seeConnection({ config, v2 });
-  const own = (await findOwnRuleIds(db, config)) ?? {};
+  const known = (await findOwnRuleIds(db, config)) ?? {};
+  const own = {
+    ...known,
+    ...(await takeAskedAlerts({ db, config, api, isElsewhere }, { own: known, asked: await readAskedRules(db, config) })).taken,
+  };
   const rules = neverMade(config, own);
   const stored = await readStoredRules({ config, api });
   if (!hasAlertsOf(config, { rules: stored, own })) return 'none-here';
   const unknown = stored.filter(({ id }) => !Object.hasOwn(own, id));
   const inTheWay: string[] = [];
-  const { workspaceId, customerId } = config;
   for (const rule of rules) {
     const check = checkOf(rule);
-    const asked = { workspaceId, customerId, check };
-    const [there, ...more] = unknown.filter(({ name }) => checkOfRuleName({ name, config }) === check);
+    const there = unknown.find(({ name }) => checkOfRuleName({ name, config }) === check);
     if (there) {
-      const same = more.length === 0 && there.name === rule.body.name && sameJson(comparable(there), comparable(rule.body));
-      const askedAt = same ? await findAskedRule(db, asked) : null;
-      if (askedAt && isOfThatTime(there.createdAt, askedAt)) {
-        await addOwnRuleId(db, { workspaceId, customerId, ruleId: there.id, check });
-        await endAskedRule(db, asked);
-      } else inTheWay.push(there.id);
+      inTheWay.push(there.id);
       continue;
     }
-    await refuseDeleted(db, workspaceId);
-    await noteAskedRule(db, asked, clock());
+    await refuseDeleted(db, config.workspaceId);
     try {
-      await createOwnRule({ config, db, api, rule: newRule({ check, body: rule.body }) });
-      await endAskedRule(db, asked);
+      await createOwnRule({ config, db, api, rule: newRule({ check, body: rule.body }), known: own, isElsewhere, clock });
     } catch (error) {
-      // Zernio can have made it all the same: the note stays for the next try.
-      if (!(error instanceof UnconfirmedRuleError)) await endAskedRule(db, asked).catch(() => undefined);
       if (await hasNoPlace({ error, config, client: api })) return 'no-place';
       throw error;
     }
@@ -204,11 +190,13 @@ export async function addLeftOutRules({
   config,
   log,
   clock = () => new Date(),
+  isElsewhere,
 }: {
   db: MadisonDb;
   config: MadisonConfig;
   log: RulesLog;
   clock?: () => Date;
+  isElsewhere?: IsElsewhere;
 }): Promise<void> {
   const found = await findLeftOut(db, config);
   if (!found || found.row.failures >= mostTries()) return;
@@ -230,7 +218,7 @@ export async function addLeftOutRules({
     const checks = new Set(neverMade(current, (await findOwnRuleIds(db, current)) ?? {}).map(checkOf));
     note = () => noteOwnAlerts(db, current, checks);
     const problem = await whyReadOnly();
-    const outcome = problem ? 'read-only' : await addRules({ db, config: current, log, clock });
+    const outcome = problem ? 'read-only' : await addRules({ db, config: current, log, clock, isElsewhere });
     await note();
     await finishLeftOutRules(db, lease, outcome === 'added' ? 'added' : { waits: lookAgain, problem });
     added = outcome === 'added';

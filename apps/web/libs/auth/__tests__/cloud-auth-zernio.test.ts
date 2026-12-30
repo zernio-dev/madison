@@ -394,7 +394,7 @@ describe('a browser that another person used before', () => {
   });
 
   it.each(['kept-read-only', 'kept-may-write'] as const)(
-    'one round: an owner who gave another right than Madison keeps reads it where they land (%s)',
+    'one round: the owner who gave another right than Madison keeps reads it where they land (%s)',
     async (kept) => {
       await seed({ email: 'ana@example.org', zernio: ANA.sub });
       neverConnected.mockResolvedValue(false);
@@ -802,7 +802,7 @@ describe('an invite', () => {
   ])('%s', async (_name, person, expected) => {
     await seed({ email: 'owner@example.org', google: 'g-owner' });
     const { token } = await inWorkspace('adopted', (tx) =>
-      createInvite(tx, { workspaceId: 'adopted', inviterId: 'u-old', email: BEN.email! }, new Date()),
+      createInvite(tx, { workspaceId: 'adopted', inviterId: 'u-old', email: BEN.email!, level: 'chat' }, new Date()),
     );
     const auth = createCloudAuth(configOf('zernio'), db, {
       ...partsOf(),

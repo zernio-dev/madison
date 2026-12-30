@@ -38,6 +38,7 @@ import {
   type ImportPart,
   type PublishResult,
   type StorageCaps,
+  type StorageUse,
   type ZipUpload,
 } from './types';
 import { Crc32, fitsOneZip, ZipError, type ZipInput, type ZipLimits, zipStream } from './zip';
@@ -235,15 +236,9 @@ const inMemory = async (zip: Uint8Array): Promise<ZipSource> => ({
   read: async (offset, length) => new Blob([zip.subarray(offset, offset + length) as Uint8Array<ArrayBuffer>]).stream(),
 });
 
-const megabytes = (bytes: number) => (Math.ceil((bytes / 1024 / 1024) * 10) / 10).toLocaleString('en-US');
-/** Why a brain of this size has no room, or null. `before`: what it has now, for a brain over a limit that gets no bigger. */
-function noRoom({ after, before, max }: Record<'after' | 'before' | 'max', { bytes: number; files: number }>): string | null {
-  if (after.bytes > max.bytes && after.bytes > before.bytes)
-    return `it needs ${megabytes(after.bytes - max.bytes)} MB more than the ${megabytes(max.bytes)} MB of this workspace`;
-  if (after.files > max.files && after.files > before.files)
-    return `it has ${(after.files - max.files).toLocaleString('en-US')} files more than the ${max.files.toLocaleString('en-US')} of this workspace`;
-  return null;
-}
+/** A brain of this size has no room. `before`: what it has now, for a brain over its room that gets no bigger. */
+const noRoom = ({ after, before, max }: Record<'after' | 'before' | 'max', { bytes: number; files: number }>) =>
+  (after.bytes > max.bytes && after.bytes > before.bytes) || (after.files > max.files && after.files > before.files);
 const sizeOf = (files: Iterable<{ size: number }>) => {
   let bytes = 0;
   let count = 0;
@@ -253,7 +248,8 @@ const sizeOf = (files: Iterable<{ size: number }>) => {
   }
   return { bytes, files: count };
 };
-const MAKE_ROOM = 'Delete large files on the Brain page, under Storage, or ask an owner of the workspace to do it. Then try again';
+const MAKE_ROOM =
+  'Our team was told. Delete files on the Brain page, under Largest files, or ask the owner of the workspace to do it. Then try again';
 
 type Start = (file: BrainEntry, stopped: () => boolean) => Promise<() => Promise<ZipInput>>;
 
@@ -408,21 +404,19 @@ export class R2BrainStore implements BrainStore {
   }
 
   async storage(): Promise<BrainStorage> {
-    const [list, max, [last], importing] = await Promise.all([
+    const [list, [last], importing] = await Promise.all([
       this.list(),
-      this.room(),
       this.history(1),
       this.unfinishedImports(),
       this.dropOldUploads().catch(() => 0),
     ]);
-    const { bytes, files } = sizeOf(list.values());
     const largest = [...list.values()]
       .filter((file) => file.path !== MASTER)
       .sort((a, b) => b.size - a.size || byPath(a.path, b.path))
       .slice(0, LARGEST_FILES)
       .map(({ path, size, etag }) => ({ path, size, version: etag }));
     const undo = last?.source === 'delete' ? { id: last.id, files: last.removed.length } : null;
-    return { bytes, maxBytes: max.bytes, files, maxFiles: max.files, largest, undo, importing };
+    return { largest, undo, importing };
   }
 
   // ---- the Files view
@@ -625,13 +619,14 @@ export class R2BrainStore implements BrainStore {
     for (const path of writes.keys()) after.add(path);
     const isFolder = folderCheck(after);
     for (const path of after) if (isFolder(path)) throw conflict(`${path} would be a file and a folder of the brain`);
+    let grown: StorageUse | null = null;
     if (change.source !== 'undo') {
-      const full = noRoom({
-        after: sizeOf([...after].map((path) => writes.get(path) ?? current.get(path)!)),
-        before: sizeOf(current.values()),
-        max: await this.room(),
-      });
-      if (full) throw tooBig(`The brain has no room for this change: ${full}. ${MAKE_ROOM}`);
+      const max = await this.room();
+      const used = sizeOf([...after].map((path) => writes.get(path) ?? current.get(path)!));
+      const full = noRoom({ after: used, before: sizeOf(current.values()), max });
+      if (full) await this.caps.seen?.(this.workspaceId, { used, max, refused: true });
+      else if (capped) grown = { used, max };
+      if (full) throw tooBig(`The brain has no room for this change. ${MAKE_ROOM}`);
     }
 
     const id = randomId();
@@ -706,7 +701,7 @@ export class R2BrainStore implements BrainStore {
         code: ErrorCodes.TEMPORARILY_UNAVAILABLE,
         status: 503,
         message: logFirst
-          ? 'The delete stopped halfway, and not every file is back. Press Undo on the Brain page, under Storage'
+          ? 'The delete stopped halfway, and not every file is back. Press Undo on the Brain page, under Largest files'
           : 'The change stopped halfway, and not every file is as it was before. Try again in a moment',
       });
     }
@@ -716,6 +711,7 @@ export class R2BrainStore implements BrainStore {
     } catch {
       // The change is done. The next one removes the older copies.
     }
+    if (grown) await this.caps.seen?.(this.workspaceId, grown);
     return { id, added: added.length, changed: changed.length, removed: removed.length };
   }
 
@@ -1027,11 +1023,11 @@ export class R2BrainStore implements BrainStore {
 
     const { added, changed, unchanged, removed, folder, needsReplace, noRoomToMerge, noRoomAlone } = await this.compare(state, take);
     if (folder && !needsReplace) throw invalid(folder);
-    if (noRoomAlone) throw tooBig(`The brain has no room for this zip: ${noRoomAlone}`);
+    if (noRoomAlone) throw tooBig('The brain has no room for this zip. Our team was told');
     const mergeConflict = folder
       ? `${folder}: only Replace can take this zip`
       : noRoomToMerge
-        ? `Merge has no room: ${noRoomToMerge}. ${MAKE_ROOM}. Only Replace can take this zip now`
+        ? `The brain has no room to merge this zip. ${MAKE_ROOM}. Only Replace can take this zip now`
         : null;
     // One change takes at most MAX_CHANGE_FILES: the preview says so, not only the import.
     if (added.length + changed.length > MAX_CHANGE_FILES)
@@ -1118,6 +1114,9 @@ export class R2BrainStore implements BrainStore {
       else unchanged += 1;
     }
     const [before, max] = [sizeOf(state.values()), await this.room()];
+    const merged = sizeOf([...files.values(), ...removed.map((path) => state.get(path)!)]);
+    const noRoomToMerge = noRoom({ after: merged, before, max });
+    if (noRoomToMerge) await this.caps.seen?.(this.workspaceId, { used: merged, max, refused: true });
     return {
       added: added.sort(byPath),
       changed: changed.sort(byPath),
@@ -1126,7 +1125,7 @@ export class R2BrainStore implements BrainStore {
       folder,
       needsReplace,
       // Merge keeps every other file, Replace has only the zip's.
-      noRoomToMerge: noRoom({ after: sizeOf([...files.values(), ...removed.map((path) => state.get(path)!)]), before, max }),
+      noRoomToMerge,
       noRoomAlone: noRoom({ after: sizeOf(files.values()), before, max }),
     };
   }
@@ -1156,7 +1155,7 @@ export class R2BrainStore implements BrainStore {
     if (deep) throw invalid(deep);
     const { added, changed, unchanged, folder, noRoomToMerge } = await this.compare(state, take);
     if (folder) throw conflict(folder);
-    if (noRoomToMerge) throw tooBig(`The brain has no room for this zip: ${noRoomToMerge}. ${MAKE_ROOM}`);
+    if (noRoomToMerge) throw tooBig(`The brain has no room for this zip. ${MAKE_ROOM}`);
     return {
       added,
       changed,

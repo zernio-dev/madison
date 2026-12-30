@@ -1,5 +1,6 @@
 'use client';
 
+import { useAccess } from './access';
 import { useState } from 'react';
 import { isOwnerId } from '@madison/core/madison/owner-identity';
 import { ThumbsDown, ThumbsUp } from '@/components/ui/icons';
@@ -75,6 +76,7 @@ export function FeedbackNote({
   onOpen: (open: boolean) => void;
   onSend: (note: string | undefined) => void;
 }) {
+  const { canChat } = useAccess();
   const [typed, setTyped] = useState<string | null>(null);
   const note = typed ?? given.feedbackNote ?? '';
   const who = given.feedbackBy ? (isOwnerId(given.feedbackBy) ? 'You' : given.feedbackBy) : 'Someone';
@@ -87,7 +89,7 @@ export function FeedbackNote({
             {who} found it {given.feedback === 'agree' ? 'useful' : 'not useful'}
             {given.feedbackNote ? `: ${given.feedbackNote}` : ''}
           </span>{' '}
-          {open ? null : (
+          {open || !canChat ? null : (
             <button type="button" onClick={() => onOpen(true)} className="underline-offset-2 hover:text-foreground hover:underline">
               {given.feedbackNote ? 'Edit reason' : 'Add a reason'}
             </button>

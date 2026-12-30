@@ -1036,9 +1036,13 @@ describe('orders for alerts', () => {
     expect(await consume(early)).toEqual(['retry']);
     expect(early.retry).toHaveBeenCalledWith({ delaySeconds: 120 });
     expect(namesOf('alpha', 'act_11')).toHaveLength(2);
-    // The hold of the stopped process ends.
-    await asOwner(() => h.client.exec("update madison_rules_setup set locked_until = now() - interval '1 second'"));
-    expect(await consume(delivery(one.body, 3))).toEqual(['done']);
+    // The hold of the stopped process ends after 15 minutes.
+    vi.useFakeTimers({ toFake: ['Date'], now: Date.now() + 16 * 60_000 });
+    try {
+      expect(await consume(delivery(one.body, 3))).toEqual(['done']);
+    } finally {
+      vi.useRealTimers();
+    }
     expect(namesOf('alpha', 'act_11')).toHaveLength(wanted);
     unique(namesOf('alpha', 'act_11'));
     expect(await rowOf('act_11')).toMatchObject({ state: 'ready' });

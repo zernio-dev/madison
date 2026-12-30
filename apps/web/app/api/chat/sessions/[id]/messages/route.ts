@@ -15,7 +15,7 @@ import {
 import { afterAnswer } from '@/libs/api/after-answer';
 import { BODY_LIMITS, IMAGES_TOO_LARGE } from '@/libs/api/body';
 import { NO_STORE, readFormData, withApiErrors, zodToApiError } from '@/libs/api/route';
-import { requireStaffApi } from '@/libs/auth';
+import { requireRight } from '@/libs/auth/member-level';
 import { type IdSegment, parseSessionId, sessionNotFound } from '@/libs/chat/params';
 
 // Multipart, not JSON: the images travel as raw bytes so 4 MB of them stays under the 4.5 MB a web host can accept.
@@ -48,7 +48,7 @@ function readFiles(field: FormDataEntryValue | null): unknown {
 export const maxDuration = 90;
 
 export const POST = withApiErrors('chat/messages', async (req: NextRequest, segment: IdSegment) => {
-  const staff = await requireStaffApi();
+  const staff = await requireRight('chat');
   const sessionId = await parseSessionId(segment);
   const form = await readFormData(req, BODY_LIMITS.CHAT_MESSAGE);
   const input = {

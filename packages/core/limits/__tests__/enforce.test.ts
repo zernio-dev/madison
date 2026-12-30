@@ -1,13 +1,25 @@
 import { beforeEach, describe, expect, it } from 'vitest';
-import { MemoryCounterStore, type UsageEvent } from '../counters';
-import { canSignUp, type Verdict, type WorkspaceLimitsOptions, WorkspaceLimits, type WorkspaceStatus } from '../enforce';
+import { MemoryCounterStore, type Metric, METRICS, type UsageEvent } from '../counters';
+import { canSignUp, OTHERS_RUN, type Verdict, type WorkspaceLimitsOptions, WorkspaceLimits, type WorkspaceStatus } from '../enforce';
 import { infraCostUsd } from '../cost';
-import { type Caps, readCaps } from '../policy';
+import { CAP_NAMES, type Caps, readCaps } from '../policy';
 import { SERVICE_STOPPED_MESSAGE, stoppedByDeploy } from '../service-stop';
 
 const WS = 'acme';
 // 14:20 UTC on a Monday in December.
 const NOW = new Date('2026-12-21T14:20:00.000Z');
+
+/** Low caps, so that a test reaches them; the defaults are far above (policy.test.ts). */
+const SMALL: Partial<Caps> = {
+  infraUsdPerMonth: 2,
+  sandboxHoursPerDay: 2,
+  turnMinutes: 10,
+  jobMinutes: 15,
+  turnsPerHour: 60,
+  turnsPerDay: 300,
+  jobRunsPerDay: 20,
+  webFetchesPerDay: 200,
+};
 
 let store: MemoryCounterStore;
 let clock: Date;
@@ -22,9 +34,13 @@ function limits({
     status: 'active',
     now: () => clock,
     ...options,
-    caps: { ...readCaps({}), ...caps },
+    caps: { ...readCaps({}), ...SMALL, ...caps },
   });
 }
+
+/** What a person reads when a cap is reached: no number of the cap and not which one. */
+const paused = (again: string) =>
+  `Madison is paused for this workspace because of unusually high use. Our team was told. It starts again at ${again} UTC. Write to zernio.com/support.`;
 
 const refused = (verdict: Verdict) => (verdict.ok ? null : verdict);
 
@@ -44,7 +60,7 @@ describe('chat turns', () => {
     expect(await workspace.startTurn()).toEqual({ ok: true });
     const over = refused(await workspace.startTurn());
     expect(over).toMatchObject({ reason: 'turnsPerHour', queue: false, retryAt: new Date('2026-12-21T15:00:00.000Z') });
-    expect(over?.message).toBe('This workspace reached its limit of 60 messages an hour. It starts again at 2026-12-21 15:00 UTC.');
+    expect(over?.message).toBe(paused('2026-12-21 15:00'));
     // The refused turn is not counted.
     expect(await store.get(WS, 'turns', 'hour', NOW)).toBe(60);
     clock = new Date('2026-12-21T15:00:00.000Z');
@@ -58,7 +74,7 @@ describe('chat turns', () => {
     expect((await workspace.startTurn()).ok).toBe(true);
     const over = refused(await workspace.startTurn());
     expect(over).toMatchObject({ reason: 'turnsPerDay', retryAt: new Date('2026-12-22T00:00:00.000Z') });
-    expect(over?.message).toBe('This workspace reached its limit of 300 messages a day. It starts again at 2026-12-22 00:00 UTC.');
+    expect(over?.message).toBe(paused('2026-12-22 00:00'));
   });
 
   it('a raised cap for the workspace counts', async () => {
@@ -86,26 +102,12 @@ describe('chat turns', () => {
 });
 
 describe('the monthly infra spend ($2)', () => {
-  it('under 80%: ok, no warning', async () => {
-    await fill('infraUsd', 1.59);
+  it('close to the cap nothing tells it: the state is ok', async () => {
+    await fill('infraUsd', 1.99);
     const workspace = limits();
-    expect((await workspace.spend()).state).toBe('ok');
-    expect(await workspace.takeSpendWarning()).toBe(false);
-  });
-
-  it('at 80%: banner state, and the warning email once a month', async () => {
-    await fill('infraUsd', 1.6);
-    const workspace = limits();
-    expect(await workspace.spend()).toEqual({ usd: 1.6, capUsd: 2, state: 'warning', resetsAt: new Date('2027-01-01T00:00:00.000Z') });
-    expect(await workspace.takeSpendWarning()).toBe(true);
-    expect(await workspace.takeSpendWarning()).toBe(false);
-    // Chat and jobs still run.
+    expect(await workspace.spend()).toEqual({ usd: 1.99, capUsd: 2, state: 'ok', resetsAt: new Date('2027-01-01T00:00:00.000Z') });
     expect((await workspace.startTurn()).ok).toBe(true);
     expect((await workspace.startJob()).ok).toBe(true);
-    // A new month warns again.
-    clock = new Date('2027-01-05T10:00:00.000Z');
-    await store.add(WS, 'infraUsd', 1.7, clock);
-    expect(await workspace.takeSpendWarning()).toBe(true);
   });
 
   it('just under 100%: chat and jobs run; at 100%: they pause until next month, and sweeps and email stay', async () => {
@@ -115,14 +117,11 @@ describe('the monthly infra spend ($2)', () => {
     await fill('infraUsd', 0.001);
     const turn = refused(await workspace.startTurn());
     expect(turn).toMatchObject({ reason: 'infraUsdPerMonth', retryAt: new Date('2027-01-01T00:00:00.000Z'), queue: false });
-    expect(turn?.message).toBe(
-      'This workspace reached its limit of $2 of use a month. Chat and jobs are paused until 2027-01-01 00:00 UTC; the brain and data stay readable.',
-    );
+    expect(turn?.message).toBe(paused('2027-01-01 00:00'));
     expect(refused(await workspace.startJob())?.reason).toBe('infraUsdPerMonth');
     expect(refused(await workspace.canWakeSandbox(0))?.reason).toBe('infraUsdPerMonth');
     expect((await workspace.startSweep()).ok).toBe(true);
     expect((await workspace.sendEmail()).ok).toBe(true);
-    expect(await workspace.takeSpendWarning()).toBe(true);
   });
 
   it('sandbox use is priced and counted toward it', async () => {
@@ -143,7 +142,7 @@ describe('sandbox time', () => {
     await fill('sandboxSeconds', 1);
     const wake = refused(await workspace.canWakeSandbox(0));
     expect(wake).toMatchObject({ reason: 'sandboxHoursPerDay', retryAt: new Date('2026-12-22T00:00:00.000Z') });
-    expect(wake?.message).toBe('This workspace reached its limit of 2 hours of agent time a day. It starts again at 2026-12-22 00:00 UTC.');
+    expect(wake?.message).toBe(paused('2026-12-22 00:00'));
     expect(refused(await workspace.canStartTurn())?.reason).toBe('sandboxHoursPerDay');
     // A job waits in its queue instead.
     expect(refused(await workspace.canStartJob())).toMatchObject({ reason: 'sandboxHoursPerDay', queue: true });
@@ -156,10 +155,10 @@ describe('sandbox time', () => {
     expect((await workspace.canWakeSandbox(3)).ok).toBe(true);
     const fifth = refused(await workspace.canWakeSandbox(4));
     expect(fifth).toMatchObject({ reason: 'sandboxes', retryAt: null });
-    expect(fifth?.message).toBe('This workspace can run 4 chats and jobs at a time. Try again when one of them ends.');
-    const of = async (sandboxes: number) => refused(await limits({ caps: { ...readCaps({}), sandboxes } }).canWakeSandbox(1))?.message;
-    expect(await of(1)).toBe('This workspace can run 1 chat or job at a time. Try again when it ends.');
-    expect(await of(0)).toBe('This workspace has a limit of 0 chats and jobs at a time.');
+    expect(fifth?.message).toBe(OTHERS_RUN);
+    const of = async (sandboxes: number) => refused(await limits({ caps: { sandboxes } }).canWakeSandbox(1))?.message;
+    expect(await of(1)).toBe(OTHERS_RUN);
+    expect(await of(0)).toBe('Madison is paused for this workspace. Write to zernio.com/support.');
   });
 
   it('what the runs that go now can still use counts for the room in the spend of the month', async () => {
@@ -183,11 +182,9 @@ describe('sandbox time', () => {
     // 9 minutes left: the day ends first.
     await fill('sandboxSeconds', 60);
     expect(await workspace.turnDeadline(NOW)).toEqual({ at: new Date(NOW.getTime() + 9 * 60_000), reason: 'sandboxHoursPerDay' });
-    expect(workspace.stopMessage('turnMinutes')).toBe('This answer was stopped after 10 minutes. Ask for less in one message.');
-    expect(workspace.stopMessage('jobMinutes')).toBe('This job was stopped after 15 minutes.');
-    expect(workspace.stopMessage('sandboxHoursPerDay')).toBe(
-      'Stopped: this workspace reached its limit of 2 hours of agent time a day. It starts again at 2026-12-22 00:00 UTC.',
-    );
+    expect(workspace.stopMessage('turnMinutes')).toBe('This answer took too long and was stopped. Ask for less in one message.');
+    expect(workspace.stopMessage('jobMinutes')).toBe('This job took too long and was stopped.');
+    expect(workspace.stopMessage('sandboxHoursPerDay')).toBe(`Stopped: ${paused('2026-12-22 00:00')}`);
   });
 });
 
@@ -248,36 +245,78 @@ describe('a limit of 0, which staff can set', () => {
   it('names no moment: nothing starts again tomorrow', async () => {
     const message = async (cap: keyof Caps, ask: (workspace: WorkspaceLimits) => Promise<Verdict>) =>
       refused(await ask(limits({ caps: { [cap]: 0 } })))?.message;
-    expect(await message('turnsPerDay', (workspace) => workspace.startTurn())).toBe('This workspace has a limit of 0 messages a day.');
-    expect(await message('turnsPerHour', (workspace) => workspace.startTurn())).toBe('This workspace has a limit of 0 messages an hour.');
-    expect(await message('sandboxHoursPerDay', (workspace) => workspace.startTurn())).toBe(
-      'This workspace has a limit of 0 hours of agent time a day.',
-    );
-    expect(await message('jobRunsPerDay', (workspace) => workspace.startJob())).toBe('This workspace has a limit of 0 jobs a day.');
-    expect(await message('modelTokensPerDay', (workspace) => workspace.canCallModel())).toBe(
-      'This workspace has a limit of 0 of AI use a day. Your key is fine.',
-    );
-    expect(await message('infraUsdPerMonth', (workspace) => workspace.startTurn())).toBe(
-      'This workspace has a limit of $0 of use a month. Chat and jobs are paused; the brain and data stay readable.',
+    const none = 'Madison is paused for this workspace. Write to zernio.com/support.';
+    expect(await message('turnsPerDay', (workspace) => workspace.startTurn())).toBe(none);
+    expect(await message('turnsPerHour', (workspace) => workspace.startTurn())).toBe(none);
+    expect(await message('sandboxHoursPerDay', (workspace) => workspace.startTurn())).toBe(none);
+    expect(await message('infraUsdPerMonth', (workspace) => workspace.startTurn())).toBe(none);
+    expect(await message('jobRunsPerDay', (workspace) => workspace.startJob())).toBe(none);
+    expect(await message('modelTokensPerDay', (workspace) => workspace.canCallModel())).toBe(none);
+    expect(await message('webFetchesPerDay', (workspace) => workspace.fetchWeb())).toBe(
+      'Madison cannot open web pages for this workspace.',
     );
   });
 });
 
+describe('what a person reads', () => {
+  it('has no number of a cap, no name of a cap and no "limit", whatever stops the work', async () => {
+    // Numbers that no date or time of a text holds.
+    const caps = Object.fromEntries(CAP_NAMES.map((name, i) => [name, 7301 + i])) as Caps;
+    const full = Object.fromEntries(METRICS.map((metric) => [metric, 1e9])) as Record<Metric, number>;
+    const texts: string[] = [];
+    const keep = (verdict: Verdict) => texts.push(refused(verdict)?.message ?? 'not refused');
+    // Each cap alone, so that no other one answers first.
+    for (const metric of METRICS) {
+      store = new MemoryCounterStore();
+      await fill(metric, full[metric]);
+      const workspace = limits({ caps });
+      const asks = [
+        workspace.canStartTurn(),
+        workspace.canStartJob(),
+        workspace.canSweep(),
+        workspace.canWakeSandbox(0),
+        workspace.canEmail(),
+        workspace.fetchWeb(),
+        workspace.canCallModel(),
+      ];
+      for (const verdict of await Promise.all(asks)) if (!verdict.ok) keep(verdict);
+    }
+    const workspace = limits({ caps });
+    keep(await workspace.canWakeSandbox(caps.sandboxes));
+    texts.push(...(['turnMinutes', 'jobMinutes', 'sandboxHoursPerDay'] as const).map((reason) => workspace.stopMessage(reason)));
+    keep(canSignUp({ caps, signUpsToday: caps.signUpsPerDay, killSwitchOn: false, now: NOW }));
+    expect(texts.length).toBeGreaterThan(15);
+    for (const text of texts) {
+      const plain = text.replace(/ at \d{4}-\d{2}-\d{2} \d{2}:\d{2} UTC/, '');
+      expect(plain).not.toMatch(/\d|\$|%|\blimits?\b|\btokens?\b|agent time|not refused/i);
+    }
+  });
+});
+
 describe('model tokens', () => {
-  it('2M per day: one token under still calls; at 2M the call is refused until the next day', async () => {
+  it('200M a day without a value of staff: far above the use of a busy day', async () => {
     const workspace = limits();
+    await workspace.recordTokens(199_999_999);
+    expect(await workspace.canCallModel()).toEqual({ ok: true });
+    await workspace.recordTokens(1);
+    expect(refused(await workspace.canCallModel())).toMatchObject({ reason: 'modelTokensPerDay' });
+    expect(await store.get(WS, 'tokens', 'day', NOW)).toBe(200_000_000);
+    expect(refused(await limits({ status: 'suspended' }).canCallModel())).toMatchObject({ reason: 'suspended' });
+  });
+
+  it('a limit of 2M: one token under still calls; at 2M the call is refused until the next day', async () => {
+    const workspace = limits({ caps: { modelTokensPerDay: 2_000_000 } });
     await workspace.recordTokens(1_999_999);
     expect((await workspace.canCallModel()).ok).toBe(true);
     await workspace.recordTokens(1);
     expect(refused(await workspace.canCallModel())).toMatchObject({
       reason: 'modelTokensPerDay',
-      message:
-        'This workspace reached the most AI use that Madison allows in a day. It starts again at 2026-12-22 00:00 UTC. Your key is fine.',
+      message: paused('2026-12-22 00:00'),
     });
   });
 
   it('a reservation taken back counts in the windows of its own time, not today', async () => {
-    const workspace = limits();
+    const workspace = limits({ caps: { modelTokensPerDay: 2_000_000 } });
     await workspace.recordTokens(2_000_000);
     expect((await workspace.canCallModel()).ok).toBe(false);
     await workspace.releaseTokens(1_500_000, NOW);
@@ -287,11 +326,6 @@ describe('model tokens', () => {
     const yesterday = new Date(NOW.getTime() - 86_400_000);
     await workspace.releaseTokens(500_000, yesterday);
     expect(await store.get(WS, 'tokens', 'day', NOW)).toBe(500_000);
-  });
-
-  it("the workspace's own higher value counts", async () => {
-    await fill('tokens', 2_000_000);
-    expect((await limits({ caps: { modelTokensPerDay: 3_000_000 } }).canCallModel()).ok).toBe(true);
   });
 });
 

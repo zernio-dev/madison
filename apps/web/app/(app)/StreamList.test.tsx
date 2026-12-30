@@ -5,6 +5,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import userEvent from '@testing-library/user-event';
 import type { FeedItem, ReportEntry, StreamEntry } from '@madison/core/madison';
 import { StreamList } from './StreamList';
+import { AccessProvider } from './access';
 import { AccountsProvider } from './platform';
 
 beforeEach(() => vi.stubEnv('TZ', 'Europe/Madrid'));
@@ -72,11 +73,14 @@ function showEntries({
   filtered = false,
   pending = null,
   reviewing = null,
+  role = null,
 }: {
   entries: StreamEntry[];
   filtered?: boolean;
   pending?: string | null;
   reviewing?: string | null;
+  /** Null has every right, as on an install of one person. */
+  role?: string | null;
 }) {
   const onFeedback = vi.fn();
   const onDismiss = vi.fn();
@@ -89,20 +93,22 @@ function showEntries({
   render(
     <QueryClientProvider client={new QueryClient()}>
       <AccountsProvider value={zones}>
-        <StreamList
-          page={{ items: entries, total: entries.length }}
-          pager={pager}
-          filtered={filtered}
-          currency="EUR"
-          timeZone="Europe/Madrid"
-          empty="Nothing published yet."
-          pending={pending}
-          reviewing={reviewing}
-          onFeedback={onFeedback}
-          onDismiss={onDismiss}
-          onReview={onReview}
-          onOpenCampaign={onOpenCampaign}
-        />
+        <AccessProvider role={role}>
+          <StreamList
+            page={{ items: entries, total: entries.length }}
+            pager={pager}
+            filtered={filtered}
+            currency="EUR"
+            timeZone="Europe/Madrid"
+            empty="Nothing published yet."
+            pending={pending}
+            reviewing={reviewing}
+            onFeedback={onFeedback}
+            onDismiss={onDismiss}
+            onReview={onReview}
+            onOpenCampaign={onOpenCampaign}
+          />
+        </AccessProvider>
       </AccountsProvider>
     </QueryClientProvider>,
   );
@@ -413,5 +419,29 @@ describe('StreamList', () => {
     cleanup();
     show({ items: [] });
     expect(screen.getByText('Nothing published yet.')).toBeTruthy();
+  });
+});
+
+describe('for a person who only views', () => {
+  it('shows an alert with the reason of a vote, and no button that changes or asks', () => {
+    showEntries({
+      role: 'viewer',
+      entries: [
+        entryOf(item()),
+        entryOf(
+          item({
+            id: 'i2',
+            feedback: 'disagree',
+            feedbackNote: 'We knew this.',
+            feedbackBy: 'olga@a.example',
+            feedbackAt: '2026-10-14T10:00:00.000Z',
+          }),
+        ),
+        reportOf(null),
+      ],
+    });
+    expect(screen.getByText(/We knew this\./)).toBeTruthy();
+    for (const name of [/Ask Madison/, /^Clear/, /^Review/, /useful$/i, /reason/i])
+      expect(screen.queryAllByRole('button', { name })).toEqual([]);
   });
 });

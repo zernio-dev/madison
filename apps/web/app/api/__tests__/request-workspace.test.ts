@@ -59,6 +59,9 @@ const ROUTES_WITHOUT_WORKSPACE: Record<string, string> = {
   'app/api/settings/zernio-login/callback/route.ts':
     'the way back from Zernio, the same: requireStaffApi, the signed cookie of the start, and the role of the person',
   'app/api/workspace/delete/route.ts': 'the delete (withoutWorkspace): deleteCaller checks the person, and it opens the workspace itself',
+  'app/api/staff/workspace-actions/route.ts':
+    'a staff action of Zernio’s admin, with a signature: it opens the workspace that the action names',
+  'app/mcp/route.ts': 'a program with a key, self-hosted only: libs/mcp/caller.ts finds its person, in the one workspace of the install',
   'app/api/health/route.ts': 'the health check: one `select 1`, no workspace data',
 };
 /** Pages and server actions that do not open a workspace, and why. */

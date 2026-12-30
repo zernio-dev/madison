@@ -5,6 +5,7 @@
 
 import type { Options, query, SDKMessage } from '@anthropic-ai/claude-agent-sdk'
 import { CONTEXT_MANAGEMENT, refusesOnlyContextManagement } from '@madison/errors'
+import { withoutFileMentions } from './app-chats.ts'
 
 /** In memory only: a new start of the service, another key or a new sign-in asks again. */
 let left = false
@@ -41,13 +42,15 @@ export const resultError = (m: Extract<SDKMessage, { type: 'result' }>): string 
 
 /**
  * The messages of one short turn. When that feature is refused, the turn runs once more without it, and only the second result is told.
- * `options` is asked at each try: the key can be another one by then.
+ * `options` is asked at each try: the key can be another one by then. A short turn has no tools and needs no file, so an `@` in its text opens
+ * none: the text of a title can be of an app (app-chats.ts).
  */
 export async function* shortTurn(
   run: typeof query,
-  { prompt, options }: { prompt: string; options: () => Options },
+  { prompt: text, options }: { prompt: string; options: () => Options },
   log: (msg: string) => void,
 ): AsyncGenerator<SDKMessage, void> {
+  const prompt = withoutFileMentions(text)
   let refused = false
   const start = featureStart()
   for await (const m of run({ prompt, options: options() })) {

@@ -319,6 +319,34 @@ describe.skipIf(!SERVER_URL && !process.env.CI)('row-level security on a real Po
     expect(await cursors(owner)).toEqual(ALL);
   });
 
+  it('does a staff action of Zernio’s admin once, also when the same request comes five times at the same moment', async () => {
+    await rows(
+      owner,
+      `insert into madison_workspaces (id, name, slug, status, created_at, updated_at) values ('staffed', 'staffed', 'staffed', 'active', now(), now())`,
+    );
+    await freshClient(held.name);
+    vi.stubEnv('MADISON_MODE', 'cloud');
+    try {
+      const { runStaffRequest } = await import('@madison/core/limits/staff-request');
+      const request = {
+        requestId: randomUUID(),
+        workspaceId: 'staffed',
+        actor: 'zernio:0123456789abcdef01234567',
+        reason: 'A test',
+      } as const;
+      const results = await Promise.all(Array.from({ length: 5 }, () => runStaffRequest({ ...request, action: 'pause' })));
+      expect(results.filter((result) => result !== null)).toEqual([{ id: 'staffed', status: 'suspended', caps: {}, flagged: false }]);
+      expect(await rows(owner, `select action from madison_audit where workspace_id = 'staffed' order by action`)).toEqual([
+        { action: 'limits.staff_request' },
+        { action: 'limits.suspended' },
+      ]);
+    } finally {
+      vi.stubEnv('MADISON_MODE', '');
+      await rows(owner, `delete from madison_audit where workspace_id = 'staffed'`);
+      await rows(owner, `delete from madison_workspaces where id = 'staffed'`);
+    }
+  });
+
   it('refuses cloud mode on a database where a workspace table has no row-level security', async () => {
     await rows(owner, 'alter table madison_secrets disable row level security');
     try {

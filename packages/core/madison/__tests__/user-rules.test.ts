@@ -42,9 +42,15 @@ import { automationSchema, ruleBuilderUrl, ruleEditUrl, ruleListUrl, toUserRule 
 
 const [google] = madisonAccounts();
 const meta = madisonAccounts().find(({ platform }) => platform === 'meta')!;
-const caller = { workspaceId: google.workspaceId, userId: 'u1', email: 'person@example.com', isOwner: async () => true };
+const caller = {
+  workspaceId: google.workspaceId,
+  userId: 'u1',
+  email: 'person@example.com',
+  isOwner: async () => true,
+  mayApprove: async () => true,
+};
 /** A member of a cloud workspace who does not own it. */
-const member = { ...caller, isOwner: async () => false };
+const member = { ...caller, isOwner: async () => false, mayApprove: async () => false };
 const REQUEST_ID = '5f0c6a52-3a2e-4d0b-9d0c-0d8b4f1f2a10';
 const MINE = 'a'.repeat(24);
 const OWN = 'b'.repeat(24);
@@ -2057,7 +2063,7 @@ describe('the rule builder of a self-hosted install', () => {
 
 describe('a member who does not own the workspace', () => {
   const customerId = google.customerId;
-  const forbidden = (what: string) => ({ status: 403, message: `Only an owner of the workspace can ${what}` });
+  const forbidden = (what: string) => ({ status: 403, message: `Only the owner of the workspace can ${what}` });
   const turnOn = () => setUserRuleStatus({ caller: member, ruleId: MINE, input: { customerId, active: true, version: 'v1' } });
 
   it.each(['ask', 'automatic'] as const)(

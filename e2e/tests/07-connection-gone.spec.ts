@@ -170,7 +170,7 @@ test.describe('hosted', () => {
     seedStopped(META_CUSTOMER, target());
     role('member');
     await page.setViewportSize(PHONE);
-    await readsWhy(page, 'Ask an owner to connect it again.');
+    await readsWhy(page, 'Ask the owner to connect it again.');
     await expect(connectLink(page)).toHaveCount(0);
     await shot(page, 'hosted-member');
   });

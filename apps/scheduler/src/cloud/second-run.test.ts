@@ -58,8 +58,8 @@ describe('mayRunAgain', () => {
   });
 
   it('says no when the page says no more that the report comes', async () => {
-    expect(await ask(undefined, at(105))).toBe(true);
-    expect(await ask(undefined, at(106))).toBe(false);
+    expect(await ask(undefined, at(95))).toBe(true);
+    expect(await ask(undefined, at(96))).toBe(false);
   });
 
   it('says no when the job has ended or its row is gone', async () => {

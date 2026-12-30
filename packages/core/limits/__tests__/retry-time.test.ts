@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
-import { localMoment, momentText, namedMoment, withLocalMoments } from '../retry-time';
+import { momentText } from '@madison/errors/paused';
+import { localMoment, namedMoment, withLocalMoments } from '../retry-time';
 
 // 14:20 UTC on a Monday: 15:20 in Madrid, 06:20 in Los Angeles, and 03:20 of Tuesday in Auckland.
 const NOW = new Date('2026-12-21T14:20:00Z');

@@ -48,7 +48,7 @@ describe('requireSettingsChange in the cloud', () => {
       h.role = role;
       await expect(requireSettingsChange(change())).rejects.toMatchObject({
         status: 403,
-        message: 'Only an owner of the workspace can change this',
+        message: 'Only the owner of the workspace can change this',
       });
     }
   });

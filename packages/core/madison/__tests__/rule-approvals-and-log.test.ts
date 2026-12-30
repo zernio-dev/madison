@@ -13,7 +13,7 @@ import { listRuleChanges, undoRuleChange } from '../user-rules/rule-log';
 
 const [google] = madisonAccounts();
 const OWNER = 'owner@example.com';
-const caller = { workspaceId: google.workspaceId, email: 'Owner@Example.com', isOwner: async () => true };
+const caller = { workspaceId: google.workspaceId, email: 'Owner@Example.com', isOwner: async () => true, mayApprove: async () => true };
 const stranger = { ...caller, email: 'person@example.com' };
 const RULE = 'a'.repeat(24);
 const OWN = 'b'.repeat(24);
@@ -157,7 +157,7 @@ describe('listRuleApprovals', () => {
 
   it('lists what waits on the rules that ask first, with the old and the new value', async () => {
     zernio(answers);
-    expect(await listRuleApprovals({ caller })).toEqual({
+    expect(await listRuleApprovals({ caller, mayApprove: true })).toEqual({
       items: [
         {
           id: APPROVAL,
@@ -185,7 +185,7 @@ describe('listRuleApprovals', () => {
     const previous = { dailyBudget: 50, bidAmount: 1 };
     const target = { bidAmount: 2, dailyBudget: 40, status: 'ACTIVE', schedule: { from: 8 }, note: null, label: '' };
     zernio({ ...answers, [`GET /automations/${RULE}/approvals`]: list(approval({ changes: [{ ...change, previous, target }] })) });
-    const [item] = (await listRuleApprovals({ caller })).items;
+    const [item] = (await listRuleApprovals({ caller, mayApprove: true })).items;
     expect(item!.changes[0]).toMatchObject({ from: 50, to: 40, money: true });
     expect(item!.changes[0]!.others).toEqual([
       { name: 'bidAmount', from: 1, to: 2, money: true },
@@ -249,7 +249,7 @@ describe('listRuleApprovals', () => {
   ])('gives each value under its own name: %s', async (_, type, previous, target, main, others) => {
     const [change] = approval().changes;
     zernio({ ...answers, [`GET /automations/${RULE}/approvals`]: list(approval({ changes: [{ ...change, type, previous, target }] })) });
-    const [item] = (await listRuleApprovals({ caller })).items;
+    const [item] = (await listRuleApprovals({ caller, mayApprove: true })).items;
     expect(item!.changes[0]).toMatchObject(main);
     expect(item!.changes[0]!.others.map(({ name, from, to }) => [name, from, to])).toEqual(others);
   });
@@ -257,14 +257,14 @@ describe('listRuleApprovals', () => {
   it('says when Zernio did not give all rules, because a change can wait on the others', async () => {
     const first = { data: [rule()], pagination: { nextCursor: 'two' } };
     zernio({ ...answers, 'GET /automations': [first, Response.json({}, { status: 503 })] });
-    expect(await listRuleApprovals({ caller })).toMatchObject({ items: [{ id: APPROVAL }], unread: [], complete: false });
+    expect(await listRuleApprovals({ caller, mayApprove: true })).toMatchObject({ items: [{ id: APPROVAL }], unread: [], complete: false });
   });
 
   it('reads no request of an ad account where Madison has not found its own rules, and lets nobody decide one', async () => {
     h.findOwnRuleIds.mockResolvedValue(null);
     zernio({ 'GET /automations': list(rule()), [`GET /automations/${RULE}`]: rule() });
     // Its rule asks first, so a request can wait there: the answer is not the whole one.
-    expect(await listRuleApprovals({ caller })).toEqual({ items: [], unread: [], complete: false });
+    expect(await listRuleApprovals({ caller, mayApprove: true })).toEqual({ items: [], unread: [], complete: false });
     const input = { customerId: google.customerId, decision: 'approve' as const, requestId: REQUEST_ID, version: 'v' };
     await expect(decideApproval({ caller, ruleId: RULE, approvalId: APPROVAL, input })).rejects.toMatchObject({ status: 409 });
     expect(writes()).toEqual([]);
@@ -273,28 +273,28 @@ describe('listRuleApprovals', () => {
   it('names a rule that it cannot read, unless it does not ask', async () => {
     const odd = { id: 'f'.repeat(24), name: 'Odd', version: 7 };
     zernio({ ...answers, 'GET /automations': list(rule(), rule(odd)) });
-    expect(await listRuleApprovals({ caller })).toMatchObject({ items: [{ id: APPROVAL }], unread: ['Odd'] });
+    expect(await listRuleApprovals({ caller, mayApprove: true })).toMatchObject({ items: [{ id: APPROVAL }], unread: ['Odd'] });
     zernio({ ...answers, 'GET /automations': list(rule(), rule({ ...odd, steps: [{ type: 'ads.pause' }] })) });
-    expect(await listRuleApprovals({ caller })).toMatchObject({ items: [{ id: APPROVAL }], unread: [] });
+    expect(await listRuleApprovals({ caller, mayApprove: true })).toMatchObject({ items: [{ id: APPROVAL }], unread: [] });
   });
 
   it('names a rule whose requests cannot be read, and keeps the others', async () => {
     zernio({ ...answers, 'GET /automations': list(rule(), rule({ id: 'f'.repeat(24), name: 'Unread' })) });
-    expect(await listRuleApprovals({ caller })).toMatchObject({ items: [{ id: APPROVAL }], unread: ['Unread'] });
+    expect(await listRuleApprovals({ caller, mayApprove: true })).toMatchObject({ items: [{ id: APPROVAL }], unread: ['Unread'] });
   });
 
   it('reads every page of the requests of a rule, and names a rule that has more than it reads', async () => {
     const page = (id: string, nextCursor: string | null) => ({ data: [approval({ id })], pagination: { nextCursor } });
     const path = `GET /automations/${RULE}/approvals`;
     zernio({ ...answers, [path]: [page('1', 'two'), page('2', null)] });
-    const read = await listRuleApprovals({ caller });
+    const read = await listRuleApprovals({ caller, mayApprove: true });
     expect([read.items.map(({ id }) => id), read.unread]).toEqual([['1', '2'], []]);
     expect(sent.filter((call) => call.path === path).map(({ query }) => query.get('cursor'))).toEqual([null, 'two']);
     zernio({ ...answers, 'GET /automations': list(rule()), [path]: Array.from({ length: 9 }, (_, index) => page(String(index), 'more')) });
-    const cut = await listRuleApprovals({ caller });
+    const cut = await listRuleApprovals({ caller, mayApprove: true });
     expect([cut.items.length, cut.unread]).toEqual([5, ['Night budget']]);
     zernio({ ...answers, 'GET /automations': list(rule()), [path]: [page('1', 'two'), Response.json({}, { status: 503 })] });
-    const broken = await listRuleApprovals({ caller });
+    const broken = await listRuleApprovals({ caller, mayApprove: true });
     expect([broken.items.map(({ id }) => id), broken.unread]).toEqual([['1'], ['Night budget']]);
   });
 
@@ -303,25 +303,31 @@ describe('listRuleApprovals', () => {
     const lists = rules.map(({ id }) => [`GET /automations/${id}/approvals`, list(approval({ id: `of ${id}` }))]);
     zernio({ 'GET /automations': list(...rules), ...Object.fromEntries(lists) });
     slowZernio(20_000);
-    const { answer, took } = await timed(() => listRuleApprovals({ caller }));
+    const { answer, took } = await timed(() => listRuleApprovals({ caller, mayApprove: true }));
     expect(took).toBeLessThan(60_000);
     expect([answer.items.length, answer.unread.length]).toEqual([5, 10]);
   });
 
   it('tells who got the request by email, also when that person cannot decide here', async () => {
     zernio({ ...answers, [`GET /automations/${RULE}/approvals`]: list(approval({ canDecide: false })) });
-    expect((await listRuleApprovals({ caller })).items[0]).toMatchObject({ canDecide: false, emailed: true });
-    expect((await listRuleApprovals({ caller: stranger })).items[0]).toMatchObject({ canDecide: false, emailed: false });
+    expect((await listRuleApprovals({ caller, mayApprove: true })).items[0]).toMatchObject({ canDecide: false, emailed: true });
+    expect((await listRuleApprovals({ caller: stranger, mayApprove: true })).items[0]).toMatchObject({ canDecide: false, emailed: false });
     // Named by the rule after the request: no email was sent.
     zernio({
       ...answers,
       'GET /automations': list(rule({ steps: [{ type: 'approval.request', to: [OWNER, stranger.email] }, { type: 'ads.pause' }] })),
       [`GET /automations/${RULE}/approvals`]: list(approval({ canDecide: false })),
     });
-    expect((await listRuleApprovals({ caller: stranger })).items[0]).toMatchObject({ approvers: [OWNER, stranger.email], emailed: false });
+    expect((await listRuleApprovals({ caller: stranger, mayApprove: true })).items[0]).toMatchObject({
+      approvers: [OWNER, stranger.email],
+      emailed: false,
+    });
     // Named by the request, and then removed from the rule: Zernio refuses the link of that person.
     zernio({ ...answers, [`GET /automations/${RULE}/approvals`]: list(approval({ to: [OWNER, stranger.email], canDecide: false })) });
-    expect((await listRuleApprovals({ caller: stranger })).items[0]).toMatchObject({ approvers: [OWNER], emailed: false });
+    expect((await listRuleApprovals({ caller: stranger, mayApprove: true })).items[0]).toMatchObject({
+      approvers: [OWNER],
+      emailed: false,
+    });
   });
 
   it('lets nobody decide who is not an approver, and nobody decides or undoes with a key that may not write or that Zernio says nothing about', async () => {
@@ -333,13 +339,13 @@ describe('listRuleApprovals', () => {
       [`GET ${path}`]: approval(),
       [`POST ${path}/reject`]: { id: APPROVAL },
     });
-    expect((await listRuleApprovals({ caller: stranger })).items[0].canDecide).toBe(false);
+    expect((await listRuleApprovals({ caller: stranger, mayApprove: true })).items[0].canDecide).toBe(false);
     for (const [key, message] of [
       ['read-only-key', 'This Zernio key can only read'],
       ['silent-key', 'Zernio did not answer'],
     ]) {
       vi.stubEnv('ZERNIO_RULES_API_KEY', key);
-      expect((await listRuleApprovals({ caller })).items[0].canDecide).toBe(false);
+      expect((await listRuleApprovals({ caller, mayApprove: true })).items[0].canDecide).toBe(false);
       expect((await listRuleChanges({ workspaceId: caller.workspaceId })).items.map(({ canUndo }) => canUndo)).toEqual([false]);
       await expect(
         decideApproval({
@@ -353,7 +359,9 @@ describe('listRuleApprovals', () => {
     }
     expect(writes()).toEqual([]);
     vi.stubEnv('ZERNIO_RULES_API_KEY', '');
-    expect((await listRuleApprovals({ caller })).items[0].canDecide).toBe(true);
+    expect((await listRuleApprovals({ caller, mayApprove: true })).items[0].canDecide).toBe(true);
+    // A rule may name a person who may not approve ad changes in this workspace: they read the request only.
+    expect((await listRuleApprovals({ caller, mayApprove: false })).items[0].canDecide).toBe(false);
   });
 });
 
@@ -362,7 +370,7 @@ describe('decideApproval', () => {
   let version: string;
   beforeEach(async () => {
     zernio({ 'GET /automations': list(rule()), [`GET /automations/${RULE}/approvals`]: list(approval()) });
-    version = (await listRuleApprovals({ caller })).items[0]!.version;
+    version = (await listRuleApprovals({ caller, mayApprove: true })).items[0]!.version;
     sent.length = 0;
   });
   const decide = (decision: 'approve' | 'reject', by = caller, seen: string | undefined = version) =>
@@ -584,15 +592,16 @@ describe('listRuleChanges', () => {
 });
 
 describe('undoRuleChange', () => {
-  const undo = () => undoRuleChange({ caller: stranger, changeId: CHANGE, input: { ruleId: RULE, createdAt: AT } });
+  const approver = { ...stranger, isOwner: async () => false };
+  const undo = () => undoRuleChange({ caller: approver, changeId: CHANGE, input: { ruleId: RULE, createdAt: AT } });
 
-  it('is refused to a member who does not own the workspace, before Zernio is asked', async () => {
+  it('is refused to a person who may not approve ad changes, before Zernio is asked', async () => {
     const asked = vi.fn();
     vi.stubGlobal('fetch', asked);
-    const caller = { ...stranger, isOwner: async () => false };
+    const caller = { ...stranger, mayApprove: async () => false };
     await expect(undoRuleChange({ caller, changeId: CHANGE, input: { ruleId: RULE, createdAt: AT } })).rejects.toMatchObject({
       status: 403,
-      message: 'Only an owner of the workspace can undo a change of a rule',
+      message: 'Only the owner and people who may approve can undo a change of a rule',
     });
     expect(asked).not.toHaveBeenCalled();
   });

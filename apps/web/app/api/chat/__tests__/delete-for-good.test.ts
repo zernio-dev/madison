@@ -128,7 +128,7 @@ describe.each(['sessions', 'routines'] as const)('delete for good: %s', (kind) =
     expect(await left(kind)).toEqual(['gone', 'live']);
   });
 
-  it('with no answer about the role, only the person themselves has the button and may', async () => {
+  it('with no answer about the role, only the person themselves has the button, and nobody deletes', async () => {
     await h.client.exec('reset role; alter table madison_members rename to members_away; set role madison_app;');
     try {
       as('owner');
@@ -138,7 +138,9 @@ describe.each(['sessions', 'routines'] as const)('delete for good: %s', (kind) =
       expect(await left(kind)).toEqual(['gone', 'live']);
       as('maker');
       expect(await buttons(kind)).toEqual({ gone: true });
-      expect(await purge(kind, 'gone')).toBe(200);
+      // Their level is not known: they may only view now, for all that Madison knows.
+      expect(await purge(kind, 'gone')).toBe(500);
+      expect(await left(kind)).toEqual(['gone', 'live']);
     } finally {
       await h.client.exec('reset role; alter table members_away rename to madison_members; set role madison_app;');
     }

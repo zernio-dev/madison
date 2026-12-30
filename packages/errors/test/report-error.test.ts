@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { FAKE_SECRETS, fakeProviderError, fakeSecretsIn, leaksIn } from '../src/leaks.ts';
-import { errorForLog, hasErrorId, PlainError, reportError, storedErrorText } from '../src/index.ts';
+import { errorForLog, errorIdOf, hasErrorId, PlainError, reportError, storedErrorText } from '../src/index.ts';
 
 const PLAIN = 'The check could not finish. Madison tries again in an hour.';
 
@@ -107,6 +107,8 @@ describe('storedErrorText', () => {
   it('shows a stored text of reportError, and the fallback in place of an older one', () => {
     const { text } = reportError({ where: 'x', error: 'x', text: PLAIN, log: () => {} });
     expect(hasErrorId(text)).toBe(true);
+    expect(text).toContain(errorIdOf(text)!);
+    expect(errorIdOf('Madison stopped.')).toBeNull();
     expect(storedErrorText(text, 'The last run failed.')).toBe(text);
     for (const old of [FAKE_SECRETS.sql, PLAIN, `${text}\nparams: x`])
       expect(storedErrorText(old, 'The last run failed.')).toBe('The last run failed.');

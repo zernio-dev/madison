@@ -30,6 +30,8 @@ export type LimitsDeps<Caps> = {
   clock(): Date;
   /** Whether a run that goes now, or one that a restart cut off a moment ago, holds sandbox time: some of it comes back. */
   holding(): boolean;
+  /** Staff hear of a cap that is reached (run-limits.ts `look`). It does not throw. */
+  look(workspaceId: string, caps: Caps): Promise<void>;
 };
 
 const GONE: LimitAnswer = { allowed: false, reason: 'This workspace does not exist any more.' };
@@ -71,6 +73,7 @@ export class LimitRpcs<Caps> {
     if (!loaded) return GONE;
     const limits = this.deps.limits({ workspaceId, row: loaded.row, now, killSwitchOn: loaded.killSwitchOn });
     const verdict = await limits.canStartJob();
+    if (!verdict.ok) await this.deps.look(workspaceId, loaded.row.caps);
     if (!verdict.ok && verdict.reason === 'sandboxHoursPerDay' && this.deps.holding()) return jobAnswer({ ok: true }, now);
     return jobAnswer(verdict, now);
   }

@@ -53,7 +53,7 @@ import { checkOf, madisonRules, readsHourlyWindow } from '@madison/core/madison/
 import { describeChecks } from '@madison/core/madison/feed/describe-checks';
 import { addLeftOutRules, checksToAdd, withReasonsOfNow } from '@madison/core/madison/setup/left-out-rules';
 import { readOwnRuleIds } from '@madison/core/madison/services/read-own-rules';
-import { markOf } from '@madison/core/madison/services/update-own-alerts';
+import { markOf } from '@madison/core/madison/rules/plan-rule-sync';
 import type { MadisonDb, SweepRow } from '@madison/core/madison/types';
 import { ZernioApiError } from '@madison/core/zernio-api/client';
 
@@ -114,7 +114,7 @@ async function finished(config: typeof google, { made = 5, ids = {} }: { made?: 
 }
 const run = (hours = 0, config = google) => {
   zernio.now = at(hours).toISOString();
-  return addLeftOutRules({ db, config, log, clock: () => at(hours) });
+  return addLeftOutRules({ db, config, log, clock: () => at(hours), isElsewhere: async () => false });
 };
 const rowOf = async (config = google) =>
   (await db.select().from(madisonRulesSetup).where(eq(madisonRulesSetup.customerId, config.customerId)))[0]!;
@@ -498,7 +498,7 @@ describe('a page that shows an hourly check from before Madison added these rule
     await finished(google);
     h.readOnly = 'Madison may only read.';
     await run();
-    const waits = ['not-run', 'Madison can only view your ads. An owner can allow changes in Settings, then Madison adds this alert.'];
+    const waits = ['not-run', 'Madison can only view your ads. The owner can allow changes in Settings, then Madison adds this alert.'];
     expect(await shown(google)).toEqual({ 'spend-pace': waits, 'zero-delivery': waits, 'cpc-blowout': NOT_MADE });
     await tryLeftOutRulesAgain(db, { ...google, now: at(1) });
     expect((await shown(google))['zero-delivery']).toEqual(COMES);

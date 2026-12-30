@@ -8,16 +8,17 @@ import {
   holdCheckSave,
   noteMadeAlerts,
   noteSettledRules,
+  readAskedRules,
   readCheckSave,
   readSettledRules,
 } from '../repositories/check-save.repository';
-import { addOwnRuleId, findOwnRuleIds, ownRulesSince } from '../repositories/own-rules.repository';
+import { findOwnRuleIds, ownRulesSince } from '../repositories/own-rules.repository';
 import { forgetRemovedRule, noteRemovedRule, readRemovedRules, type RemovedRule } from '../repositories/removed-rules.repository';
 import { checkOf, checkOfRuleName, madisonRules, makesNow, type MadisonRuleDefinition } from '../rules/definitions';
-import type { StoredRule } from '../rules/plan-rule-sync';
+import { markOf, type StoredRule } from '../rules/plan-rule-sync';
 import { createOwnRule, newRule } from '../services/create-own-rule';
+import { type IsElsewhere, takeAskedAlerts, takeSameRule } from '../services/lost-alerts';
 import { readStoredRules } from '../services/sync-rules';
-import { markOf } from '../services/update-own-alerts';
 import type { MadisonDb } from '../types';
 import { ownRulesApis, whyReadOnly } from '../user-rules/zernio-rules-api';
 import { refuseDeleted } from '../workspace-exit/refuse-deleted';
@@ -58,6 +59,7 @@ interface Settling {
   clock?: () => Date;
   /** Whether another workspace has such a rule on the same ad account. A failed ask throws, and nothing is deleted. */
   hasOther: (checks: readonly string[]) => Promise<boolean>;
+  isElsewhere?: IsElsewhere;
 }
 
 export async function settleLateRules({ setting, ...account }: Settling & { setting: string | undefined }): Promise<void> {
@@ -304,7 +306,7 @@ async function rulesNamed(api: ZernioApi, { config }: Settling, name: string): P
 
 /**
  * Makes one late rule at Zernio, and gives its id. Null: a rule of a person, or one that is turned off, has its name and keeps the place. `asked`: an earlier try had
- * no clear answer, so a rule with the name that is exactly this one is the one of that try. What it was made from is stored, so that it
+ * no clear answer, so the rule can be the one of that try (services/lost-alerts.ts). What it was made from is stored, so that it
  * follows the settings of the ad account.
  */
 async function makeRule(
@@ -318,19 +320,23 @@ async function makeRule(
     beforeMake,
   }: { check: string; body: MadisonRuleDefinition['body']; asked?: boolean; beforeMake?: () => Promise<void> },
 ): Promise<string | null> {
-  const { db, config } = account;
-  const { workspaceId, customerId } = config;
+  const { db, config, clock, isElsewhere } = account;
+  const { workspaceId } = config;
   const make = async () => {
     await hold();
     await beforeMake?.();
-    return createOwnRule({ config, db, api, rule: newRule({ check, body }) });
+    return createOwnRule({ config, db, api, rule: newRule({ check, body }), known: own, clock, isElsewhere });
   };
   const own = (await findOwnRuleIds(db, config)) ?? {};
   const [same] = await rulesNamed(api, account, body.name);
   if (same && !same.enabled) return null;
   if (same && !Object.hasOwn(own, same.id)) {
-    if (!asked || markOf(same) !== markOf(body)) return null;
-    await addOwnRuleId(db, { workspaceId, customerId, ruleId: same.id, check });
+    const note = asked ? (await readAskedRules(db, config)).get(check) : undefined;
+    const context = { db, config, api, isElsewhere };
+    const isOwn = note?.body
+      ? Object.hasOwn((await takeAskedAlerts(context, { own, asked: new Map([[check, note]]) })).taken, same.id)
+      : asked && (await takeSameRule(context, { rule: same, check, body }));
+    if (!isOwn) return null;
   }
   const id = same?.id ?? (await make());
   await noteMadeAlerts(db, workspaceId, { [id]: [markOf(body)] });

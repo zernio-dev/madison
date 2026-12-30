@@ -18,7 +18,7 @@ import {
   shellCheckPaths,
   sudoWorks,
 } from './agent-user.ts'
-import { createApp } from './app.ts'
+import { adChangeSender, createApp, currentAdChanges } from './app.ts'
 import { CallbackSender } from './callback.ts'
 import { anthropicKeyInUse } from './anthropic-key.ts'
 import { LastCalls } from './last-calls.ts'
@@ -400,11 +400,18 @@ const mirror = configureCodebase(cfg, log)
 if (mirror) mirror.ensure().catch(() => {})
 else log('codebase: mirror off, no repository in CODE_REPO_URL')
 
+const adChanges = currentAdChanges(cfg)
+// It goes on with the ad changes that were confirmed before this start.
+const adBatches = adChangeSender({ store, adChanges, log })
+void adBatches.run()
+
 const app = createApp({
   store,
   manager,
   jobs,
   cfg,
+  adChanges,
+  adBatches,
   version,
   log,
   // On the runtime of new work at each call (agent.ts): Codex, Gemini, else Claude with its login.

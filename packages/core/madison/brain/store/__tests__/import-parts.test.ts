@@ -193,7 +193,7 @@ describe('an import in parts', () => {
     const file = (path: string, size = 1): ImportFile => ({ path, size, sha256: '0'.repeat(64) });
     const check = (files: ImportFile[], of = store) => refusal(of.checkImport(files));
     expect((await check([file('assets/x.bin', MB)], storeOf(1.5 * MB))).message).toMatch(
-      /^The brain has no room for this zip: it needs 0\.5 MB more .* Delete large files/,
+      /^The brain has no room for this zip\. Our team was told\. Delete files on the Brain page/,
     );
     expect((await check([file('assets/x.bin', 26 * MB)])).message).toBe('assets/x.bin is bigger than 25 MB, the limit of one file');
     expect((await check([file('knowledge')])).message).toMatch(/^knowledge is a folder here/);

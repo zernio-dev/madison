@@ -1,5 +1,6 @@
 'use client';
 
+import { useAccess } from './access';
 import dynamic from 'next/dynamic';
 import { useMemo, useState, type ReactNode } from 'react';
 import type { FeedItem, FeedResponse, LiveCount, StreamPage } from '@madison/core/madison';
@@ -157,6 +158,7 @@ export function Focus({
   /** Starts the hourly check; null while a person's check is on its way. */
   onRunCheck: (() => void) | null;
 }) {
+  const { canChat } = useAccess();
   const [openId, setOpenId] = useState<string | null>(null);
   /** The severity a person points at in the ring. */
   const [active, setActive] = useState<Severity | null>(null);
@@ -252,7 +254,7 @@ export function Focus({
                 })}
                 {said.title ? <h1 className={h1}>{said.title}</h1> : null}
                 {said.text ? <p className="text-sm leading-relaxed text-muted-foreground">{said.text}</p> : null}
-                {said.run ? (
+                {said.run && canChat ? (
                   <Button size="sm" variant="outline" className="mt-2" disabled={onRunCheck === null} onClick={() => onRunCheck?.()}>
                     Run check
                   </Button>

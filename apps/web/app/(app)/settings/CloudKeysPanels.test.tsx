@@ -283,7 +283,7 @@ describe('the keys in Settings', () => {
     expect(openai.queryByText(/Paste it again/)).toBeNull();
     expect(document.querySelector('input')).toBeNull();
     expect(screen.queryByRole('button')).toBeNull();
-    expect(screen.getAllByText('Only an owner of the workspace can change these.').length).toBeGreaterThan(0);
+    expect(screen.getAllByText('Only the owner of the workspace can change these.').length).toBeGreaterThan(0);
   });
 
   it('asks for a saved key that does not open again', async () => {
@@ -509,7 +509,9 @@ describe('CloudKeysNotice', () => {
   it('names both keys when none of the two works, and tells a member that an owner adds them', async () => {
     serve(state({ zernio: NONE, anthropic: UNREADABLE }, false));
     show(<CloudKeysNotice />);
-    expect(await screen.findByText(notice(/your Zernio and Anthropic API keys .* Ask an owner of the workspace to add them/))).toBeTruthy();
+    expect(
+      await screen.findByText(notice(/your Zernio and Anthropic API keys .* Ask the owner of the workspace to add them/)),
+    ).toBeTruthy();
     expect(screen.queryByRole('link')).toBeNull();
   });
 

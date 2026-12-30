@@ -156,7 +156,8 @@ function describeNode({
   map: BrainMap;
   nodes: Map<string, MapNode>;
   onJump: (id: string) => void;
-  onAsk: (node: MapNode) => void;
+  /** Null for a person who only views. */
+  onAsk: ((node: MapNode) => void) | null;
 }): DetailViewContent {
   const look = kindLook(node.kind);
   const { incoming, outgoing } = linksOf({ edges: map.edges, id: node.id });
@@ -184,12 +185,13 @@ function describeNode({
       </>
     ),
     actions: [
-      node.ref !== null && {
-        label: asset ? 'Use in a chat' : 'Ask Madison',
-        icon: MessageCircle,
-        primary: true,
-        onClick: () => onAsk(node),
-      },
+      node.ref !== null &&
+        onAsk && {
+          label: asset ? 'Use in a chat' : 'Ask Madison',
+          icon: MessageCircle,
+          primary: true,
+          onClick: () => onAsk(node),
+        },
       file && {
         label: 'Download',
         icon: Download,
@@ -253,7 +255,8 @@ export function BrainSheet({
   texts?: boolean;
   selected: string | null;
   onSelect: (id: string | null) => void;
-  onAsk: (node: MapNode) => void;
+  /** Null for a person who only views. */
+  onAsk: ((node: MapNode) => void) | null;
 }) {
   const nodes = new Map(map.nodes.map((node) => [node.id, node]));
   const node = selected ? (nodes.get(selected) ?? null) : null;

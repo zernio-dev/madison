@@ -1,18 +1,32 @@
 'use client';
 
 import { useMemo, useState, type ReactNode } from 'react';
-import { Area, AreaChart, Bar, BarChart, CartesianGrid, Line, LineChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
+import {
+  Area,
+  AreaChart,
+  Bar,
+  BarChart,
+  CartesianGrid,
+  Line,
+  LineChart,
+  ResponsiveContainer,
+  Text,
+  Tooltip,
+  useChartWidth,
+  XAxis,
+  YAxis,
+} from 'recharts';
 import type { LucideIcon } from '@/components/ui/icons';
 import { TriangleAlert } from '@/components/ui/icons';
 import { ChartLine, ChartNoAxesColumn } from '@/components/ui/icons';
 import { AXIS_STYLE, GRID_STYLE, PALETTE, TOOLTIP_STYLE } from '@/components/admin-ui/chart-style';
 import { parseChartSpec } from './chart-spec';
-import { axisOf, csvOf, tableOf, viewOf, type Axis, type Cell, type View } from './chart-view';
+import { axisOf, csvOf, isHorizontal, plotHeightOf, tableOf, viewOf, type Axis, type Cell, type View } from './chart-view';
 import { RowsTable } from './RowsTable';
 
 /** The first series in the accent. The order of the others keeps neighbours apart for a colour-blind person too. */
 const SERIES_COLORS = ['hsl(var(--brand-default))', PALETTE.blue, PALETTE.pink, PALETTE.amber, PALETTE.purple, PALETTE.green];
-const HEIGHT = 260;
+const NAMES_WIDTH = 120;
 const SURFACE = 'hsl(var(--card))';
 
 function download({ name, csv }: { name: string; csv: string }) {
@@ -108,9 +122,40 @@ function marksOf({ spec, rows }: View, horizontal: boolean): ReactNode[] {
   });
 }
 
+/** The names beside the bars, each on one line. Long names get more room where the chart is wide, and are cut at its end.
+ *  Recharts measures them with `style`, and ignores a size that has no unit. */
+function NameAxis({ view: { spec, rows, xTick } }: { view: View }) {
+  const chartWidth = useChartWidth() ?? 0;
+  const longest = Math.max(...rows.map((row) => xTick(row[spec.x.key]).length));
+  const width = Math.round(Math.max(NAMES_WIDTH, Math.min(longest * 6.5 + 10, chartWidth * 0.35)));
+  return (
+    <YAxis
+      type="category"
+      dataKey={spec.x.key}
+      width={width}
+      tick={({ x, y, fill, textAnchor, payload }) => (
+        <Text
+          className="recharts-cartesian-axis-tick-value"
+          x={x}
+          y={y}
+          fill={fill}
+          textAnchor={textAnchor}
+          verticalAnchor="middle"
+          width={width - 10}
+          maxLines={1}
+          style={{ fontSize: `${AXIS_STYLE.fontSize}px` }}
+        >
+          {xTick(payload.value as Cell)}
+        </Text>
+      )}
+      {...AXIS_STYLE}
+    />
+  );
+}
+
 function Plot({ view }: { view: View }) {
   const { spec, rows, axes, axisFormat, xTick } = view;
-  const horizontal = spec.type === 'bar' && spec.orientation === 'horizontal';
+  const horizontal = isHorizontal(spec);
   const Chart = { line: LineChart, area: AreaChart, bar: BarChart }[spec.type];
   const valueAxes = axes.map((axis) =>
     horizontal ? (
@@ -127,20 +172,10 @@ function Plot({ view }: { view: View }) {
     ),
   );
   return (
-    <ResponsiveContainer width="100%" height={HEIGHT}>
+    <ResponsiveContainer width="100%" height={plotHeightOf(view)}>
       <Chart data={rows} layout={horizontal ? 'vertical' : 'horizontal'} margin={{ top: 8, right: 8, left: 0, bottom: 0 }} barGap={2}>
         <CartesianGrid {...GRID_STYLE} vertical={horizontal} horizontal={!horizontal} />
-        {horizontal ? (
-          <YAxis
-            type="category"
-            dataKey={spec.x.key}
-            width={120}
-            tickFormatter={(value: Cell) => xTick(value).slice(0, 18)}
-            {...AXIS_STYLE}
-          />
-        ) : (
-          <XAxis dataKey={spec.x.key} tickFormatter={xTick} minTickGap={24} {...AXIS_STYLE} />
-        )}
+        {horizontal ? <NameAxis view={view} /> : <XAxis dataKey={spec.x.key} tickFormatter={xTick} minTickGap={24} {...AXIS_STYLE} />}
         {valueAxes}
         <Tooltip
           content={(props) => <ChartTooltip {...props} view={view} />}
@@ -223,7 +258,7 @@ export function MadisonChart({ input }: { input: Record<string, unknown> }) {
     <Card icon={spec.type === 'bar' ? ChartNoAxesColumn : ChartLine} title={spec.title}>
       {spec.subtitle ? <p className="text-xs text-muted-foreground">{spec.subtitle}</p> : null}
       <Legend view={view} />
-      <div role="img" aria-label={view.summary} data-export="plot">
+      <div role="img" aria-label={view.summary} data-export="plot" data-horizontal={isHorizontal(spec) || undefined}>
         <Plot view={view} />
       </div>
       <div className="flex items-center gap-2">

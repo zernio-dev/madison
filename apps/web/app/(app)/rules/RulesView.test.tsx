@@ -23,6 +23,7 @@ import type {
 import { diagramOf, type DiagramSource } from '@madison/core/madison/user-rules/rule-diagram';
 import { type ConditionValues, conditionsProblem, draftOf, fieldErrorOf, filtersProblem, initialForm } from './rule-form';
 import { everyLabel, limitsSentence, reasonLabel, ruleSubject, scheduleLabel } from './rule-words';
+import { AccessProvider } from '../access';
 import { AccountsProvider, type WatchedAccount } from '../platform';
 import { RULES_ON_KEY } from '../settings/cloud-keys-api';
 import { RULES_KEY } from './rules-api';
@@ -196,6 +197,8 @@ vi.mock('next/navigation', async () => {
   return { useSearchParams: () => new URLSearchParams(useSyncExternalStore(url.subscribe, url.get, url.get)), useRouter: () => router };
 });
 
+/** The role of the person who looks. Null has every right, as on an install of one person. */
+let role: string | null = null;
 let page: UserRulesPage & { canDelete?: boolean; canChangeAds?: boolean };
 let optionsFail: boolean;
 let noAccounts: boolean;
@@ -273,7 +276,9 @@ const show = (readOnly = false, client = new QueryClient({ defaultOptions: { que
   render(
     <QueryClientProvider client={client}>
       <AccountsProvider value={watched}>
-        <RulesView readOnly={readOnly} />
+        <AccessProvider role={role}>
+          <RulesView readOnly={readOnly} />
+        </AccessProvider>
       </AccountsProvider>
     </QueryClientProvider>,
   );
@@ -296,6 +301,7 @@ const openRow = async (name: string) => userEvent.click(await screen.findByRole(
 Object.assign(Element.prototype, { hasPointerCapture: () => false, scrollIntoView: () => undefined });
 
 beforeEach(() => {
+  role = null;
   url.set('');
   page = {
     items: [rule()],
@@ -633,7 +639,7 @@ describe('RulesView', () => {
     setupAnswer = { zernio: 'no_key', cloud: true };
     peopleAnswer = { you: 'member', me: 'u2', members: [], invites: [] };
     show();
-    expect(await screen.findByText(/An owner of the workspace adds it in the set-up/)).toBeTruthy();
+    expect(await screen.findByText(/The owner of the workspace adds it in the set-up/)).toBeTruthy();
     expect(screen.queryByRole('link', { name: 'Open the set-up' })).toBeNull();
   });
 
@@ -675,13 +681,13 @@ describe('RulesView', () => {
     showRule();
     const toggle = () => screen.findByRole<HTMLButtonElement>('switch', { name: 'Spend watch: on' });
     expect((await toggle()).disabled).toBe(true);
-    expect(screen.getByText('This rule can change ads. Only an owner of the workspace can edit it or turn it on.')).toBeTruthy();
+    expect(screen.getByText('This rule can change ads. Only the owner of the workspace can edit it or turn it on.')).toBeTruthy();
     for (const name of ['Edit Spend watch', 'Duplicate Spend watch']) expect(screen.queryByRole('button', { name })).toBeNull();
     cleanup();
     page.items = [acting('automatic', { active: true })];
     showRule();
     expect((await toggle()).disabled).toBe(false);
-    expect(screen.getByText(/Only an owner of the workspace can edit it or turn it on\. You can pause it\./)).toBeTruthy();
+    expect(screen.getByText(/Only the owner of the workspace can edit it or turn it on\. You can pause it\./)).toBeTruthy();
     await userEvent.click(screen.getByRole('button', { name: 'Rules' }));
     await userEvent.click(await screen.findByRole('button', { name: 'Stop all automatic rules' }));
     expect(
@@ -695,7 +701,7 @@ describe('RulesView', () => {
     showRule();
     expect((await toggle()).disabled).toBe(false);
     expect(screen.getByRole('button', { name: 'Edit Spend watch' })).toBeTruthy();
-    expect(screen.queryByText(/Only an owner of the workspace/)).toBeNull();
+    expect(screen.queryByText(/Only the owner of the workspace/)).toBeNull();
   });
 
   it('has only the button for a new rule: the words and the form are in its panel, and Edit opens the form alone', async () => {
@@ -719,7 +725,7 @@ describe('RulesView', () => {
     page.canChangeAds = false;
     show();
     const form = await newRuleByHand();
-    expect(form.getByText('Only an owner of the workspace can make a rule that changes ads.')).toBeTruthy();
+    expect(form.getByText('Only the owner of the workspace can make a rule that changes ads.')).toBeTruthy();
     expect(form.queryByText(/saved paused/)).toBeNull();
     await userEvent.click(form.getByRole('combobox', { name: 'When the conditions are true' }));
     expect((await screen.findAllByRole('option')).map(({ textContent }) => textContent)).toEqual(['Only send an alert']);
@@ -1753,13 +1759,36 @@ describe('the log of changes', () => {
     expect(await screen.findByText(/"Bra\[U\+202E\]nd" goes back from 40 EUR to 50 EUR\./)).toBeTruthy();
   });
 
-  it('has no Undo for a member of a cloud workspace, and says who can', async () => {
+  it('has no Undo for a person who may not approve, and says whom to ask', async () => {
+    role = 'member';
     page.canChangeAds = false;
     log = { '/api/rules/changes': { items: [entry()], nextCursor: null } };
     show();
     await userEvent.click(await screen.findByRole('tab', { name: 'Changes' }));
-    expect(await screen.findByText(/Only an owner of the workspace can undo a change\./)).toBeTruthy();
+    expect(await screen.findByText(/let you undo a change/)).toBeTruthy();
     expect(screen.queryByRole('button', { name: 'Undo the change of Brand' })).toBeNull();
+  });
+
+  it('has the Undo for a teammate who may approve, who may not edit a rule that changes ads', async () => {
+    role = 'approver';
+    page.canChangeAds = false;
+    log = { '/api/rules/changes': { items: [entry()], nextCursor: null } };
+    show();
+    await userEvent.click(await screen.findByRole('tab', { name: 'Changes' }));
+    expect(await screen.findByRole('button', { name: 'Undo the change of Brand' })).toBeTruthy();
+    expect(screen.queryByText(/let you undo a change/)).toBeNull();
+  });
+
+  it('shows a person who only views each rule with no button and no switch, and one line with whom to ask', async () => {
+    role = 'viewer';
+    page.canChangeAds = false;
+    page.canDelete = false;
+    showRule();
+    expect(await screen.findByText(/let you change rules/)).toBeTruthy();
+    expect(await screen.findByText(/^Madison reads this rule's alerts/)).toBeTruthy();
+    expect(screen.queryAllByRole('switch')).toEqual([]);
+    for (const name of [/New rule/, /^Edit/, /^Delete/, /Stop/, /Create in Zernio/])
+      expect(screen.queryByRole('button', { name, hidden: true })).toBeNull();
   });
 
   it('keeps the decimals of large amounts', async () => {
@@ -2075,7 +2104,7 @@ describe('an ad account with no check of Madison', () => {
     show();
     expect(
       await screen.findByText(
-        'Madison can see your ads, but can’t create alerts or change anything. Ask an owner of the workspace to allow it.',
+        'Madison can see your ads, but can’t create alerts or change anything. Ask the owner of the workspace to allow it.',
       ),
     ).toBeTruthy();
     expect(screen.queryByRole('button', { name: 'Allow changes' })).toBeNull();

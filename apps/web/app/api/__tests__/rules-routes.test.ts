@@ -22,11 +22,20 @@ const h = vi.hoisted(() => ({
   undoRuleChange: vi.fn(),
   decideRuleSuggestion: vi.fn(),
   ownsWorkspace: vi.fn(),
+  mayDo: vi.fn(),
 }));
 vi.mock('@/libs/auth', () => ({ requireStaffApi: h.requireStaffApi }));
 vi.mock('@/libs/auth/workspace-owner', () => ({ ownsWorkspace: h.ownsWorkspace }));
+vi.mock('@/libs/auth/member-level', () => {
+  const requireRight = async (right: string) => {
+    const staff = await h.requireStaffApi();
+    if (!(await h.mayDo(staff, right))) throw new ApiError({ code: ErrorCodes.INSUFFICIENT_PERMISSIONS, status: 403, message: right });
+    return staff;
+  };
+  return { mayDo: h.mayDo, requireRight, requireApproval: () => requireRight('approve') };
+});
 vi.mock('@madison/core/madison', async () => {
-  const { requireStaffApi: _guard, ownsWorkspace: _owner, ...services } = h;
+  const { requireStaffApi: _guard, ownsWorkspace: _owner, mayDo: _level, ...services } = h;
   return {
     ...(await vi.importActual<typeof import('@madison/core/madison/user-rules/contract')>('@madison/core/madison/user-rules/contract')),
     ...services,
@@ -49,7 +58,7 @@ import { POST as decideSuggestion } from '../rules/suggestions/route';
 
 const STAFF = { userId: 'u1', email: 'person@example.com', name: 'Person', image: null, workspaceId: 'zernio' };
 /** The caller of a write: the services ask it for the role. */
-const WRITER = { ...STAFF, isOwner: expect.any(Function) };
+const WRITER = { ...STAFF, isOwner: expect.any(Function), mayApprove: expect.any(Function) };
 const ID = 'a'.repeat(24);
 /** A change comes from a page of the app. */
 const PAGE = { host: 'madison.test', origin: 'https://madison.test' };
@@ -88,6 +97,7 @@ beforeEach(() => {
   vi.resetAllMocks();
   h.requireStaffApi.mockResolvedValue(STAFF);
   h.ownsWorkspace.mockResolvedValue(true);
+  h.mayDo.mockResolvedValue(true);
 });
 
 describe('rules routes for a member of a cloud workspace', () => {
@@ -102,7 +112,7 @@ describe('rules routes for a member of a cloud workspace', () => {
       segment(),
     );
     expect(refused.status).toBe(403);
-    expect((await refused.json()).error).toBe('Only an owner of the workspace can delete a rule');
+    expect((await refused.json()).error).toBe('Only the owner of the workspace can delete a rule');
     expect(h.deleteUserRule).not.toHaveBeenCalled();
     expect(h.ownsWorkspace).toHaveBeenCalledWith(STAFF);
   });
@@ -133,6 +143,34 @@ describe('rules routes for a member of a cloud workspace', () => {
       expect(await service.mock.calls[0]![0].caller.isOwner()).toBe(owner);
     }
     expect(h.ownsWorkspace).toHaveBeenCalledWith(STAFF);
+  });
+
+  it('a person who may only view reads the rules, and each write is refused before its service', async () => {
+    h.ownsWorkspace.mockResolvedValue(false);
+    h.mayDo.mockResolvedValue(false);
+    h.listUserRules.mockResolvedValue({ items: [], own: [] });
+    expect(await (await list()).json()).toMatchObject({ canDelete: false, canChangeAds: false });
+    const answers = await Promise.all([
+      create(send(createBody)),
+      update(send({ version: 'v1', draft }), segment()),
+      status(send({ customerId: '1', active: false }), segment()),
+      follow(send({ customerId: '1', follows: false }), segment()),
+      decide(send(decision), approvalSegment),
+      undo(send(undoBody), changeSegment),
+      decideSuggestion(send({ customerId: '1', key: 'cpa-high', decision: 'accept', requestId: createBody.requestId })),
+      stopAutomatic(),
+    ]);
+    expect(answers.map((answer) => answer.status)).toEqual(answers.map(() => 403));
+    for (const service of [
+      h.createUserRule,
+      h.updateUserRule,
+      h.setUserRuleStatus,
+      h.setUserRuleFollow,
+      h.decideApproval,
+      h.undoRuleChange,
+    ])
+      expect(service).not.toHaveBeenCalled();
+    for (const service of [h.decideRuleSuggestion, h.stopAutomaticRules]) expect(service).not.toHaveBeenCalled();
   });
 
   it('an owner gets canDelete and canChangeAds', async () => {

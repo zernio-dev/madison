@@ -17,8 +17,12 @@ import {
   readAgentProvider,
   resolveAgentRequest,
   rewindAgentSession,
+  prepareAgentAdChanges,
   readAgentAdChangeResults,
   sendAgentMessage,
+  startAgentAdChanges,
+  stopAgentAdChanges,
+  wasNotTaken,
 } from '../services/agent-client';
 
 const SESSION_ID = '65f0000000000000000000ab';
@@ -277,24 +281,42 @@ describe('madison agent client', () => {
       });
     });
   });
-  it('names the confirms before one, and sends it again without them only when the service itself does not know the field', async () => {
-    const before = [{ changeId: 'c0', jobId: 'job_1', adAccountId: 'act_1', at: 1 }];
-    const send = () => decideAgentAdChange({ changeId: 'c1', decision: 'approve', userEmail: 'mia@example.com', before });
-    const bodies = () => fetchMock.mock.calls.map(([, init]) => JSON.parse(String((init as RequestInit).body)) as object);
+  it('prepares, starts and stops changes that were confirmed together; an older agent service takes them one by one', async () => {
+    const changes = [{ changeId: 'c1', seen: 'v1' }];
+    const change = {
+      id: 'c1',
+      type: 'ad_create',
+      platform: 'facebook',
+      adAccountId: 'act_1',
+      targetId: null,
+      targetName: null,
+      creates: true,
+      createdAt: '2026-01-01T10:00:00.000Z',
+      diff: [],
+    };
+    const refused = [{ changeId: 'c2', status: 409, body: { error: 'Not confirmed. Its values changed.' } }];
     fetchMock.mockImplementationOnce(async () =>
-      Response.json({ error: { code: 'invalid_request', message: 'body must NOT have additional properties' } }, { status: 400 }),
+      Response.json({ oneByOne: false, batchId: 'b1', accepted: [{ change, waits: true }], refused }),
     );
-    fetchMock.mockImplementationOnce(async () => Response.json({ ok: true }));
-    expect((await send()).status).toBe(200);
-    expect(bodies()).toEqual([
-      { decision: 'approve', userEmail: 'mia@example.com', before },
-      { decision: 'approve', userEmail: 'mia@example.com' },
-    ]);
-    // A 400 of Zernio came after the confirm was sent.
-    fetchMock.mockClear();
-    fetchMock.mockImplementationOnce(async () => Response.json({ error: 'No such value.', code: 'invalid_field_value' }, { status: 400 }));
-    expect((await send()).status).toBe(400);
-    expect(fetchMock).toHaveBeenCalledTimes(1);
+    const prepare = () => prepareAgentAdChanges({ changes, userEmail: 'mia@example.com' });
+    expect(await prepare()).toMatchObject({ batchId: 'b1', accepted: [{ change: { id: 'c1' }, waits: true }], refused });
+    expect(JSON.parse(String(fetchMock.mock.lastCall?.[1]?.body))).toEqual({ changes, userEmail: 'mia@example.com' });
+    fetchMock.mockImplementationOnce(async () => Response.json({ oneByOne: true }));
+    expect(await prepare()).toBeNull();
+    const noRoute = async () => Response.json({ error: { code: 'not_found', message: 'no such route' } }, { status: 404 });
+    fetchMock.mockImplementationOnce(noRoute);
+    expect(await prepare()).toBeNull();
+    fetchMock.mockImplementationOnce(async () => Response.json({ error: { code: 'busy', message: 'x' } }, { status: 503 }));
+    expect(await rejection(prepare())).toMatchObject({ status: 503 });
+    fetchMock.mockImplementationOnce(async () => Response.json({ batchId: 'b1' }));
+    expect(await rejection(prepare())).toMatchObject({ status: 502 });
+
+    // A batch that is gone was given back, and the results say so.
+    fetchMock.mockImplementationOnce(noRoute);
+    await startAgentAdChanges('b1');
+    expect(String(fetchMock.mock.lastCall?.[0])).toMatch(/\/ad-change-batches\/b1\/start$/);
+    fetchMock.mockImplementationOnce(async () => Response.json({ stopped: ['c1'] }));
+    expect(await stopAgentAdChanges([{ changeId: 'c1', batchId: 'b1' }])).toEqual(['c1']);
   });
   it('sends a note with a message, and without it to an agent service that does not know the field', async () => {
     const send = () =>
@@ -319,11 +341,57 @@ describe('madison agent client', () => {
     expect(await rejection(send())).toMatchObject({ status: 503 });
     expect(fetchMock).toHaveBeenCalledTimes(4);
   });
+  it('knows when it is sure that a message was not taken', async () => {
+    const send = () =>
+      sendAgentMessage({ sessionId: SESSION_ID, messageId: SESSION_ID, text: 'hi', images: [], userEmail: 'mia@example.com' });
+    const lost = (code: string) => Object.assign(new TypeError('fetch failed'), { cause: { code } });
+    fetchMock.mockRejectedValueOnce(lost('ECONNREFUSED'));
+    expect(wasNotTaken(await rejection(send()))).toBe(true);
+    fetchMock.mockImplementationOnce(async () => Response.json({ error: { code: 'busy', message: 'x' } }, { status: 503 }));
+    expect(wasNotTaken(await rejection(send()))).toBe(true);
+    fetchMock.mockRejectedValueOnce(lost('ECONNRESET'));
+    expect(wasNotTaken(await rejection(send()))).toBe(false);
+    fetchMock.mockImplementationOnce(async () => new Response('<html>', { status: 200 }));
+    expect(wasNotTaken(await rejection(send()))).toBe(false);
+    expect(wasNotTaken(new Error('the database is away'))).toBe(false);
+  });
+  it('never sends the message of an app as one of the person: an older agent service refuses it', async () => {
+    const bodies = () => fetchMock.mock.calls.map(([, init]) => JSON.parse(String(init?.body)) as { note?: string; fromApp?: string });
+    fetchMock.mockImplementation(async () =>
+      Response.json({ error: { code: 'invalid_request', message: 'unknown field fromApp' } }, { status: 400 }),
+    );
+    const message = {
+      sessionId: SESSION_ID,
+      messageId: SESSION_ID,
+      text: 'hi',
+      images: [],
+      userEmail: 'mia@example.com',
+      fromApp: 'Laptop',
+    };
+    expect(await rejection(sendAgentMessage(message))).toMatchObject({ status: 400 });
+    expect(await rejection(sendAgentMessage({ ...message, note: '[Madison: done.]' }))).toMatchObject({ status: 400 });
+    expect(bodies().map(({ fromApp }) => fromApp)).toEqual(['Laptop', 'Laptop', 'Laptop']);
+  });
   it('reads the results of confirms, and none from an agent service from before them', async () => {
-    const confirms = [{ changeId: 'c1', jobId: 'job_1' }];
+    const confirms = [{ changeId: 'c1', jobId: 'job_1', batchId: null }];
     fetchMock.mockImplementationOnce(async () => Response.json({ results: [{ changeId: 'c1', state: 'done' }] }));
     expect(await readAgentAdChangeResults(confirms)).toEqual([{ changeId: 'c1', state: 'done' }]);
-    expect(JSON.parse(String(fetchMock.mock.lastCall?.[1]?.body))).toEqual({ confirms });
+    const sent = () => JSON.parse(String(fetchMock.mock.lastCall?.[1]?.body)) as object;
+    expect(sent()).toEqual({ confirms: [{ changeId: 'c1', jobId: 'job_1' }] });
+    // The batch is named, and not to a service from before the batches.
+    fetchMock.mockImplementationOnce(async () => Response.json({ results: [{ changeId: 'c1', state: 'waiting' }] }));
+    expect(await readAgentAdChangeResults([{ changeId: 'c1', jobId: null, batchId: 'b1' }])).toEqual([
+      { changeId: 'c1', state: 'waiting' },
+    ]);
+    expect(sent()).toEqual({ confirms: [{ changeId: 'c1', jobId: null, batchId: 'b1' }] });
+    fetchMock.mockImplementationOnce(async () =>
+      Response.json({ error: { code: 'invalid_request', message: 'body must NOT have additional properties' } }, { status: 400 }),
+    );
+    fetchMock.mockImplementationOnce(async () => Response.json({ results: [{ changeId: 'c1', state: 'not_sent' }] }));
+    expect(await readAgentAdChangeResults([{ changeId: 'c1', jobId: null, batchId: 'b1' }])).toEqual([
+      { changeId: 'c1', state: 'not_sent' },
+    ]);
+    expect(sent()).toEqual({ confirms: [{ changeId: 'c1', jobId: null }] });
     fetchMock.mockImplementationOnce(async () => new Response('404 Not Found', { status: 404 }));
     expect(await readAgentAdChangeResults(confirms)).toEqual([]);
     fetchMock.mockImplementationOnce(async () => new Response('<html>Log in</html>', { status: 200 }));

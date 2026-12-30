@@ -47,7 +47,7 @@ import { GET, POST } from '../connect/route';
 
 const TO_ALLOW = 'To allow changes, choose “Read and write” for “Ads” and “Accounts and profiles” in Zernio.';
 const NO_RIGHT = 'Zernio did not allow this for your Zernio login. Ask an owner of your Zernio workspace.';
-const CHOSEN = 'Madison can still only view your ads, because an owner chose “View only” in Settings.';
+const CHOSEN = 'Madison can still only view your ads, because the owner chose “View only” in Settings.';
 const READS = 'accounts:read ads:read email';
 const WRITES = 'accounts:read accounts:write ads:read ads:write email';
 const ID = 'd'.repeat(24);

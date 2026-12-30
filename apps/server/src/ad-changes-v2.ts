@@ -399,6 +399,8 @@ export async function wireChangeOf(
     platform: change.platform,
     accountId: change.accountId ?? null,
     adAccountId: account ?? (typeof change.adAccountId === 'string' ? change.adAccountId : 'unknown'),
+    // The same one for every change of an ad account, also when the network's id could not be read.
+    ...(typeof change.adAccountId === 'string' ? { zernioAdAccountId: change.adAccountId } : {}),
     targetId: object?.id ?? (typeof target.id === 'string' ? target.id : null),
     targetName: typeof target.name === 'string' ? target.name : null,
     status: change.status,

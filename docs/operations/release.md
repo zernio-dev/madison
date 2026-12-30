@@ -58,6 +58,8 @@ A tag must be on `main`, or the run stops. The dry run adds `--provenance` only 
 
 ## The way back of the hosted app
 
+The whole release goes back, never only the app: an older app shows an ad change that waits in Madison as staged, while the newer workspace Worker still sends it.
+
 A version with `"max_concurrency": 1` in `apps/scheduler/wrangler.jsonc` runs one check at a time, and its code is not made for more. `wrangler deploy` puts the code live first, and changes that setting after it. So an older version that is deployed in one step runs with several checks at a time for a moment, or for longer when the second part fails. The way back to such a version has two deploys:
 
 1. Deploy the code that is live, with one check at a time: `max_concurrency` 1 in `apps/scheduler/wrangler.jsonc`, and `HOURLY_MS` and `DAILY_MS` twice as long in `apps/scheduler/src/cloud/dispatch.ts`. In the public repository this is a release of its own; in a private repository that deploys from `main`, a push. Often this is enough, and step 2 is not needed. Not while many daily checks wait (for most workspaces they begin at 06:00 UTC, and go on for some hours): the messages that wait already were planned for more places, so new people wait too.

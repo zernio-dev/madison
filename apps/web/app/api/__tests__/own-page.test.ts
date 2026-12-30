@@ -41,6 +41,9 @@ const OWN_CHECK: Record<string, string> = {
   'api/internal/madison/agent-events/route.ts': 'the agent service, with the callback token',
   'api/internal/madison/agent-result/route.ts': 'the agent service, with the callback token',
   'api/internal/madison/purge-deleted-chats/route.ts': 'the agent service, with the callback token',
+  'api/staff/workspace-actions/route.ts': 'the server of Zernio, with a signature of the body: a cookie never counts (libs/staff-actions)',
+  'mcp/route.ts':
+    'a program with a key of Settings, only as a bearer token: a cookie never counts, and the origin is Madison’s own or none (libs/mcp)',
   'api/internal/setup/earlier-data/route.ts': 'scripts/setup on the same computer, with the token of that run',
 };
 

@@ -140,8 +140,13 @@ test('every error is in plain words, and none shows private or raw text', async 
     ]);
     await page.goto(`/chat?conversation=${session}`);
     await expect(chat(page).getByText('What did the campaigns spend?').first()).toBeVisible({ timeout: 60_000 });
-    for (const row of await chat(page).locator('button[data-state="closed"][aria-expanded="false"]').all())
-      await row.click().catch(() => {});
+    // A failed step opens by itself, so a row can be open before the click: look again each time, and never wait long for one.
+    const closed = chat(page).locator('button[data-state="closed"][aria-expanded="false"]');
+    for (let tries = 0; tries < 10 && (await closed.count()) > 0; tries++)
+      await closed
+        .first()
+        .click({ timeout: 2_000 })
+        .catch(() => {});
     await expect(page.getByText('Example morning check').first()).toBeVisible();
   });
 

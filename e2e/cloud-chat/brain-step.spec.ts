@@ -71,7 +71,7 @@ async function build(page: Page, website: string): Promise<void> {
 
 /** The two published files on the Brain page's Files view: CLAUDE.md, then the company file, which stays open. */
 async function openPublishedFiles(page: Page): Promise<void> {
-  await page.getByRole('tab', { name: 'Files' }).click({ timeout: 60_000 });
+  await page.getByRole('tab', { name: 'Files', exact: true }).click({ timeout: 60_000 });
   await page.getByTitle('CLAUDE.md', { exact: true }).click({ timeout: 60_000 });
   await expect(page.getByRole('article', { name: 'CLAUDE.md' })).toContainText(/Example Shop, \S*shop\.example/, { timeout: 60_000 });
   for (const folder of ['knowledge', 'knowledge/business']) {
@@ -471,7 +471,7 @@ test('a site whose name points to a private address: Madison says so, and the st
 
 const NOT_FINISHED = 'Madison could not finish your brain.';
 const NO_CREDIT = /Your Anthropic account has no credit left\./;
-const DAILY_LIMIT = /This workspace reached the most AI use that Madison allows in a day/;
+const PAUSED = /Madison is paused for this workspace because of unusually high use/;
 const NO_FEATURE = /Your Anthropic organization does not allow a feature that Madison needs\./;
 const REFUSED_KEY = /Anthropic refused your key\./;
 /** The gateway of the model reads the caps of a workspace again after this time (ROW_FRESH_MS, infra/worker/src/run-limits.ts). */
@@ -521,7 +521,7 @@ test('after the set-up, the Brain page says why the build failed, and starts it 
   setCaps(workspaceOf(VERA), { modelTokensPerDay: 1 });
   await page.waitForTimeout(CAPS_ARE_READ);
   await page.getByRole('button', { name: 'Try again' }).click();
-  await expect(page.getByText(DAILY_LIMIT)).toBeVisible({ timeout: 180_000 });
+  await expect(page.getByText(PAUSED)).toBeVisible({ timeout: 180_000 });
   await expect(page.getByText(NO_CREDIT)).toBeVisible();
   await shot(page, 'brain-17-daily-limit-brain-page');
 
@@ -556,14 +556,14 @@ test('a build that fails after its first file: the step says it beside the files
   setCaps(workspaceOf(VERA), { modelTokensPerDay: 1 });
   await page.waitForTimeout(CAPS_ARE_READ);
   await step.getByRole('button', { name: 'Try again' }).click();
-  await expect(step.getByText(DAILY_LIMIT)).toBeVisible({ timeout: 180_000 });
+  await expect(step.getByText(PAUSED)).toBeVisible({ timeout: 180_000 });
   await shot(page, 'brain-20-daily-limit-with-files');
 
   setCaps(workspaceOf(VERA), {});
   await page.waitForTimeout(CAPS_ARE_READ);
   await step.getByRole('button', { name: 'Try again' }).click();
   await expect(step.getByRole('status')).toHaveText('Madison wrote 2 brain files. Publish them to use them.', { timeout: 180_000 });
-  await expect(step.getByText(DAILY_LIMIT)).toHaveCount(0);
+  await expect(step.getByText(PAUSED)).toHaveCount(0);
   await expect(stagedList(page)).toContainText('CLAUDE.md');
 });
 

@@ -187,6 +187,8 @@ export function agentMessageRequest({
   stills?: Array<{ data: string; mediaType: string }>;
   /** What the app tells the agent with this message; the chat does not show it. */
   note?: string;
+  /** The app that sent it through the MCP address, by the name of its key: the agent then runs with no shell. */
+  fromApp?: string;
   userEmail: string;
 }): AgentRequest {
   return { path: `/sessions/${sessionId}/messages`, method: 'POST', body: message };

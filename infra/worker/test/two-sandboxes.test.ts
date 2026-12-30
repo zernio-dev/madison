@@ -1041,7 +1041,7 @@ test('a job sandbox that cannot be stopped makes the delete fail, and the next t
 });
 
 // Also when the limits cannot be read any more: the limiter then says no, and throws nothing.
-for (const room of [{ ok: true }, { ok: false, message: 'Madison could not check the limits.' }] as const)
+for (const room of [{ ok: true }, { ok: false, message: 'Madison could not check this workspace.' }] as const)
   test(`an edit of a message whose limits are still checked when the delete comes changes nothing (room: ${room.ok})`, async () => {
     let go!: () => void;
     const checked = new Promise<void>((resolve) => (go = resolve));

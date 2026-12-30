@@ -52,7 +52,7 @@ afterEach(() => {
 });
 
 describe('BrainView', () => {
-  it('heads the map with its figures, the always-loaded size against its cap among them', async () => {
+  it('heads the map with its figures, a self-hosted always-loaded size against its cap among them', async () => {
     fetchMock.mockResolvedValueOnce(Response.json(TEST_BRAIN));
     show();
 

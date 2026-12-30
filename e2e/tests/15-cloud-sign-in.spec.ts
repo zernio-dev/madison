@@ -279,7 +279,8 @@ test("the invited person opens the link, logs in with Google and joins the owner
     cloudSql(
       "SELECT m.role || ' ' || m.workspace_id FROM madison_members m JOIN madison_auth_users u ON u.id = m.user_id WHERE u.email = 'cleo@example.org'",
     ),
-  ).toBe(`member ${workspace}`);
+    // The level that the invite form selects first: "Chat and approve".
+  ).toBe(`approver ${workspace}`);
   // One workspace still: a person who joins by an invite gets no free one, and the day's cap does not stop her.
   expect(cloudSql('SELECT count(*) FROM madison_workspaces')).toBe('1');
   expect(cloudSql(`SELECT status FROM madison_invites WHERE workspace_id = '${workspace}' AND email = 'cleo@example.org'`)).toBe(

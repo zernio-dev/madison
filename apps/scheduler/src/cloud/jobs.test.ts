@@ -99,7 +99,10 @@ describe('runAgentJobWorkflow', () => {
     expect(names).toEqual(['check the caps 0', 'build the prompt', 'check the caps before run 0', 'run the job 0', 'store the result']);
     // A retry of the run reads the Durable Object's stored answer: the agent never runs twice.
     expect(configs['run the job 0']).toEqual({ retries: { limit: 2, delay: 60_000 }, timeout: '30 minutes' });
-    expect(ports.logger.info).toHaveBeenCalledWith('Agent job stored', expect.objectContaining({ jobId: job.jobId, applied: true }));
+    expect(vi.mocked(ports.logger.info).mock.calls).toEqual([
+      ['Agent job runs now', { jobId: job.jobId, kind: job.kind, workspaceId: job.workspaceId }],
+      ['Agent job stored', expect.objectContaining({ jobId: job.jobId, applied: true })],
+    ]);
     expect(ports.close).not.toHaveBeenCalled();
   });
 
@@ -304,8 +307,9 @@ describe('runAgentJobWorkflow', () => {
       return end.status === 'closed' ? jobErrorText(end.close.error) : end.status;
     };
     for (const limit of [
+      'Madison is paused for this workspace because of unusually high use. It starts again at 2026-12-22 00:00 UTC.',
+      // The words of older versions.
       'This workspace reached its limit of 20 jobs a day. It starts again at 2026-12-22 00:00 UTC.',
-      // The words of an older Madison, in the reports that are stored.
       "You reached Madison's limit (20 job runs per day). It starts again at 2026-12-22 00:00 UTC.",
     ])
       expect(await closeOf({ status: 'not-started', error: limit, plain: true })).toBe(limit);
@@ -351,6 +355,8 @@ describe('runAgentJobWorkflow', () => {
       'run the job 2',
       'store the result',
     ]);
+    // One line for each start: the time of the run counts from the last one, without the waits.
+    expect(vi.mocked(ports.logger.info).mock.calls.filter(([text]) => text === 'Agent job runs now')).toHaveLength(3);
     // It asks again soon: a long wait would leave the place empty after a short run.
     const wait = busyWaitMs(job.jobId);
     expect([wait >= 60_000, wait <= 90_000]).toEqual([true, true]);
@@ -752,6 +758,17 @@ describe('agentJobOf', () => {
 });
 
 describe('closeJobRow', () => {
+  it('gives a line with the job to an error that the workspace Worker logged, with the same id', async () => {
+    const lines = vi.fn();
+    const error = 'Madison did not answer. (Error ID: ABCDEFGH)';
+    const down = () => Promise.reject(new Error('no connection'));
+    await expect(closeJobRow(down, lines)(job, { status: 'failed', error })).rejects.toThrow('no connection');
+    // scripts/cloud/log-words.test.mjs reads this form.
+    expect(lines.mock.calls).toEqual([
+      [`error ABCDEFGH job ${job.jobId} (${job.kind}) of workspace acme: what went wrong is in the other line with this id`],
+    ]);
+  });
+
   it('logs nothing for a job whose workspace is deleted meanwhile: it has no row to close', async () => {
     const quiet = vi.fn();
     const { WorkspaceDeletedError } = await import('@madison/core/db/workspace-deleted');
@@ -781,6 +798,13 @@ describe('closeJobRow', () => {
       error: expect.stringMatching(/^suspended \(Error ID: [A-Z0-9]{8}\)$/),
     });
     expect(h.claimJob).not.toHaveBeenCalled();
+  });
+
+  it('writes one line when it closes the row of a job whose error has an id', async () => {
+    const lines = vi.fn();
+    h.claimJob.mockResolvedValueOnce(true);
+    await closeJobRow(withDb, lines)(job, { status: 'failed', error: 'Madison did not answer. (Error ID: ABCDEFGH)' });
+    expect(lines).toHaveBeenCalledTimes(1);
   });
 
   it('closes a job that ran as failed, only while it is open', async () => {

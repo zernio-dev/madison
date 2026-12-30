@@ -3,6 +3,7 @@ import { ErrorCodes } from '@madison/core/api/error-codes';
 import { currentWorkspaceId } from '@madison/core/db/client';
 import { setCloudBrainStore } from '@madison/core/madison/brain/store';
 import { setCloudChatObjects, type WorkspaceChatObject } from '@madison/core/madison/chat/agent-backend';
+import { pageStaff } from '@madison/core/limits/page-staff';
 import { loadWorkspaceLimits } from '@madison/core/limits/pg';
 import { readCaps } from '@madison/core/limits/policy';
 import { R2BrainStore, type R2BucketLike, workspaceBrainStoreOn } from '@madison/core/madison/brain/store/r2';
@@ -52,6 +53,13 @@ export const workspaceStorageCaps: StorageCaps = {
     return caps.fileMb * MB;
   },
   deleted: async (workspaceId) => (await loadWorkspaceLimits(undefined, workspaceId, readCaps(process.env)))?.status === 'deleting',
+  // People see no meter: staff hear of a brain that gets full (limits/staff-alert.ts), once a month for each cap. A change that found no room
+  // counts for its day: the brain itself can be almost empty, and staff must still hear when it is full.
+  seen: async (workspaceId, { used, max, refused }) => {
+    const window = refused ? 'day' : 'month';
+    await pageStaff(workspaceId, { cap: 'storageMb', used: used.bytes / MB, max: max.bytes / MB, refused }, window);
+    await pageStaff(workspaceId, { cap: 'brainFiles', used: used.files, max: max.files, refused }, window);
+  },
 };
 
 async function limitsOf(workspaceId: string) {

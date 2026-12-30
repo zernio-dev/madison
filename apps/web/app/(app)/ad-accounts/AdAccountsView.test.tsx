@@ -222,7 +222,7 @@ describe('the Ad accounts page', () => {
     cleanup();
     setup = { zernio: 'connected', ads: [ad('google'), ad('meta')] };
     open(false);
-    expect(await screen.findByText('No ad account is connected yet. An owner of the workspace connects them.')).toBeTruthy();
+    expect(await screen.findByText('No ad account is connected yet. The owner of the workspace connects them.')).toBeTruthy();
     expect(screen.queryAllByRole('button')).toEqual([]);
   });
   it.each([
@@ -238,7 +238,7 @@ describe('the Ad accounts page', () => {
     expect(screen.queryByRole('group', { name: 'Google Ads' })).toBeNull();
     cleanup();
     open(false);
-    expect(await screen.findByText(notice(new RegExp(`${text} An owner`)))).toBeTruthy();
+    expect(await screen.findByText(notice(new RegExp(`${text} The owner`)))).toBeTruthy();
     expect(screen.queryByRole('link')).toBeNull();
   });
   it('keeps the accounts in view when only its own details, or Zernio, do not answer', async () => {

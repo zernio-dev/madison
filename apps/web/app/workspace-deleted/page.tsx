@@ -9,7 +9,7 @@ export const metadata = { title: 'Workspace deleted' };
 
 const LATER: Record<string, string> = {
   tomorrow: 'If you log in again tomorrow or later, you get a new, empty workspace when Madison has room for one.',
-  'next-month': 'You used up the free limit of this month, and you can have a new workspace from next month.',
+  'next-month': 'You can have a new, empty workspace from next month.',
   suspended: 'The workspace was suspended, so you get no new free one.',
   'still-there': 'You get no new free workspace.',
 } satisfies Record<Exclude<NewWorkspace, 'now'>, string>;

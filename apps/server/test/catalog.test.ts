@@ -6,6 +6,7 @@ import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statS
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { createApp, type Deps } from '../src/app.ts'
+import { appMessageText } from '../src/app-chats.ts'
 import { ALWAYS_LOADED_CAP, alwaysLoaded } from '../src/always-loaded.ts'
 import {
   checkKnowledgeFile,
@@ -300,7 +301,7 @@ test("file checks: frontmatter, named paths and a product file's sections", () =
 test('GET /catalog needs the bearer; a message keeps its text in the event and reaches Claude with the note', async () => {
   const { root, cleanup } = fixture(FILES)
   try {
-    const events: { type: string; payload: { text: string; note?: string } }[] = []
+    const events: { type: string; payload: { text: string; note?: string; fromApp?: string } }[] = []
     const submitted: { text: string }[] = []
     const store = {
       getSession: () => ({ id: A, status: 'idle' }),
@@ -309,6 +310,7 @@ test('GET /catalog needs the bearer; a message keeps its text in the event and r
       recordMessage: () => {},
       getChainPoint: () => null,
       forgetChainPoint: () => {},
+      startedByPerson: () => false,
     }
     const manager = { submit: (_id: string, message: (typeof submitted)[number]) => submitted.push(message) }
     const app = createApp({
@@ -348,6 +350,11 @@ test('GET /catalog needs the bearer; a message keeps its text in the event and r
     assert.equal((await send('Go on', 3, { note })).status, 202)
     assert.equal(submitted.at(-1)?.text, `${note}\n\nGo on`)
     assert.deepEqual([events[2]!.payload.text, events[2]!.payload.note], ['Go on', note])
+
+    // The tokens of an app stand for nothing, and the event says who sent it.
+    assert.equal((await send(typed, 4, { fromApp: 'Laptop' })).status, 202)
+    assert.equal(submitted.at(-1)?.text, appMessageText('Laptop', typed))
+    assert.deepEqual([events[3]!.payload.text, events[3]!.payload.fromApp], [typed, 'Laptop'])
   } finally {
     cleanup()
   }

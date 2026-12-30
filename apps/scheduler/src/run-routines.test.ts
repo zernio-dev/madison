@@ -885,10 +885,28 @@ describe('an agent that cannot take the run now, as the workspace object in the 
   it('turns off the routine of a person who left, and sends nothing', async () => {
     const send = vi.fn(async () => null);
     store.routines = [routine()];
-    await runWith(busy({ send, isMember: async (email) => email !== 'mia@example.com' }));
+    await runWith(busy({ send, makerNow: async (email) => (email === 'mia@example.com' ? 'gone' : 'may-chat') }));
     expect(send).not.toHaveBeenCalled();
     expect(store.sessions).toEqual([]);
     expect(stored()).toMatchObject({ enabled: false, nextRunAt: null, lastError: expect.stringContaining('runs in your name') });
+  });
+
+  it('turns off the routine and the follow-up of a person who may only view now, and sends nothing', async () => {
+    const send = vi.fn(async () => null);
+    const followup = {
+      kind: 'followup' as const,
+      threadSessionId: THREAD_ID,
+      schedule: { at: NOW.toISOString(), timeZone: 'UTC' } as never,
+    };
+    for (const [one, reason] of [
+      [routine(), ROUTINE_WAITS.makerViews],
+      [routine(followup), ROUTINE_WAITS.makerViewsOnce],
+    ] as const) {
+      store.routines = [one];
+      await runWith(busy({ send, makerNow: async () => 'views' }));
+      expect(stored()).toMatchObject({ enabled: false, nextRunAt: null, lastError: reason });
+    }
+    expect(send).not.toHaveBeenCalled();
   });
 
   it('gives a one-off the same message id at each try, and each run of a repeating routine its own', async () => {

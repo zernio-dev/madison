@@ -109,7 +109,7 @@ runs:
         docker compose exec -T agent claude --version
         # Codex is in the image, at the version of infra/docker/codex.json. Like every program there, others may run it but not read it.
         test "$(docker compose exec -T agent codex --version < /dev/null)" = "codex-cli $(jq -r .version infra/docker/codex.json)"
-        test "$(docker compose exec -T agent stat -c '%U %a' /usr/local/bin/codex < /dev/null)" = "root 711"
+        test "$(docker compose exec -T agent stat -c '%U %a' /usr/local/bin/codex /usr/local/bin/codex-code-mode-host < /dev/null | tr '\n' ' ')" = "root 711 root 711 "
         docker compose exec -T agent test -s /usr/share/doc/codex/LICENSE < /dev/null
         # The Gemini CLI is in the image, at the version of infra/docker/gemini-cli.json. The agent's user may run it, only root may change it.
         test "$(docker compose exec -T -u agent -e HOME=/tmp/gemini-version agent gemini --version < /dev/null)" = "$(jq -r .version infra/docker/gemini-cli.json)"

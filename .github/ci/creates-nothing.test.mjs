@@ -14,7 +14,7 @@ test('no workflow lets a deploy of a Worker create a queue or a bucket', () => {
       .filter((line) => /wrangler (versions )?(deploy|upload)\b/.test(line))
       .map((line) => `${name}: ${line.trim()}`),
   );
-  assert.equal(deploys.length, 3);
+  assert.equal(deploys.length, 4);
   for (const line of deploys) assert.match(line, /wrangler deploy --no-experimental-provision /, line);
   for (const [name, text] of WORKFLOWS)
     assert.doesNotMatch(code(text), /wrangler (queues|r2 bucket) create|experimental-provision[= ]true/, name);

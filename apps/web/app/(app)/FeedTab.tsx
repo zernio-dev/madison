@@ -1,5 +1,6 @@
 'use client';
 
+import { useAccess } from './access';
 import { mediumControlsInRow } from '@/components/ui/button';
 import type { CheckKey, FeedResponse, StreamPage } from '@madison/core/madison';
 import type { MadisonPlatform } from '@madison/core/madison/config';
@@ -57,6 +58,7 @@ export function FeedTab({
   const stream = usePagedList<StreamPage>({ list: 'stream', filters, limit: PER_PAGE, pollEvery: pollWhileReviewing });
   const problems = useOpenProblems();
   const actions = useStreamActions();
+  const { canChat } = useAccess();
   const live = problems.data?.matching ?? [];
   const clearable = clearableIds(stream.data);
   return (
@@ -79,7 +81,9 @@ export function FeedTab({
             />
           </FilterButton>
         </div>
-        <ListActions actions={[clearAllAction({ count: clearable.length, onClear: () => actions.onClearAll(clearable) })]} />
+        {canChat ? (
+          <ListActions actions={[clearAllAction({ count: clearable.length, onClear: () => actions.onClearAll(clearable) })]} />
+        ) : null}
       </div>
       {stream.error ? <ErrorBanner message={stream.error.message} /> : null}
       <div className={live.length > 0 ? LIST_BESIDE_CARD : undefined}>

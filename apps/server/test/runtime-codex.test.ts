@@ -10,7 +10,7 @@ import { codexConfigToml, OPENAI_KEY_ENV } from '../src/runtime/codex-config.ts'
 import { codexInstructions, listSkills, RUNTIME_NOTE } from '../src/runtime/instructions.ts'
 import { CodexRpc } from '../src/runtime/codex-rpc.ts'
 import { codexFromEnv } from '../src/runtime/codex-env.ts'
-import { CodexMapper, CodexServer, codexProcess, isCodexConversation, type CodexProxy } from '../src/runtime/codex.ts'
+import { checkCodexServers, CodexMapper, CodexServer, codexProcess, isCodexConversation, type CodexProxy } from '../src/runtime/codex.ts'
 import type { AgentEvent } from '../src/runtime/types.ts'
 
 const tmp = () => mkdtempSync(join(tmpdir(), 'codex-test-'))
@@ -1349,6 +1349,17 @@ test('the startup check of a Codex install: its MCP servers, and a server that i
   assert.equal(fake.requests.find((r) => r.method === 'thread/start')!.params.ephemeral, true)
   listed = [...listed, { name: 'gmail', runtimeStatus: 'connected' }]
   await assert.rejects(probeCodexConnectors(cfg, server), ConnectorError)
+})
+
+test('the state of an MCP server on Codex has the words that the chat shows', async () => {
+  const states = ['connected', 'authenticationRequired', 'cancelled', 'failed', 'starting', undefined]
+  const { server } = setup((method) => {
+    if (method === 'thread/start') return { thread: { id: 'th-1' }, model: 'gpt-x' }
+    if (method === 'mcpServerStatus/list') return { data: states.map((runtimeStatus) => ({ name: 'zernio', runtimeStatus })) }
+    return {}
+  })
+  const shown = (await checkCodexServers(server, '/company')).map(({ status }) => status)
+  assert.deepEqual(shown, ['connected', 'needs-auth', 'failed', 'failed', 'starting', 'pending'])
 })
 
 test('titles on a Codex install: Codex writes the title, and the Claude CLI is not started', async () => {

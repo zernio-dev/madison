@@ -14,7 +14,7 @@ const PEOPLE = {
     { userId: 'u1', name: 'Olga Owner', email: 'olga@a.example', role: 'owner' },
     { userId: 'u2', name: 'Max Member', email: 'max@a.example', role: 'member' },
   ],
-  invites: [{ id: 'hash-1', email: 'new@a.example', expiresAt: '2026-12-08T10:00:00Z' }],
+  invites: [{ id: 'hash-1', email: 'new@a.example', expiresAt: '2026-12-08T10:00:00Z', role: 'viewer' }],
 };
 const LINK = `https://madison.example/?invite=${'T'.repeat(43)}`;
 
@@ -27,6 +27,7 @@ function serve(you: 'owner' | 'member', ways?: Record<string, string[]>) {
       const method = init?.method ?? 'GET';
       calls.push({ method, url, body: init?.body ? JSON.parse(String(init.body)) : undefined });
       if (method === 'POST') return Response.json({ invite: { id: 'hash-2', email: 'ana@a.example' }, link: LINK }, { status: 201 });
+      if (method === 'PATCH') return Response.json({});
       if (method === 'DELETE') return Response.json({});
       if (method === 'PUT') return Response.json({ membersChooseModel: (membersChooseModel = JSON.parse(String(init!.body)).on) });
       const members = PEOPLE.members.map((member) => (ways ? { ...member, signedInWith: ways[member.userId] } : member));
@@ -97,7 +98,7 @@ describe('the Members panel', () => {
     await userEvent.type(screen.getByRole('textbox', { name: 'Email address to invite' }), 'ana@a.example');
     await userEvent.click(screen.getByRole('button', { name: 'Invite' }));
     expect(((await screen.findByRole('textbox', { name: 'Invite link' })) as HTMLInputElement).value).toBe(LINK);
-    expect(calls).toContainEqual({ method: 'POST', url: '/api/workspace/invites', body: { email: 'ana@a.example' } });
+    expect(calls).toContainEqual({ method: 'POST', url: '/api/workspace/invites', body: { email: 'ana@a.example', level: 'approve' } });
 
     await userEvent.click(screen.getByRole('button', { name: 'Cancel invite' }));
     await userEvent.click(screen.getByRole('button', { name: 'Remove max@a.example' }));
@@ -107,6 +108,34 @@ describe('the Members panel', () => {
         '/api/workspace/members/u2',
       ]),
     );
+  });
+
+  it('lets an owner choose what each teammate may do, and shows a member the levels with nothing to press', async () => {
+    vi.stubGlobal(
+      'ResizeObserver',
+      class {
+        observe() {}
+        unobserve() {}
+        disconnect() {}
+      },
+    );
+    Element.prototype.scrollIntoView ??= () => {};
+    Element.prototype.hasPointerCapture ??= () => false;
+    serve('owner');
+    show();
+    const level = await screen.findByRole('combobox', { name: 'Access level of max@a.example' });
+    expect(level.textContent).toBe('Chat');
+    expect(screen.queryByRole('combobox', { name: 'Access level of olga@a.example' })).toBeNull();
+    level.focus();
+    await userEvent.keyboard('{Enter}');
+    expect((await screen.findAllByRole('option')).map((option) => option.textContent)).toEqual(['View', 'Chat', 'Chat and approve']);
+    await userEvent.click(screen.getByRole('option', { name: 'View' }));
+    await waitFor(() => expect(calls).toContainEqual({ method: 'PATCH', url: '/api/workspace/members/u2', body: { level: 'view' } }));
+    cleanup();
+    serve('member');
+    show();
+    expect(await screen.findByText('Chat')).toBeTruthy();
+    expect(screen.queryByRole('combobox')).toBeNull();
   });
 
   it.each([

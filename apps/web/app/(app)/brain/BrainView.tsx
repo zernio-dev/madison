@@ -1,5 +1,6 @@
 'use client';
 
+import { useAccess } from '../access';
 import { useMemo, useState } from 'react';
 import dynamic from 'next/dynamic';
 import { useQuery } from '@tanstack/react-query';
@@ -38,7 +39,7 @@ import { formatBytes, KIND_OPTIONS } from './brain-look';
 import { BrainSheet } from './BrainSheet';
 import { BrainTransfer } from './BrainTransfer';
 import { BrainWaiting } from './BrainWaiting';
-import { ImportCallout, StorageCallout, StorageView, useBrainStorage } from './StorageView';
+import { ImportCallout, StorageView, useBrainStorage } from './StorageView';
 
 const BrainCanvas = dynamic(() => import('./BrainCanvas').then((module) => module.BrainCanvas), {
   ssr: false,
@@ -73,7 +74,7 @@ const VIEWS: Array<{ value: View; label: string }> = [
   { value: 'assets', label: 'Assets' },
 ];
 const FILES_VIEW: { value: View; label: string } = { value: 'files', label: 'Files' };
-const STORAGE_VIEW: { value: View; label: string } = { value: 'storage', label: 'Storage' };
+const STORAGE_VIEW: { value: View; label: string } = { value: 'storage', label: 'Largest files' };
 
 const HIGHLIGHTS: Array<{ value: Highlight; label: string; icon: typeof Clock; count: (stats: BrainStats) => number; none: string }> = [
   { value: 'stale', label: 'Stale', icon: Clock, count: (stats) => stats.stale, none: 'Nothing is stale' },
@@ -82,30 +83,36 @@ const HIGHLIGHTS: Array<{ value: Highlight; label: string; icon: typeof Clock; c
   { value: 'broken', label: 'Broken links', icon: Link2Off, count: (stats) => stats.broken, none: 'No broken links' },
 ];
 
-/** The files every session loads against their cap, the one figure that can block Madison, beside the map's size. */
+/** The size of the files that every session loads, beside the map's size. A self-hosted Madison shows it against its cap; the cloud and the demo show no cap. */
 function Summary({ stats }: { stats: BrainStats }) {
   const { bytes, cap, nearCap } = stats.alwaysLoaded;
-  const share = cap > 0 ? Math.min(bytes / cap, 1) : 0;
+  const share = cap ? Math.min(bytes / cap, 1) : 0;
   return (
     <div className="flex items-center gap-4 pb-2 text-xs text-muted-foreground tabular-nums">
       <span>{stats.files} files</span>
       <span>{stats.leftOut ? '–' : stats.links} links</span>
       <span className="flex items-center gap-2">
         Always loaded
-        <span
-          role="meter"
-          aria-label="Always loaded, against the cap"
-          aria-valuemin={0}
-          aria-valuemax={cap}
-          aria-valuenow={bytes}
-          className="h-1 w-16 overflow-hidden rounded-full bg-muted"
-        >
-          <span className={cn('block h-full', nearCap ? 'bg-warning' : 'bg-foreground')} style={{ width: `${share * 100}%` }} />
-        </span>
-        <span className="text-foreground">
-          {nearCap ? <WarningMark /> : null}
-          {formatBytes(bytes)} of {formatBytes(cap)}
-        </span>
+        {cap === undefined ? (
+          <span className="text-foreground">{formatBytes(bytes)}</span>
+        ) : (
+          <>
+            <span
+              role="meter"
+              aria-label="Always loaded, against the cap"
+              aria-valuemin={0}
+              aria-valuemax={cap}
+              aria-valuenow={bytes}
+              className="h-1 w-16 overflow-hidden rounded-full bg-muted"
+            >
+              <span className={cn('block h-full', nearCap ? 'bg-warning' : 'bg-foreground')} style={{ width: `${share * 100}%` }} />
+            </span>
+            <span className="text-foreground">
+              {nearCap ? <WarningMark /> : null}
+              {formatBytes(bytes)} of {formatBytes(cap)}
+            </span>
+          </>
+        )}
       </span>
     </div>
   );
@@ -169,7 +176,7 @@ function Toolbar({
 }
 
 /** Madison's knowledge base as a map of its texts (jobs, skills, what every session loads and what it knows, with what needs a person), and its assets as a grid of previews. */
-/** `cloud`: the brain is the workspace's R2 store, not madison-agentd's folder (a hosted Madison). It has a limit, and the Storage view. */
+/** `cloud`: the brain is the workspace's R2 store, not madison-agentd's folder (a hosted Madison). It has the Largest files view. */
 export function BrainView({
   demo = false,
   transfer = false,
@@ -201,9 +208,9 @@ export function BrainView({
     // No folder is the answer, not a failure. A blip is tried again, so that it does not hide the tab.
     retry: (count, error) => !(error instanceof NoCompanyFolderError) && count < 2,
   });
-  const limited = cloud && !demo;
-  const storage = useBrainStorage({ enabled: limited });
-  const [view, setView] = useState<View>(limited && openStorage ? 'storage' : 'map');
+  const stored = cloud && !demo;
+  const storage = useBrainStorage({ enabled: stored });
+  const [view, setView] = useState<View>(stored && openStorage ? 'storage' : 'map');
   const [kinds, setKinds] = useState<KnownKind[]>([]);
   const [search, setSearch] = useState('');
   const [highlights, setHighlights] = useState<Highlight[]>([]);
@@ -212,6 +219,7 @@ export function BrainView({
   /** The file that the map marks: the one in the panel, or for an asset, which the map does not have, the one that led to it. */
   const [marked, setMarked] = useState<string | null>(null);
   const askMadison = useAskMadison();
+  const { canChat } = useAccess();
 
   const full = useMemo(() => (brain.data ? buildBrainMap({ brain: brain.data, now: new Date() }) : null), [brain.data]);
   const texts = useMemo(() => (full ? textMapOf(full) : null), [full]);
@@ -249,15 +257,14 @@ export function BrainView({
       ) : null}
       {demo ? null : <BrainWaiting starter={brain.data?.starter === true} mayBuild={mayBuild} />}
       {brain.isPending ? <Skeleton className="h-20 w-full" /> : null}
-      {storage.data && view !== 'storage' ? <StorageCallout storage={storage.data} onOpen={() => setView('storage')} /> : null}
       {storage.data?.importing.map((importing) => (
         <ImportCallout key={importing.id} importing={importing} />
       ))}
-      {stats || files.data || limited ? (
+      {stats || files.data || stored ? (
         <div className="flex flex-wrap items-end justify-between gap-x-4 border-b border-border">
           <SubNav
             aria-label="Brain views"
-            items={[...VIEWS, ...(files.data ? [FILES_VIEW] : []), ...(limited ? [STORAGE_VIEW] : [])]}
+            items={[...VIEWS, ...(files.data ? [FILES_VIEW] : []), ...(stored ? [STORAGE_VIEW] : [])]}
             value={view}
             onChange={setView}
             rule={false}
@@ -265,7 +272,7 @@ export function BrainView({
           <div className="flex flex-wrap items-end gap-x-4">
             {stats ? <Summary stats={stats} /> : null}
             {/* The company part is still the example or missing: the company-brain skill writes it, from the chat. */}
-            {brain.data?.starter ? (
+            {brain.data?.starter && canChat ? (
               <div className="pb-2">
                 <Button size="sm" onClick={() => askMadison(buildBrainAsk())}>
                   <Sparkles aria-hidden /> Build my brain
@@ -306,9 +313,13 @@ export function BrainView({
               texts={!demo}
               selected={selected}
               onSelect={jumpTo}
-              onAsk={(node) => {
-                if (node.ref) askMadison(brainNodeAsk({ title: node.title, ref: node.ref }));
-              }}
+              onAsk={
+                canChat
+                  ? (node) => {
+                      if (node.ref) askMadison(brainNodeAsk({ title: node.title, ref: node.ref }));
+                    }
+                  : null
+              }
             />
           )}
         </>

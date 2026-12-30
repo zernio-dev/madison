@@ -139,13 +139,24 @@ export const ROUTINE_WAITS = {
   missed: 'it did not run at its time',
   makerGone: 'the person who made this routine is no longer in the workspace; make a new one to go on',
   makerLeft: 'the person who made this routine has left; change its prompt or schedule and turn it on, and it runs in your name',
-  limit: 'the workspace reached a limit of its use; Madison tries again in an hour',
+  makerViewsOnce: 'the person who made this routine can only view this workspace now; make a new one to go on',
+  makerViews:
+    'the person who made this routine can only view this workspace now; change its prompt or schedule and turn it on, and it runs in your name',
+  limit: 'Madison is paused for this workspace because of unusually high use; she tries again in an hour',
   noModel: 'the model of this routine is not connected; connect it in Settings',
 } as const;
 /** Why a follow-up that never ran was turned off: its chat still shows it, so that a person can run or delete it. */
-export const FOLLOWUP_MISSED: readonly string[] = [ROUTINE_WAITS.missed, ROUTINE_WAITS.makerGone];
-/** Whether a routine is off because its person left: no reason any more once another person takes it over. */
-export const isMakerGone = (error: string | null): boolean => error === ROUTINE_WAITS.makerLeft || error === ROUTINE_WAITS.makerGone;
+export const FOLLOWUP_MISSED: readonly string[] = [ROUTINE_WAITS.missed, ROUTINE_WAITS.makerGone, ROUTINE_WAITS.makerViewsOnce];
+const MAKER_GONE: readonly (string | null)[] = [
+  ROUTINE_WAITS.makerLeft,
+  ROUTINE_WAITS.makerGone,
+  ROUTINE_WAITS.makerViews,
+  ROUTINE_WAITS.makerViewsOnce,
+];
+/** Whether a routine is off because its person left or may not chat any more: no reason any more once another person takes it over. */
+export const isMakerGone = (error: string | null): boolean => MAKER_GONE.includes(error);
+/** The words of an older Madison for `limit`: the stored routines keep them. */
+const OLD_LIMIT = 'the workspace reached a limit of its use; Madison tries again in an hour';
 const OWN_ROUTINE_TEXTS: ReadonlySet<string> = new Set(Object.values(ROUTINE_WAITS));
 
 /**
@@ -174,7 +185,7 @@ export function storedRoutineError({
 }
 
 export const routineErrorText = (stored: string): string =>
-  OWN_ROUTINE_TEXTS.has(stored) ? stored : storedErrorText(stored, 'the run did not start');
+  stored === OLD_LIMIT ? ROUTINE_WAITS.limit : OWN_ROUTINE_TEXTS.has(stored) ? stored : storedErrorText(stored, 'the run did not start');
 
 type Row = Record<string, unknown>;
 const isRow = (value: unknown): value is Row => typeof value === 'object' && value !== null && !Array.isArray(value);

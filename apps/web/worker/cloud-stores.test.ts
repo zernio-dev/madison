@@ -6,7 +6,8 @@ import { R2BrainStore } from '@madison/core/madison/brain/store/r2';
 import { FakeR2 } from '@madison/core/madison/brain/store/__tests__/fake-r2';
 import { workspaceBrainStore, workspaceStores } from '@madison/core/madison/workspace-exit/stores';
 
-const h = vi.hoisted(() => ({ loadWorkspaceLimits: vi.fn() }));
+const h = vi.hoisted(() => ({ loadWorkspaceLimits: vi.fn(), pageStaff: vi.fn() }));
+vi.mock('@madison/core/limits/page-staff', () => ({ pageStaff: h.pageStaff }));
 vi.mock('@madison/core/limits/pg', () => ({ loadWorkspaceLimits: h.loadWorkspaceLimits }));
 
 import { setCloudSweepQueue } from '@madison/core/madison/services/sweep-queue';
@@ -93,6 +94,19 @@ describe('the stores of the export and the delete of a workspace', () => {
 });
 
 describe('workspaceStorageCaps', () => {
+  it('tells staff how full the brain is, in MB and in files', async () => {
+    const MB = 1024 * 1024;
+    await workspaceStorageCaps.seen!('w1', { used: { bytes: 30 * MB, files: 7 }, max: { bytes: 50 * MB, files: 100 } });
+    expect(h.pageStaff.mock.calls).toEqual([
+      ['w1', { cap: 'storageMb', used: 30, max: 50 }, 'month'],
+      ['w1', { cap: 'brainFiles', used: 7, max: 100 }, 'month'],
+    ]);
+    // A change that found no room must not take the alert of the month from a brain that is full later.
+    h.pageStaff.mockClear();
+    await workspaceStorageCaps.seen!('w1', { used: { bytes: 60 * MB, files: 7 }, max: { bytes: 50 * MB, files: 100 }, refused: true });
+    expect(h.pageStaff.mock.calls.map(([, , window]) => window)).toEqual(['day', 'day']);
+  });
+
   it("gives the workspace's own caps in bytes, and fails closed with no row", async () => {
     h.loadWorkspaceLimits.mockResolvedValue({ status: 'active', caps: { storageMb: 50, fileMb: 2 }, overrides: {} });
     expect(await workspaceStorageCaps.maxBytes('w1')).toBe(50 * 1024 * 1024);
@@ -108,7 +122,7 @@ describe('workspaceStorageCaps', () => {
     const bucket = new FakeR2();
     bucket.seed('ws/w1/brain/knowledge/a.md', 'a');
     const store = new R2BrainStore({ bucket, workspaceId: 'w1', caps: workspaceStorageCaps });
-    expect(await store.storage()).toMatchObject({ files: 1, maxBytes: 50 * 1024 * 1024 });
+    expect(await store.storage()).toMatchObject({ largest: [{ path: 'knowledge/a.md' }] });
     const etag = (await store.list()).get('knowledge/a.md')!.etag;
     const change = { author: 'a@example.org', subject: 'x', source: 'chat' as const };
     const added = {

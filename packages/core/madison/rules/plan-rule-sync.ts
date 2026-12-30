@@ -1,3 +1,5 @@
+import { createHash } from 'node:crypto';
+
 import type { RuleIds } from '../repositories/own-rules.repository';
 import { checkOf, makesNow, type MadisonRuleDefinition } from './definitions';
 
@@ -24,7 +26,7 @@ export type RuleSyncStep =
   | { kind: 'update'; ruleId: string; from: string; name: string; changes: RuleChanges }
   | { kind: 'disable'; ruleId: string; name: string };
 
-export const canonical = (value: unknown): unknown => {
+const canonical = (value: unknown): unknown => {
   if (Array.isArray(value)) return value.map(canonical);
   if (value && typeof value === 'object')
     return Object.fromEntries(
@@ -99,3 +101,10 @@ export function planRuleSync({
   }
   return steps;
 }
+
+/** One version of a rule, its name included, in a few characters. */
+export const markOf = (rule: Parameters<typeof comparable>[0] & { name: string }): string =>
+  createHash('sha256')
+    .update(JSON.stringify(canonical({ ...comparable(rule), name: rule.name })))
+    .digest('hex')
+    .slice(0, 20);

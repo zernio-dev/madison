@@ -66,6 +66,9 @@ function fakeObject() {
     adChanges: vi.fn(),
     decideAdChange: vi.fn(),
     adChangeResults: vi.fn(),
+    prepareAdChanges: vi.fn(),
+    startAdChanges: vi.fn(),
+    stopAdChanges: vi.fn(),
     stagedBrain: vi.fn(),
     stagedBrainDecided: vi.fn(),
     brainRun: vi.fn(),
@@ -140,6 +143,12 @@ describe('the chat backend', () => {
     const held = { sessionId: SESSION, messageId: 'm2', text: 'Hi', images: [], onWorkspaceModel: true, userEmail: 'mia@example.com' };
     await inW1(() => agentBackend().sendMessage(held));
     expect(fake.object.sendMessage).toHaveBeenLastCalledWith('w1', expect.objectContaining({ messageId: 'm2', onWorkspaceModel: true }));
+  });
+
+  it('takes no message of an app: the agent there has no limits for one', async () => {
+    const message = { sessionId: SESSION, messageId: 'm1', text: 'Hi', images: [], userEmail: 'mia@example.com', fromApp: 'Laptop' };
+    await expect(inW1(() => agentBackend().sendMessage(message))).rejects.toThrow('self-hosted');
+    expect(fake.object.sendMessage).not.toHaveBeenCalled();
   });
 
   it("gives the object's refusals their status", async () => {
@@ -350,13 +359,42 @@ describe('the chat backend', () => {
   });
 
   it('reads the results of confirms from the object, and none from an object of before or of now that fails', async () => {
-    const confirms = [{ chatId: SESSION, changeId: 'a'.repeat(24), jobId: 'job_1' }];
+    const confirms = [{ chatId: SESSION, changeId: 'a'.repeat(24), jobId: 'job_1', batchId: null }];
     const read = () => inW1(() => agentBackend().adChangeResults({ confirms }));
     fake.object.adChangeResults.mockResolvedValue({ results: [{ changeId: 'a'.repeat(24), state: 'failed', reason: 'It failed.' }] });
     expect(await read()).toEqual([{ changeId: 'a'.repeat(24), state: 'failed', reason: 'It failed.' }]);
     expect(fake.object.adChangeResults).toHaveBeenCalledWith('w1', confirms);
     fake.object.adChangeResults.mockRejectedValue(new TypeError('The RPC receiver does not implement the method "adChangeResults".'));
     expect(await read()).toEqual([]);
+  });
+
+  it('prepares, starts and stops changes that were confirmed together in the object; one of before takes them one by one', async () => {
+    const changes = [{ changeId: 'a'.repeat(24), seen: 'v1' }];
+    const prepare = () =>
+      inW1(() =>
+        agentBackend().prepareAdChanges({ sessionId: SESSION, changes, userEmail: 'mia@example.com', userId: 'user-1', owner: true }),
+      );
+    fake.object.prepareAdChanges.mockResolvedValue({ prepared: { oneByOne: false, batchId: 'b1', accepted: [], refused: [] } });
+    expect(await prepare()).toEqual({ batchId: 'b1', accepted: [], refused: [] });
+    expect(fake.object.prepareAdChanges).toHaveBeenCalledWith('w1', { chatId: SESSION, userId: 'user-1', owner: true, changes });
+    fake.object.prepareAdChanges.mockResolvedValue({ prepared: { oneByOne: true } });
+    expect(await prepare()).toBeNull();
+    // A refusal of the whole click is one of each change.
+    const refusal = { status: 403, body: { error: 'This workspace is suspended.' } };
+    fake.object.prepareAdChanges.mockResolvedValue({ refusal });
+    expect(await prepare()).toEqual({ batchId: '', accepted: [], refused: [{ changeId: 'a'.repeat(24), ...refusal }] });
+    fake.object.prepareAdChanges.mockRejectedValue(new TypeError('The RPC receiver does not implement the method "prepareAdChanges".'));
+    expect(await prepare()).toBeNull();
+    fake.object.prepareAdChanges.mockRejectedValue(new Error('Network connection lost.'));
+    await expect(prepare()).rejects.toThrow('Network connection lost.');
+
+    fake.object.startAdChanges.mockResolvedValue(true);
+    await inW1(() => agentBackend().startAdChanges({ batchId: 'b1' }));
+    expect(fake.object.startAdChanges).toHaveBeenCalledWith('w1', 'b1');
+    const confirms = [{ chatId: SESSION, changeId: 'a'.repeat(24), batchId: 'b1' }];
+    fake.object.stopAdChanges.mockResolvedValue(['a'.repeat(24)]);
+    expect(await inW1(() => agentBackend().stopAdChanges({ confirms }))).toEqual(['a'.repeat(24)]);
+    expect(fake.object.stopAdChanges).toHaveBeenCalledWith('w1', confirms);
   });
 
   it('takes the note of the app with a message, and no empty one', async () => {

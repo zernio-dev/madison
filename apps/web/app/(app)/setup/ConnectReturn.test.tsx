@@ -129,7 +129,7 @@ describe('coming back from the login of an ad platform', () => {
   });
 
   it.each([
-    ['an owner', 'allow', true, ['Allow changes']],
+    ['the owner', 'allow', true, ['Allow changes']],
     ['a person who is a member now', undefined, false, ['Contact support']],
   ])('refused by rights: %s gets the way that they can go', async (_name, zernioPage, canChange, ways) => {
     logins = [() => Response.json({ platform: 'google', status: 'failed', message: 'What to do.', zernioPage })];

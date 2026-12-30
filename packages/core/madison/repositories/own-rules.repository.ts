@@ -39,6 +39,19 @@ export async function anotherWorkspaceHasRule(
   return rows.length > 0;
 }
 
+/** Whether another workspace knows this rule as its own. `staff`: as above. */
+export async function anotherWorkspaceKnowsRule(
+  staff: Pick<MadisonDb, 'select'>,
+  { workspaceId, customerId, ruleId }: Account & { ruleId: string },
+): Promise<boolean> {
+  const rows = await staff
+    .select({ customerId: t.customerId })
+    .from(t)
+    .where(and(ne(t.workspaceId, workspaceId), eq(t.customerId, customerId), sql`jsonb_exists(${t.ruleChecks}, ${ruleId})`))
+    .limit(1);
+  return rows.length > 0;
+}
+
 /** The ids of Madison's own rules on the account; null before the account's rules were adopted. */
 export async function findOwnRuleIds(db: MadisonDb, { workspaceId, customerId }: Account): Promise<RuleIds | null> {
   const [row] = await db
@@ -72,10 +85,14 @@ export async function ownRulesSince(db: MadisonDb, { workspaceId, customerId }: 
   return row?.since ?? null;
 }
 
+/** In place of an id that Madison never knew: a person deleted the alert, so it counts as made. */
+export const deletedId = (check: string) => `${DELETED}${check}`;
+const DELETED = 'deleted:';
+
 /** The ids of Madison's own rules on every ad account that the workspace ever had here. */
 export async function findAllOwnRuleIds(db: MadisonDb, workspaceId: string): Promise<string[]> {
   const rows = await db.select({ ruleChecks: t.ruleChecks }).from(t).where(eq(t.workspaceId, workspaceId));
-  return rows.flatMap(({ ruleChecks }) => Object.keys(ruleChecks));
+  return rows.flatMap(({ ruleChecks }) => Object.keys(ruleChecks).filter((id) => !id.startsWith(DELETED)));
 }
 
 /** Stores the adopted rules. An account is adopted once: a second adoption at the same time changes nothing. */

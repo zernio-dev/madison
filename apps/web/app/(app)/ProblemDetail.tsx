@@ -1,5 +1,6 @@
 'use client';
 
+import { useAccess } from './access';
 import { withLocalMoments } from '@madison/core/limits/retry-time';
 import type { ReactNode } from 'react';
 import { Activity, MessageSquareText, RefreshCw, Undo2 } from '@/components/ui/icons';
@@ -82,6 +83,7 @@ export function ProblemDetail({ problem, checkLabel }: { problem: Problem; check
   const verdict = ruledOut(problem);
   const comparison = comparisonOf(problem);
   const askMadison = useAskMadison();
+  const { canChat } = useAccess();
   const request = problem.reviewRequest ?? null;
   const signalReview = useSignalReview({ findingId: problem.id, request });
   const clearing = useClearSignal();
@@ -98,7 +100,7 @@ export function ProblemDetail({ problem, checkLabel }: { problem: Problem; check
           {request?.status === 'done' && request.finishedAt && !signalReview.reviewing ? (
             <span className="text-xs text-muted-foreground">Reviewed {moment(request.finishedAt, problem.platform)}</span>
           ) : null}
-          {problem.state !== 'resolved' ? (
+          {canChat && problem.state !== 'resolved' ? (
             <Button
               size="sm"
               variant="outline"
@@ -110,10 +112,12 @@ export function ProblemDetail({ problem, checkLabel }: { problem: Problem; check
               {signalReview.reviewing ? 'Reviewing...' : 'Review'}
             </Button>
           ) : null}
-          <Button size="sm" variant="outline" onClick={() => askMadison(problemAsk(problem))}>
-            <MessageSquareText className="h-3.5 w-3.5" aria-hidden /> Ask Madison
-          </Button>
-          {problem.state !== 'resolved' ? (
+          {canChat ? (
+            <Button size="sm" variant="outline" onClick={() => askMadison(problemAsk(problem))}>
+              <MessageSquareText className="h-3.5 w-3.5" aria-hidden /> Ask Madison
+            </Button>
+          ) : null}
+          {canChat && problem.state !== 'resolved' ? (
             <Button
               size="sm"
               variant="outline"

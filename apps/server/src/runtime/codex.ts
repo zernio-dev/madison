@@ -948,11 +948,17 @@ export function codexProcess(server: CodexServer, opts: CodexThreadOptions): Age
   }
 }
 
+/** Codex's words for a server that does not work, in the words of Claude Code, which the chat shows as a problem. */
+const MCP_STATUS = new Map([
+  ['authenticationRequired', 'needs-auth'],
+  ['cancelled', 'failed'],
+])
+
 async function mcpStatus(rpc: CodexRpc, threadId: string): Promise<{ name: string; status: string }[]> {
   const r = await rpc.request('mcpServerStatus/list', { threadId, detail: 'toolsAndAuthOnly' })
   return (Array.isArray(r?.data) ? r.data : []).map((s: any) => ({
     name: String(s?.name ?? ''),
-    status: s?.runtimeStatus === 'connected' ? 'connected' : String(s?.runtimeStatus ?? 'pending'),
+    status: MCP_STATUS.get(s?.runtimeStatus) ?? String(s?.runtimeStatus ?? 'pending'),
   }))
 }
 

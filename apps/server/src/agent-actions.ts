@@ -27,6 +27,7 @@ import {
   storableJson,
   UNATTENDED_MARK,
 } from '@madison/chat-tools'
+import { APP_CHATS_NO_WEB, appChatRefusal, isAppChat } from './app-chats.ts'
 import { CHART_SERVER } from './charts.ts'
 import type { CallbackTarget } from './config.ts'
 import type { Store } from './store.ts'
@@ -57,8 +58,9 @@ export function isUnattendedTurn(store: Store, sessionId: string): boolean {
   return typeof text === 'string' && text.includes(UNATTENDED_MARK)
 }
 
-/** Why the turn of the agent does not open pages of `host` (a scheduled run: routine-sites.ts); null when it may. `from`: as in siteRefusal. */
+/** Why the turn of the agent does not open pages of `host` (a scheduled run: routine-sites.ts; a chat that an app wrote in: none at all); null when it may. `from`: as in siteRefusal. */
 export function siteRefusalOf(store: Store, sessionId: string, host: string, from?: string): string | null {
+  if (isAppChat(store, sessionId)) return APP_CHATS_NO_WEB
   const text = store.lastEvent(sessionId, 'user.message')?.payload.text
   return siteRefusal(typeof text === 'string' ? sitesOfRun(text) : null, host, from)
 }
@@ -67,7 +69,8 @@ export function siteRefusalOf(store: Store, sessionId: string, host: string, fro
  * PreToolUse decision for a routine or alert write in a chat. Chats run in bypassPermissions, so without this a write
  * would run unasked; `ask` sends it to canUseTool, which shows staff an Allow / Deny card (agent.ts). The writes change
  * what every staff member sees, and a routine's prompt runs later with nobody watching, so a person approves each one.
- * In a scheduled run nobody would answer the card, so the write is denied there instead.
+ * In a scheduled run nobody would answer the card, so the write is denied there instead. A chat that an app wrote in starts no chat and
+ * writes no routine (app-chats.ts).
  */
 export function writeHookDecision(
   store: Store,
@@ -84,6 +87,8 @@ export function writeHookDecision(
       reason: `${name} is not available in a scheduled routine run: nobody is watching to confirm it. Say in the summary what you would change, and staff can ask for it in a chat.`,
     }
   }
+  const refused = appChatRefusal(store, sessionId, name)
+  if (refused) return { decision: 'deny', reason: refused }
   // The card shows the input as the model wrote it; the tool posts it after its shape's parse. The web app runs the
   // write only if the two are the same (the approval's input hash), so input the parse would change gets no card.
   if (input !== undefined && (AGENT_WRITE_TOOL_NAMES as readonly string[]).includes(name)) {
@@ -126,6 +131,11 @@ export async function runAgentAction(
     return fail(
       `${name} is not available in a scheduled routine run: nobody is watching to confirm it. Say in the summary what you would change, and staff can ask for it in a chat.`,
     )
+  }
+  const refused = appChatRefusal(ctx.store, ctx.sessionId, name)
+  if (refused) {
+    ctx.log?.(`agent-action: session ${ctx.sessionId} ${name} refused: a chat that an app wrote in`)
+    return fail(refused)
   }
   if (!ctx.target) {
     ctx.log?.(`agent-action: session ${ctx.sessionId} ${name} refused: no app configured`)

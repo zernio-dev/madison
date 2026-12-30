@@ -1,5 +1,6 @@
 'use client';
 
+import { useAccess } from './access';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import {
   ChevronDown,
@@ -247,6 +248,7 @@ function MadisonRead({ item, campaign, numbers }: { item: ReportItem; campaign: 
 /** Said where her write-up would be while she writes it, so the report does not look like one she had nothing to say on. */
 function NoRead({ entry, timeZone }: { entry: ReportEntry; timeZone: string }) {
   const askMadison = useAskMadison();
+  const { canChat } = useAccess();
   return (
     <section
       aria-label="From Madison"
@@ -259,9 +261,11 @@ function NoRead({ entry, timeZone }: { entry: ReportEntry; timeZone: string }) {
         </p>
         <p className="text-sm text-muted-foreground">Madison is still writing about this report.</p>
       </div>
-      <Button size="sm" variant="outline" onClick={() => askMadison(reportAsk({ entry, timeZone }))}>
-        <MessageSquareText className="h-3.5 w-3.5" aria-hidden /> Ask Madison
-      </Button>
+      {canChat ? (
+        <Button size="sm" variant="outline" onClick={() => askMadison(reportAsk({ entry, timeZone }))}>
+          <MessageSquareText className="h-3.5 w-3.5" aria-hidden /> Ask Madison
+        </Button>
+      ) : null}
     </section>
   );
 }

@@ -1,5 +1,6 @@
 import { ApiError } from '../../api/errors';
-import { isMemberEmail, type MembersDb } from '../members/members';
+import { hasRight } from '../members/levels';
+import { type MembersDb, roleOfEmail } from '../members/members';
 import { findChatSession } from '../repositories/chat.repository';
 import type { MadisonDb } from '../types';
 import { AGENT_ACTION_WRITES, type AgentActionCaller, type AgentActionTool } from './contract';
@@ -34,8 +35,11 @@ export async function runCloudAction(
     return { ok: false, message: 'A person must allow this change on its card first.' };
   const chat = await findChatSession(db, { workspaceId, sessionId: chatId });
   if (!chat) return { ok: false, message: 'This chat was deleted.' };
-  if (!(await isMemberEmail(db, workspaceId, staffEmail)))
-    return { ok: false, message: 'The person who asked is no longer in this workspace. Someone who is can ask again.' };
+  const role = await roleOfEmail(db, workspaceId, staffEmail);
+  if (!role) return { ok: false, message: 'The person who asked is no longer in this workspace. Someone who is can ask again.' };
+  // Also for a read: the turn acts for this person, and they may ask Madison nothing now.
+  if (!hasRight(role, 'chat'))
+    return { ok: false, message: 'The person who asked can only view this workspace now. Someone who may chat can ask again.' };
   try {
     const result = await runAgentAction({
       caller: { workspaceId, sessionId: chatId, staffEmail, ownerEmail: chat.userEmail, ...(approvedBy ? { approvedBy } : {}), ...launch },

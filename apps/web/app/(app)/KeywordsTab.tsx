@@ -1,5 +1,6 @@
 'use client';
 
+import { useAccess } from './access';
 import { withLocalMoments } from '@madison/core/limits/retry-time';
 import type { ReactNode } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
@@ -103,7 +104,7 @@ const money = (value: number | null, currency: string) => (value === null ? '–
 const shortSource = (matchSource: string | null) => (matchSource ? matchSourceLabel(matchSource).replace('your keywords', 'Keyword') : '–');
 
 /** Where Madison's review of the audit stands, and the button to ask for one: no badge, one line and one button. */
-function ReviewControl({ audit, pending, onReview }: { audit: KeywordAuditSummary; pending: boolean; onReview: () => void }) {
+function ReviewControl({ audit, pending, onReview }: { audit: KeywordAuditSummary; pending: boolean; onReview: (() => void) | null }) {
   const moment = useMoment();
   if (audit.state === 'waiting' || pending) {
     return (
@@ -128,9 +129,11 @@ function ReviewControl({ audit, pending, onReview }: { audit: KeywordAuditSummar
   return (
     <div className="flex items-center gap-3">
       {status[audit.state]}
-      <Button variant="outline" size="sm" onClick={onReview}>
-        {label[audit.state]}
-      </Button>
+      {onReview ? (
+        <Button variant="outline" size="sm" onClick={onReview}>
+          {label[audit.state]}
+        </Button>
+      ) : null}
     </div>
   );
 }
@@ -253,7 +256,8 @@ function itemColumns({
   currency: string;
   checkLabels: Map<string, string>;
   campaignPicked: boolean;
-  onAsk: (item: KeywordAuditItem) => void;
+  /** Null for a person who only views. */
+  onAsk: ((item: KeywordAuditItem) => void) | null;
 }): DataTableColumn<KeywordAuditItem>[] {
   const text: DataTableColumn<KeywordAuditItem> = {
     id: 'text',
@@ -371,7 +375,7 @@ function itemColumns({
     hideBelow: 'md',
     cell: (row) => <IntentBadge intent={row.intent} />,
   };
-  const ask: DataTableColumn<KeywordAuditItem> = {
+  const ask: DataTableColumn<KeywordAuditItem> | null = onAsk && {
     id: 'ask',
     header: '',
     interactive: true,
@@ -382,7 +386,7 @@ function itemColumns({
       </Button>
     ),
   };
-  return [text, ...(campaignPicked ? [] : [campaign]), ...how, ...numbers, signals, intent, verdictColumn, ask];
+  return [text, ...(campaignPicked ? [] : [campaign]), ...how, ...numbers, signals, intent, verdictColumn, ...(ask ? [ask] : [])];
 }
 
 function mobileDetail({ item, currency }: { item: KeywordAuditItem; currency: string }): string {
@@ -433,6 +437,7 @@ export function KeywordsTab({
   onOpenCampaign: (campaignId: string) => void;
 }) {
   const askMadison = useAskMadison();
+  const { canChat } = useAccess();
   const { withModel } = useModelNeed();
   const queryClient = useQueryClient();
   const review = useMutation({
@@ -482,7 +487,7 @@ export function KeywordsTab({
     <div className="space-y-(--size-page-gutter)">
       <div className={`flex flex-wrap items-center justify-between gap-2 ${mediumControlsInRow}`}>
         <FilterDropdown value={audit.id} onChange={(auditId) => onChange({ auditId })} options={auditOptions} align="start" />
-        <ReviewControl audit={audit} pending={review.isPending} onReview={() => review.mutate(audit.id)} />
+        <ReviewControl audit={audit} pending={review.isPending} onReview={canChat ? () => review.mutate(audit.id) : null} />
       </div>
       {error ? <ErrorBanner message={error.message} /> : null}
       {audit.state === 'failed' && !review.isPending ? (
@@ -516,7 +521,7 @@ export function KeywordsTab({
             currency: data.currency,
             checkLabels,
             campaignPicked: state.campaignId !== ALL,
-            onAsk: (item) => askMadison(keywordAsk(item)),
+            onAsk: canChat ? (item) => askMadison(keywordAsk(item)) : null,
           })}
           rows={items.data?.items ?? []}
           rowKey={(row) => row.id}

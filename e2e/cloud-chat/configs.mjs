@@ -68,18 +68,22 @@ writeFileSync(
   JSON.stringify(
     local(
       { ...appConfig, main: 'e2e-entry.js' },
-      pick(
-        'BETTER_AUTH_URL',
-        'BETTER_AUTH_SECRET',
-        'GOOGLE_CLIENT_ID',
-        'GOOGLE_CLIENT_SECRET',
-        'TURNSTILE_SITE_KEY',
-        'TURNSTILE_SECRET_KEY',
-        'MADISON_SECRET_KEY',
-        'MADISON_SIGN_IN',
-        'ZERNIO_LOGIN_CLIENT_ID',
-        'ZERNIO_LOGIN_CLIENT_SECRET',
-      ),
+      // The one person of the staff page (no-limits.spec.ts).
+      {
+        MADISON_STAFF_EMAILS: 'stella@example.org',
+        ...pick(
+          'BETTER_AUTH_URL',
+          'BETTER_AUTH_SECRET',
+          'GOOGLE_CLIENT_ID',
+          'GOOGLE_CLIENT_SECRET',
+          'TURNSTILE_SITE_KEY',
+          'TURNSTILE_SECRET_KEY',
+          'MADISON_SECRET_KEY',
+          'MADISON_SIGN_IN',
+          'ZERNIO_LOGIN_CLIENT_ID',
+          'ZERNIO_LOGIN_CLIENT_SECRET',
+        ),
+      },
     ),
     null,
     2,

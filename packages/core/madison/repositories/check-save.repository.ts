@@ -1,4 +1,4 @@
-import { and, eq, sql } from 'drizzle-orm';
+import { and, eq, ne, sql } from 'drizzle-orm';
 import { z } from 'zod';
 
 import { madisonState } from '../../db/schema/madison-state';
@@ -9,7 +9,8 @@ import type { MadisonDb } from '../types';
  * `until`: one save holds the row, and lets it go at this time when its process stops. `behind`: some of Madison's alerts at Zernio may
  * not have the settings yet. `rule:<id>`: the marks of what Madison wrote to that alert (`markOf`), so its own change is never taken
  * for a person's. `spend:<ad account>`: the usual daily spend that Madison worked out itself (`SpendNote`). `asked:<ad account>:<check>`:
- * when Madison asked Zernio to make this rule, until Zernio's clear answer. `settled:<id>`: a rule that Madison makes no more was looked at
+ * what Madison asked Zernio to make, until its id is stored (`AskedRule`). `repair:<ad account>`: the tries of the hourly check to end a set
+ * that an older version left as it is (setup/setup-rules.ts). `settled:<id>`: a rule that Madison makes no more was looked at
  * (setup/spike-rule.ts).
  */
 const ROW = 'install:check-save';
@@ -19,6 +20,7 @@ const RULE = 'rule:';
 const SPEND = 'spend:';
 const ASKED = 'asked:';
 const SETTLED = 'settled:';
+const REPAIR = 'repair:';
 
 /** The usual daily spend that Madison took for an ad account by itself. A number in the settings that has no such note is a person's. */
 export interface SpendNote {
@@ -151,35 +153,158 @@ export async function noteMadeAlerts(db: MadisonDb, workspaceId: string, written
     });
 }
 
-interface AskedRule {
+interface AskedPlace {
   workspaceId: string;
   customerId: string;
   check: string;
 }
-const askedKey = ({ customerId, check }: Omit<AskedRule, 'workspaceId'>) => `${ASKED}${customerId}:${check}`;
+const askedKey = ({ customerId, check }: Omit<AskedPlace, 'workspaceId'>) => `${ASKED}${customerId}:${check}`;
 
-/** Just before Madison asks Zernio to make a rule: with no answer, the rule can be there all the same. */
-export async function noteAskedRule(db: MadisonDb, { workspaceId, ...rule }: AskedRule, at: Date): Promise<void> {
-  const values = { [askedKey(rule)]: at.toISOString() };
+/** What Madison is about to ask Zernio to make. It is written before the call, so that a process that ends in the middle leaves it behind. */
+export interface AskedRule {
+  /** The last call. Before it, Madison looked and found no alert of an earlier one. */
+  at: Date;
+  /** The Idempotency-Key of the call, and when it was first sent. Empty: the next call needs a new one. */
+  key: string;
+  keyAt: Date;
+  /** The connection at Zernio. Null, and `body` too: a note of up to 0.1.9, which has only the time. */
+  login: string | null;
+  body: Record<string, unknown> | null;
+  /** Zernio itself answered the last call with an error, so it does nothing more with it. Else it can still make the alert. */
+  isOver: boolean;
+}
+/** A note as it is stored: only the one that a try read or wrote is changed or ended by it. */
+export type KeptAskedRule = AskedRule & { text: string };
+const askedRule = z.object({
+  at: z.coerce.date(),
+  key: z.string(),
+  keyAt: z.coerce.date(),
+  login: z.string().nullable(),
+  body: z.record(z.string(), z.unknown()).nullable(),
+  isOver: z.boolean(),
+});
+
+function askedRuleOf(text: string): KeptAskedRule {
+  const at = new Date(text);
+  if (!Number.isNaN(at.getTime())) return { at, key: '', keyAt: at, login: null, body: null, isOver: false, text };
+  try {
+    return { ...askedRule.parse(JSON.parse(text)), text };
+  } catch {
+    // It proves nothing, and the next try writes its own in its place.
+    const never = new Date(0);
+    return { at: never, key: '', keyAt: never, login: null, body: null, isOver: true, text };
+  }
+}
+
+/** The notes of the ad account by check: alerts that Zernio may have made, and whose id Madison did not store. */
+export async function readAskedRules(
+  db: MadisonDb,
+  { workspaceId, customerId }: Omit<AskedPlace, 'check'>,
+): Promise<ReadonlyMap<string, KeptAskedRule>> {
+  const [row] = await db.select({ values: t.pendingFindings }).from(t).where(rowOf(workspaceId)).limit(1);
+  const start = askedKey({ customerId, check: '' });
+  return new Map(
+    Object.entries(row?.values ?? {}).flatMap(([key, text]) =>
+      key.startsWith(start) ? [[key.slice(start.length), askedRuleOf(text)] as const] : [],
+    ),
+  );
+}
+
+/** Writes `next` in place of `seen`, the note that the caller read. Null: another try wrote one meanwhile, and nothing changes. */
+export async function replaceAskedRule(
+  db: MadisonDb,
+  { workspaceId, ...rule }: AskedPlace,
+  { seen, next }: { seen: KeptAskedRule | null; next: AskedRule },
+): Promise<KeptAskedRule | null> {
+  const key = askedKey(rule);
+  const { at, key: sent, keyAt, login, body, isOver } = next;
+  const text = JSON.stringify({ at, key: sent, keyAt, login, body, isOver });
+  const values = { [key]: text };
+  const written = await db
+    .insert(t)
+    .values({ workspaceId, customerId: ROW, pendingFindings: values })
+    .onConflictDoUpdate({
+      target: [t.workspaceId, t.customerId],
+      set: { pendingFindings: plus(values), updatedAt: new Date() },
+      setWhere: sql`${kept} ->> ${key}::text is not distinct from ${seen?.text ?? null}::text`,
+    })
+    .returning({ id: t.customerId });
+  return written.length > 0 ? { ...next, text } : null;
+}
+
+/** Zernio's answer was clear, or the rule was found. */
+export async function endAskedRule(
+  db: MadisonDb,
+  { workspaceId, ...rule }: AskedPlace,
+  { text }: Pick<KeptAskedRule, 'text'>,
+): Promise<void> {
+  const key = askedKey(rule);
+  await db
+    .update(t)
+    .set({ pendingFindings: sql`${kept} - ${key}::text` })
+    .where(and(rowOf(workspaceId), sql`${kept} ->> ${key}::text = ${text}::text`));
+}
+
+/** The time of a note. One of up to 0.1.9 is the time alone. */
+const ASKED_AT = '^(?:[{]"at":")?([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}[.][0-9]{3}Z)';
+
+/**
+ * Whether another workspace asked Zernio for an alert of this check on the ad account in this time, and does not know its id. `staff`: the
+ * login that sees the rows of all workspaces. It gives only yes or no.
+ */
+export async function anotherWorkspaceAsked(
+  staff: Pick<MadisonDb, 'select'>,
+  { workspaceId, from, to, ...rule }: AskedPlace & { from: Date; to: Date },
+): Promise<boolean> {
+  // As text, in the one form that Madison writes: a note that is anything else is no answer, and no error.
+  const at = sql`substring(${t.pendingFindings} ->> ${askedKey(rule)}::text from ${ASKED_AT}::text) collate "C"`;
+  const rows = await staff
+    .select({ customerId: t.customerId })
+    .from(t)
+    .where(
+      and(
+        ne(t.workspaceId, workspaceId),
+        eq(t.customerId, ROW),
+        sql`${at} between ${from.toISOString()}::text and ${to.toISOString()}::text`,
+      ),
+    )
+    .limit(1);
+  return rows.length > 0;
+}
+
+/** The tries of the hourly check to end a set that an older version left, and the alert that its problem named. */
+export interface RepairTries {
+  tries: number;
+  name: string | null;
+}
+const repairTries = z.object({ tries: z.number(), name: z.string().nullable() });
+
+/** Null: the set-up of the ad account needs no repair. */
+export async function readRepairTries(db: MadisonDb, { workspaceId, customerId }: Omit<AskedPlace, 'check'>): Promise<RepairTries | null> {
+  const [row] = await db.select({ values: t.pendingFindings }).from(t).where(rowOf(workspaceId)).limit(1);
+  const text = row?.values?.[`${REPAIR}${customerId}`];
+  return text === undefined ? null : repairTries.parse(JSON.parse(text));
+}
+
+/** `tries`: null when the set-up of the ad account needs no repair any more. */
+export async function noteRepairTries(
+  db: MadisonDb,
+  { workspaceId, customerId }: Omit<AskedPlace, 'check'>,
+  tries: RepairTries | null,
+): Promise<void> {
+  const key = `${REPAIR}${customerId}`;
+  if (tries === null) {
+    await db
+      .update(t)
+      .set({ pendingFindings: sql`${kept} - ${key}::text` })
+      .where(and(rowOf(workspaceId), sql`${kept} ->> ${key}::text is not null`));
+    return;
+  }
+  const values = { [key]: JSON.stringify(tries) };
   await db
     .insert(t)
     .values({ workspaceId, customerId: ROW, pendingFindings: values })
     .onConflictDoUpdate({ target: [t.workspaceId, t.customerId], set: { pendingFindings: plus(values), updatedAt: new Date() } });
-}
-
-/** Zernio's answer was clear, or the rule was found. */
-export async function endAskedRule(db: MadisonDb, { workspaceId, ...rule }: AskedRule): Promise<void> {
-  await db
-    .update(t)
-    .set({ pendingFindings: sql`${kept} - ${askedKey(rule)}::text` })
-    .where(rowOf(workspaceId));
-}
-
-/** When Madison asked for the rule of this check, if Zernio gave no clear answer. */
-export async function findAskedRule(db: MadisonDb, { workspaceId, ...rule }: AskedRule): Promise<Date | null> {
-  const [row] = await db.select({ values: t.pendingFindings }).from(t).where(rowOf(workspaceId)).limit(1);
-  const at = row?.values?.[askedKey(rule)];
-  return at ? new Date(at) : null;
 }
 
 export async function readSettledRules(db: MadisonDb, workspaceId: string): Promise<ReadonlySet<string>> {

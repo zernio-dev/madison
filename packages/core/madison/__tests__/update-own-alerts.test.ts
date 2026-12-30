@@ -3,7 +3,8 @@ import { describe, expect, it } from 'vitest';
 import { type MadisonConfig, madisonAccounts } from '../config';
 import { checkOf, madisonRules } from '../rules/definitions';
 import type { StoredRule } from '../rules/plan-rule-sync';
-import { changesAlerts, markOf, planAlerts as plan } from '../services/update-own-alerts';
+import { markOf } from '../rules/plan-rule-sync';
+import { changesAlerts, planAlerts as plan } from '../services/update-own-alerts';
 
 // Which of Madison's own alerts at Zernio follow a change of the settings, and which stay.
 

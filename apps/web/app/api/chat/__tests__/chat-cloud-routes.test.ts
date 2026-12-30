@@ -18,16 +18,29 @@ const h = vi.hoisted(() => ({
   brainStore: vi.fn(),
   ownsWorkspace: vi.fn(),
   roleOf: vi.fn(),
+  memberHasRight: vi.fn(),
   isOpen: vi.fn(async () => true),
 }));
-vi.mock('@madison/core/madison/members/members', async (actual) => ({ ...(await actual<Record<string, unknown>>()), roleOf: h.roleOf }));
+vi.mock('@madison/core/db/client', async (actual) => ({
+  ...(await actual<Record<string, unknown>>()),
+  withWorkspace: (_workspaceId: string, run: (db: object) => unknown) => run({}),
+}));
+vi.mock('@madison/core/madison/members/members', async (actual) => ({
+  ...(await actual<Record<string, unknown>>()),
+  roleOf: h.roleOf,
+  memberHasRight: h.memberHasRight,
+}));
 vi.mock('@/libs/auth/workspace-owner', () => ({ ownsWorkspace: h.ownsWorkspace }));
 // The brain store of the cloud (R2, with the workspace's caps): a chat's staged brain files are published through it.
 vi.mock('@madison/core/madison/brain/store', async (actual) => ({
   ...(await actual<Record<string, unknown>>()),
   brainStore: h.brainStore,
 }));
-vi.mock('@/libs/auth', () => ({ requireStaffApi: h.requireStaffApi, openSessionLook: async () => h.isOpen }));
+vi.mock('@/libs/auth', () => ({
+  staffWorkspaceId: ({ workspaceId }: { workspaceId: string }) => workspaceId,
+  requireStaffApi: h.requireStaffApi,
+  openSessionLook: async () => h.isOpen,
+}));
 vi.mock('@/libs/api/bearer', () => ({ requireBearerSecret: h.requireBearerSecret }));
 vi.mock('@madison/core/logger', () => ({ logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() } }));
 vi.mock('@madison/core/db', () => ({ getDb: () => ({}) }));
@@ -115,6 +128,7 @@ beforeEach(() => {
   h.requireStaffApi.mockResolvedValue({ userId: 'u1', email: 'mia@example.com', name: 'Mia', image: null, workspaceId: 'w1' });
   h.findChatSession.mockResolvedValue({ id: SESSION });
   h.ownsWorkspace.mockResolvedValue(true);
+  h.memberHasRight.mockResolvedValue(true);
   object = {
     sendMessage: vi.fn(),
     chatImage: vi.fn(),
@@ -421,7 +435,7 @@ describe('the chat routes in the cloud', () => {
     h.ownsWorkspace.mockResolvedValue(false);
     const refused = await decide('approve');
     expect(refused.status).toBe(403);
-    expect(JSON.stringify(await refused.json())).toContain('Only an owner of the workspace');
+    expect(JSON.stringify(await refused.json())).toContain('Only the owner of the workspace');
     expect(publish).not.toHaveBeenCalled();
     // A member can still discard it, and publish it when the file is gone already.
     expect((await decide('reject')).status).toBe(200);

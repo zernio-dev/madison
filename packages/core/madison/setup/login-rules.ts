@@ -25,11 +25,11 @@ import {
   STATUS_CHECK,
   statusAutomationOf,
 } from '../rules/definitions';
-import { comparable, sameJson, type StoredRule } from '../rules/plan-rule-sync';
+import { comparable, markOf, sameJson, type StoredRule } from '../rules/plan-rule-sync';
 import { createOwnRule, hasNoPlace, newRule, newStatusAutomation, type NewOwnRule } from '../services/create-own-rule';
+import type { IsElsewhere } from '../services/lost-alerts';
 import { readHourlyWindows } from '../services/read-hourly-windows';
 import { storedRuleSchema } from '../services/sync-rules';
-import { markOf } from '../services/update-own-alerts';
 import type { MadisonDb } from '../types';
 import { ownRulesApis } from '../user-rules/zernio-rules-api';
 import { refuseDeleted } from '../workspace-exit/refuse-deleted';
@@ -381,6 +381,8 @@ export async function makeOnLogin({
   own,
   mayGoOn,
   log,
+  isElsewhere,
+  clock,
 }: {
   db: MadisonDb;
   config: MadisonConfig;
@@ -390,6 +392,8 @@ export async function makeOnLogin({
   /** Throws when another try took the ad account, or the person chose another login. */
   mayGoOn: () => Promise<void>;
   log: (line: string) => void;
+  isElsewhere?: IsElsewhere;
+  clock?: () => Date;
 }): Promise<Told> {
   const { workspaceId, customerId } = config;
   const isHourly = (rule: NewOwnRule) => rule.kind === 'rule' && readsHourlyWindow(rule.body);
@@ -412,7 +416,7 @@ export async function makeOnLogin({
     await mayGoOn();
     await refuseDeleted(db, workspaceId);
     try {
-      await createOwnRule({ config, db, api, rule });
+      await createOwnRule({ config, db, api, rule, known: own, isElsewhere, clock });
       log(`${customerId}: create ${rule.name}, on another login than before`);
     } catch (error) {
       if (!isHourly(rule) || !(await hasNoPlace({ error, config, client: api }))) throw error;

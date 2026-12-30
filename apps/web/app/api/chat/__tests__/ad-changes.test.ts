@@ -7,22 +7,29 @@ const h = vi.hoisted(() => ({
   findChatTitles: vi.fn(async (): Promise<{ id: string; title: string | null }[]> => []),
   placeAdChanges: vi.fn(),
   zernioReads: vi.fn(),
-  requireSettingsChange: vi.fn(),
   roleOf: vi.fn(),
   recordAudit: vi.fn(),
-  confirmsBefore: vi.fn(),
+  isCloudMode: vi.fn(),
 }));
-vi.mock('@/libs/auth', () => ({ requireStaffApi: h.requireStaffApi }));
-vi.mock('@/libs/setup/require-setup-api', () => ({ requireSettingsChange: h.requireSettingsChange }));
-vi.mock('@madison/core/madison/members/members', () => ({ roleOf: h.roleOf }));
+vi.mock('@/libs/auth/cloud-staff', () => ({ isCloudMode: h.isCloudMode }));
+vi.mock('@/libs/auth', () => ({
+  staffWorkspaceId: ({ workspaceId }: { workspaceId: string }) => workspaceId,
+  requireStaffApi: h.requireStaffApi,
+}));
+vi.mock('@madison/core/madison/members/members', async () => {
+  const { hasRight } = await vi.importActual<typeof import('@madison/core/madison/members/levels')>('@madison/core/madison/members/levels');
+  return { memberHasRight: async (_db: object, ...[, who, right]: [string, object, 'approve']) => hasRight(await h.roleOf(who), right) };
+});
 vi.mock('@madison/core/madison/audit-log', () => ({ recordAudit: h.recordAudit }));
-// The real rows: pushed-changes.test.ts.
-vi.mock('@madison/core/madison/chat/settle-ad-changes', () => ({ confirmsBefore: h.confirmsBefore }));
 vi.mock('@madison/core/db/client', async (actual) => ({
   ...(await actual<object>()),
   withWorkspace: (_workspaceId: string, run: (db: object) => unknown) => run({}),
   // The request's workspace, as withRequestWorkspace sets it from the session.
   currentWorkspaceId: () => 'zernio',
+}));
+vi.mock('@madison/core/madison/workspaces', async (actual) => ({
+  ...(await actual<object>()),
+  withMadisonRequest: (_workspaceId: string, run: () => unknown) => run(),
 }));
 vi.mock('@madison/core/db', () => ({ getDb: () => ({}) }));
 vi.mock('@madison/core/madison/repositories/chat.repository', () => ({
@@ -80,7 +87,6 @@ beforeEach(() => {
   vi.resetAllMocks();
   h.requireStaffApi.mockResolvedValue(STAFF);
   h.findChatSession.mockResolvedValue({ id: SESSION_ID });
-  h.confirmsBefore.mockResolvedValue([]);
   h.zernioReads.mockReturnValue({ placeAdChanges: h.placeAdChanges });
   h.placeAdChanges.mockImplementation(async (changes: { targetId: string; targetName: string }[]) =>
     changes.map((change) => ({
@@ -197,7 +203,7 @@ describe('GET /api/chat/sessions/:id/ad-changes', () => {
   });
 
   it.each([
-    [503, 'Madison has no access to Zernio now. An owner can change that in Settings.', 503, null],
+    [503, 'Madison has no access to Zernio now. The owner can change that in Settings.', 503, null],
     [403, 'This key cannot read ads.', 502, null],
     [401, 'Invalid API key', 502, 'Zernio does not accept this Madison. Check Zernio in Settings.'],
   ])("says Zernio's reason when it answers %i", async (status, error, answered, says) => {
@@ -227,22 +233,6 @@ describe('POST /api/ad-changes/:changeId', () => {
     expect(JSON.parse(String(init?.body))).toEqual({ decision: 'approve', userEmail: 'mia@example.com', seen: 'v1' });
   });
 
-  it('sends nothing when the confirms before it cannot be read, and names them to the service when there are some', async () => {
-    h.confirmsBefore.mockRejectedValueOnce(new Error('db down'));
-    expect((await decideChange({ body: { decision: 'approve' } })).status).toBe(500);
-    expect(fetchMock).not.toHaveBeenCalled();
-    const before = [{ changeId: SESSION_ID, jobId: 'job_1', adAccountId: '1', at: 5 }];
-    h.confirmsBefore.mockResolvedValue(before);
-    fetchMock.mockResolvedValue(Response.json({ ok: true }));
-    expect((await decideChange({ body: { decision: 'approve' } })).status).toBe(200);
-    expect(JSON.parse(String(fetchMock.mock.lastCall![1]!.body))).toMatchObject({ before });
-    // An agent service from before this field refuses a decision that has it.
-    h.confirmsBefore.mockResolvedValue([]);
-    fetchMock.mockResolvedValue(Response.json({ ok: true }));
-    await decideChange({ body: { decision: 'approve' } });
-    expect(JSON.parse(String(fetchMock.mock.lastCall![1]!.body))).not.toHaveProperty('before');
-  });
-
   it('answers a write that still runs as no error, with no line in the log, and an older page with a 504', async () => {
     const log = vi.spyOn(console, 'error').mockImplementation(() => {});
     const running = { error: 'Zernio is still writing it.', code: 'change_in_progress', details: { jobId: 'job_1' }, confirmed: CHANGE };
@@ -253,20 +243,6 @@ describe('POST /api/ad-changes/:changeId', () => {
     expect(log).not.toHaveBeenCalled();
     expect(h.recordAudit.mock.lastCall?.[1]).toMatchObject({ detail: { outcome: 'in_progress', jobId: 'job_1' } });
     expect((await decideChange({ body: { decision: 'approve', sessionId: SESSION_ID } })).status).toBe(504);
-    log.mockRestore();
-  });
-
-  it('answers a change that waits for the one before it with a 409, no line in the log and no row', async () => {
-    const log = vi.spyOn(console, 'error').mockImplementation(() => {});
-    for (const status of [409, 503]) {
-      const refusal = { error: 'Not confirmed. Another ad is still being created in this ad account.', code: 'ad_account_busy' };
-      fetchMock.mockImplementation(async () => Response.json(refusal, { status }));
-      const response = await decideChange({ body: { decision: 'approve', sessionId: SESSION_ID, showsProgress: true } });
-      expect(response.status).toBe(409);
-      expect(await response.json()).toMatchObject({ code: 'ad_account_busy' });
-    }
-    expect(log).not.toHaveBeenCalled();
-    expect(h.recordAudit).not.toHaveBeenCalled();
     log.mockRestore();
   });
 
@@ -404,15 +380,15 @@ describe('POST /api/ad-changes/:changeId', () => {
   });
 });
 
-describe('in the cloud: the workspace object of the chat, an owner decides', () => {
+describe('in the cloud: the workspace object of the chat, a person who may approve decides', () => {
   const object = { adChanges: vi.fn(), decideAdChange: vi.fn() };
   beforeEach(() => {
     setCloudChatObjects(() => object as unknown as WorkspaceChatObject);
     object.adChanges.mockResolvedValue({ status: 200, body: { changes: [CHANGE] } });
     object.decideAdChange.mockResolvedValue({ status: 200, body: { ok: true }, asked: true });
     h.recordAudit.mockResolvedValue(undefined);
-    h.roleOf.mockResolvedValue('owner');
-    h.requireSettingsChange.mockResolvedValue('https://madison.test');
+    h.roleOf.mockResolvedValue('approver');
+    h.isCloudMode.mockReturnValue(true);
   });
 
   it("lists the chat's changes from its workspace object, and says whether this person may decide", async () => {
@@ -420,8 +396,10 @@ describe('in the cloud: the workspace object of the chat, an owner decides', () 
     expect(owner.changes.map((change: { id: string }) => change.id)).toEqual([CHANGE_ID]);
     expect(owner.canDecide).toBe(true);
     expect(object.adChanges).toHaveBeenCalledWith('zernio', SESSION_ID);
-    h.roleOf.mockResolvedValue('member');
-    expect((await (await list()).json()).canDecide).toBe(false);
+    for (const role of ['member', 'viewer']) {
+      h.roleOf.mockResolvedValue(role);
+      expect((await (await list()).json()).canDecide).toBe(false);
+    }
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
@@ -453,7 +431,7 @@ describe('in the cloud: the workspace object of the chat, an owner decides', () 
     expect(await response.json()).toMatchObject({ error: 'Zernio is not connected for this workspace. Connect it in Settings.' });
   });
 
-  it('decides a change of the chat named in the body, as an owner, with a row in the audit log', async () => {
+  it('decides a change of the chat named in the body, in the name of the approver, with a row in the audit log', async () => {
     const response = await decideChange({ body: { decision: 'reject', sessionId: SESSION_ID } });
     expect(response.status).toBe(200);
     expect(object.decideAdChange).toHaveBeenCalledWith('zernio', {
@@ -461,7 +439,9 @@ describe('in the cloud: the workspace object of the chat, an owner decides', () 
       changeId: CHANGE_ID,
       decision: 'reject',
       owner: true,
+      userId: 'u1',
     });
+    expect(h.roleOf).toHaveBeenCalledWith({ userId: 'u1' });
     expect(h.recordAudit).toHaveBeenCalledWith(
       {},
       {
@@ -474,12 +454,11 @@ describe('in the cloud: the workspace object of the chat, an owner decides', () 
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
-  it('refuses a member before the object is asked, and a decision with no chat', async () => {
-    const { ApiError } = await import('@madison/core/api/errors');
-    h.requireSettingsChange.mockRejectedValueOnce(
-      new ApiError({ code: 'insufficient_permissions', status: 403, message: 'Only an owner of the workspace can change this' }),
-    );
-    expect((await decideChange({ body: { decision: 'approve', sessionId: SESSION_ID } })).status).toBe(403);
+  it('refuses a person who may not approve before the object is asked, and a decision with no chat', async () => {
+    for (const role of ['member', 'viewer', null]) {
+      h.roleOf.mockResolvedValueOnce(role);
+      expect((await decideChange({ body: { decision: 'approve', sessionId: SESSION_ID } })).status).toBe(403);
+    }
     expect((await decideChange({ body: { decision: 'approve' } })).status).toBe(400);
     expect(object.decideAdChange).not.toHaveBeenCalled();
     expect(h.recordAudit).not.toHaveBeenCalled();

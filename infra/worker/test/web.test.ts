@@ -44,7 +44,7 @@ function limiter(opts: { fetches?: number; searches?: number; down?: boolean; to
         ? { ok: true as const }
         : { ok: false as const, message: 'Limit reached (1,000 model tokens per day).' },
     webFetch: async (): Promise<WebVerdict> => {
-      if (opts.down) return { ok: false, message: 'Madison could not check the limits of this workspace.', unchecked: true };
+      if (opts.down) return { ok: false, message: 'Madison could not check this workspace.', unchecked: true };
       if (l.fetched >= (opts.fetches ?? 200))
         return { ok: false, message: 'Limit reached (2 web fetches per day), try again tomorrow at 00:00.' };
       l.fetched++;
@@ -174,7 +174,7 @@ test('the day cap and a limiter that cannot be read refuse web_fetch, with the l
   down.container.programs = [callsMadison([toolCall('web_fetch', { url: 'https://a.example/' })])];
   await down.send('chat-1', 'go');
   await down.settle();
-  assert.match(text(said(down)[0]!), /could not check the limits/);
+  assert.match(text(said(down)[0]!), /could not check this workspace/);
   assert.equal(down.upstream.got.length, 0);
 
   // A limiter with no web_fetch check: refused, never fetched.

@@ -6,10 +6,11 @@ import { madisonInvites, madisonMembers, type MadisonMemberRole, madisonWorkspac
 import { WORKSPACE_SETTING } from '../../db/workspace-setting';
 import { recordAudit } from '../audit-log';
 import type { MadisonQueries } from '../types';
+import { type AccessLevel, hasRight, levelOf, type Right, ROLE_OF_LEVEL } from './levels';
 
 /**
- * The people of a workspace in a hosted Madison with many workspaces: its members (owner or member) and the invites that
- * an owner sent. Row-level security holds both tables, so every read and write here runs in the workspace's transaction
+ * The people of a workspace in a hosted Madison with many workspaces: its members (one owner, and teammates with an access level,
+ * levels.ts) and the invites that the owner sent. Row-level security holds both tables, so every read and write here runs in the workspace's transaction
  * (`withMadisonWorkspace`), and the two reads before a workspace is known go through the narrow functions of the migration:
  * `madison_memberships_of` (the workspaces of one person) and `madison_invite_by_token` (the one invite of a link).
  */
@@ -36,7 +37,9 @@ export type MembersProblem =
   | 'other-email'
   | 'other-workspace'
   | 'own-used'
-  | 'last-owner';
+  | 'last-owner'
+  | 'owner-level'
+  | 'bad-level';
 
 export class MembersError extends Error {
   constructor(readonly problem: MembersProblem) {
@@ -87,9 +90,15 @@ export async function roleOfEmail(db: Pick<Queries, 'select'>, workspaceId: stri
   return row?.role ?? null;
 }
 
-/** Whether a person with this address is in the workspace now. */
-export const isMemberEmail = async (db: Pick<Queries, 'select'>, workspaceId: string, email: string): Promise<boolean> =>
-  (await roleOfEmail(db, workspaceId, email)) !== null;
+/** Whether this person is in the workspace now and has the right (levels.ts). `who`: their user id, or their address. */
+export async function memberHasRight(
+  db: Pick<Queries, 'select'>,
+  workspaceId: string,
+  who: { userId: string } | { email: string },
+  right: Right,
+): Promise<boolean> {
+  return hasRight(await ('email' in who ? roleOfEmail(db, workspaceId, who.email) : roleOf(db, workspaceId, who.userId)), right);
+}
 
 async function requireOwner(db: Queries, workspaceId: string, userId: string): Promise<void> {
   if ((await roleOf(db, workspaceId, userId)) !== 'owner') throw new MembersError('not-owner');
@@ -137,14 +146,16 @@ export async function signInWaysOf(db: Pick<Queries, 'select'>, workspaceId: str
 }
 
 /**
- * An owner invites an address as a member. The answer holds the link's token once: the table keeps only its SHA-256. An
+ * An owner invites an address, with the access level that the person gets when they join. The answer holds the link's token once: the table keeps only its SHA-256. An
  * open invite to the same address is canceled: the new link replaces it.
  */
 export async function createInvite(
   db: MembersDb,
-  { workspaceId, inviterId, email }: { workspaceId: string; inviterId: string; email: string },
+  { workspaceId, inviterId, email, level }: { workspaceId: string; inviterId: string; email: string; level: AccessLevel },
   now = new Date(),
 ): Promise<{ invite: Invite; token: string }> {
+  const role = ROLE_OF_LEVEL[level];
+  if (!role) throw new MembersError('bad-level');
   const address = email.trim().toLowerCase();
   if (!EMAIL_PATTERN.test(address)) throw new MembersError('bad-email');
   return db.transaction(async (tx) => {
@@ -179,7 +190,7 @@ export async function createInvite(
     const invite: Invite = {
       id: inviteIdOf(token),
       email: address,
-      role: 'member',
+      role,
       expiresAt: new Date(now.getTime() + INVITE_DAYS * 86_400_000),
       invitedBy: inviterId,
     };
@@ -187,14 +198,14 @@ export async function createInvite(
       id: invite.id,
       organizationId: workspaceId,
       email: address,
-      role: 'member',
+      role,
       status: 'pending',
       expiresAt: invite.expiresAt,
       inviterId,
       createdAt: now,
       updatedAt: now,
     });
-    await recordAudit(tx, { workspaceId, action: 'member.invited', actorUserId: inviterId, detail: { role: 'member' } });
+    await recordAudit(tx, { workspaceId, action: 'member.invited', actorUserId: inviterId, detail: { role } });
     return { invite, token };
   });
 }
@@ -214,6 +225,38 @@ export async function cancelInvite(
       .where(and(eq(i.id, inviteId), eq(i.organizationId, workspaceId), eq(i.status, 'pending')))
       .returning({ id: i.id });
     if (canceled.length === 0) throw new MembersError('not-found');
+  });
+}
+
+/**
+ * An owner sets the access level of a teammate. It counts at the person's next action: every check reads the role then. The owner has no
+ * level, so nobody makes a second owner here, and the owner stays. A level that the person has already changes nothing.
+ */
+export async function setLevel(
+  db: MembersDb,
+  { workspaceId, actorId, userId, level }: { workspaceId: string; actorId: string; userId: string; level: AccessLevel },
+  now = new Date(),
+): Promise<void> {
+  const next = ROLE_OF_LEVEL[level];
+  if (!next) throw new MembersError('bad-level');
+  await db.transaction(async (tx) => {
+    await tx.execute(sql`select pg_advisory_xact_lock(hashtext('madison_people'), hashtext(${workspaceId}))`);
+    await requireOwner(tx, workspaceId, actorId);
+    const role = await roleOf(tx, workspaceId, userId);
+    if (!role) throw new MembersError('not-found');
+    if (role === 'owner') throw new MembersError('owner-level');
+    if (levelOf(role) === level) return;
+    const m = madisonMembers;
+    await tx
+      .update(m)
+      .set({ role: next, updatedAt: now })
+      .where(and(eq(m.organizationId, workspaceId), eq(m.userId, userId)));
+    await recordAudit(tx, {
+      workspaceId,
+      action: 'member.role_changed',
+      actorUserId: actorId,
+      detail: { userId, from: role, to: next },
+    });
   });
 }
 
@@ -380,7 +423,8 @@ export async function acceptInviteById(
         if (!(await own.remove(tx as unknown as MadisonQueries & RunsStatements, now))) throw new MembersError('own-used');
         await tx.execute(sql`select set_config(${WORKSPACE_SETTING}, ${workspaceId}, true)`);
       }
-      const role = invite.role === 'owner' ? 'owner' : 'member';
+      // The level that the owner chose. An invite makes no owner: a workspace has one.
+      const role = invite.role && invite.role !== 'owner' ? invite.role : 'member';
       const joined = await tx
         .insert(madisonMembers)
         .values({ id: randomUUID(), organizationId: workspaceId, userId: person.id, role, createdAt: now, updatedAt: now })

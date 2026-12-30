@@ -25,6 +25,7 @@ import type { MessageDraft } from './chat-api';
 import { CustomTools } from './CustomTools';
 import { DraftFiles, mustWait } from './draft-files';
 import { picturesToKeep } from './file-copies';
+import { McpButton } from './McpButton';
 import { McpStatus } from './McpStatus';
 import { ModelButton, type ModelButtonProps } from './ModelButton';
 import { TokenField, typedAfter, type TokenFieldProps } from './TokenField';
@@ -117,6 +118,7 @@ export function Composer({
   planMode,
   model,
   mcpServers,
+  onShowMcp,
   customTools,
   seed = null,
   sendNow = null,
@@ -131,7 +133,10 @@ export function Composer({
   busy: boolean;
   /** The model button: what this chat, or a new one, runs on. */
   model: ModelButtonProps;
+  /** The servers of the open chat, as its process has them. */
   mcpServers: McpServer[];
+  /** Opens the side panel of an MCP server, or of a new one. Absent where a person cannot connect their own. */
+  onShowMcp?: (id: string) => void;
   /** Madison's own tools, by their own names. */
   customTools: string[];
   planMode: boolean;
@@ -296,7 +301,7 @@ export function Composer({
               ) : null}
               <CustomTools tools={customTools} />
               <ModelButton {...model} />
-              <McpStatus servers={mcpServers} />
+              {onShowMcp ? <McpButton session={mcpServers} onShow={onShowMcp} /> : <McpStatus servers={mcpServers} />}
             </PromptInputTools>
             <PromptInputTools className="shrink-0">
               {dictation.supported ? (

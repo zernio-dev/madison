@@ -1,19 +1,17 @@
 /**
  * The checks that the workspace's Durable Object (chat, sandbox), the queue consumer (sweeps, jobs), the brain store
  * (uploads), the email sender and the outbound hook (model calls) run before they spend anything. Each check answers
- * `{ ok: true }` or a refusal with a message a person can read ("This workspace reached its limit of 60 messages an hour. It starts again at
- * 2026-12-21 15:00 UTC.": the browser says it in the person's own time, retry-time.ts). `start*` and `record*` count what was done.
+ * `{ ok: true }` or a refusal with a message a person can read. That message never has a number or the name of a cap
+ * (paused.ts): the caps are for a very unusual cost, and only staff see them. `start*` and `record*` count what was done.
  *
- * At 80% of the monthly infra cap `spend` answers `warning`, and `takeSpendWarning` is true once,
- * for one message; at 100% chat and jobs pause until the next month, and reads stay open. A suspended
+ * At 100% of the monthly infra cap chat and jobs pause until the next month, and reads stay open. A suspended
  * workspace starts nothing. When the global kill switch is on (kill-switch.ts), jobs queue and chat keeps working.
  */
 import { SERVICE_STOPPED_MESSAGE } from './service-stop';
 import { type CounterStore, type Metric, type UsageEvent, type UsageSink, type Window, windowEnd } from './counters';
 import { infraCostUsd, type ResourceUsage } from './cost';
-import { type CapName, type Caps, capWords, SPEND_WARNING_SHARE } from './policy';
-import { aboutText, LOW_SECONDS, lowTimeText } from './agent-time';
-import { momentText } from './retry-time';
+import { type CapName, type Caps } from './policy';
+import { pausedRun, pausedText, pausedWeb } from '@madison/errors/paused';
 
 /** `stopped`: active itself, but the whole service is stopped (service-stop.ts). It is never stored. */
 export type WorkspaceStatus = 'active' | 'suspended' | 'deleting' | 'stopped';
@@ -35,8 +33,8 @@ export type Verdict = { ok: true } | Refusal;
 export type SpendState = {
   usd: number;
   capUsd: number;
-  /** `warning` from 80%. `paused` from 100%: chat and jobs wait for `resetsAt`. */
-  state: 'ok' | 'warning' | 'paused';
+  /** `paused` from 100%: chat and jobs wait for `resetsAt`. */
+  state: 'ok' | 'paused';
   resetsAt: Date;
 };
 
@@ -58,8 +56,14 @@ export type WorkspaceLimitsOptions = {
   onSinkError?: (error: unknown, event: UsageEvent) => void;
 };
 
+/** How a refusal says it (paused.ts), and whether the work waits in its queue. */
+type RefusalWords = { text?: (again: Date | null) => string; queue?: boolean };
+
 const OK: Verdict = { ok: true };
+const QUEUED: RefusalWords = { queue: true };
 const SECOND = 1000;
+/** All places for chats and jobs are taken: the person can wait for one. */
+export const OTHERS_RUN = 'Other chats and jobs of this workspace run now. Try again when one of them ends.';
 
 export class WorkspaceLimits {
   readonly workspaceId: string;
@@ -106,41 +110,12 @@ export class WorkspaceLimits {
     const now = this.now();
     const usd = await this.count('infraUsd', 'month', now);
     const capUsd = this.caps.infraUsdPerMonth;
-    const state = usd >= capUsd ? 'paused' : usd >= capUsd * SPEND_WARNING_SHARE ? 'warning' : 'ok';
+    const state = usd >= capUsd ? 'paused' : 'ok';
     return { usd, capUsd, state, resetsAt: windowEnd('month', now) };
-  }
-
-  /** True once a month, the first time the spend is at 80% or more: the moment for one message. */
-  async takeSpendWarning(): Promise<boolean> {
-    if ((await this.spend()).state === 'ok') return false;
-    if ((await this.count('spendWarned', 'month')) > 0) return false;
-    await this.store.add(this.workspaceId, 'spendWarned', 1, this.now());
-    return true;
   }
 
   private async sandboxSecondsLeft(now = this.now()): Promise<number> {
     return this.caps.sandboxHoursPerDay * 3600 - (await this.count('sandboxSeconds', 'day', now));
-  }
-
-  /** Today's sandbox time as the counters have it: what runs hold (`holdSandboxTime`) is in `usedSeconds`. */
-  async sandboxTime(): Promise<{ usedSeconds: number; totalSeconds: number; resetsAt: Date }> {
-    const now = this.now();
-    const usedSeconds = await this.count('sandboxSeconds', 'day', now);
-    return { usedSeconds, totalSeconds: this.caps.sandboxHoursPerDay * 3600, resetsAt: windowEnd('day', now) };
-  }
-
-  /**
-   * What a chat says when little of today's sandbox time is left; null: enough is left. `cutAfter`: the day's time ends this answer
-   * after so many seconds. A cut within 30 minutes always has a line: about the answer when other runs hold the rest (that is clearly
-   * less than what is left), else about the workspace.
-   */
-  lowTimeMessage(leftSeconds: number, cutAfter: number | null = null): string | null {
-    const early = cutAfter !== null && cutAfter <= LOW_SECONDS;
-    const cut = early && leftSeconds - cutAfter >= 60;
-    const left = early ? aboutText(cutAfter) : lowTimeText(leftSeconds, this.caps.sandboxHoursPerDay * 3600);
-    if (!left) return null;
-    const who = cut ? 'this answer' : 'this workspace';
-    return `About ${left} of agent time ${left === '1 minute' ? 'is' : 'are'} left today for ${who}. It starts again at ${momentText(windowEnd('day', this.now()))}.`;
   }
 
   // ----- Refusals -----
@@ -149,23 +124,13 @@ export class WorkspaceLimits {
     return { ok: false, reason, message, retryAt, queue };
   }
 
-  /** The first sentence of a refusal. Staff can set a cap to 0: no moment ends that one, so no text names one. */
-  private reached(cap: CapName): string {
-    const words = capWords(cap, this.caps[cap]);
-    return this.caps[cap] === 0 ? `This workspace has a limit of ${words}.` : `This workspace reached its limit of ${words}.`;
+  /** When a cap lets work start again. Staff can set a cap to 0: no moment ends that one, so no text names one. */
+  private again(cap: CapName, window: Window): Date | null {
+    return this.caps[cap] === 0 ? null : windowEnd(window, this.now());
   }
 
-  private windowRefusal(cap: CapName, window: Window, queue = false): Refusal {
-    const now = this.now();
-    const retryAt = windowEnd(window, now);
-    const never = this.caps[cap] === 0;
-    const again = never ? '' : ` It starts again at ${momentText(retryAt)}.`;
-    // The provider has limits too, on the workspace's own key: this one is of Madison. A number of tokens says nothing to most people.
-    const message =
-      cap === 'modelTokensPerDay'
-        ? `${never ? this.reached(cap) : 'This workspace reached the most AI use that Madison allows in a day.'}${again} Your key is fine.`
-        : `${this.reached(cap)}${again}`;
-    return this.refusal(cap, message, retryAt, queue);
+  private windowRefusal(cap: CapName, window: Window, { text = pausedText, queue = false }: RefusalWords = {}): Refusal {
+    return this.refusal(cap, text(this.again(cap, window)), windowEnd(window, this.now()), queue);
   }
 
   private statusRefusal(): Refusal | null {
@@ -180,18 +145,11 @@ export class WorkspaceLimits {
   }
 
   private async spendRefusal(): Promise<Refusal | null> {
-    const spend = await this.spend();
-    if (spend.state !== 'paused') return null;
-    const until = spend.capUsd === 0 ? '' : ` until ${momentText(spend.resetsAt)}`;
-    return this.refusal(
-      'infraUsdPerMonth',
-      `${this.reached('infraUsdPerMonth')} Chat and jobs are paused${until}; the brain and data stay readable.`,
-      spend.resetsAt,
-    );
+    return (await this.spend()).state === 'paused' ? this.windowRefusal('infraUsdPerMonth', 'month') : null;
   }
 
-  private async sandboxTimeRefusal(queue = false): Promise<Refusal | null> {
-    return (await this.sandboxSecondsLeft()) <= 0 ? this.windowRefusal('sandboxHoursPerDay', 'day', queue) : null;
+  private async sandboxTimeRefusal(words?: RefusalWords): Promise<Refusal | null> {
+    return (await this.sandboxSecondsLeft()) <= 0 ? this.windowRefusal('sandboxHoursPerDay', 'day', words) : null;
   }
 
   /** The workspace is active: neither suspended nor being deleted. No cap is read. */
@@ -223,8 +181,8 @@ export class WorkspaceLimits {
     if (blocked) return blocked;
     if (await this.killSwitchOn())
       return this.refusal('killSwitch', 'Madison is busy: this job waits in the queue and starts later.', null, true);
-    if ((await this.count('jobs', 'day')) >= this.caps.jobRunsPerDay) return this.windowRefusal('jobRunsPerDay', 'day', true);
-    return (await this.sandboxTimeRefusal(true)) ?? OK;
+    if ((await this.count('jobs', 'day')) >= this.caps.jobRunsPerDay) return this.windowRefusal('jobRunsPerDay', 'day', QUEUED);
+    return (await this.sandboxTimeRefusal(QUEUED)) ?? OK;
   }
 
   /** `canStartJob`, and counts the run when it may start. */
@@ -238,7 +196,7 @@ export class WorkspaceLimits {
   async canSweep(): Promise<Verdict> {
     const blocked = this.statusRefusal();
     if (blocked) return blocked;
-    if ((await this.count('sweeps', 'hour')) >= this.caps.sweepsPerHour) return this.windowRefusal('sweepsPerHour', 'hour', true);
+    if ((await this.count('sweeps', 'hour')) >= this.caps.sweepsPerHour) return this.windowRefusal('sweepsPerHour', 'hour', QUEUED);
     return OK;
   }
 
@@ -256,12 +214,7 @@ export class WorkspaceLimits {
     if (blocked) return blocked;
     // A count that is not a number 0 or more is a caller's bug: refuse rather than let it through.
     if (!(Number.isFinite(running) && running >= 0) || running >= this.caps.sandboxes)
-      return this.refusal(
-        'sandboxes',
-        this.caps.sandboxes === 0
-          ? this.reached('sandboxes')
-          : `This workspace can run ${capWords('sandboxes', this.caps.sandboxes)}. Try again when ${this.caps.sandboxes === 1 ? 'it' : 'one of them'} ends.`,
-      );
+      return this.refusal('sandboxes', this.caps.sandboxes === 0 ? pausedText(null) : OTHERS_RUN);
     return (await this.sandboxTimeRefusal()) ?? OK;
   }
 
@@ -293,12 +246,10 @@ export class WorkspaceLimits {
 
   /** The message for a turn or job that was stopped at its deadline. */
   stopMessage(reason: StopReason): string {
-    if (reason === 'sandboxHoursPerDay') {
-      return `Stopped: this workspace reached its limit of ${capWords(reason, this.caps[reason])}. It starts again at ${momentText(windowEnd('day', this.now()))}.`;
-    }
-    const minutes = this.caps[reason];
-    const after = `was stopped after ${minutes.toLocaleString('en-US')} ${minutes === 1 ? 'minute' : 'minutes'}.`;
-    return reason === 'turnMinutes' ? `This answer ${after} Ask for less in one message.` : `This job ${after}`;
+    if (reason === 'sandboxHoursPerDay') return pausedRun(this.again(reason, 'day'));
+    return reason === 'turnMinutes'
+      ? 'This answer took too long and was stopped. Ask for less in one message.'
+      : 'This job took too long and was stopped.';
   }
 
   /**
@@ -352,7 +303,8 @@ export class WorkspaceLimits {
   async fetchWeb(): Promise<Verdict> {
     const blocked = this.statusRefusal();
     if (blocked) return blocked;
-    if ((await this.count('webFetches', 'day')) >= this.caps.webFetchesPerDay) return this.windowRefusal('webFetchesPerDay', 'day');
+    if ((await this.count('webFetches', 'day')) >= this.caps.webFetchesPerDay)
+      return this.windowRefusal('webFetchesPerDay', 'day', { text: pausedWeb });
     await this.add('webFetches', 1);
     return OK;
   }

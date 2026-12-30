@@ -15,7 +15,9 @@ import {
   listPeople,
   type MembersDb,
   type MembersProblem,
+  memberHasRight,
   removeMember,
+  setLevel,
   signInWaysOf,
 } from '@madison/core/madison/members/members';
 
@@ -91,7 +93,7 @@ describe('members and invites, held by row-level security', () => {
   it('shows a held login no member and no invite outside a workspace, and only its own inside one', async () => {
     expect((await db.execute(sql`select * from madison_members`)).rows).toEqual([]);
     expect(await open('a', async (a) => (await a.execute(sql`select user_id from madison_members`)).rows)).toEqual([{ user_id: 'user-a' }]);
-    await open('b', (b) => createInvite(b, { workspaceId: 'b', inviterId: 'user-b', email: 'Someone@B.example' }, NOW));
+    await open('b', (b) => createInvite(b, { workspaceId: 'b', inviterId: 'user-b', email: 'Someone@B.example', level: 'chat' }, NOW));
     const seenByA = await open('a', (a) => listPeople(a, 'a', 'user-a', NOW));
     expect(seenByA.members.map((member) => member.email)).toEqual(['owner@a.example']);
     expect(seenByA.invites).toEqual([]);
@@ -111,13 +113,13 @@ describe('members and invites, held by row-level security', () => {
 
   it("refuses A's owner in B: no list, no invite, no removal, no cancel", async () => {
     expect(await problem(open('b', (b) => listPeople(b, 'b', 'user-a', NOW)))).toBe('not-found');
-    expect(await problem(open('b', (b) => createInvite(b, { workspaceId: 'b', inviterId: 'user-a', email: 'x@a.example' }, NOW)))).toBe(
-      'not-owner',
-    );
+    expect(
+      await problem(open('b', (b) => createInvite(b, { workspaceId: 'b', inviterId: 'user-a', email: 'x@a.example', level: 'chat' }, NOW))),
+    ).toBe('not-owner');
     // Named B while in A's transaction: B's rows are not there to read.
-    expect(await problem(open('a', (a) => createInvite(a, { workspaceId: 'b', inviterId: 'user-b', email: 'x@a.example' }, NOW)))).toBe(
-      'not-owner',
-    );
+    expect(
+      await problem(open('a', (a) => createInvite(a, { workspaceId: 'b', inviterId: 'user-b', email: 'x@a.example', level: 'chat' }, NOW))),
+    ).toBe('not-owner');
     expect(await problem(open('a', (a) => removeMember(a, { workspaceId: 'b', actorId: 'user-a', userId: 'user-b' })))).toBe('not-owner');
     expect(await problem(open('b', (b) => removeMember(b, { workspaceId: 'b', actorId: 'user-a', userId: 'user-b' })))).toBe('not-owner');
     const [{ id }] = (await asOwner(() => db.execute(sql`select id from madison_invites where workspace_id = 'b'`))).rows as [
@@ -132,7 +134,7 @@ describe('members and invites, held by row-level security', () => {
 
   it('keeps only the SHA-256 of the link, and lets only the invited person join, once', async () => {
     const { token, invite } = await open('a', (a) =>
-      createInvite(a, { workspaceId: 'a', inviterId: 'user-a', email: 'new@a.example' }, NOW),
+      createInvite(a, { workspaceId: 'a', inviterId: 'user-a', email: 'new@a.example', level: 'chat' }, NOW),
     );
     expect(invite.id).toBe(inviteIdOf(token));
     expect(JSON.stringify(await asOwner(async () => (await db.execute(sql`select * from madison_invites`)).rows))).not.toContain(token);
@@ -168,19 +170,25 @@ describe('members and invites, held by row-level security', () => {
   });
 
   it('refuses an expired link, and a person who belongs to another workspace', async () => {
-    const late = await open('a', (a) => createInvite(a, { workspaceId: 'a', inviterId: 'user-a', email: 'late@a.example' }, NOW));
+    const late = await open('a', (a) =>
+      createInvite(a, { workspaceId: 'a', inviterId: 'user-a', email: 'late@a.example', level: 'chat' }, NOW),
+    );
     const later = new Date(NOW.getTime() + 8 * 86_400_000);
     expect(await problem(acceptInvite(db, { token: late.token, person: person('user-late', 'late@a.example') }, open, later))).toBe(
       'expired',
     );
-    const toB = await open('a', (a) => createInvite(a, { workspaceId: 'a', inviterId: 'user-a', email: 'owner@b.example' }, NOW));
+    const toB = await open('a', (a) =>
+      createInvite(a, { workspaceId: 'a', inviterId: 'user-a', email: 'owner@b.example', level: 'chat' }, NOW),
+    );
     expect(await problem(acceptInvite(db, { token: toB.token, person: ownerB }, open, NOW))).toBe('other-workspace');
     expect(await membersOf('a')).not.toContainEqual(expect.objectContaining({ user_id: 'user-b' }));
   });
 
   it("checks again, under the person's lock, that no other workspace took them since the first check", async () => {
     const racer = person('user-racer', 'racer@a.example');
-    const invite = await open('a', (a) => createInvite(a, { workspaceId: 'a', inviterId: 'user-a', email: racer.email }, NOW));
+    const invite = await open('a', (a) =>
+      createInvite(a, { workspaceId: 'a', inviterId: 'user-a', email: racer.email, level: 'chat' }, NOW),
+    );
     // Another workspace adds the person between the check before the transaction and the transaction: as a second accept
     // or a sign-up's free workspace would, at once.
     const joinedElsewhere = <T>(workspaceId: string, run: (workspaceDb: MembersDb) => Promise<T>): Promise<T> =>
@@ -207,7 +215,9 @@ describe('members and invites, held by row-level security', () => {
   });
 
   it('lets an owner cancel an invite, and no member', async () => {
-    const { invite } = await open('a', (a) => createInvite(a, { workspaceId: 'a', inviterId: 'user-a', email: 'later@a.example' }, NOW));
+    const { invite } = await open('a', (a) =>
+      createInvite(a, { workspaceId: 'a', inviterId: 'user-a', email: 'later@a.example', level: 'chat' }, NOW),
+    );
     const cancel = (actorId: string) => open('a', (a) => cancelInvite(a, { workspaceId: 'a', actorId, inviteId: invite.id }, NOW));
     expect(await problem(cancel('user-new'))).toBe('not-owner');
     expect(await problem(cancel('user-a'))).toBe('no problem');
@@ -221,28 +231,125 @@ describe('members and invites, held by row-level security', () => {
     expect(await membersOf('a')).toEqual([{ user_id: 'user-a', role: 'owner' }]);
   });
 
+  describe('access levels', () => {
+    const set = (actorId: string, userId: string, level: 'view' | 'chat' | 'approve', inside = 'a', workspaceId = inside) =>
+      problem(open(inside, (one) => setLevel(one, { workspaceId, actorId, userId, level }, NOW)));
+    const rights = (userId: string, inside = 'a', workspaceId = inside) =>
+      open(inside, async (one) => ({
+        chat: await memberHasRight(one, workspaceId, { userId }, 'chat'),
+        approve: await memberHasRight(one, workspaceId, { userId }, 'approve'),
+      }));
+
+    it('gives the person who joins the level of their invite, and no second owner', async () => {
+      const lee = person('user-lee', 'lee@a.example');
+      await asOwner(() =>
+        db.execute(
+          sql`insert into madison_auth_users (id, name, email, email_verified, created_at, updated_at) values (${lee.id}, 'Lee', ${lee.email}, true, now(), now())`,
+        ),
+      );
+      for (const [level, role] of [
+        ['view', 'viewer'],
+        ['chat', 'member'],
+        ['approve', 'approver'],
+      ] as const) {
+        const { invite, token } = await open('a', (a) =>
+          createInvite(a, { workspaceId: 'a', inviterId: 'user-a', email: lee.email, level }, NOW),
+        );
+        expect(invite.role).toBe(role);
+        expect(await acceptInvite(db, { token, person: lee }, open, NOW)).toEqual({ workspaceId: 'a' });
+        expect(await membersOf('a')).toContainEqual({ user_id: lee.id, role });
+        await open('a', (a) => removeMember(a, { workspaceId: 'a', actorId: 'user-a', userId: lee.id }));
+      }
+      // An invite with the role of an owner, which only a hand in the database can make, makes a person who may chat.
+      const { invite, token } = await open('a', (a) =>
+        createInvite(a, { workspaceId: 'a', inviterId: 'user-a', email: lee.email, level: 'view' }, NOW),
+      );
+      await asOwner(() => db.execute(sql`update madison_invites set role = 'owner' where id = ${invite.id}`));
+      await acceptInvite(db, { token, person: lee }, open, NOW);
+      expect(await membersOf('a')).toContainEqual({ user_id: lee.id, role: 'member' });
+    });
+
+    it('counts at once, and writes one audit row for each change', async () => {
+      const seen = [];
+      for (const level of ['view', 'approve', 'approve', 'chat'] as const) {
+        expect(await set('user-a', 'user-lee', level)).toBe('no problem');
+        seen.push(await rights('user-lee'));
+      }
+      expect(seen).toEqual([
+        { chat: false, approve: false },
+        { chat: true, approve: true },
+        { chat: true, approve: true },
+        { chat: true, approve: false },
+      ]);
+      expect(await rights('user-a')).toEqual({ chat: true, approve: true });
+      const rows = await asOwner(
+        async () =>
+          (
+            await db.execute(
+              sql`select actor_user_id, detail from madison_audit where workspace_id = 'a' and action = 'member.role_changed' order by created_at`,
+            )
+          ).rows,
+      );
+      // The second `approve` changed nothing.
+      expect(rows).toHaveLength(3);
+      expect(rows).toContainEqual({ actor_user_id: 'user-a', detail: { userId: 'user-lee', from: 'member', to: 'viewer' } });
+    });
+
+    it('is set only by the owner, and never for the owner', async () => {
+      await set('user-a', 'user-lee', 'approve');
+      expect(await set('user-lee', 'user-lee', 'chat')).toBe('not-owner');
+      expect(await set('user-lee', 'user-a', 'view')).toBe('not-owner');
+      expect(await set('user-a', 'user-a', 'view')).toBe('owner-level');
+      expect(await set('user-a', 'nobody', 'view')).toBe('not-found');
+      expect(await rights('user-lee')).toEqual({ chat: true, approve: true });
+    });
+
+    it('gives a person of A nothing in B, and lets the owner of A change nobody in B', async () => {
+      expect(await rights('user-lee', 'b')).toEqual({ chat: false, approve: false });
+      expect(await rights('user-lee', 'b', 'a')).toEqual({ chat: false, approve: false });
+      expect(await rights('user-a', 'b')).toEqual({ chat: false, approve: false });
+      expect(await set('user-a', 'user-b', 'view', 'b')).toBe('not-owner');
+      expect(await set('user-a', 'user-b', 'view', 'a', 'b')).toBe('not-owner');
+      expect(await set('user-b', 'user-lee', 'approve', 'b')).toBe('not-found');
+      expect(await membersOf('b')).toContainEqual({ user_id: 'user-b', role: 'owner' });
+    });
+
+    it('refuses a role that the app does not know', async () => {
+      await expect(asOwner(() => client.query(`update madison_members set role = 'boss' where user_id = 'user-lee'`))).rejects.toThrow(
+        /role_check/,
+      );
+      await open('a', (a) => removeMember(a, { workspaceId: 'a', actorId: 'user-a', userId: 'user-lee' }));
+    });
+  });
+
   it('refuses an invite to a member, a bad address, and more than 20 people', async () => {
-    expect(await problem(open('a', (a) => createInvite(a, { workspaceId: 'a', inviterId: 'user-a', email: 'OWNER@a.example' }, NOW)))).toBe(
-      'already-member',
-    );
-    expect(await problem(open('a', (a) => createInvite(a, { workspaceId: 'a', inviterId: 'user-a', email: 'not an address' }, NOW)))).toBe(
-      'bad-email',
-    );
+    expect(
+      await problem(
+        open('a', (a) => createInvite(a, { workspaceId: 'a', inviterId: 'user-a', email: 'OWNER@a.example', level: 'chat' }, NOW)),
+      ),
+    ).toBe('already-member');
+    expect(
+      await problem(
+        open('a', (a) => createInvite(a, { workspaceId: 'a', inviterId: 'user-a', email: 'not an address', level: 'chat' }, NOW)),
+      ),
+    ).toBe('bad-email');
     const before = await open('a', (a) => listPeople(a, 'a', 'user-a', NOW));
     const room = 20 - before.members.length - before.invites.length;
     for (let n = 0; n < room; n++)
-      await open('a', (a) => createInvite(a, { workspaceId: 'a', inviterId: 'user-a', email: `p${n}@a.example` }, NOW));
+      await open('a', (a) => createInvite(a, { workspaceId: 'a', inviterId: 'user-a', email: `p${n}@a.example`, level: 'chat' }, NOW));
     expect(
-      await problem(open('a', (a) => createInvite(a, { workspaceId: 'a', inviterId: 'user-a', email: 'one-more@a.example' }, NOW))),
+      await problem(
+        open('a', (a) => createInvite(a, { workspaceId: 'a', inviterId: 'user-a', email: 'one-more@a.example', level: 'chat' }, NOW)),
+      ),
     ).toBe('too-many');
     // A new link to the same address replaces the old one: it does not count twice.
-    await open('a', (a) => createInvite(a, { workspaceId: 'a', inviterId: 'user-a', email: 'p0@a.example' }, NOW));
+    await open('a', (a) => createInvite(a, { workspaceId: 'a', inviterId: 'user-a', email: 'p0@a.example', level: 'chat' }, NOW));
   });
 
   it('makes at most 50 invites in 24 hours, the replaced ones too', async () => {
     const at = (hours: number) => new Date(NOW.getTime() + (100 + hours) * 3_600_000);
     const invite = (hours: number) =>
-      open('b', (b) => createInvite(b, { workspaceId: 'b', inviterId: 'user-b', email: 'same@b.example' }, at(hours)));
+      open('b', (b) => createInvite(b, { workspaceId: 'b', inviterId: 'user-b', email: 'same@b.example', level: 'chat' }, at(hours)));
     for (let n = 0; n < 50; n++) await invite(0);
     expect(await problem(invite(23))).toBe('too-many-today');
     // The one that is open still works: nothing was changed.

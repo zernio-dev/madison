@@ -20,7 +20,7 @@ const reasonOf = (kind: ModelErrorKind) =>
   reviewFailureOf(`${modelErrorText({ provider: 'gemini', kind, run: 'job' })} (Error ID: ABCDEFGH)`).reason;
 
 describe('why a review failed', () => {
-  it('is a limit of the workspace, for the day or the month, in the words that the limits really have', async () => {
+  it('is a pause of the workspace, in the words that the limits really have and in those of an older Madison', async () => {
     const limits = (caps: object) =>
       new WorkspaceLimits({
         workspaceId: 'acme',
@@ -34,7 +34,7 @@ describe('why a review failed', () => {
       return verdict.ok ? '' : verdict.message;
     };
     const store = new MemoryCounterStore();
-    await store.add('acme', 'infraUsd', 2, NOW);
+    await store.add('acme', 'infraUsd', 50, NOW);
     const month = await new WorkspaceLimits({
       workspaceId: 'acme',
       store,
@@ -45,17 +45,22 @@ describe('why a review failed', () => {
     expect(reviewFailureOf(stored(`${JOB_LIMIT}${month.ok ? '' : month.message}`))).toEqual({
       reason: 'own-limit',
       provider: null,
-      per: 'month',
       startsAgain: '2027-01-01T00:00:00.000Z',
     });
     const stop = limits({}).stopMessage('sandboxHoursPerDay');
-    expect(reviewFailureOf(stored(`${JOB_LIMIT}${stop}`))).toMatchObject({ per: 'day', startsAgain: '2026-12-22T00:00:00.000Z' });
+    expect(reviewFailureOf(stored(`${JOB_LIMIT}${stop}`))).toMatchObject({
+      reason: 'own-limit',
+      startsAgain: '2026-12-22T00:00:00.000Z',
+    });
+    const old = 'This workspace reached its limit of 20 jobs a day. It starts again at 2026-12-22 00:00 UTC.';
+    expect(reviewFailureOf(stored(`${JOB_LIMIT}${old}`))).toMatchObject({ reason: 'own-limit', startsAgain: '2026-12-22T00:00:00.000Z' });
     // A limit of nothing has no end to name.
     expect(reviewFailureOf(stored(`${JOB_LIMIT}${await refusal({ sandboxHoursPerDay: 0 })}`))).toMatchObject({
       reason: 'own-limit',
       startsAgain: null,
     });
     expect(reviewFailureOf(stored(`${JOB_LIMIT}${limits({}).stopMessage('jobMinutes')}`))).toEqual({ reason: 'time', provider: null });
+    expect(reviewFailureOf(stored(`${JOB_LIMIT}This job was stopped after 15 minutes.`))).toEqual({ reason: 'time', provider: null });
   });
 
   it('is what the provider said', () => {
@@ -105,7 +110,7 @@ describe('what the page says of a refusal', () => {
       expect(page('gemini', signal), JSON.stringify(signal)).toEqual({
         kind: 'limit',
         owner: 'check your key and billing at Google.',
-        member: 'an owner must check the key and billing at Google.',
+        member: 'the owner must check the key and billing at Google.',
       });
   });
 

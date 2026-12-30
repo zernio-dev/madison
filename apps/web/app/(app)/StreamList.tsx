@@ -1,5 +1,6 @@
 'use client';
 
+import { useAccess } from './access';
 import { withLocalMoments } from '@madison/core/limits/retry-time';
 import { useState, type ReactNode } from 'react';
 import { ChevronDown, MessageSquareText, RefreshCw, Undo2 } from '@/components/ui/icons';
@@ -64,6 +65,9 @@ export function FeedFilters({
   );
 }
 
+/** A person who only views reads who found it useful and why a review failed. With neither, the card has no foot. */
+const hasFoot = (item: FeedItem, canChat: boolean) => canChat || item.feedback !== null || item.review?.status === 'failed';
+
 /**
  * The last line of every card, alerts and reports alike: whether it was useful, having her review an alert again, clearing it away and
  * asking her about it. The reason of a vote is asked for after the vote.
@@ -87,6 +91,7 @@ function CardFooter({
   onReview?: () => void;
 }) {
   const askMadison = useAskMadison();
+  const { canChat } = useAccess();
   const moment = useMoment();
   const [vote, setVote] = useState<ReviewFeedback | null>(null);
   const [noteOpen, setNoteOpen] = useState(false);
@@ -95,34 +100,36 @@ function CardFooter({
   const clearLabel = cleared ? 'Restore' : 'Clear';
   return (
     <div className="space-y-3">
-      <div className="flex flex-wrap items-center gap-1">
-        <FeedbackButtons
-          given={item}
-          busy={busy}
-          sending={sending}
-          onVote={(feedback) => {
-            setVote(feedback);
-            setNoteOpen(true);
-            onFeedback(feedback, item.feedbackNote ?? undefined);
-          }}
-        />
-        <div className="ml-auto flex flex-wrap items-center gap-1">
-          {item.review?.status === 'done' && item.review.finishedAt && !reviewing ? (
-            <span className="px-2 text-xs text-muted-foreground">Reviewed {moment(item.review.finishedAt, item.platform)}</span>
-          ) : null}
-          {onReview ? (
-            <Button size="sm" variant="ghost" className="text-muted-foreground" disabled={reviewing} onClick={onReview}>
-              <RefreshCw className={reviewing ? 'animate-spin' : undefined} aria-hidden /> {reviewing ? 'Reviewing...' : 'Review'}
+      {canChat ? (
+        <div className="flex flex-wrap items-center gap-1">
+          <FeedbackButtons
+            given={item}
+            busy={busy}
+            sending={sending}
+            onVote={(feedback) => {
+              setVote(feedback);
+              setNoteOpen(true);
+              onFeedback(feedback, item.feedbackNote ?? undefined);
+            }}
+          />
+          <div className="ml-auto flex flex-wrap items-center gap-1">
+            {item.review?.status === 'done' && item.review.finishedAt && !reviewing ? (
+              <span className="px-2 text-xs text-muted-foreground">Reviewed {moment(item.review.finishedAt, item.platform)}</span>
+            ) : null}
+            {onReview ? (
+              <Button size="sm" variant="ghost" className="text-muted-foreground" disabled={reviewing} onClick={onReview}>
+                <RefreshCw className={reviewing ? 'animate-spin' : undefined} aria-hidden /> {reviewing ? 'Reviewing...' : 'Review'}
+              </Button>
+            ) : null}
+            <Button size="sm" variant="ghost" className="text-muted-foreground" disabled={busy} onClick={() => onDismiss(!cleared)}>
+              {cleared ? <Undo2 aria-hidden /> : <Eraser aria-hidden />} {clearLabel}
             </Button>
-          ) : null}
-          <Button size="sm" variant="ghost" className="text-muted-foreground" disabled={busy} onClick={() => onDismiss(!cleared)}>
-            {cleared ? <Undo2 aria-hidden /> : <Eraser aria-hidden />} {clearLabel}
-          </Button>
-          <Button size="sm" variant="outline" className="ml-1" onClick={() => askMadison(feedItemAsk(item))}>
-            <MessageSquareText aria-hidden /> Ask Madison
-          </Button>
+            <Button size="sm" variant="outline" className="ml-1" onClick={() => askMadison(feedItemAsk(item))}>
+              <MessageSquareText aria-hidden /> Ask Madison
+            </Button>
+          </div>
         </div>
-      </div>
+      ) : null}
       <FeedbackNote
         given={item}
         open={noteOpen}
@@ -278,6 +285,7 @@ function FeedItemCard({
   onReview: () => void;
   onOpenCampaign: (campaignId: string, platform: MadisonPlatform) => void;
 }) {
+  const { canChat } = useAccess();
   const moment = useMoment();
   const kind = KIND[item.kind];
   const tone = IMPORTANCE_TONE[item.importance];
@@ -340,17 +348,19 @@ function FeedItemCard({
         </div>
         {comparison ? <ComparisonBars comparison={comparison} tone={tone} /> : null}
       </div>
-      <div className="border-t border-border px-4 py-2">
-        <CardFooter
-          item={item}
-          busy={busy}
-          sending={sending}
-          reviewSent={reviewSent}
-          onFeedback={onFeedback}
-          onDismiss={onDismiss}
-          onReview={isAlert ? onReview : undefined}
-        />
-      </div>
+      {hasFoot(item, canChat) ? (
+        <div className="border-t border-border px-4 py-2">
+          <CardFooter
+            item={item}
+            busy={busy}
+            sending={sending}
+            reviewSent={reviewSent}
+            onFeedback={onFeedback}
+            onDismiss={onDismiss}
+            onReview={isAlert ? onReview : undefined}
+          />
+        </div>
+      ) : null}
     </article>
   );
 }
@@ -404,6 +414,7 @@ export function StreamList({
   onReview: (itemId: string) => void;
   onOpenCampaign: (campaignId: string, platform: MadisonPlatform) => void;
 }) {
+  const { canChat } = useAccess();
   if (page.items.length === 0 && filtered) return <EmptyState>Nothing matches these filters.</EmptyState>;
   if (page.items.length === 0) return <EmptyState>{empty}</EmptyState>;
   const comparisonFor = (item: FeedItem) => {
@@ -444,7 +455,7 @@ export function StreamList({
               defaultOpen={askedReport === null ? index === firstReport : isAsked}
               onShown={isAsked ? onAskedShown : undefined}
               footer={
-                item ? (
+                item && hasFoot(item, canChat) ? (
                   <CardFooter
                     item={item}
                     busy={pending !== null}

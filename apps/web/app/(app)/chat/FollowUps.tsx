@@ -13,6 +13,7 @@ import { DateTimePicker } from '@/components/ui/date-time-picker';
 import { ROUTINE_ISSUES } from '@madison/core/madison/chat/routine-issues';
 import { formatDateTime } from '@madison/core/madison/format';
 import { NoModelGiven, useModelNeed } from '../model-provider/model-need';
+import { useAccess } from '../access';
 import { MADISON_QUERY_KEY } from '../paged-list';
 import { useWatchedAccounts } from '../platform';
 import { browserTimeZone, createFollowup, deleteRoutine, listFollowups, runRoutine, type FollowupDraft } from './chat-api';
@@ -176,6 +177,7 @@ export function ChatContextBar({
     retry: false,
   });
   const { withModel } = useModelNeed();
+  const { canChat } = useAccess();
   const refresh = () => queryClient.invalidateQueries({ queryKey: key });
   const cancel = useMutation({ mutationFn: deleteRoutine, onSettled: refresh, onError });
   const run = useMutation({
@@ -204,7 +206,7 @@ export function ChatContextBar({
               key={followup.id}
               variant="outline"
               className="gap-1"
-              onRemove={() => cancel.mutate(followup.id)}
+              onRemove={canChat ? () => cancel.mutate(followup.id) : undefined}
               removeLabel="Cancel follow-up"
             >
               <CalendarClock className="size-3" aria-hidden />
@@ -219,26 +221,28 @@ export function ChatContextBar({
           tone="warning"
           title={`This did not run${schedule && 'at' in schedule ? ` on ${formatDateTime({ iso: schedule.at, timeZone: browserTimeZone() })}` : ''}`}
           action={
-            <>
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                loading={run.isPending && run.variables === id}
-                onClick={() => run.mutate(id)}
-              >
-                Run now
-              </Button>
-              <Button type="button" variant="ghost" size="sm" onClick={() => cancel.mutate(id)}>
-                Delete
-              </Button>
-            </>
+            canChat ? (
+              <>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  loading={run.isPending && run.variables === id}
+                  onClick={() => run.mutate(id)}
+                >
+                  Run now
+                </Button>
+                <Button type="button" variant="ghost" size="sm" onClick={() => cancel.mutate(id)}>
+                  Delete
+                </Button>
+              </>
+            ) : null
           }
         >
           {prompt}
         </Callout>
       ))}
-      {adding ? (
+      {adding && canChat ? (
         <FollowupDialog
           sessionId={sessionId}
           onCreate={async (draft) => {

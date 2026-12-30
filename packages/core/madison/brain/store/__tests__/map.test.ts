@@ -15,7 +15,7 @@ describe('brainMapOf', () => {
   it('an empty brain is an empty map, and a starter one: nobody has described the company', async () => {
     expect(await brainMapOf(storeWith({}))).toEqual({
       head: null,
-      alwaysLoaded: { bytes: 0, cap: 40_000 },
+      alwaysLoaded: { bytes: 0 },
       starter: true,
       nodes: [],
       edges: [],

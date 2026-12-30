@@ -19,8 +19,6 @@ export interface BrainFiles {
 }
 
 const MASTER = 'CLAUDE.md';
-/** As madison-agentd's ALWAYS_LOADED_CAP (apps/server/src/always-loaded.ts). */
-const ALWAYS_LOADED_CAP = 40_000;
 const LEARNINGS = 'knowledge/learnings.md';
 const PRODUCTS_DIR = 'knowledge/products';
 const SKILLS_DIR = 'skills';
@@ -440,7 +438,7 @@ export async function brainMapOf(
   const unread = [MASTER, COMPANY_FILE].some((path) => workspace.has(path) && !workspaceTexts.has(path));
   return {
     head: null,
-    alwaysLoaded: { bytes: alwaysPaths.reduce((sum, path) => sum + (byPath.get(path)?.size ?? 0), 0), cap: ALWAYS_LOADED_CAP },
+    alwaysLoaded: { bytes: alwaysPaths.reduce((sum, path) => sum + (byPath.get(path)?.size ?? 0), 0) },
     // A brain with no CLAUDE.md and no company file has no company in it either: a new cloud workspace's brain starts empty in R2. (The agent's
     // own brain always has its defaults; there an empty folder is no Madison brain, see apps/server's isStarter.)
     starter:

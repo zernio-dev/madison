@@ -46,7 +46,7 @@ const problem = (promise: Promise<unknown>): Promise<MembersProblem | string> =>
 
 const PAM = { id: 'user-pam', email: 'pam@example.org', emailVerified: true };
 const invite = (email = PAM.email, workspaceId = 'team', inviterId = 'user-owner', now?: Date) =>
-  open(workspaceId, (tx) => createInvite(tx, { workspaceId, inviterId, email }, now)).then(({ invite: made }) => made.id);
+  open(workspaceId, (tx) => createInvite(tx, { workspaceId, inviterId, email, level: 'chat' }, now)).then(({ invite: made }) => made.id);
 /** The join of the offer: `replace` as the page sends it after the confirm. */
 const logins: string[] = [];
 const replaced = (workspaceId: string, brainIsEmpty = async () => true): Replaced => ({

@@ -1,14 +1,6 @@
 import type { LastCallWord, ModelProviderName } from '@madison/errors';
 import type { ChatFile } from '@madison/chat-tools';
 
-/** Today's agent time of a workspace: what its chats and jobs used of the day's hours, all added up. */
-export type AgentTime = {
-  usedSeconds: number;
-  totalSeconds: number;
-  /** When a new day's time starts: 00:00 UTC, as ISO. */
-  resetsAt: string;
-};
-
 /**
  * The last call with a model key that the provider did not take. `savedAt`: when that key was saved (ms), so that a page never shows it
  * beside another key. `at`: when the call was made.
@@ -101,8 +93,6 @@ export interface WorkspaceChatRpc {
     chosen?: { provider: ChatProvider; model: string | null } | null;
   }>;
   purgeChat: (workspaceId: string, chatId: string) => Promise<ChatAnswer>;
-  /** Today's agent time of the workspace, for Settings. */
-  agentTime: (workspaceId: string) => Promise<ChatAnswer<AgentTime>>;
   /** For Settings: the providers that did not take the last call. */
   refusedCalls: (workspaceId: string) => Promise<RefusedCalls>;
   /** How much the saved sessions of the workspace's chats take, for the scheduler's daily log line. */
@@ -116,10 +106,10 @@ export interface WorkspaceChatRpc {
   /** The ad changes this chat staged, from Zernio with the workspace's key: Zernio's status and body as they came. */
   adChanges: (workspaceId: string, chatId: string) => Promise<ZernioReply>;
   /**
-   * Staff's decision on one of them; only an owner (`owner`, which the app checked) decides, and only a change of this
-   * chat. `seen`: the `version` of the change that the owner saw, for an approve. `asked`: Zernio was asked (so the decision may have reached the ad network), whatever came back.
+   * Staff's decision on one of them; only a person who may approve decides (`owner`: the app checked it; the name is from before the
+   * access levels. The object checks it again for `userId`), and only a change of this chat. `seen`: the `version` of the change that the
+   * person saw, for an approve. `asked`: Zernio was asked (so the decision may have reached the ad network), whatever came back.
    * `change`: the change as it was read right before a confirm that was sent. `changeStatus`: Zernio's status of it after a refusal.
-   * `before`: the confirms that the app has as not ended, with the ad account of each: this one waits for those of its own account.
    */
   decideAdChange: (
     workspaceId: string,
@@ -128,15 +118,28 @@ export interface WorkspaceChatRpc {
       changeId: string;
       decision: 'approve' | 'reject';
       owner: boolean;
+      userId?: string;
       seen?: string | null;
-      before?: { changeId: string; jobId?: string | null; adAccountId: string; at: number }[];
     },
   ) => Promise<ZernioReply & { asked: boolean; change?: unknown; changeStatus?: string }>;
   /** How confirms of this workspace stand that had not ended. One that is not asked for now is `later`. Not in an object from before it. */
   adChangeResults: (
     workspaceId: string,
-    confirms: { chatId: string; changeId: string; jobId?: string | null }[],
+    confirms: { chatId: string; changeId: string; jobId?: string | null; batchId?: string | null }[],
   ) => Promise<{ results: unknown[] }>;
+  /**
+   * Several changes of this chat that a person confirmed with one click (`owner`: the app checked that they may approve; it is checked again for `userId` before each
+   * later call to Zernio). The object compares and keeps them, and sends nothing before `startAdChanges`. `refusal`: none of them was kept.
+   * These three are not in an object from before them.
+   */
+  prepareAdChanges: (
+    workspaceId: string,
+    click: { chatId: string; userId: string; owner: boolean; changes: { changeId: string; seen: string }[] },
+  ) => Promise<{ refusal: ZernioReply } | { prepared: unknown }>;
+  /** False when the batch is gone. */
+  startAdChanges: (workspaceId: string, batchId: string) => Promise<boolean>;
+  /** Takes back those of these changes that are not sent yet: their ids. */
+  stopAdChanges: (workspaceId: string, confirms: { chatId: string; changeId: string; batchId: string }[]) => Promise<string[]>;
   /** The set-up's Brain step: whether the chat's turn runs or waits on a card, and the brain files it staged. */
   brainRun: (
     workspaceId: string,
@@ -211,10 +214,10 @@ export type StagedBrainFile = {
 /** The agent CLI of a cloud chat (as the model providers of providers/providers.ts name them). */
 export type ChatProvider = 'claude' | 'codex' | 'gemini';
 
-/** A call taken, or why not, with the HTTP status the app answers: 400 a bad call, 404 no such card, 409 busy, 429 limits, 503 not now. */
+/** A call taken, or why not, with the HTTP status the app answers: 400 a bad call, 403 the person may not, 404 no such card, 409 busy, 429 limits, 503 not now. */
 export type ChatAnswer<T extends object = object> =
   | ({ ok: true } & T)
-  | { ok: false; status: 400 | 404 | 409 | 429 | 503; message: string };
+  | { ok: false; status: 400 | 403 | 404 | 409 | 429 | 503; message: string };
 
 /**
  * The headers of the socket that streams one chat's events from the object to the app (the app Worker opens it after it

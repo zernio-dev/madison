@@ -23,8 +23,8 @@ export const checkProblemOf = (kind: SweepKind, error: Error): CheckProblem => (
 
 /** Where a person does what is missing, and who does it when that is not this person. */
 const WAYS: Partial<Record<CheckRefusal, { href: string; text: string; byOwner: string }>> = {
-  'no-account': { href: '/ad-accounts', text: 'Choose ad account', byOwner: 'An owner of the workspace connects one.' },
-  'no-key': { href: '/settings#keys', text: 'Add AI key', byOwner: 'An owner adds it in Settings.' },
+  'no-account': { href: '/ad-accounts', text: 'Choose ad account', byOwner: 'The owner of the workspace connects one.' },
+  'no-key': { href: '/settings#keys', text: 'Add AI key', byOwner: 'The owner adds it in Settings.' },
 };
 
 /** An alert only for a check that failed: one that ran often enough, or that waits for a person, is no fault. */

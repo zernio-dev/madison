@@ -5,6 +5,7 @@ import { adChangesClient, stagedChangeIdOf, stagedChangeIdsOf, strictStagedChang
 import { versionOf, wireChangeOf } from '../src/ad-changes-v2.ts'
 import { ZERNIO_GATEWAY, ZERNIO_V2_GATEWAY } from '../src/guard.ts'
 import { createApp, type Deps } from '../src/app.ts'
+import { Store } from '../src/store.ts'
 
 const TOKEN = 't'.repeat(32)
 const ID = 'a'.repeat(24)
@@ -236,13 +237,22 @@ test("the ad change routes need the bearer and pass the decision and Zernio's an
   const decided: string[] = []
   const lines: string[] = []
   const app = createApp({
+    store: new Store(':memory:'),
     cfg: { token: TOKEN, agentCwd: '/tmp', zernioApiKey: null },
     version: 't',
     log: (line: string) => lines.push(line),
     adChanges: {
+      compare: async (asked: { changeId: string; seen: string }[]) => asked.map(({ changeId }) => ({ changeId, change: { id: changeId } })),
+      together: {
+        confirm: async (ids: string[]) => {
+          decided.push(`together ${ids.join(' ')}`)
+          return { status: 202, body: { id: 'job_all' } }
+        },
+        stateOf: async () => ({ state: 'running' }),
+      },
       listStaged: async () => ({ status: 200, body: { changes: [{ id: ID, diff: DIFF }] } }),
-      decide: async (changeId: string, decision: 'approve' | 'reject', seen?: string, before: object[] = []) => {
-        decided.push([decision, changeId, seen, ...before.map((one) => JSON.stringify(one))].join(' '))
+      decide: async (changeId: string, decision: 'approve' | 'reject', seen?: string) => {
+        decided.push([decision, changeId, seen].join(' '))
         if (decision === 'reject') return { status: 204, body: null }
         const sent = seen === 'v2' ? { change: { id: changeId }, changeStatus: 'staged' } : {}
         return { status: 409, body: { code: 'change_target_changed' }, ...sent }
@@ -278,10 +288,7 @@ test("the ad change routes need the bearer and pass the decision and Zernio's an
     changeStatus: 'staged',
   })
   assert.equal((await decide('publish')).status, 400)
-  const before = [{ changeId: OTHER, jobId: null, adAccountId: '1', at: 5 }]
-  assert.equal((await decide('approve', 'v1', { before })).status, 409)
-  assert.equal((await decide('approve', 'v1', { before: [{ changeId: 'x', adAccountId: '1', at: 5 }] })).status, 400)
-  assert.deepEqual(decided, [`approve ${ID} v1`, `reject ${ID} `, `approve ${ID} v2`, `approve ${ID} v1 ${JSON.stringify(before[0])}`])
+  assert.deepEqual(decided, [`approve ${ID} v1`, `reject ${ID} `, `approve ${ID} v2`])
 
   const results = (body: object, headers: Record<string, string> = auth) =>
     app.request('/ad-change-results', { method: 'POST', headers, body: JSON.stringify(body) })
@@ -294,6 +301,43 @@ test("the ad change routes need the bearer and pass the decision and Zernio's an
   })
   assert.equal((await results({ confirms: [{ changeId: '../x' }] })).status, 400)
   assert.ok(lines.some((line) => line.includes('approve by ana@example.com -> 409')))
+
+  // Two confirmed together: nothing is sent before the start, and then nobody decides them a second time.
+  const post = (path: string, body: object, headers: Record<string, string> = auth) =>
+    app.request(path, { method: 'POST', headers, body: JSON.stringify(body) })
+  const changes = [ID, OTHER].map((changeId) => ({ changeId, seen: 'v1' }))
+  assert.equal((await post('/ad-change-batches', { changes }, {})).status, 401)
+  assert.equal((await post('/ad-change-batches', { changes: [] })).status, 400)
+  assert.equal((await post('/ad-change-batches', { changes: [{ changeId: ID }] })).status, 400, 'without what the person saw')
+  const { batchId, ...prepared } = (await (await post('/ad-change-batches', { changes, userEmail: 'ana@example.com' })).json()) as {
+    batchId: string
+  }
+  assert.deepEqual(prepared, {
+    oneByOne: false,
+    accepted: [
+      { change: { id: ID }, waits: false },
+      { change: { id: OTHER }, waits: false },
+    ],
+    refused: [],
+  })
+  assert.equal(decided.length, 3)
+  assert.equal((await post('/ad-change-batches/nothing/start', {})).status, 404)
+  assert.deepEqual(await (await post(`/ad-change-batches/${batchId}/start`, {})).json(), { started: true })
+  await new Promise((done) => setTimeout(done, 50))
+  assert.equal(decided.at(-1), `together ${ID} ${OTHER}`)
+  for (const decision of ['approve', 'reject']) {
+    const second = await decide(decision)
+    assert.equal(second.status, 409)
+    assert.equal(((await second.json()) as { error: { code: string } }).error.code, 'conflict')
+  }
+  assert.equal(decided.length, 4)
+  assert.deepEqual(await (await results({ confirms: [{ changeId: ID, batchId }, { changeId: OTHER }] })).json(), {
+    results: [
+      { state: 'in_progress', changeId: ID },
+      { changeId: OTHER, state: 'done' },
+    ],
+  })
+  assert.deepEqual(await (await post('/ad-change-batches/stop', { confirms: [{ changeId: ID, batchId }] })).json(), { stopped: [] })
 })
 
 const SESSION = 'c'.repeat(24)

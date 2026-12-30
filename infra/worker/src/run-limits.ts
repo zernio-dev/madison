@@ -18,8 +18,7 @@
 // A failure to read the caps (Postgres down, a wrong MADISON_CAP_* value) refuses the turn, the job or the run: no run
 // without its caps.
 
-import type { AgentTime } from '../../../packages/core/madison/workspace-chat-rpc.ts';
-import type { ModelVerdict, Reservation, RunDeadline, RunRefusal, RunsBefore, SandboxHold, WebVerdict } from './ports.ts';
+import type { ModelVerdict, OwnCap, Reservation, RunDeadline, RunRefusal, RunsBefore, SandboxHold, WebVerdict } from './ports.ts';
 import type { Verdict } from './sweeps.ts';
 
 type Status = 'active' | 'suspended' | 'deleting' | 'stopped';
@@ -46,10 +45,6 @@ export type CoreRunLimits = {
   turnDeadline(startedAt: Date): Promise<{ at: Date; reason: StopReason }>;
   jobDeadline(startedAt: Date): Promise<{ at: Date; reason: StopReason }>;
   stopMessage(reason: StopReason): string;
-  /** Today's sandbox time, with what runs hold in `usedSeconds`. */
-  sandboxTime(): Promise<{ usedSeconds: number; totalSeconds: number; resetsAt: Date }>;
-  /** What a chat says when little is left; null: enough is left. `cutAfter`: the day's time ends the run after so many seconds. */
-  lowTimeMessage(leftSeconds: number, cutAfter?: number | null): string | null;
   recordUsage(usage: { sandboxSeconds?: number; cpuSeconds?: number }): Promise<void>;
   holdSandboxTime(seconds: number): Promise<void>;
   releaseSandboxTime(seconds: number, at: Date): Promise<void>;
@@ -72,23 +67,26 @@ export type RunLimitsDeps<Caps> = {
   counting(workspaceId: string, now: Date): Pick<CoreRunLimits, 'recordUsage' | 'releaseSandboxTime' | 'recordTokens' | 'releaseTokens'>;
   /** What a sandbox that ran this long used, with its CPU (core's `sandboxUsage`). */
   sandboxUsage(seconds: number): { sandboxSeconds?: number; cpuSeconds?: number };
+  /** Tells staff of very high use (the limits' `StaffWatch`): once for each cap and window, with no wait and no throw. */
+  watch: {
+    look(workspaceId: string, caps: Caps, held: { tokens: number; sandboxSeconds: number }, now: Date): Promise<void>;
+    own(workspaceId: string, use: { cap: OwnCap; used: number; max: number }, now: Date): Promise<void>;
+  };
   /** Drops the counters' old windows. */
   prune(now: Date): void;
   /** The web searches one run may make, from the workspace's caps (`webSearchesPerTurn`). */
   webSearchesPerTurn(caps: Caps): number;
   /** True while a sandbox that a restart or a stop that failed left behind still holds time (this object's memory does not know it). */
   restarting?(): boolean;
-  /** What the sandboxes hold as the object stored it: also for runs from before a restart. */
-  stored?(): readonly SandboxHold[];
   clock(): Date;
   log(line: string): void;
 };
 
 const GONE = 'This workspace does not exist any more.';
 const MAX_TIMER_MS = 2 ** 31 - 1;
-const NOT_CHECKED = 'Madison could not check the limits of this workspace. Try again in a moment.';
+const NOT_CHECKED = 'Madison could not check this workspace. Try again in a moment.';
 /** Nobody sends a job again. */
-const JOB_NOT_CHECKED = 'Madison could not check the limits of this workspace. Later checks run as planned.';
+const JOB_NOT_CHECKED = 'Madison could not check this workspace. Later checks run as planned.';
 
 const deadlineOf = (limits: CoreRunLimits, kind: Kind, now: Date) => (kind === 'turn' ? limits.turnDeadline(now) : limits.jobDeadline(now));
 
@@ -139,6 +137,36 @@ export class RunLimiter<Caps> {
     before: RunsBefore,
     count: boolean,
   ): Promise<{ ok: true; places: number } | RunRefusal> {
+    const answer = await this.checkRun(workspaceId, kind, before, count);
+    await this.look(workspaceId);
+    return answer;
+  }
+
+  /**
+   * After something was counted, and after a refusal: staff hear of very high use before a cap, and at it. The caps are those of the last
+   * read: with none (a restart), the next run's check looks. What the runs that go now only hold is no use yet.
+   */
+  async look(workspaceId: string, caps: Caps | undefined = this.lastRow?.caps): Promise<void> {
+    if (!caps) return;
+    const now = this.deps.clock();
+    const held = { tokens: this.openReservations(now.getTime()), sandboxSeconds: this.heldSeconds() };
+    await this.deps.watch.look(workspaceId, caps, held, now);
+  }
+
+  async ownCapReached(workspaceId: string, cap: OwnCap, used: number, max: number): Promise<void> {
+    await this.deps.watch.own(workspaceId, { cap, used, max }, this.deps.clock());
+  }
+
+  private heldSeconds(): number {
+    return this.holds.reduce((sum, { seconds }) => sum + seconds, 0);
+  }
+
+  private async checkRun(
+    workspaceId: string,
+    kind: Kind,
+    before: RunsBefore,
+    count: boolean,
+  ): Promise<{ ok: true; places: number } | RunRefusal> {
     try {
       // A job reads the kill switch, with the staff login; a turn does not (chat does not stop for it).
       return await this.deps.database(kind === 'job', async () => {
@@ -176,7 +204,7 @@ export class RunLimiter<Caps> {
     workspaceId: string,
     kind: Kind,
     before = NONE_BEFORE,
-  ): Promise<{ ok: true; places: number; deadline: RunDeadline; held: SandboxHold; lowTime: string | null } | RunRefusal> {
+  ): Promise<{ ok: true; places: number; deadline: RunDeadline; held: SandboxHold } | RunRefusal> {
     try {
       return await this.deps.database(false, async () => {
         const now = this.deps.clock();
@@ -190,51 +218,15 @@ export class RunLimiter<Caps> {
           // setTimeout takes at most 2^31 - 1 ms (about 24 days); a larger cap would fire at once.
           const ms = Math.min(MAX_TIMER_MS, Math.max(0, until.at.getTime() - now.getTime()));
           if (this.tooLittle(until, now)) return WAIT;
-          const { usedSeconds, totalSeconds } = await this.timeOf(limits, now);
-          const lowTime = limits.lowTimeMessage(totalSeconds - usedSeconds, until.reason === 'sandboxHoursPerDay' ? ms / 1000 : null);
           const held = { seconds: Math.ceil(ms / 1000), at: now.getTime() };
           await limits.holdSandboxTime(held.seconds);
           this.holds.push(held);
-          return { ok: true as const, places: limits.places, deadline: { ms, message: limits.stopMessage(until.reason) }, held, lowTime };
+          return { ok: true as const, places: limits.places, deadline: { ms, message: limits.stopMessage(until.reason) }, held };
         });
       });
     } catch (error) {
       this.deps.log(`limits ${workspaceId}: the ${kind} was stopped before it ran, its limits could not be read: ${errorText(error)}`);
       return { ok: false, message: kind === 'job' ? JOB_NOT_CHECKED : NOT_CHECKED, unchecked: true };
-    }
-  }
-
-  /** Today's sandbox time, for a person: of a run that goes now, the time that it took until now, not what it holds. */
-  private async timeOf(limits: CoreRunLimits, now: Date): Promise<{ usedSeconds: number; totalSeconds: number; resetsAt: Date }> {
-    const day = (at: number) => new Date(at).toISOString().slice(0, 10);
-    // A hold is in the counters of the day it was made. The run's time is counted on the day that it ends.
-    const holds = this.allHolds();
-    const held = holds.reduce((sum, hold) => sum + (day(hold.at) === day(now.getTime()) ? hold.seconds : 0), 0);
-    const taken = holds.reduce((sum, hold) => sum + Math.min(hold.seconds, Math.max(0, now.getTime() - hold.at) / 1000), 0);
-    const time = await limits.sandboxTime();
-    return { ...time, usedSeconds: Math.max(0, time.usedSeconds - held + taken) };
-  }
-
-  /** The holds of this memory, and those of runs from before a restart, which the counters still have. */
-  private allHolds(): readonly SandboxHold[] {
-    const left = this.deps.stored?.() ?? [];
-    return [...this.holds, ...left.filter((one) => !this.holds.some((hold) => hold.seconds === one.seconds && hold.at === one.at))];
-  }
-
-  /** Today's agent time of the workspace, for Settings. Nothing is counted. */
-  async agentTime(workspaceId: string): Promise<AgentTime | null> {
-    try {
-      return await this.deps.database(false, async () => {
-        const now = this.deps.clock();
-        const row = await this.read(workspaceId);
-        if (!row) return null;
-        const limits = this.deps.limits({ workspaceId, row, now, killSwitchOn: false });
-        const { usedSeconds, totalSeconds, resetsAt } = await this.alone(() => this.timeOf(limits, now));
-        return { usedSeconds: Math.round(usedSeconds), totalSeconds, resetsAt: resetsAt.toISOString() };
-      });
-    } catch (error) {
-      this.deps.log(`limits ${workspaceId}: today's agent time could not be read: ${errorText(error)}`);
-      return null;
     }
   }
 
@@ -261,6 +253,7 @@ export class RunLimiter<Caps> {
     } catch (error) {
       this.deps.log(`limits ${workspaceId}: ${Math.round(seconds)} s of sandbox time not counted: ${errorText(error)}`);
     }
+    await this.look(workspaceId);
   }
 
   /**
@@ -324,6 +317,7 @@ export class RunLimiter<Caps> {
         const row = await this.read(workspaceId);
         if (!row) return { ok: false as const, message: GONE };
         const verdict = await this.alone(() => this.deps.limits({ workspaceId, row, now, killSwitchOn: false }).fetchWeb());
+        await this.look(workspaceId);
         return verdict.ok ? { ok: true as const } : { ok: false as const, message: verdict.message };
       });
     } catch (error) {
@@ -355,11 +349,12 @@ export class RunLimiter<Caps> {
     } catch (error) {
       this.deps.log(`limits ${workspaceId}: ${difference} model tokens not counted: ${errorText(error)}`);
     }
+    await this.look(workspaceId);
   }
 
   /**
    * The tokens of the reservations of the last RESERVATION_OPEN_MS that no answer settled yet. Older ones stay in the list, so a long
-   * call's answer still settles its own (a job's call can stream for more than 20 minutes), until RESERVATION_KEPT_MS.
+   * call's answer still settles its own (a job's call can stream for about as long as the job), until RESERVATION_KEPT_MS.
    */
   private openReservations(now: number): number {
     this.open = this.open.filter((r) => now - r.at < RESERVATION_KEPT_MS).slice(-MAX_OPEN);
@@ -410,8 +405,8 @@ export class RunLimiter<Caps> {
       if (!verdict.ok) return this.refusal(verdict, before, limits);
     }
     // The cost of a run is counted at its end: runs that start together must not pass the month's cap together.
-    const held = this.holds.reduce((sum, { seconds }) => sum + seconds, 0);
-    return held > 0 && !(await limits.roomInSpend(this.deps.sandboxUsage(held))) ? WAIT_SPEND : null;
+    const held = this.heldSeconds();
+    return held > 0 && !(await limits.roomInSpend(this.deps.sandboxUsage(held))) ? WAIT : null;
   }
 
   /** A cap that refuses a new turn whatever runs now; null when there is none. */
@@ -451,14 +446,13 @@ export class RunLimiter<Caps> {
 
 /** The reason of a refusal that is only about tokens which the model calls of now reserve, and mostly give back. */
 const RESERVED = 'reserved';
-/** The refusal while the runs that go now hold what is left of today's sandbox time. */
-const WAIT_FOR_RUNS =
-  "The chats and jobs that run now hold the rest of today's agent time. Try again when one of them ends: the time it did not use comes back.";
-const WAIT: RunRefusal = { ok: false, message: WAIT_FOR_RUNS, busy: true };
-/** The refusal while the runs that go now can still use what is left of the month's spend. */
-const WAIT_SPEND: RunRefusal = {
+/**
+ * The refusal while the runs that go now hold what is left of today's sandbox time, or can still use what is left of the month's spend:
+ * what they do not use comes back. The same words as when all places are taken (`OTHERS_RUN` in packages/core/limits/enforce.ts).
+ */
+const WAIT: RunRefusal = {
   ok: false,
-  message: "The chats and jobs that run now may use the rest of this month's budget. Try again when one of them ends.",
+  message: 'Other chats and jobs of this workspace run now. Try again when one of them ends.',
   busy: true,
 };
 /**
@@ -475,7 +469,7 @@ const WAIT_FOR_CALLS = 'Madison still works on other answers of this workspace. 
 /** The most one call reserves (its input part is capped in model-usage.ts `reserveFor`). */
 const MAX_RESERVATION = 1_200_000;
 /** A reservation older than this no longer holds other calls with a 503: its call was cut off, and it stays counted. */
-const RESERVATION_OPEN_MS = 20 * 60_000;
+const RESERVATION_OPEN_MS = 30 * 60_000;
 /** How long, and how many, reservations are kept for their answers; after that an answer counts as a new one. */
 const RESERVATION_KEPT_MS = 2 * 60 * 60_000;
 const MAX_OPEN = 1_000;

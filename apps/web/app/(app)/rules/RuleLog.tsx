@@ -1,5 +1,6 @@
 'use client';
 
+import { AskForAccess } from '../access';
 import { useInfiniteQuery, useMutation } from '@tanstack/react-query';
 import { useState } from 'react';
 import { Button } from '@/components/ui/button';
@@ -36,12 +37,12 @@ const resultOf = ({ status, reason }: RuleLogEntry) =>
 /** What rules changed, tried or left out, with the old and the new value. An undo is a click, and then a line of its own here. */
 export function RuleLog({
   refresh,
-  canChangeAds,
+  canUndo,
   shownError,
 }: {
   refresh: () => Promise<unknown>;
-  /** False for a member of a cloud workspace: an undo changes the live ad. */
-  canChangeAds: boolean;
+  /** Whether this person may approve ad changes: an undo changes the live ad. */
+  canUndo: boolean;
   /** An error that the page already shows. */
   shownError?: string;
 }) {
@@ -107,7 +108,7 @@ export function RuleLog({
       interactive: true,
       headerClassName: 'w-24',
       cell: (entry) =>
-        entry.canUndo && canChangeAds ? (
+        entry.canUndo && canUndo ? (
           <Button
             size="sm"
             variant="outline"
@@ -138,7 +139,7 @@ export function RuleLog({
           className="rounded-lg"
         />
       )}
-      {canChangeAds ? null : <p className="text-xs text-muted-foreground">Only an owner of the workspace can undo a change.</p>}
+      {canUndo ? null : <AskForAccess to="let you undo a change" />}
       {log.hasNextPage ? (
         <Button size="sm" variant="outline" loading={log.isFetchingNextPage} onClick={() => void log.fetchNextPage()}>
           Show older changes

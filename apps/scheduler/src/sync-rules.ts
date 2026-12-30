@@ -22,7 +22,6 @@ import { askBeforeRewrite } from './ask-before-rewrite';
 import { readStoredZernioKey } from '@madison/core/madison/secrets/zernio-key';
 import { isMissingTable } from '@madison/core/madison/repositories/own-rules.repository';
 import { markRulesReady } from '@madison/core/madison/repositories/rules-setup.repository';
-import { UnconfirmedRuleError } from '@madison/core/madison/services/create-own-rule';
 import { syncAccountRules } from '@madison/core/madison/services/sync-rules';
 import type { MadisonDb } from '@madison/core/madison/types';
 import { type ZernioApi, envZernioKey, zernioApiFromEnv } from '@madison/core/zernio-api/client';
@@ -116,6 +115,5 @@ async function main(): Promise<void> {
 
 main().catch((error: unknown) => {
   console.error(error);
-  if (error instanceof UnconfirmedRuleError) console.error('If a new one is there, turn it off in Zernio first.');
   process.exitCode = 1;
 });

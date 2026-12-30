@@ -3,7 +3,7 @@ import { ErrorCodes } from '@madison/core/api/error-codes';
 import { logger } from '@madison/core/logger';
 import { reportError } from '@madison/errors';
 import { getDb } from '@madison/core/db';
-import { momentText } from '../../limits/retry-time';
+import { momentText } from '@madison/errors/paused';
 import { activeCompanyConfig, activeWorkspaceId } from '../active-workspace';
 import { MADISON_PLATFORM_LABELS, type MadisonPlatform } from '../config';
 import { nextSweepByHand } from '../repositories/ended-sweeps';

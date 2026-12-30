@@ -279,7 +279,7 @@ test('a member sees the chart and the rule card, and a person of another workspa
   const panel = member.getByRole('dialog', { name: 'New rule' });
   await panel.getByRole('textbox', { name: /^The rule, in your words/ }).fill('Pause a campaign that spends twice its usual in a day');
   await panel.getByRole('button', { name: 'Write the rule' }).click();
-  await expect(panel.getByRole('alert')).toContainText('Only an owner of the workspace can make a rule that changes ads.', {
+  await expect(panel.getByRole('alert')).toContainText('Only the owner of the workspace can make a rule that changes ads.', {
     timeout: 120_000,
   });
   await shot(member, 'member-describes-a-rule');
@@ -607,16 +607,19 @@ test('Madison stages an ad change, and nothing reaches the ad network before a p
 
 test('the owner invites a member', async ({ page }) => {
   await openApp(page, RUTH);
-  inviteLink = await invite(page, OMAR);
+  inviteLink = await invite(page, OMAR, 'Chat');
 });
 
-test('a member sees the staged change, cannot confirm it, and the server refuses it too', async ({ page }) => {
+test('a member who chats sees the staged change, cannot confirm it, and the server refuses it too', async ({ page }) => {
   await openApp(page, OMAR, inviteLink);
   expect(workspaceOf(OMAR)).toBe(workspaceOf(RUTH));
   await page.goto(staged!.chat);
   await openAdsTab(page);
-  const confirm = page.getByTitle('Only the owner can confirm').filter({ hasText: /^Confirm/ });
-  await expect(confirm).toBeDisabled();
+  await expect(page.getByText(CAMPAIGN.name).first()).toBeVisible({ timeout: 60_000 });
+  await expect(
+    page.getByText(`Ask ${RUTH.name} (${RUTH.email}), the owner of the workspace, to let you approve ad changes.`).first(),
+  ).toBeVisible();
+  await expect(page.getByRole('button', { name: /^(?:Confirm|Discard) / })).toHaveCount(0);
   await shot(page, 'member-staged-change');
   const refused = await page.evaluate(async (changeId) => {
     const response = await fetch(`/api/ad-changes/${changeId}`, {

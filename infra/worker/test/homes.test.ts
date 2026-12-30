@@ -170,7 +170,7 @@ test('over the limit of the workspace a new copy is not saved, and no other chat
   assert.deepEqual(limits, ['10', '4']);
   assert.deepEqual(homes(h), { 'chat-1': ['backup-1', 'sess-1'], 'chat-2': [null, null] });
   assert.deepEqual(h.backups.deleted, ['backup-2']);
-  assert.match(told(h)[0]!, /files of all chats together reached their limit/);
+  assert.match(told(h)[0]!, /files of all chats together got too big/);
   // The copy that a new one replaces does not count.
   await turn(h, 'chat-1');
   assert.equal(limits[2], '10');

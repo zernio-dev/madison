@@ -13,7 +13,7 @@ import { logger } from '@madison/core/logger';
 
 import { BODY_LIMITS } from '@/libs/api/body';
 import { NO_STORE, readJsonBody, withApiErrors, zodToApiError } from '@/libs/api/route';
-import { requireStaffApi } from '@/libs/auth';
+import { requireRight } from '@/libs/auth/member-level';
 import { type IdSegment, parseSessionId, requireChatSession } from '@/libs/chat/params';
 
 const respondChatRequestBodySchema = z.object({
@@ -29,7 +29,7 @@ const respondChatRequestBodySchema = z.object({
  * unused approval for the same call before it is sent. In the cloud the answer goes to the workspace object.
  */
 export const POST = withApiErrors('chat/respond', async (req: NextRequest, segment: IdSegment) => {
-  const staff = await requireStaffApi();
+  const staff = await requireRight('chat');
   const sessionId = await parseSessionId(segment);
   const input = await readJsonBody(req, BODY_LIMITS.TOOL_INPUT);
   const parsed = respondChatRequestBodySchema.safeParse(input);

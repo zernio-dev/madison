@@ -4,13 +4,11 @@ import { z } from 'zod';
 import { isValidObjectId } from '@madison/core/api/database-id';
 import { ApiError } from '@madison/core/api/errors';
 import { ErrorCodes } from '@madison/core/api/error-codes';
-import { agentBackend } from '@madison/core/madison';
 import { dismissAdChange } from '@madison/core/madison/chat/settle-ad-changes';
 
 import { NO_STORE, readJsonBody, withApiErrors, zodToApiError } from '@/libs/api/route';
-import { requireStaffApi } from '@/libs/auth';
+import { requireApproval } from '@/libs/auth/member-level';
 import { requireChatSession } from '@/libs/chat/params';
-import { requireSettingsChange } from '@/libs/setup/require-setup-api';
 
 const objectId = z.string().refine(isValidObjectId, { error: 'Invalid id format' });
 
@@ -19,8 +17,7 @@ const objectId = z.string().refine(isValidObjectId, { error: 'Invalid id format'
  * the audit log and changes nothing in the ad account. The people who may confirm a change may do it.
  */
 export const POST = withApiErrors('ad-changes/dismiss', async (req: NextRequest, segment: { params: Promise<{ changeId: string }> }) => {
-  const staff = await requireStaffApi();
-  if (agentBackend().kind === 'cloud') await requireSettingsChange(req);
+  const staff = await requireApproval(req);
   const input = { ...(await segment.params), ...((await readJsonBody(req)) as object) };
   const parsed = z.object({ changeId: objectId, sessionId: objectId }).safeParse(input);
   if (!parsed.success) throw zodToApiError(parsed.error, { input });

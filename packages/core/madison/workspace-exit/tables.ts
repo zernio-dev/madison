@@ -3,6 +3,7 @@ import type { PgTable } from 'drizzle-orm/pg-core';
 import {
   madisonAgentApprovals,
   madisonAgentJobs,
+  madisonAppKeys,
   madisonAudit,
   madisonCampaignNotes,
   madisonCampaignScorecards,
@@ -66,6 +67,7 @@ export const WORKSPACE_TABLES: readonly PgTable[] = [
   madisonRulesSetup,
   madisonSweeps,
   madisonState,
+  madisonAppKeys,
   madisonMcpServers,
   madisonSecrets,
   madisonUsage,
@@ -100,6 +102,7 @@ export function workspaceColumn(table: PgTable): Column {
  */
 export const EXPORT_REDACTED: Readonly<Record<string, readonly string[]>> = {
   madison_secrets: ['sealed'],
+  madison_app_keys: ['keyHash'],
   madison_invites: ['id'],
   madison_workspace_limits: ['flaggedAt', 'flagReason'],
 };

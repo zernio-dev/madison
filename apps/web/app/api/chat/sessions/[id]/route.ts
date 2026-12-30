@@ -5,6 +5,7 @@ import { purgeChatSession, readChatSession, removeChatSession, renameChatSession
 
 import { NO_STORE, readJsonBody, withApiErrors, zodToApiError } from '@/libs/api/route';
 import { requireStaffApi } from '@/libs/auth';
+import { requireRight } from '@/libs/auth/member-level';
 import { requirePurge } from '@/libs/chat/may-purge';
 import { type IdSegment, parseSessionId, sessionNotFound } from '@/libs/chat/params';
 
@@ -31,7 +32,7 @@ export const GET = withApiErrors('chat/session', async (req: NextRequest, segmen
 });
 
 export const PATCH = withApiErrors('chat/session/rename', async (req: NextRequest, segment: IdSegment) => {
-  const staff = await requireStaffApi();
+  const staff = await requireRight('chat');
   const sessionId = await parseSessionId(segment);
   const input = await readJsonBody(req);
   const parsed = renameChatSessionBodySchema.safeParse(input);
@@ -46,7 +47,7 @@ export const PATCH = withApiErrors('chat/session/rename', async (req: NextReques
  * good, now: only the person who made it, or an owner (403); 404 for one that is not in Deleted.
  */
 export const DELETE = withApiErrors('chat/session/delete', async (req: NextRequest, segment: IdSegment) => {
-  const staff = await requireStaffApi();
+  const staff = await requireRight('chat');
   const sessionId = await parseSessionId(segment);
   const permanent = req.nextUrl.searchParams.get('permanent') === 'true';
   const done = permanent

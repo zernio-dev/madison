@@ -235,6 +235,21 @@ async function listNewest(workspaceId: string, limit: number) {
   };
 }
 
+/** The daily briefs and weekly reviews of the last REPORT_DAYS days, newest first. */
+export async function listReportRecords({ workspaceId }: { workspaceId: string }): Promise<unknown> {
+  const { items } = await listStream({ workspaceId, days: REPORT_DAYS, kind: ['brief', 'weekly'], skip: 0, limit: LIST_MAX });
+  const timeZone = madisonTimeZoneOf();
+  return withinLimit({ reports: items.map((entry) => listedOf(entry, timeZone)) });
+}
+
+/** One of them, by the `ref` of the list. Null when there is none. */
+export async function readReportRecord({ workspaceId, ref }: { workspaceId: string; ref: string }): Promise<unknown> {
+  const record = parseRecordRef(ref.replace(/^@/, ''));
+  if (!record || !['brief', 'weekly', 'report'].includes(record.kind)) return null;
+  const found = await READERS[record.kind]({ db: getDb(), workspaceId, customerId: workspaceCustomerIds(workspaceId) }, record.id);
+  return found && withinLimit({ ref: recordRef(record), kind: record.kind, ...found });
+}
+
 const inputSchema = z.object({ ref: z.string().max(64).optional(), limit: z.number().int().min(1).max(LIST_MAX).optional() }).strict();
 
 /**

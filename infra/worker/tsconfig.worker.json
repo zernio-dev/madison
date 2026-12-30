@@ -1,5 +1,5 @@
 {
-  // The Worker entry (src/index.ts) and what it imports, the core's files among them, with the Workers types, as the deploy
+  // The Worker entries (src/index.ts, src/log-sender/index.ts) and what they import, the core's files too, with the Workers types, as the deploy
   // bundles it. The core is checked with its own settings (packages/core/tsconfig.json): the dom lib, no
   // noUncheckedIndexedAccess, and parameter properties, which the bundler compiles. The rest of src is checked strictly by
   // tsconfig.json.
@@ -17,5 +17,5 @@
     // The core's files import each other by this alias, as in packages/core/tsconfig.json.
     "paths": { "@madison/core/*": ["../../packages/core/*"] }
   },
-  "include": ["src/index.ts"]
+  "include": ["src/index.ts", "src/log-sender/index.ts", "src/log-sender/words.d.ts"]
 }

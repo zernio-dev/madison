@@ -30,6 +30,7 @@ export {
   type ZernioDecision,
   zernioDecision,
   zernioCallHosts,
+  zernioNotRun,
   zernioSiteRefusal,
   zernioV2ToolName,
 } from './zernio-guard.ts'
@@ -61,11 +62,13 @@ export const SHELL_TOOLS = ['Bash', 'PowerShell', 'REPL', 'Monitor', 'Workflow',
  * no file of it waits in the folder for a command of a later turn, and no edit is in a chat that staff did not see.
  */
 export const WRITE_TOOLS = ['Write', 'Edit', 'MultiEdit', 'NotebookEdit']
+/** Claude Code's own tools for the web. */
+export const WEB_TOOLS: readonly string[] = ['WebFetch', 'WebSearch']
 /**
  * All of Claude Code's own tools that a run with no shell has: a tool of a later version is not in it. No subagents: one can work in a
  * checkout of its own or on another machine (`isolation`). The MCP tools are not of this list.
  */
-export const NO_SHELL_TOOLS = ['Read', 'Glob', 'Grep', 'Skill', 'ToolSearch', 'WebFetch', 'WebSearch']
+export const NO_SHELL_TOOLS = ['Read', 'Glob', 'Grep', 'Skill', 'ToolSearch', ...WEB_TOOLS]
 
 const CLAUDE_AI_NAME = /claude[\s._-]?ai/i
 
@@ -151,7 +154,7 @@ export function childEnv(base: NodeJS.ProcessEnv = process.env): Record<string, 
   if (key) env.ANTHROPIC_API_KEY = key
   Object.assign(env, refusedFeatureEnv())
   env.ENABLE_CLAUDEAI_MCP_SERVERS = 'false'
-  env.CLAUDE_AGENT_SDK_CLIENT_APP = 'madison-agentd/0.1.9'
+  env.CLAUDE_AGENT_SDK_CLIENT_APP = 'madison-agentd/0.1.10'
   return env
 }
 
@@ -348,7 +351,7 @@ type Walked = { path: string } | { perProcess: true } | null
  * after a missing name, a loop, a folder this service cannot enter (unless `closedOk` says that only the CLI user can
  * make anything in it).
  */
-function walk(raw: string, guard: JobsFolderGuard, closedOk: (dir: string) => boolean): Walked {
+function walk(raw: string, guard: Pick<JobsFolderGuard, 'lstat' | 'readlink'>, closedOk: (dir: string) => boolean): Walked {
   const lstat = guard.lstat ?? lstatSync
   const readlink = guard.readlink ?? readlinkSync
   const parts = raw.split('/')
@@ -415,15 +418,19 @@ export function jobsFolderDecision(toolName: string, input: Record<string, unkno
   }
 }
 
-function decideJobsFolder(toolName: string, input: Record<string, unknown>, cwd: string, guard: JobsFolderGuard): ToolDecision {
+/** Each path that a call of a file tool can open, as typed and as Claude Code may read it; '' for one that cannot be known. Null for another tool. */
+function pathsOfCall(
+  toolName: string,
+  input: Record<string, unknown>,
+  cwd: string,
+  homeDir: string,
+): { paths: string[] } | { refused: ToolDecision } | null {
   const fields = FILE_TOOL_FIELDS[toolName]
-  if (!fields) return ALLOW
-  const lstat = guard.lstat ?? lstatSync
+  if (!fields) return null
   const search = SEARCH_TOOLS.includes(toolName)
-  const reads = search || toolName === 'Read' || toolName === 'NotebookRead'
   const raw: string[] = []
   const absolute = (path: string): string | null => {
-    if (path === '~' || path.startsWith('~/')) return `${guard.home}/${path.slice(1)}`
+    if (path === '~' || path.startsWith('~/')) return `${homeDir}/${path.slice(1)}`
     if (path.startsWith('~')) return null
     return path.startsWith('/') ? path : `${cwd}/${path}`
   }
@@ -436,7 +443,7 @@ function decideJobsFolder(toolName: string, input: Record<string, unknown>, cwd:
   }
   if (toolName === 'Glob' && typeof input.pattern === 'string') {
     // `..` after a wildcard or in braces ({..,x}) is not in the part before the first wildcard.
-    if (input.pattern.includes('..')) return deny('Glob: a pattern with .. is not taken in a chat. Give the folder as `path`.')
+    if (input.pattern.includes('..')) return { refused: deny('Glob: a pattern with .. is not taken in a chat. Give the folder as `path`.') }
     const bases = typeof input.path === 'string' && input.path.trim() !== '' ? forms(input.path).map((form) => absolute(form)) : [cwd]
     for (const pattern of forms(input.pattern)) {
       const start = globStart(pattern)
@@ -451,6 +458,17 @@ function decideJobsFolder(toolName: string, input: Record<string, unknown>, cwd:
       const swapped = SCREENSHOT_NAME.exec(path)
       if (swapped) raw.push(`${swapped[1]}${swapped[2] === ' ' ? '\u202f' : ' '}${swapped[3]}${swapped[4]}`)
     }
+  return { paths: raw }
+}
+
+function decideJobsFolder(toolName: string, input: Record<string, unknown>, cwd: string, guard: JobsFolderGuard): ToolDecision {
+  const call = pathsOfCall(toolName, input, cwd, guard.home)
+  if (call === null) return ALLOW
+  if ('refused' in call) return call.refused
+  const raw = call.paths
+  const lstat = guard.lstat ?? lstatSync
+  const search = SEARCH_TOOLS.includes(toolName)
+  const reads = search || toolName === 'Read' || toolName === 'NotebookRead'
   const ownUid = ((): number | null => {
     try {
       return lstat(guard.jobsDir).uid
@@ -493,4 +511,43 @@ function decideJobsFolder(toolName: string, input: Record<string, unknown>, cwd:
     }
   }
   return ALLOW
+}
+
+export type OwnFilesGuard = Omit<JobsFolderGuard, 'jobsDir'> & {
+  /** The folders whose files the chat may open: its own folder and that of its conversation. None: it opens no file. */
+  own: readonly string[]
+}
+
+/**
+ * Keeps the file tools of a chat that an app wrote in (app-chats.ts) in the chat's own folders. The CLI's user can read more than the
+ * brain, its own model login included, and what such a chat reads goes to whoever holds the app's key. Such a chat has no shell and
+ * writes no file, so nothing in it can put a link in place after this check. Every way to read the call must stay inside.
+ */
+export function ownFilesDecision(toolName: string, input: Record<string, unknown>, cwd: string, guard: OwnFilesGuard): ToolDecision {
+  const refused = deny(
+    `${toolName}: an app wrote in this chat, so it opens only the files of its own folder. Name a path in this chat's folder.`,
+  )
+  try {
+    const call = pathsOfCall(toolName, input, cwd, guard.home)
+    if (call === null) return ALLOW
+    if ('refused' in call) return call.refused
+    // The CLI user's home: this service may not enter it, and only that user makes links there.
+    const home = walk(guard.home, guard, () => false)
+    const closedOk = (dir: string): boolean => home !== null && 'path' in home && inside(dir, home.path)
+    const own = guard.own.flatMap((dir) => {
+      const where = walk(dir, guard, closedOk)
+      return where !== null && 'path' in where ? [{ named: resolve(dir), real: where.path }] : []
+    })
+    for (const typed of call.paths) {
+      if (typed === '') return refused
+      for (const path of new Set([typed, resolve(typed)])) {
+        const where = walk(path, guard, closedOk)
+        if (where === null || !('path' in where) || !own.some(({ real }) => inside(where.path, real))) return refused
+        if (!own.some(({ named, real }) => inside(resolve(path), named) || inside(resolve(path), real))) return refused
+      }
+    }
+    return ALLOW
+  } catch {
+    return refused
+  }
 }

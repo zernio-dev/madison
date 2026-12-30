@@ -1,5 +1,6 @@
 'use client';
 
+import { useAccess } from '../access';
 import { useEffect, useRef, useState, type KeyboardEvent } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { Button } from '@/components/ui/button';
@@ -363,7 +364,7 @@ function ImportDialog({
               </p>
             ) : null}
             {mayReplace ? null : (
-              <p className="text-sm text-muted-foreground">Only an owner of the workspace can use Replace, because it removes files.</p>
+              <p className="text-sm text-muted-foreground">Only the owner of the workspace can use Replace, because it removes files.</p>
             )}
           </div>
           {preview.mergeConflict ? <Callout tone="warning">{preview.mergeConflict}.</Callout> : null}
@@ -623,6 +624,7 @@ export function useBrainImport({ onImported, cloud = false }: { onImported?: () 
 
 /** Export and Import of the company brain, for the header of the Brain page (a self-hosted Madison with a company folder, and the cloud). */
 export function BrainTransfer({ cloud = false }: { cloud?: boolean }) {
+  const { canChat } = useAccess();
   const input = useRef<HTMLInputElement>(null);
   const [exporting, setExporting] = useState(false);
   const { choose, reading, importing, dialog } = useBrainImport({ cloud });
@@ -650,26 +652,30 @@ export function BrainTransfer({ cloud = false }: { cloud?: boolean }) {
           {exporting ? null : <Download aria-hidden />} {exporting ? 'Exporting…' : 'Export'}
         </Button>
       </Tooltip>
-      <Tooltip content="Imports a zip of a brain, after you see what changes">
-        <Button
-          variant="outline"
-          size="sm"
-          className="h-8 text-xs"
-          onClick={() => input.current?.click()}
-          loading={reading !== null}
-          disabled={importing}
-        >
-          {reading ? null : <Upload aria-hidden />} {reading ?? 'Import'}
-        </Button>
-      </Tooltip>
-      <input
-        ref={input}
-        type="file"
-        accept=".zip,application/zip"
-        className="hidden"
-        aria-label="Zip of a brain to import"
-        onChange={(event) => pick(event.target.files?.[0])}
-      />
+      {canChat ? (
+        <>
+          <Tooltip content="Imports a zip of a brain, after you see what changes">
+            <Button
+              variant="outline"
+              size="sm"
+              className="h-8 text-xs"
+              onClick={() => input.current?.click()}
+              loading={reading !== null}
+              disabled={importing}
+            >
+              {reading ? null : <Upload aria-hidden />} {reading ?? 'Import'}
+            </Button>
+          </Tooltip>
+          <input
+            ref={input}
+            type="file"
+            accept=".zip,application/zip"
+            className="hidden"
+            aria-label="Zip of a brain to import"
+            onChange={(event) => pick(event.target.files?.[0])}
+          />
+        </>
+      ) : null}
       {dialog}
     </div>
   );

@@ -62,12 +62,8 @@ export interface BrainStore {
   getStart?(path: string, bytes: number): Promise<Uint8Array | null>;
 }
 
-/** What the Storage view of the Brain page shows. `version`: pass it back to delete the file. */
+/** What the Largest files view of the Brain page shows. `version`: pass it back to delete the file. */
 export type BrainStorage = {
-  bytes: number;
-  maxBytes: number;
-  files: number;
-  maxFiles: number;
   /** The largest files, the largest first. */
   largest: Array<{ path: string; size: number; version: string }>;
   /** The last change of the brain when it is a delete: it can be taken back. */
@@ -126,7 +122,12 @@ export interface StorageCaps {
   maxFileBytes(workspaceId: string): Promise<number> | number;
   /** Whether the workspace is being deleted, or is deleted. Absent: never (a store with no such workspaces). */
   deleted?(workspaceId: string): Promise<boolean>;
+  /** Hears what the brain holds after a change, and what a change that found no room would have made of it. It does not throw. */
+  seen?(workspaceId: string, use: StorageUse): Promise<void>;
 }
+type Size = { bytes: number; files: number };
+/** `refused`: the change found no room, so `used` is what the brain would hold, not what it holds. */
+export type StorageUse = { used: Size; max: Size; refused?: true };
 
 export const DEFAULT_STORAGE_CAPS: StorageCaps = {
   maxBytes: () => 500 * 1024 * 1024,

@@ -713,6 +713,9 @@ async function storage(request, response, id) {
 /** The jobs of the confirms of new ads, by id. */
 const adJobs = new Map();
 const isBusy = (job) => job.status === 'running';
+/** The job of each `POST /v2/ads/changes/confirmations`, by its key. */
+const confirmations = new Map();
+const CONFIRMATIONS_MAX = 50;
 
 /** The answer of `call_operation`: a change staged, or why not. Never a write at once: a call with no `stage` is an error here. */
 function callOperation({ operation_id: operation, arguments: input = {} }) {
@@ -746,11 +749,50 @@ function callOperation({ operation_id: operation, arguments: input = {} }) {
   return { content: [{ type: 'text', text: JSON.stringify(change) }] };
 }
 
+/** Confirms a staged change: the job of a new ad, or null. As Zernio: the jobs of one ad account wait for each other, and each one says `running`. */
+function confirmOne(change) {
+  change.status = 'confirmed';
+  if (!change.creates) return null;
+  const job = { id: `job_${change.id}`, type: 'ad_create', status: 'running', errors: [], result: null };
+  adJobs.set(job.id, job);
+  change.job = { id: job.id };
+  return job;
+}
+
+/** Several changes with one call: one job, whose result has the outcome of each one. The same key gives the same job. */
+function confirmTogether(ids, key) {
+  if (!key)
+    return v2Error(400, 'idempotency_key_required', 'Send an Idempotency-Key header with this request', { param: 'Idempotency-Key' });
+  if (!Array.isArray(ids) || ids.length === 0 || ids.length > CONFIRMATIONS_MAX || new Set(ids).size !== ids.length)
+    return v2Error(400, 'invalid_field_value', `Send 1 to ${CONFIRMATIONS_MAX} different ids`, { param: 'ids' });
+  if (!confirmations.has(key)) {
+    const data = ids.map((id) => {
+      const change = adChanges.get(id);
+      if (!change) return { id, outcome: 'not_found', jobId: null, error: null };
+      if (change.status !== 'staged') return { id, outcome: 'not_staged', jobId: change.job?.id ?? null, error: null };
+      return { id, outcome: 'confirmed', jobId: confirmOne(change)?.id ?? null, error: null };
+    });
+    const job = {
+      id: `job_${(0xba0000 + confirmations.size + 1).toString(16)}`,
+      type: 'ad_change_confirmations',
+      status: 'succeeded',
+      errors: [],
+      result: { data },
+    };
+    confirmations.set(key, job);
+    adJobs.set(job.id, job);
+  }
+  const { id, type } = confirmations.get(key);
+  return [202, { id, status: 'queued', type }];
+}
+
 /** `/v2/ads/changes` and the campaign that a change names. Undefined for any other path. */
-function adChangeAnswer(method, pathname, query) {
+function adChangeAnswer({ method, pathname, query, text, headers }) {
   if (method === 'GET' && pathname === `/v2/campaigns/${CAMPAIGN.id}`) return [200, CAMPAIGN];
   const job = adJobs.get(/^\/v2\/jobs\/(job_[0-9a-f]+)$/.exec(pathname)?.[1]);
   if (method === 'GET' && job) return [200, job];
+  if (method === 'POST' && pathname === '/v2/ads/changes/confirmations')
+    return confirmTogether(JSON.parse(text).ids, headers['idempotency-key']);
   const [, id, confirm] = /^\/v2\/ads\/changes(?:\/([0-9a-f]{24})(\/confirm)?)?$/.exec(pathname) ?? [null];
   if (!pathname.startsWith('/v2/ads/changes')) return undefined;
   if (!id) {
@@ -763,14 +805,8 @@ function adChangeAnswer(method, pathname, query) {
   if (method === 'GET' && !confirm) return [200, change];
   if (change.status !== 'staged') return [409, { error: { code: 'invalid_resource_state', message: `This change is ${change.status}` } }];
   if (method === 'POST' && confirm) {
-    change.status = 'confirmed';
-    if (!change.creates) return [200, { ...change, job: null, result: {}, error: null }];
-    const started = { id: `job_${id}`, type: 'ad_create', status: 'running', errors: [], result: null };
-    // As Zernio: a second new ad in the ad account of one that is not done fails.
-    if ([...adJobs.values()].some(isBusy)) failJob(started);
-    adJobs.set(started.id, started);
-    change.job = { id: started.id };
-    return [202, { id: started.id, status: 'queued', type: 'ad_create' }];
+    const job = confirmOne(change);
+    return job ? [202, { id: job.id, status: 'queued', type: 'ad_create' }] : [200, { ...change, job: null, result: {}, error: null }];
   }
   if (method === 'DELETE' && !confirm) {
     change.status = 'discarded';
@@ -779,7 +815,7 @@ function adChangeAnswer(method, pathname, query) {
   return undefined;
 }
 
-/** Another write was in progress in the ad account, and nothing was made. */
+/** The write waited too long for the others of the ad account, and nothing was made. */
 const failJob = (job) =>
   Object.assign(job, {
     status: 'failed',
@@ -812,6 +848,7 @@ const control = (method, pathname, text) => {
     firstAsked.clear();
     adChanges.clear();
     adJobs.clear();
+    confirmations.clear();
     uploads.clear();
     resetOAuth();
     return [200, {}];
@@ -963,7 +1000,7 @@ createServer(async (request, response) => {
   const [status, body] =
     scenarioAnswer({ method: request.method, pathname, query, text, headers: request.headers }) ??
     write({ method: request.method, pathname, text }) ??
-    adChangeAnswer(request.method, pathname, query) ??
+    adChangeAnswer({ method: request.method, pathname, query, text, headers: request.headers }) ??
     uploadAnswer(request.method, pathname, text) ??
     (answer ? [200, answer] : [404, { error: `The fake Zernio API has no ${request.method} ${pathname}` }]);
   send(status, body);

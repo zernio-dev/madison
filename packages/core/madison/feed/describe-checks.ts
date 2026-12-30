@@ -66,7 +66,7 @@ const RULE_SKIP_REASONS: Record<RuleSkipReason, string> = {
   'not-available': 'Zernio does not keep hourly numbers for this ad account yet.',
   'not-made': 'Madison does not make this alert now.',
   'rule-comes': 'Madison adds this alert by itself.',
-  'rule-waits': 'Madison can only view your ads. An owner can allow changes in Settings, then Madison adds this alert.',
+  'rule-waits': 'Madison can only view your ads. The owner can allow changes in Settings, then Madison adds this alert.',
   'first-run': 'This alert is new. Its first run is still to come.',
   'run-failed': "Its ad rule's last run failed.",
   'run-stale': 'Its ad rule has not run when it was due.',

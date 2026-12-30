@@ -1,5 +1,6 @@
 'use client';
 
+import { useAccess } from '../access';
 import { useMemo, useState } from 'react';
 import { useQuery, useQueryClient, type UseQueryResult } from '@tanstack/react-query';
 import { Button } from '@/components/ui/button';
@@ -26,12 +27,10 @@ export type StorageAnswer = BrainStorage & { owner: boolean };
 type LargeFile = BrainStorage['largest'][number];
 
 const STORAGE_URL = '/api/brain/storage';
-/** The share of a limit past which the page asks for room. */
-const NEAR_LIMIT = 0.8;
 /** The most files that link to one file, by name; the rest is a number. */
 const LINKS_SHOWN = 5;
 
-/** In MB of 1,024 × 1,024 bytes, as the limit counts them. */
+/** In MB of 1,024 × 1,024 bytes. */
 export function storageSize(bytes: number): string {
   const mb = bytes / 1024 / 1024;
   if (mb >= 1) return `${mb.toLocaleString('en-US', { maximumFractionDigits: mb < 100 ? 1 : 0 })} MB`;
@@ -59,10 +58,7 @@ async function changeStorage(body: { files: Array<Pick<LargeFile, 'path' | 'vers
   return ((await response.json()) as { result: PublishResult }).result;
 }
 
-/** The share of a limit that is used. A limit of 0 is full. */
-const shareOf = (used: number, max: number) => (max > 0 ? used / max : 1);
-
-/** What the brain takes of its limits (the cloud). */
+/** The largest files of the brain and its unfinished imports (the cloud). */
 export const useBrainStorage = ({ enabled }: { enabled: boolean }) =>
   useQuery({
     queryKey: [...MADISON_QUERY_KEY, 'brain-storage'],
@@ -73,35 +69,10 @@ export const useBrainStorage = ({ enabled }: { enabled: boolean }) =>
     refetchInterval: ({ state }) => (state.data?.importing.some(({ running }) => running) ? 15_000 : false),
   });
 
-/** From 80% of a limit on: how full the brain is, what to do, and the way to the largest files. */
-export function StorageCallout({ storage, onOpen }: { storage: StorageAnswer; onOpen?: () => void }) {
-  const { bytes, maxBytes, files, maxFiles, owner } = storage;
-  const byFiles = shareOf(files, maxFiles) > shareOf(bytes, maxBytes);
-  const share = byFiles ? shareOf(files, maxFiles) : shareOf(bytes, maxBytes);
-  if (!(share >= NEAR_LIMIT)) return null;
-  const full = share >= 1;
-  const used = byFiles ? `${count(files)} of ${filesText(maxFiles)}` : `${storageSize(bytes)} of ${storageSize(maxBytes)}`;
-  return (
-    <NoticeBar
-      tone={full ? 'danger' : 'warning'}
-      title={full ? `The brain is full: ${used}.` : `The brain is ${Math.floor(share * 100)}% full: ${used}.`}
-      action={
-        onOpen ? (
-          <Button size="sm" variant="outline" onClick={onOpen}>
-            See the largest files
-          </Button>
-        ) : undefined
-      }
-    >
-      {full ? 'Nothing new can be saved in it. ' : null}
-      {owner ? "Delete files that you don't need." : 'Ask an owner of the workspace to delete files.'}
-    </NoticeBar>
-  );
-}
-
 /** An import of a big zip that is not finished: nobody takes the brain for complete. */
 export function ImportCallout({ importing: { id, done, total, running } }: { importing: BrainStorage['importing'][number] }) {
   const queryClient = useQueryClient();
+  const { canChat } = useAccess();
   const [busy, setBusy] = useState(false);
   const keep = async () => {
     setBusy(true);
@@ -121,33 +92,15 @@ export function ImportCallout({ importing: { id, done, total, running } }: { imp
       tone="warning"
       title={`An import is not finished: ${files}`}
       action={
-        <Button size="sm" variant="outline" disabled={busy} onClick={() => void keep()}>
-          Keep the brain as it is
-        </Button>
+        canChat ? (
+          <Button size="sm" variant="outline" disabled={busy} onClick={() => void keep()}>
+            Keep the brain as it is
+          </Button>
+        ) : undefined
       }
     >
-      Import the same zip again to add the rest.
+      {canChat ? 'Import the same zip again to add the rest.' : null}
     </NoticeBar>
-  );
-}
-
-function Meter({ label, share, text }: { label: string; share: number; text: string }) {
-  const percent = Math.min(Math.round(share * 100), 100);
-  return (
-    <span className="flex items-center gap-2 text-sm tabular-nums">
-      <span
-        role="meter"
-        aria-label={label}
-        aria-valuemin={0}
-        aria-valuemax={100}
-        aria-valuenow={percent}
-        aria-valuetext={text}
-        className="h-1.5 w-24 overflow-hidden rounded-full bg-border"
-      >
-        <span className="block h-full bg-foreground" style={{ width: `${percent}%` }} />
-      </span>
-      {text}
-    </span>
   );
 }
 
@@ -247,7 +200,7 @@ function DeleteDialog({
   );
 }
 
-/** What the brain takes of its limits and its largest files, which an owner of the workspace can delete. */
+/** The largest files of the brain, which an owner of the workspace can delete. */
 export function StorageView({
   storage,
   brain,
@@ -266,7 +219,7 @@ export function StorageView({
   const selected = useMemo(() => data?.largest.filter(({ path }) => chosen.has(path)) ?? [], [data, chosen]);
 
   if (storage.isPending) return <Skeleton className="h-40 w-full" />;
-  if (!data) return <RetryCallout onRetry={() => void storage.refetch()}>The storage of the brain did not load.</RetryCallout>;
+  if (!data) return <RetryCallout onRetry={() => void storage.refetch()}>The largest files of the brain did not load.</RetryCallout>;
 
   const change = async (work: () => Promise<void>, failed: string, unsure: string) => {
     setBusy(true);
@@ -312,38 +265,25 @@ export function StorageView({
     });
 
   return (
-    <section aria-label="Storage" className="flex flex-col gap-3">
-      <StorageCallout storage={data} />
-      <div className="flex min-h-8 flex-wrap items-center justify-between gap-3">
-        <div className="flex flex-wrap items-center gap-x-6 gap-y-2">
-          <Meter
-            label="Storage used"
-            share={shareOf(data.bytes, data.maxBytes)}
-            text={`${storageSize(data.bytes)} of ${storageSize(data.maxBytes)}`}
-          />
-          <span className="text-sm tabular-nums">
-            {count(data.files)} of {filesText(data.maxFiles)}
-          </span>
+    <section aria-label="Largest files" className="flex flex-col gap-3">
+      {data.owner && (data.undo || selected.length > 0) ? (
+        <div className="flex flex-wrap items-center justify-end gap-2">
+          {data.undo ? (
+            <Button variant="outline" size="sm" disabled={busy} onClick={() => void undo(data.undo!.id)}>
+              <Undo2 aria-hidden /> Undo the delete of {filesText(data.undo.files)}
+            </Button>
+          ) : null}
+          {selected.length > 0 ? (
+            <Button variant="destructive" size="sm" disabled={busy} onClick={() => setAsking(selected)}>
+              <Trash2 aria-hidden /> Delete {filesText(selected.length)}
+            </Button>
+          ) : null}
         </div>
-        {data.owner ? (
-          <div className="flex items-center gap-2">
-            {data.undo ? (
-              <Button variant="outline" size="sm" disabled={busy} onClick={() => void undo(data.undo!.id)}>
-                <Undo2 aria-hidden /> Undo the delete of {filesText(data.undo.files)}
-              </Button>
-            ) : null}
-            {selected.length > 0 ? (
-              <Button variant="destructive" size="sm" disabled={busy} onClick={() => setAsking(selected)}>
-                <Trash2 aria-hidden /> Delete {filesText(selected.length)}
-              </Button>
-            ) : null}
-          </div>
-        ) : null}
-      </div>
+      ) : null}
       {data.largest.length === 0 ? (
         <EmptyState icon={Folder} title="No files yet" />
       ) : (
-        <ul aria-label="Largest files" className="divide-y divide-border rounded-lg border border-border bg-card">
+        <ul className="divide-y divide-border rounded-lg border border-border bg-card">
           {data.largest.map(({ path, size }) => {
             const row = (
               <>

@@ -1,5 +1,6 @@
 'use client';
 
+import { AskForAccess, useAccess } from '../access';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { useCallback, useEffect, useState, type ReactNode } from 'react';
@@ -31,7 +32,7 @@ import { OWNERS_RULE } from './rule-words';
 import { LOG_KEY, RuleLog } from './RuleLog';
 import { listRules, OPTIONS_QUERY, RULES_KEY, setRuleActive, setRuleFollow, SUGGESTIONS_KEY } from './rules-api';
 import { useSetup } from '../setup/use-setup';
-import { FollowSwitch } from './FollowSwitch';
+import { followText, FollowSwitch } from './FollowSwitch';
 import { RulesNeed } from './RulesNeed';
 import { StopAutomatic } from './StopAutomatic';
 import { UsualSpendRow } from './UsualSpendRow';
@@ -80,7 +81,9 @@ export function RulesView({ readOnly = false }: { readOnly?: boolean }) {
   const readsLong = useLasting(rules.isFetching && !rules.data, SLOW_READ_MS);
   // In doubt the switch that stops the automatic rules is there. After a failed first read it stays while the next one runs.
   const stopNeeded = rules.isError || (rules.data ? rules.data.stopNeeded !== false : rules.errorUpdateCount > 0 || readsLong);
-  const canWrite = !readOnly && (rules.data?.canWrite ?? false);
+  /** A person who only views sees each rule and its log, with no button. */
+  const { canChat, canApprove } = useAccess();
+  const canWrite = !readOnly && canChat && (rules.data?.canWrite ?? false);
   // Read before the click on "New rule", so that the panel opens at once.
   const options = useQuery({ ...OPTIONS_QUERY, enabled: canWrite });
   const refresh = () => queryClient.invalidateQueries({ queryKey: RULES_KEY });
@@ -112,7 +115,7 @@ export function RulesView({ readOnly = false }: { readOnly?: boolean }) {
     onSettled: () =>
       queryClient.invalidateQueries({ queryKey: MADISON_QUERY_KEY, predicate: ({ queryKey }) => queryKey[1] !== 'rule-review' }),
   });
-  const canPause = !readOnly && (rules.data?.canPause ?? false);
+  const canPause = !readOnly && canChat && (rules.data?.canPause ?? false);
   /** In the cloud a member's rules only send alerts: the page offers no more, and the server refuses it. */
   const canChangeAds = rules.data?.canChangeAds !== false;
   const ownersOnly = (rule: UserRule) => !canChangeAds && !rule.monitoring;
@@ -154,15 +157,17 @@ export function RulesView({ readOnly = false }: { readOnly?: boolean }) {
   /** The rule's own switch in Zernio, with its state in words: it reads apart from "Madison follows this rule" under it. */
   const switchFor = (rule: UserRule) => (
     <label className="flex items-center gap-2 text-sm">
-      <Switch
-        aria-label={`${withUnseenShown(rule.name)}: on`}
-        checked={rule.active}
-        disabled={!(rule.active ? canPause : canWrite) || switchLocked(rule) || (!rule.active && ownersOnly(rule)) || status.isPending}
-        onCheckedChange={(active) => {
-          if (active && !rule.monitoring) setReviewing(rule);
-          else status.mutate({ rule, active });
-        }}
-      />
+      {canChat ? (
+        <Switch
+          aria-label={`${withUnseenShown(rule.name)}: on`}
+          checked={rule.active}
+          disabled={!(rule.active ? canPause : canWrite) || switchLocked(rule) || (!rule.active && ownersOnly(rule)) || status.isPending}
+          onCheckedChange={(active) => {
+            if (active && !rule.monitoring) setReviewing(rule);
+            else status.mutate({ rule, active });
+          }}
+        />
+      ) : null}
       <span className={rule.active ? 'font-medium' : 'text-muted-foreground'}>
         {rule.active ? 'Rule on in Zernio' : 'Rule paused in Zernio'}
       </span>
@@ -226,9 +231,11 @@ export function RulesView({ readOnly = false }: { readOnly?: boolean }) {
       : (shown === 'checks' ? [...own, ...(rules.data?.items ?? [])] : [...(rules.data?.items ?? []), ...own]).find(
           (rule) => rule.id === openId,
         );
+  const askForRules = <AskForAccess to="let you change rules" />;
   if (openId !== null) {
     return (
       <main className="flex flex-col gap-(--size-page-gutter) text-foreground">
+        {canChat ? null : askForRules}
         {readOnly ? null : notReached}
         {readOnly || (finding && !detail) ? null : unchecked.bar}
         {detail ? problem : null}
@@ -245,11 +252,13 @@ export function RulesView({ readOnly = false }: { readOnly?: boolean }) {
               ) : null
             }
             note={
-              ownersOnly(detail)
-                ? `${OWNERS_RULE}${detail.active && canPause ? ' You can pause it.' : ''}`
-                : detail.draft === null
-                  ? zernioOnly(detail)
-                  : null
+              !canChat
+                ? null
+                : ownersOnly(detail)
+                  ? `${OWNERS_RULE}${detail.active && canPause ? ' You can pause it.' : ''}`
+                  : detail.draft === null
+                    ? zernioOnly(detail)
+                    : null
             }
             keepOpen={(editing !== null && Boolean(options.data?.accounts.length)) || reviewing !== null || deleting}
             follow={
@@ -257,6 +266,8 @@ export function RulesView({ readOnly = false }: { readOnly?: boolean }) {
                 setup?.cloud ? (
                   <UsualSpendRow rule={detail} />
                 ) : null
+              ) : !canChat ? (
+                <p className="border-b border-border px-3 py-2 text-sm">{followText(detail.follows ?? true)}</p>
               ) : (
                 <FollowSwitch rule={detail} pending={follow.isPending} onChange={(follows) => follow.mutate({ rule: detail, follows })} />
               )
@@ -288,13 +299,13 @@ export function RulesView({ readOnly = false }: { readOnly?: boolean }) {
       <div className="flex flex-wrap items-end justify-between gap-x-4 gap-y-2 border-b border-border">
         <SubNav items={tabs} value={shown} onChange={setTab} rule={false} />
         <div className="flex flex-wrap items-center gap-1.5 pb-1.5">
-          {readOnly || (rules.data && !canPause) ? null : <StopAutomatic needed={stopNeeded} refresh={refresh} />}
+          {readOnly || !canChat || (rules.data && !canPause) ? null : <StopAutomatic needed={stopNeeded} refresh={refresh} />}
           {hasNewRule ? (
             <Button size="sm" loading={editing !== null && options.isFetching && !options.data} onClick={() => open(null)}>
               <Plus aria-hidden /> New rule
             </Button>
           ) : null}
-          {rules.data && !hasNewRule ? (
+          {rules.data && canChat && !hasNewRule ? (
             <Button variant="outline" size="sm" asChild>
               <a href={rules.data.newRuleUrl} target="_blank" rel="noreferrer">
                 {readOnly ? 'Create a rule' : 'Create in Zernio'}
@@ -305,6 +316,7 @@ export function RulesView({ readOnly = false }: { readOnly?: boolean }) {
           ) : null}
         </div>
       </div>
+      {canChat ? null : askForRules}
       {readOnly ? null : notReached}
       {readOnly || showsEmpty ? null : unchecked.bar}
       {formProblem}
@@ -336,7 +348,7 @@ export function RulesView({ readOnly = false }: { readOnly?: boolean }) {
       ) : null}
       {/* The person's own rules come first, the suggestions after them: folded under one line once there are rules. They wait for the
           list, so they do not show open for a moment and then fold. */}
-      {shown === 'rules' && !readOnly && (rules.data || rules.error) ? (
+      {shown === 'rules' && !readOnly && canChat && (rules.data || rules.error) ? (
         <RuleSuggestions
           folded={Boolean(rules.data?.items.length)}
           shownError={said}
@@ -345,7 +357,7 @@ export function RulesView({ readOnly = false }: { readOnly?: boolean }) {
         />
       ) : null}
       {shown === 'checks' ? <RuleList rules={own} empty={null} open={show} focused={returnedTo} /> : null}
-      {shown === 'changes' && !readOnly ? <RuleLog refresh={refreshChanges} canChangeAds={canChangeAds} shownError={said} /> : null}
+      {shown === 'changes' && !readOnly ? <RuleLog refresh={refreshChanges} canUndo={canApprove} shownError={said} /> : null}
       {formAndReview}
     </main>
   );

@@ -23,8 +23,6 @@ const PIA: Person = { sub: 'g-pia', email: 'pia@example.org', email_verified: tr
 const NOOR: Person = { sub: 'g-noor', email: 'noor@example.org', email_verified: true, name: 'Noor Example' };
 const KAI: Person = { sub: 'g-kai', email: 'kai@example.org', email_verified: true, name: 'Kai Example' };
 const LENA: Person = { sub: 'g-lena', email: 'lena@example.org', email_verified: true, name: 'Lena Example' };
-/** Her workspace has little agent time. */
-const JUNO: Person = { sub: 'g-juno', email: 'juno@example.org', email_verified: true, name: 'Juno Example' };
 
 test.beforeAll(async () => {
   await fake.reset();
@@ -221,7 +219,9 @@ test('three chats and a job work at the same time, each with its own files; more
   // Its place goes to the chat that waits, with nobody doing anything.
   await expect.poll(() => sandboxesSince(stopped).length, { timeout: 60_000 }).toBe(1);
   // The next one moves up. When the alarm looks right now, it reads the limit already.
-  const limit = fifth.getByText(/^This workspace reached its limit of 4 messages a day\. It starts again/);
+  const limit = fifth.getByText(
+    /^Your message did not run\. Madison is paused for this workspace because of unusually high use\. .*It starts again/,
+  );
   await expect(fifth.getByText('Next in line', { exact: true }).or(limit).first()).toBeVisible();
   const again = await second.newPage();
   // A sandbox starts now: Docker's change of the network can cut the request.
@@ -262,29 +262,9 @@ test('three chats and a job work at the same time, each with its own files; more
   const least = atLeast * 0.000007;
   await expect.poll(() => usage()[2], { timeout: 60_000 }).toBeGreaterThan(least);
   expect(usage().slice(0, 2)).toEqual([4, 1]);
-  // Settings says it in words, for the chats and the job together.
+  // No page shows it to a person.
   await page.goto('/settings');
-  const time = page.getByRole('region', { name: 'Agent time' });
-  await expect(time.getByText(/^\d+ minutes? of 2 hours used today\./)).toBeVisible({ timeout: 60_000 });
-  const used = Number(await time.getByRole('progressbar').getAttribute('aria-valuenow'));
-  expect(used).toBeGreaterThan(atLeast);
-  await shot(page, 'agent-time', { show: time });
-});
-
-test('a chat says that little agent time is left today, as information, and Settings shows the time', async ({ page }) => {
-  test.setTimeout(6 * 60_000);
-  await newOwner(page, JUNO);
-  // Nine minutes a day, less than the ten that a turn may take.
-  setCaps(workspaceOf(JUNO), { sandboxHoursPerDay: 0.15 });
-  await ask(page, 'How are my ads?', 'Hello from the fake model.');
-  const talk = page.getByRole('log');
-  // The moment is in the time of the reader.
-  const said = talk.getByText(/^About \d minutes of agent time are left today for this workspace\. It starts again (?!.*UTC)/);
-  await expect(said).toHaveCount(1);
-  await expect(talk.getByRole('alert')).toHaveCount(0);
-  await shot(page, 'low-agent-time');
-  await page.goto('/settings');
-  const time = page.getByRole('region', { name: 'Agent time' });
-  await expect(time.getByText(/^\S+( \S+){0,2} of 9 minutes used today\./)).toBeVisible({ timeout: 60_000 });
-  await shot(page, 'agent-time-low', { show: time });
+  await expect(page.getByRole('region', { name: 'Members' })).toBeVisible({ timeout: 60_000 });
+  await expect(page.locator('#app-content')).not.toContainText(/agent time|used today|\blimit/i);
+  await shot(page, 'settings-without-limits');
 });

@@ -206,7 +206,7 @@ describe('the zip of an import', () => {
     const error = await refusal(upload(zip, (sent) => store.previewImport(sent)));
     expect([error.status, error.message]).toEqual([409, 'Other imports of this workspace are running. Try again when they are finished']);
     expect(uploads()).toHaveLength(4);
-    expect((await store.storage()).bytes).toBe(0);
+    expect((await store.storage()).largest).toEqual([]);
     bucket.objects.delete('ws/w1/brain-upload/1');
     expect(await takeIn(zip)).toMatchObject({ added: 1 });
   });

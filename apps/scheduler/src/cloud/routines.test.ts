@@ -7,7 +7,7 @@ import { runInWorkspaceContext } from '@madison/core/madison/workspace-context-s
 
 const h = vi.hoisted(() => ({
   runDueRoutines: vi.fn(),
-  isMemberEmail: vi.fn(),
+  roleOfEmail: vi.fn(),
   isHeld: vi.fn(),
   hasDue: vi.fn(),
   startJobs: vi.fn(),
@@ -15,7 +15,7 @@ const h = vi.hoisted(() => ({
 }));
 vi.mock('../run-routines', () => ({ runDueRoutines: h.runDueRoutines }));
 vi.mock('@madison/core/madison/repositories/chat-routines.repository', () => ({ hasDueChatRoutine: h.hasDue }));
-vi.mock('@madison/core/madison/members/members', () => ({ isMemberEmail: h.isMemberEmail }));
+vi.mock('@madison/core/madison/members/members', () => ({ roleOfEmail: h.roleOfEmail }));
 vi.mock('@madison/core/madison/members/workspace-model', () => ({ isHeldToWorkspaceModel: h.isHeld }));
 
 const { objectRoutines, runCloudRoutines } = await import('./routines');
@@ -32,7 +32,7 @@ const inWorkspace = (workspaceId: string, run: () => Promise<void>) =>
 const MESSAGE = { chatId: 'c1', messageId: 'm1', text: 'Report CPA', userEmail: 'mia@example.com' };
 const modelOf = vi.fn(async (_provider?: string) => 'ready' as 'ready' | 'none' | 'lost' | 'unknown');
 const routinesOf = (one: RoutineObject, clock?: () => number) =>
-  objectRoutines({ object: one, workspaceId: 'acme', isMember: async () => true, isHeld: h.isHeld, modelOf, clock });
+  objectRoutines({ object: one, workspaceId: 'acme', makerNow: async () => 'may-chat', isHeld: h.isHeld, modelOf, clock });
 const refused = (status: 400 | 404 | 409 | 429 | 503) => ({ ok: false as const, status, message: 'a text of the object' });
 
 describe("a workspace's routines in its object", () => {
@@ -57,11 +57,11 @@ describe("a workspace's routines in its object", () => {
     expect(one.sendMessage).toHaveBeenCalledWith('acme', { ...MESSAGE, onWorkspaceModel: true });
   });
 
-  it('waits 5 minutes for another chat and an hour for a limit; another refusal is an error', async () => {
+  it('waits 5 minutes for another chat and an hour for a paused workspace; another refusal is an error', async () => {
     const answers = (status: 400 | 404 | 409 | 429 | 503) =>
       routinesOf(object({ sendMessage: vi.fn(async () => refused(status)) })).send(MESSAGE);
     expect(await answers(409)).toEqual({ wait: expect.stringContaining('another chat'), retryMs: 300_000 });
-    expect(await answers(429)).toEqual({ wait: expect.stringContaining('limit'), retryMs: 3_600_000 });
+    expect(await answers(429)).toEqual({ wait: expect.stringContaining('Madison is paused'), retryMs: 3_600_000 });
     expect(await answers(503)).toEqual({ wait: expect.stringContaining('restarting'), retryMs: 300_000 });
     await expect(answers(400)).rejects.toThrow('400');
   });
@@ -259,7 +259,7 @@ describe("a workspace's routines in its object", () => {
 
   it('gives a workspace no new turn after 40 seconds in its turns', async () => {
     let time = 0;
-    h.isMemberEmail.mockResolvedValue(true);
+    h.roleOfEmail.mockResolvedValue('member');
     const turns = await turnsOf({ big: 50 }, { clock: () => (time += 5_000) });
     expect(turns.length).toBeGreaterThan(1);
     expect(turns.length).toBeLessThan(10);
@@ -301,14 +301,18 @@ describe("a workspace's routines in its object", () => {
     expect(firsts.size).toBe(10);
   });
 
-  it('asks in the workspace itself whether the maker is still there, and is held to its model', async () => {
-    h.isMemberEmail.mockResolvedValue(false);
+  it('asks in the workspace itself whether the maker may still chat, and is held to its model', async () => {
+    const states: unknown[] = [];
     h.runDueRoutines.mockImplementation(async ({ agent }) => {
-      expect(await agent.isMember('mia@example.com')).toBe(false);
+      for (const role of [null, 'viewer', 'member', 'approver', 'owner']) {
+        h.roleOfEmail.mockResolvedValue(role);
+        states.push(await agent.makerNow('mia@example.com'));
+      }
       await agent.send(MESSAGE);
     });
     await cron(['one']);
-    expect(h.isMemberEmail).toHaveBeenCalledWith('db-one', 'one', 'mia@example.com');
+    expect(states).toEqual(['gone', 'views', 'may-chat', 'may-chat', 'may-chat']);
+    expect(h.roleOfEmail).toHaveBeenCalledWith('db-one', 'one', 'mia@example.com');
     expect(h.isHeld).toHaveBeenCalledWith('db-one', 'one', { email: 'mia@example.com' });
   });
 

@@ -24,11 +24,13 @@ function fileOf(from: string, spec: string): string | null {
         ? resolve(ROOT, 'packages/chat-tools/src/index.ts')
         : spec === '@madison/errors/redact'
           ? resolve(ROOT, 'packages/errors/src/redact-url-secrets.ts')
-          : spec.startsWith('@madison/core/')
-            ? resolve(ROOT, 'packages/core', spec.slice('@madison/core/'.length))
-            : spec.startsWith('.')
-              ? resolve(dirname(from), spec)
-              : null;
+          : spec === '@madison/errors/paused'
+            ? resolve(ROOT, 'packages/errors/src/paused.ts')
+            : spec.startsWith('@madison/core/')
+              ? resolve(ROOT, 'packages/core', spec.slice('@madison/core/'.length))
+              : spec.startsWith('.')
+                ? resolve(dirname(from), spec)
+                : null;
   if (!base) return null;
   for (const file of [base, `${base}.ts`, `${base}/index.ts`]) if (existsSync(file) && file.endsWith('.ts')) return file;
   throw new Error(`${from}: ${spec} not found`);
@@ -56,9 +58,11 @@ test('the Worker reaches only the guard files of the agent service, and no other
     files.filter((f) => f.startsWith('apps/')),
     [
       // Zernio's staged ad changes: the parser of a staging answer and the list and decide calls (workspace.ts).
+      'apps/server/src/ad-change-batches.ts',
       'apps/server/src/ad-change-results.ts',
       'apps/server/src/ad-changes-v2.ts',
       'apps/server/src/ad-changes.ts',
+      'apps/server/src/ad-create-points.ts',
       'apps/server/src/agent-paths.ts',
       'apps/server/src/agent-texts.ts',
       'apps/server/src/mcp-message.ts',

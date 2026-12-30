@@ -1,6 +1,6 @@
 {
-  // The core and its tests, with Node's types: everything but src/index.ts and src/sandbox-object.ts, which tsconfig.worker.json
-  // checks with the Workers types. The core uses only web APIs that both runtimes have.
+  // The core and its tests, with Node's types: everything but src/index.ts, src/sandbox-object.ts and src/log-sender/index.ts, which
+  // tsconfig.worker.json checks with the Workers types. The core uses only web APIs that both runtimes have.
   "compilerOptions": {
     "target": "es2023",
     "module": "nodenext",
@@ -16,5 +16,5 @@
     "noUncheckedIndexedAccess": true
   },
   "include": ["src", "test", "../sandbox/agent-folder.mts"],
-  "exclude": ["src/index.ts", "src/sandbox-object.ts"]
+  "exclude": ["src/index.ts", "src/sandbox-object.ts", "src/log-sender/index.ts"]
 }

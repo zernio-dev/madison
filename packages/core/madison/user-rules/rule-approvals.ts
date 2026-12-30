@@ -69,12 +69,14 @@ async function approvalsOf({
   rule: { automation, account },
   caller,
   canWrite,
+  mayApprove,
   until,
 }: {
   api: ZernioRulesApi;
   rule: AskingRule;
   caller: Caller;
   canWrite: boolean;
+  mayApprove: boolean;
   until: number;
 }): Promise<{ items: RuleApproval[]; complete: boolean }> {
   const data: z.infer<typeof approvalSchema>[] = [];
@@ -106,7 +108,7 @@ async function approvalsOf({
     platform: account.platform,
     approvers,
     expiresAt,
-    canDecide: canDecide && canWrite && named,
+    canDecide: canDecide && canWrite && mayApprove && named,
     emailed: named && isApprover({ approvers: to ?? [], email: caller.email }),
     version: versionOf(changes),
     changes: changes.map(({ actionId, type, subject, previous, target }) => ({
@@ -120,8 +122,8 @@ async function approvalsOf({
   return { items, complete: !cursor };
 }
 
-/** It ends in time: a rule whose requests did not come before that is in `unread`. */
-export async function listRuleApprovals({ caller }: { caller: Caller }): Promise<RuleApprovals> {
+/** `mayApprove`: whether the person may approve ad changes at all (members/levels.ts). It ends in time: a rule whose requests did not come before that is in `unread`. */
+export async function listRuleApprovals({ caller, mayApprove }: { caller: Caller; mayApprove: boolean }): Promise<RuleApprovals> {
   const until = Date.now() + LIST_MS;
   const api = zernioRulesApi();
   const [{ rules, notRead, unsorted, complete }, canWrite] = await Promise.all([
@@ -141,7 +143,7 @@ export async function listRuleApprovals({ caller }: { caller: Caller }): Promise
       break;
     }
     const group = asking.slice(start, start + LISTS_AT_ONCE);
-    const lists = await Promise.allSettled(group.map((rule) => approvalsOf({ api, rule, caller, canWrite, until })));
+    const lists = await Promise.allSettled(group.map((rule) => approvalsOf({ api, rule, caller, canWrite, mayApprove, until })));
     lists.forEach((list, index) => {
       if (list.status === 'fulfilled') page.items.push(...list.value.items);
       if (list.status === 'rejected' || !list.value.complete) page.unread.push(group[index].automation.name);
@@ -199,8 +201,9 @@ async function outcomeOf({ api, jobId, path }: { api: ZernioRulesApi; jobId: str
 }
 
 /**
- * A person that the rule names decides, also a member of a cloud workspace who does not own it: an owner turned the rule on with the
- * approvers on the screen, and Zernio's email gives the same person the same right. Nobody else does, an owner included.
+ * A person that the rule names decides, also a member of a cloud workspace who does not own it: the owner turned the rule on with the
+ * approvers on the screen. Nobody else does, the owner included. The route also asks for the right to approve ad changes. Zernio's own
+ * email to an approver is outside Madison, and does not ask for it.
  */
 export async function decideApproval({
   caller,

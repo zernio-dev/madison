@@ -170,7 +170,7 @@ const asksModel: Program = async ({ exec, out, request }) => {
 
 test("Madison's own limit is told as the limit, not as a refused key", async () => {
   const message =
-    'This workspace reached the most AI use that Madison allows in a day. It starts again at 2026-12-22 00:00 UTC. Your key is fine.';
+    'Madison is paused for this workspace because of unusually high use. Our team was told. It starts again at 2026-12-22 00:00 UTC. Write to zernio.com/support.';
   const h = harness({ limiter: { allow: async () => ({ ok: true }), canCallModel: async () => ({ ok: false, message }) } });
   h.container.programs = [asksModel];
   await h.send('chat-1', 'Hi');
@@ -238,7 +238,7 @@ test('Codex: a lost connection that comes back is no error, and a turn that fail
 });
 
 test('a limits check that does not work is told as that, not as a silent provider', async () => {
-  const unchecked = 'Madison could not check the limits of this workspace. Try again in a moment.';
+  const unchecked = 'Madison could not check this workspace. Try again in a moment.';
   for (const canCallModel of [
     async () => {
       throw new Error('store down');
@@ -249,7 +249,7 @@ test('a limits check that does not work is told as that, not as a silent provide
     h.container.programs = [asksModel];
     await h.send('chat-1', 'Hi');
     await h.settle();
-    assert.match(lastNotice(h), /^Madison could not check the limits of this workspace\. Try again in a minute\. \(Error ID: /);
+    assert.match(lastNotice(h), /^Madison could not check this workspace\. Try again in a minute\. \(Error ID: /);
   }
 });
 
@@ -273,7 +273,7 @@ test("a job whose limits check does not work says when Madison tries again: nobo
   h.container.programs = [asksModel];
   const answer = await h.workspace.runJob('job-1', 'Check', SCHEMA);
   const text = answer.status === 'failed' ? answer.error : answer.status;
-  assert.match(text, /^Madison could not check the limits of this workspace\. Later checks run as planned\. \(Error ID: /);
+  assert.match(text, /^Madison could not check this workspace\. Later checks run as planned\. \(Error ID: /);
 });
 
 /** AI Gateway's own refusal of Madison's token, as gateway.ai.cloudflare.com gives it. */

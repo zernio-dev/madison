@@ -1,3 +1,5 @@
+import { customMcpOn } from '@madison/core/madison';
+
 import { withStaffWorkspace } from '@/libs/auth';
 import { isCloudMode } from '@/libs/auth/cloud-staff';
 import { isChatOfSetup } from '@/libs/setup/build-chat';
@@ -21,7 +23,13 @@ export default async function ChatPage(props: { searchParams: Promise<SearchPara
       isDemo(await props.searchParams, staff) ? (
         <ChatReportDemo />
       ) : (
-        <ChatView userId={staff.userId} userEmail={staff.email} cloud={isCloudMode()} ofSetup={await waitsForSetup()} />
+        <ChatView
+          userId={staff.userId}
+          userEmail={staff.email}
+          cloud={isCloudMode()}
+          ofSetup={await waitsForSetup()}
+          ownMcp={customMcpOn()}
+        />
       ),
     { duringSetup: async (staff) => isChatOfSetup(staff, (await props.searchParams).conversation) },
   );

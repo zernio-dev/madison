@@ -10,6 +10,7 @@ import { Button } from '@/components/ui/button';
 import { Textarea } from '@/components/ui/textarea';
 import { ownValue } from '@/libs/utils/own-value';
 import { actionCall } from './action-words';
+import { useAccess } from '../access';
 import { ActionRequest, ActionTitle } from './ActionRequest';
 import { ShownText } from './ShownText';
 import { ArgumentList, toolPreview } from './ToolCall';
@@ -234,6 +235,28 @@ function QuestionForm({
   );
 }
 
+/** The questions with their options, for a person who cannot answer them. */
+function QuestionText({ request }: { request: Extract<ChatRequest, { kind: 'question' }> }) {
+  return (
+    <div className="space-y-4 px-4 pb-4">
+      {request.questions.map(({ question, options }) => (
+        <div key={question} className="space-y-1.5">
+          <p className={`${PLAIN} text-[15px] font-medium leading-snug text-foreground`}>
+            <ShownText text={question} />
+          </p>
+          <ul className="list-disc space-y-0.5 pl-5 text-sm text-foreground">
+            {options.map(({ label }) => (
+              <li key={label} className={PLAIN}>
+                <ShownText text={label} />
+              </li>
+            ))}
+          </ul>
+        </div>
+      ))}
+    </div>
+  );
+}
+
 /** The fields that the view of a tool shows; the card lists every other one under it. */
 const IN_VIEW: Record<string, string[]> = {
   Bash: ['command', 'description'],
@@ -295,6 +318,7 @@ function PermissionForm({
   onRespond: Respond;
 }) {
   const [reason, setReason] = useState('');
+  const { canChat } = useAccess();
   const action = actionCall({ name: request.toolName, input: request.input });
   return (
     <div className="space-y-2">
@@ -308,33 +332,37 @@ function PermissionForm({
           <PermissionInput toolName={request.toolName} input={request.input} />
         </>
       )}
-      <input
-        aria-label="Reason for denying"
-        placeholder="Reason, if you deny (Madison reads it)…"
-        value={reason}
-        onChange={(event) => setReason(event.target.value)}
-        disabled={pending}
-        className={FIELD}
-      />
-      <div className="flex gap-2">
-        <Button
-          size="sm"
-          className={PRIMARY}
-          disabled={pending}
-          onClick={() => onRespond({ kind: 'permission', decision: 'allow', shownInput: request.input })}
-        >
-          Allow
-        </Button>
-        <Button
-          size="sm"
-          variant="outline"
-          className={ACTION}
-          disabled={pending}
-          onClick={() => onRespond({ kind: 'permission', decision: 'deny', ...(reason.trim() ? { message: reason.trim() } : {}) })}
-        >
-          Deny
-        </Button>
-      </div>
+      {canChat ? (
+        <>
+          <input
+            aria-label="Reason for denying"
+            placeholder="Reason, if you deny (Madison reads it)…"
+            value={reason}
+            onChange={(event) => setReason(event.target.value)}
+            disabled={pending}
+            className={FIELD}
+          />
+          <div className="flex gap-2">
+            <Button
+              size="sm"
+              className={PRIMARY}
+              disabled={pending}
+              onClick={() => onRespond({ kind: 'permission', decision: 'allow', shownInput: request.input })}
+            >
+              Allow
+            </Button>
+            <Button
+              size="sm"
+              variant="outline"
+              className={ACTION}
+              disabled={pending}
+              onClick={() => onRespond({ kind: 'permission', decision: 'deny', ...(reason.trim() ? { message: reason.trim() } : {}) })}
+            >
+              Deny
+            </Button>
+          </div>
+        </>
+      ) : null}
     </div>
   );
 }
@@ -351,6 +379,7 @@ function PlanDocument({ plan }: { plan: string }) {
 export function PlanForm({ request, pending, onRespond }: { request: PlanRequest; pending: boolean; onRespond: Respond }) {
   const [revising, setRevising] = useState(false);
   const [feedback, setFeedback] = useState('');
+  const { canChat } = useAccess();
   return (
     <div className="bg-card">
       {request.plan ? (
@@ -358,43 +387,45 @@ export function PlanForm({ request, pending, onRespond }: { request: PlanRequest
       ) : (
         <p className="px-5 py-4 text-sm text-foreground">Madison wants to leave plan mode. The plan is in its messages above.</p>
       )}
-      <div className="sticky bottom-0 rounded-b-md border-t border-border bg-card/95 px-4 py-2.5 backdrop-blur">
-        {revising ? (
-          <div className="space-y-2">
-            <Textarea
-              aria-label="Feedback on the plan"
-              placeholder="What should change…"
-              value={feedback}
-              onChange={(event) => setFeedback(event.target.value)}
-              disabled={pending}
-              autoFocus
-              className="min-h-[64px] bg-card text-xs"
-            />
+      {canChat ? (
+        <div className="sticky bottom-0 rounded-b-md border-t border-border bg-card/95 px-4 py-2.5 backdrop-blur">
+          {revising ? (
+            <div className="space-y-2">
+              <Textarea
+                aria-label="Feedback on the plan"
+                placeholder="What should change…"
+                value={feedback}
+                onChange={(event) => setFeedback(event.target.value)}
+                disabled={pending}
+                autoFocus
+                className="min-h-[64px] bg-card text-xs"
+              />
+              <div className="flex gap-2">
+                <Button
+                  size="sm"
+                  className={PRIMARY}
+                  disabled={pending || !feedback.trim()}
+                  onClick={() => onRespond({ kind: 'plan', decision: 'reject', feedback: feedback.trim() })}
+                >
+                  {pending ? 'Sending…' : 'Send feedback'}
+                </Button>
+                <Button size="sm" variant="outline" className={ACTION} disabled={pending} onClick={() => setRevising(false)}>
+                  Cancel
+                </Button>
+              </div>
+            </div>
+          ) : (
             <div className="flex gap-2">
-              <Button
-                size="sm"
-                className={PRIMARY}
-                disabled={pending || !feedback.trim()}
-                onClick={() => onRespond({ kind: 'plan', decision: 'reject', feedback: feedback.trim() })}
-              >
-                {pending ? 'Sending…' : 'Send feedback'}
+              <Button size="sm" className={PRIMARY} disabled={pending} onClick={() => onRespond({ kind: 'plan', decision: 'approve' })}>
+                Approve plan
               </Button>
-              <Button size="sm" variant="outline" className={ACTION} disabled={pending} onClick={() => setRevising(false)}>
-                Cancel
+              <Button size="sm" variant="outline" className={ACTION} disabled={pending} onClick={() => setRevising(true)}>
+                Request changes
               </Button>
             </div>
-          </div>
-        ) : (
-          <div className="flex gap-2">
-            <Button size="sm" className={PRIMARY} disabled={pending} onClick={() => onRespond({ kind: 'plan', decision: 'approve' })}>
-              Approve plan
-            </Button>
-            <Button size="sm" variant="outline" className={ACTION} disabled={pending} onClick={() => setRevising(true)}>
-              Request changes
-            </Button>
-          </div>
-        )}
-      </div>
+          )}
+        </div>
+      ) : null}
     </div>
   );
 }
@@ -473,6 +504,7 @@ export function RequestCard({
   onRespond: Respond;
 }) {
   const Icon = ICONS[request.kind];
+  const { canChat } = useAccess();
   if (outcome) {
     return (
       <div className="not-prose rounded-md border border-border bg-muted/30 px-3 py-1.5 text-xs text-muted-foreground">
@@ -496,7 +528,7 @@ export function RequestCard({
           </span>
           {TITLES.question}
         </p>
-        <QuestionForm request={request} pending={pending} onRespond={onRespond} />
+        {canChat ? <QuestionForm request={request} pending={pending} onRespond={onRespond} /> : <QuestionText request={request} />}
       </section>
     );
   }

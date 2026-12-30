@@ -3,8 +3,8 @@ import { logger } from '../../logger';
 import { recordAudit } from '../audit-log';
 import { findLastNote } from '../repositories/chat.repository';
 import { agentBackend } from './agent-backend';
-import { CONFIRMS_AT_ONCE, keepAdChangeEnds } from './ad-change-ends';
-import { listNews, listOpenConfirms, stateOfConfirmed } from './confirmed-changes';
+import { keepAdChangeEnds } from './ad-change-ends';
+import { listNews, stateOfConfirmed } from './confirmed-changes';
 
 /**
  * Reads how the confirmed ad changes ended whose end nobody has read yet, and keeps it (`ad_change.ended`). Zernio has the truth, so it is asked
@@ -29,14 +29,7 @@ const settle = ({ workspaceId, sessionId }: { workspaceId: string; sessionId?: s
     readResults: (confirms) => agentBackend().adChangeResults({ confirms }),
   });
 
-/** What the service is told before it sends a confirm: the ones that may still run, with their ad account. Zernio ends a job after an hour. */
-export async function confirmsBefore({ workspaceId, now = new Date() }: { workspaceId: string; now?: Date }) {
-  const since = new Date(now.getTime() - 65 * 60 * 1000);
-  const open = await withWorkspace(workspaceId, (db) => listOpenConfirms(db, { workspaceId, since, limit: CONFIRMS_AT_ONCE }));
-  return open.flatMap(({ changeId, jobId, adAccountId, at }) => (adAccountId ? [{ changeId, jobId, adAccountId, at: at.getTime() }] : []));
-}
-
-/** Takes a failed or unknown confirm out of the list of its chat, for everybody. `in_progress` stays: nobody knows its end yet. */
+/** Takes a failed or unknown confirm out of the list of its chat, for everybody. One that waits or runs stays: nobody knows its end yet. */
 export async function dismissAdChange({
   workspaceId,
   sessionId,
@@ -50,7 +43,7 @@ export async function dismissAdChange({
 }): Promise<'dismissed' | 'in_progress' | 'not_found'> {
   return withWorkspace(workspaceId, async (db) => {
     const state = await stateOfConfirmed(db, { workspaceId, sessionId, changeId });
-    if (state === 'in_progress') return 'in_progress';
+    if (state === 'in_progress' || state === 'waiting') return 'in_progress';
     if (state !== 'failed' && state !== 'unknown') return state === 'dismissed' ? 'dismissed' : 'not_found';
     await recordAudit(db, { workspaceId, action: 'ad_change.dismissed', actorUserId: userId, detail: { changeId, chatId: sessionId } });
     return 'dismissed';
@@ -79,7 +72,12 @@ const NEWS: Record<string, (reason: string | null) => string> = {
   failed: (reason) => `failed. ${reason ? inLine(reason, 600) : 'No reason is known.'}`,
   unknown: () => 'the result is not known. Check the ad account before you stage it again.',
   in_progress: () => 'in progress. Zernio still writes it. Do not stage it again.',
+  waiting: () => 'waiting. Madison sends it after the others. Do not stage it again.',
+  not_sent: (reason) => `not sent. ${reason ? `${inLine(reason, 600)} ` : ''}It is staged as before.`,
 };
+
+/** Told with every message. */
+const GOES_ON = ['in_progress', 'waiting'];
 
 /**
  * What came of the ad changes that a person confirmed in this chat, for the agent's next message: each end once, and each one that still runs
@@ -102,7 +100,7 @@ export async function adChangeNews({ workspaceId, sessionId }: { workspaceId: st
       const named = change?.targetName ?? change?.diff.find(({ field }) => /(?:^|\.)name$/.test(field))?.after;
       const name = typeof named === 'string' && named ? `"${inLine(named, 120)}" (change ${changeId})` : `Change ${changeId}`;
       const line = `- ${name}: ${NEWS[state]?.(reason) ?? NEWS.unknown!(null)}`;
-      return state !== 'in_progress' && last?.note.includes(line) ? [] : [line];
+      return !GOES_ON.includes(state) && last?.note.includes(line) ? [] : [line];
     });
     if (lines.length === 0) return null;
     let length = 0;

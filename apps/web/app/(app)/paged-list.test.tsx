@@ -1,10 +1,12 @@
 // @vitest-environment jsdom
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { cleanup, renderHook, waitFor } from '@testing-library/react';
+import { cleanup, render, renderHook, screen, waitFor } from '@testing-library/react';
 import type { ReactNode } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-import { usePagedList } from './paged-list';
+import { pausedText } from '@madison/errors/paused';
+
+import { ErrorBanner, usePagedList } from './paged-list';
 
 afterEach(() => {
   cleanup();
@@ -29,4 +31,15 @@ describe('usePagedList', () => {
       expect(url.searchParams.get('timeZone')).toBe('America/New_York');
     },
   );
+});
+
+describe('ErrorBanner', () => {
+  it.each([
+    ['a paused workspace', pausedText(new Date('2026-12-22T00:00:00.000Z')), true],
+    ['an error with an id', 'Something went wrong. (Error ID: AB12CD34)', true],
+    ['an error that the person can solve', 'Give the rule a name.', false],
+  ])('%s: the way to support', (_name, message, support) => {
+    render(<ErrorBanner message={message} />);
+    expect(screen.queryByRole('link', { name: 'Contact support' }) !== null).toBe(support);
+  });
 });

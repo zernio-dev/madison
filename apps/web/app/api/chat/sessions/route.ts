@@ -15,6 +15,7 @@ import { settleAdChanges } from '@madison/core/madison/chat/settle-ad-changes';
 import { afterAnswer } from '@/libs/api/after-answer';
 import { NO_STORE, readJsonBody, withApiErrors, zodToApiError } from '@/libs/api/route';
 import { requireStaffApi } from '@/libs/auth';
+import { requireRight } from '@/libs/auth/member-level';
 
 const chatSessionsQuerySchema = z.object({
   limit: z.coerce.number().int().positive().max(100).optional().default(50),
@@ -45,7 +46,7 @@ export const GET = withApiErrors('chat/sessions', async (req: NextRequest) => {
 export const POST = withApiErrors('chat/sessions/create', async (req: NextRequest) => {
   const started = Date.now();
   logger.info('[chat/sessions/create] start');
-  const staff = await requireStaffApi();
+  const staff = await requireRight('chat');
   const input = await readJsonBody(req);
   const parsed = createChatSessionBodySchema.safeParse(input);
   if (!parsed.success) throw zodToApiError(parsed.error, { input });

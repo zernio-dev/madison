@@ -94,7 +94,7 @@ export type TranscriptItem =
     }
   /** `opensAt`: a limit ended the turn, and the message says that it starts again at this moment. */
   | { kind: 'error'; seq: number; message: string; fix?: ModelFix; opensAt?: number }
-  /** A plain line of Madison's, for example that little agent time is left: nothing failed, and the turn goes on. */
+  /** A plain line of Madison's, for example that a chat starts without its older files: nothing failed, and the turn goes on. */
   | { kind: 'info'; seq: number; message: string }
   /** The turn failed because the agent has no Claude login that works; shown as the sign-in card. */
   | { kind: 'login'; seq: number; login: AgentLogin };
@@ -273,8 +273,10 @@ export function openFix({ items }: Pick<Transcript, 'items'>): { seq: number; fi
 /** The entries that say why a turn failed: the last one before its end. */
 export const isReason = (item: TranscriptItem | undefined): boolean => item?.kind === 'login' || item?.kind === 'error';
 
-/** An error that a new try in this chat only meets again. A limit of 0 (packages/core/limits/enforce.ts) names no moment that ends it. */
-const MEETS_IT_AGAIN = /\bStart a new chat\b|\brefused Madison's request\b|^This workspace has a limit of \$?0 /;
+/** An error that a new try in this chat only meets again. A pause that staff made (packages/core/limits/paused.ts) names no moment that
+ * ends it; the last words are those of an older Madison. */
+const MEETS_IT_AGAIN =
+  /\bStart a new chat\b|\brefused Madison's request\b|\bMadison is paused for this workspace\. |^This workspace has a limit of \$?0 /;
 
 /** Whether the chat has no call and no card after this message: only words, and why the turn ended. */
 export function didNothingAfter(items: TranscriptItem[], message: TranscriptItem): boolean {

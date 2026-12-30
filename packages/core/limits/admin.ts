@@ -19,6 +19,11 @@ export const LIMITS_AUDIT_ACTIONS = [
   'limits.flagged',
   'limits.flag_cleared',
   'limits.kill_switch_on',
+  // Very high use of one workspace, before a safety cap and at it (staff-alert.ts).
+  'limits.high_use',
+  'limits.cap_reached',
+  // A request from Zernio's own admin (staff-request.ts), next to the row of its change.
+  'limits.staff_request',
   // The stop of the whole service (service-stop.ts), under `_global`.
   'limits.service_stopped',
   'limits.service_started',

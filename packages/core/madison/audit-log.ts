@@ -16,13 +16,15 @@ import type { MadisonQueries } from './types';
  * - `ad_change.decided`: a person confirmed or rejected an ad change that a chat staged, in both kinds of install (the change id, the chat id,
  *   the decision and Zernio's status; app/api/ad-changes). A confirm that was sent also has its `outcome`, and the name, the ids and the
  *   old and new values of the change, up to a limit (chat/pushed-changes.ts). It is the record of what changed in the ad account, so it
- *   stays when the chat is deleted for good. A long write is `in_progress` there, with the id of its job.
+ *   stays when the chat is deleted for good. A long write is `in_progress` there, with the id of its job. Changes that a person confirmed
+ *   together have their `batchId`, and their rows are there before anything is sent; `waits`: Madison sends it after others of its ad account.
+ * - `ad_change.started`: Madison gave a change that waited to Zernio (`confirmId` is the row of the confirm). No person did it.
  * - `ad_change.ended`: what came of such a confirm later, read from Zernio (chat/confirmed-changes.ts): `confirmId` is the row of the confirm,
  *   and a failure has its reason in words for a person. No person did it.
  * - `ad_change.dismissed`: a person took a failed or unknown confirm out of the list. It changes nothing in the ad account.
  * - `rules.stopped`: a person stopped all automatic rules, with the button or before an uninstall (`from: command`) (how many rules are paused and still on, with their ids up to a limit, and
  *   `sure`: whether Madison knows that it saw all rules).
- * - `limits.*`: what staff, the CPU guard or the kill switch did to a workspace's limits (packages/core/limits, its admin page).
+ * - `limits.*`: what staff, the CPU guard or the kill switch did to a workspace's limits, and the alerts of very high use (packages/core/limits, its admin page).
  *   The kill switch's rows have the workspace id `_global`, which no workspace has.
  */
 export const AUDIT_ACTIONS = [
@@ -45,7 +47,11 @@ export const AUDIT_ACTIONS = [
   'limits.flagged',
   'limits.flag_cleared',
   'limits.kill_switch_on',
+  'limits.high_use',
+  'limits.cap_reached',
+  'limits.staff_request',
   'ad_change.decided',
+  'ad_change.started',
   'ad_change.ended',
   'ad_change.dismissed',
   'rules.stopped',
@@ -66,11 +72,20 @@ export type AuditEntry = {
 
 /** Adds one row. Awaited by the caller: an action whose row cannot be written fails with it. */
 export async function recordAudit(db: Pick<MadisonQueries, 'insert'>, entry: AuditEntry): Promise<void> {
-  if (!(AUDIT_ACTIONS as readonly string[]).includes(entry.action)) throw new Error(`recordAudit: unknown action ${entry.action}`);
-  await db.insert(madisonAudit).values({
-    workspaceId: entry.workspaceId,
-    action: entry.action,
-    actorUserId: entry.actorUserId,
-    detail: entry.detail ?? null,
-  });
+  const row = rowOf(entry);
+  await db.insert(madisonAudit).values(row);
+}
+
+function rowOf({ workspaceId, action, actorUserId, detail }: AuditEntry) {
+  if (!(AUDIT_ACTIONS as readonly string[]).includes(action)) throw new Error(`recordAudit: unknown action ${action}`);
+  return { workspaceId, action, actorUserId, detail: detail ?? null };
+}
+
+/** So many rows go in one statement: one row can have 100 KB of values. */
+const ROWS_AT_ONCE = 25;
+
+/** Adds rows, in this order. In a transaction it is all of them or none. */
+export async function recordAudits(db: Pick<MadisonQueries, 'insert'>, entries: readonly AuditEntry[]): Promise<void> {
+  const rows = entries.map(rowOf);
+  for (let at = 0; at < rows.length; at += ROWS_AT_ONCE) await db.insert(madisonAudit).values(rows.slice(at, at + ROWS_AT_ONCE));
 }

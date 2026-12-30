@@ -34,10 +34,13 @@ vi.mock('@/libs/auth', () => ({
   staffWorkspaceId: ({ workspaceId }: { workspaceId: string }) => workspaceId,
 }));
 
-import { withRequestWorkspace } from '@madison/core/db/client';
+import { withRequestWorkspace, withWorkspace } from '@madison/core/db/client';
 import { tenantStatements } from '@madison/core/db/roles';
+import { runCloudAction } from '@madison/core/madison/agent-actions/run-cloud-action';
 import { setCloudChatObjects, type WorkspaceChatObject } from '@madison/core/madison/chat/agent-backend';
 import { POST as decide } from '../../ad-changes/[changeId]/route';
+import { POST as confirmSeveral } from '../../ad-changes/confirmations/route';
+import { POST as stopWaiting } from '../../ad-changes/stop/route';
 import { POST as dismiss } from '../../ad-changes/[changeId]/dismiss/route';
 import { adChangeNews, settleAdChanges } from '@madison/core/madison/chat/settle-ad-changes';
 import { listChatSessions } from '@madison/core/madison';
@@ -56,6 +59,7 @@ const decideAdChange = vi.fn();
 type Result = { state: string; reason?: string };
 const results = new Map<string, Result>();
 const adChangeResults = vi.fn();
+const [prepareAdChanges, startAdChanges, stopAdChanges, closeChat] = [vi.fn(), vi.fn(), vi.fn(), vi.fn()];
 const as = (name: 'owner' | 'member' | 'other') =>
   h.requireStaffApi.mockResolvedValue({
     userId: `u-${name}`,
@@ -178,7 +182,16 @@ beforeAll(async () => {
     insert into madison_state (customer_id, created_at, updated_at, workspace_id)
       select 'install:setup-done', now(), now(), w from unnest(array['a', 'b']) w;`);
   setCloudChatObjects(
-    () => ({ decideAdChange, adChangeResults, purgeChat: async () => ({ ok: true, value: null }) }) as unknown as WorkspaceChatObject,
+    () =>
+      ({
+        decideAdChange,
+        adChangeResults,
+        prepareAdChanges,
+        startAdChanges,
+        stopAdChanges,
+        closeChat,
+        purgeChat: async () => ({ ok: true, value: null }),
+      }) as unknown as WorkspaceChatObject,
   );
   await h.client.exec('set role madison_app');
 }, 120_000);
@@ -201,6 +214,302 @@ beforeEach(async () => {
       insert into madison_chat_sessions (id, workspace_id, user_email, status, created_at, updated_at)
         values ('${CHAT}', 'a', 'owner@example.com', 'idle', now(), now()), ('${OTHER_CHAT}', 'b', 'other@example.com', 'idle', now(), now());`),
   );
+});
+
+const post = (path: string, body: object) =>
+  new NextRequest(`${BASE}/ad-changes/${path}`, {
+    method: 'POST',
+    body: JSON.stringify(body),
+    headers: { ...PAGE, 'content-type': 'application/json' },
+  });
+
+describe('several ad changes that are confirmed with one click', () => {
+  type Kept = { n: number; waits?: boolean };
+  /** The object keeps these, and refuses the others. */
+  const keeps = (kept: Kept[], batchId = 'batch_1') =>
+    prepareAdChanges.mockImplementation(async (_workspace: string, { changes }: { changes: { changeId: string }[] }) => {
+      const ids = new Set(kept.map(({ n }) => idOf(n)));
+      return {
+        prepared: {
+          oneByOne: false,
+          batchId,
+          accepted: kept.map(({ n, waits = false }) => ({ change: changeOf(n), waits })),
+          refused: changes
+            .filter(({ changeId }) => !ids.has(changeId))
+            .map(({ changeId }) => ({
+              changeId,
+              status: 409,
+              body: { error: 'The values changed on the ad network.', code: 'change_target_changed' },
+            })),
+        },
+      };
+    });
+  const confirm = async (ns: number[], sessionId = CHAT) => {
+    const response = await confirmSeveral(
+      post('confirmations', { sessionId, changes: ns.map((n) => ({ changeId: idOf(n), seen: 'v1' })) }),
+    );
+    return { status: response.status, body: (await response.json()) as Record<string, unknown> };
+  };
+  const stop = async (sessionId = CHAT) => {
+    const response = await stopWaiting(post('stop', { sessionId }));
+    return { status: response.status, body: (await response.json()) as { stopped?: string[] } };
+  };
+  const read = async () => {
+    const url = `${BASE}/chat/sessions/${CHAT}/pushed-changes?offset=0`;
+    const response = await pushedChanges(new NextRequest(url), { params: Promise.resolve({ id: CHAT }) });
+    return (await response.json()) as { changes: unknown[]; pushedIds: string[]; returned: unknown };
+  };
+  const returned = async () => (await read()).returned;
+  const decidedRows = async () => (await auditRows()).filter(({ detail }) => detail.decision === 'approve');
+
+  beforeEach(() => {
+    for (const call of [prepareAdChanges, startAdChanges, stopAdChanges, closeChat]) call.mockReset();
+    startAdChanges.mockResolvedValue(true);
+    stopAdChanges.mockResolvedValue([]);
+  });
+
+  it('writes a row for each one before the first is sent, and says which ones were not taken', async () => {
+    keeps([{ n: 1 }, { n: 2, waits: true }]);
+    let rowsAtStart = 0;
+    startAdChanges.mockImplementation(async () => {
+      rowsAtStart = (await decidedRows()).length;
+      return true;
+    });
+    const answer = await confirm([1, 2, 3]);
+    expect(answer).toEqual({
+      status: 202,
+      body: {
+        sent: [idOf(1), idOf(2)],
+        refused: [{ changeId: idOf(3), error: 'The values changed on the ad network.', notSent: false }],
+      },
+    });
+    expect(rowsAtStart).toBe(2);
+    expect(prepareAdChanges).toHaveBeenCalledExactlyOnceWith('a', {
+      chatId: CHAT,
+      userId: 'u-owner',
+      owner: true,
+      changes: [1, 2, 3].map((n) => ({ changeId: idOf(n), seen: 'v1' })),
+    });
+    expect(startAdChanges).toHaveBeenCalledExactlyOnceWith('a', 'batch_1');
+    expect(await standing()).toEqual({ [idOf(1)]: 'in_progress', [idOf(2)]: 'waiting' });
+    expect(adChangeResults.mock.calls[0]![1]).toEqual(
+      expect.arrayContaining([{ chatId: CHAT, changeId: idOf(1), jobId: null, batchId: 'batch_1' }]),
+    );
+  });
+
+  it('follows each one from waiting to its end, whoever looks, and never says done before', async () => {
+    keeps([{ n: 1 }, { n: 2, waits: true }, { n: 3, waits: true }]);
+    await confirm([1, 2, 3]);
+    results.set(idOf(1), { state: 'done' });
+    results.set(idOf(2), { state: 'in_progress' });
+    results.set(idOf(3), { state: 'waiting' });
+    as('member');
+    expect(await standing()).toEqual({ [idOf(1)]: 'pushed', [idOf(2)]: 'in_progress', [idOf(3)]: 'waiting' });
+    expect(await dismissed(3)).toBe(403);
+    as('owner');
+    expect(await dismissed(3)).toBe(409);
+    results.set(idOf(2), { state: 'failed', reason: 'Look in the ad account first.' });
+    results.set(idOf(3), { state: 'not_sent', reason: 'Not sent, after a problem with another one.' });
+    expect(await standing()).toEqual({ [idOf(1)]: 'pushed', [idOf(2)]: 'failed: Look in the ad account first.' });
+    expect(await returned()).toEqual([{ changeId: idOf(3), reason: 'Not sent, after a problem with another one.' }]);
+    // It is confirmed again: the old reason says nothing of now.
+    await answered(3, running(3));
+    results.set(idOf(3), { state: 'in_progress' });
+    expect(await returned()).toEqual([]);
+    expect((await standing())[idOf(3)]).toBe('in_progress');
+  });
+
+  it('keeps one that waits longer than a long write as waiting, and one that Zernio has goes on from then', async () => {
+    const hoursAgo = (hours: number) => new Date(Date.now() - hours * 60 * 60 * 1000).toISOString();
+    const row = { decision: 'approve', status: 202, chatId: CHAT, outcome: 'in_progress', batchId: 'batch_1', waits: true };
+    for (const [n, hours] of [
+      [1, 5],
+      [2, 5],
+      [3, 25],
+    ] as const)
+      await oldRow(n, { ...row, changeId: idOf(n) }, hoursAgo(hours));
+    const started = { changeId: idOf(2), chatId: CHAT, confirmId: `f${idOf(2).slice(1)}`, outcome: 'in_progress' };
+    await oldRow(20, started, hoursAgo(1), 'a', 'ad_change.started');
+    expect(await standing()).toEqual({ [idOf(1)]: 'waiting', [idOf(2)]: 'in_progress', [idOf(3)]: 'unknown' });
+  });
+
+  it('takes back those that are not sent yet, and only those; they are staged with no word of a failure', async () => {
+    keeps([{ n: 1 }, { n: 2, waits: true }]);
+    await confirm([1, 2]);
+    stopAdChanges.mockResolvedValue([idOf(2)]);
+    expect(await stop()).toEqual({ status: 200, body: { stopped: [idOf(2)] } });
+    expect(stopAdChanges.mock.lastCall![1]).toEqual(
+      expect.arrayContaining([
+        { chatId: CHAT, changeId: idOf(1), batchId: 'batch_1' },
+        { chatId: CHAT, changeId: idOf(2), batchId: 'batch_1' },
+      ]),
+    );
+    expect(await standing()).toEqual({ [idOf(1)]: 'in_progress' });
+    // With no reason: a page that is open elsewhere sees that they are not on their way any more.
+    expect(await returned()).toEqual([{ changeId: idOf(2), reason: null }]);
+    expect(await marked()).toEqual([null]);
+  });
+
+  describe('in a chat that a person deletes', () => {
+    const remove = async () => {
+      const request = new NextRequest(`${BASE}/chat/sessions/${CHAT}`, { method: 'DELETE', headers: PAGE });
+      const response = await deleteSession(request, { params: Promise.resolve({ id: CHAT }) });
+      return { status: response.status, body: (await response.json()) as { error?: string } };
+    };
+    const chatIsThere = async () => (await marked()).length === 1;
+    const ends = async () =>
+      (await auditRows()).flatMap(({ detail }) => (detail.confirmId ? [[detail.changeId, detail.outcome, detail.reason ?? null]] : []));
+
+    it('those that wait are staged again, also for a member, and those that Zernio has go on', async () => {
+      keeps([{ n: 1 }, { n: 2, waits: true }, { n: 3, waits: true }]);
+      await confirm([1, 2, 3]);
+      stopAdChanges.mockImplementation(async (_workspace: string, asked: { changeId: string }[]) =>
+        asked.map(({ changeId }) => changeId).filter((id) => id !== idOf(1)),
+      );
+      as('member');
+      expect((await remove()).status).toBe(200);
+      expect(await chatIsThere()).toBe(false);
+      expect(stopAdChanges).toHaveBeenCalledTimes(1);
+      expect((await ends()).toSorted()).toEqual([
+        [idOf(2), 'not_sent', null],
+        [idOf(3), 'not_sent', null],
+      ]);
+      expect(stopAdChanges.mock.invocationCallOrder[0]).toBeLessThan(closeChat.mock.invocationCallOrder[0]!);
+    });
+
+    it('one of the first call that Madison still holds is staged again', async () => {
+      keeps([{ n: 1 }]);
+      await confirm([1]);
+      expect(await standing()).toEqual({ [idOf(1)]: 'in_progress' });
+      stopAdChanges.mockResolvedValue([idOf(1)]);
+      expect((await remove()).status).toBe(200);
+      expect(await ends()).toEqual([[idOf(1), 'not_sent', null]]);
+    });
+
+    it('one that Zernio has goes on: the delete works, says no end of it, and its real end is still kept', async () => {
+      keeps([{ n: 1 }]);
+      await confirm([1]);
+      results.set(idOf(1), { state: 'in_progress' });
+      expect((await remove()).status).toBe(200);
+      expect(await chatIsThere()).toBe(false);
+      expect(stopAdChanges).toHaveBeenCalledTimes(1);
+      expect(await ends()).toEqual([]);
+      results.set(idOf(1), { state: 'done' });
+      await settled();
+      expect(await ends()).toEqual([[idOf(1), 'pushed', null]]);
+    });
+
+    it.each([
+      ['waiting', true],
+      ['in_progress', false],
+    ])('the chat stays when nobody can say that one is stopped that is %s, and a second try deletes it', async (state, waits) => {
+      keeps([{ n: 1, waits }]);
+      await confirm([1]);
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      stopAdChanges.mockReturnValue(new Promise(() => {}));
+      const answer = remove();
+      while (stopAdChanges.mock.calls.length === 0) await new Promise((resolve) => setImmediate(resolve));
+      await vi.advanceTimersByTimeAsync(25_000);
+      const { status, body } = await answer;
+      vi.useRealTimers();
+      expect(status).toBe(504);
+      expect(body.error).toContain('did not answer in time (stopping the ad changes). Try again in a minute.');
+      expect([await chatIsThere(), closeChat.mock.calls.length]).toEqual([true, 0]);
+      expect(await standing()).toEqual({ [idOf(1)]: state });
+      stopAdChanges.mockResolvedValue([idOf(1)]);
+      expect((await remove()).status).toBe(200);
+      expect(await chatIsThere()).toBe(false);
+    });
+
+    it('by Madison herself in another chat, in the one transaction of her tool: those that wait are staged again', async () => {
+      keeps([{ n: 1 }, { n: 2, waits: true }]);
+      await confirm([1, 2]);
+      stopAdChanges.mockResolvedValue([idOf(2)]);
+      const HERS = 'c'.repeat(24);
+      await asOwnerOfTables(() =>
+        h.client.exec(`insert into madison_chat_sessions (id, workspace_id, user_email, status, created_at, updated_at)
+          values ('${HERS}', 'a', 'owner@example.com', 'idle', now(), now())`),
+      );
+      const email = 'owner@example.com';
+      const done = await withWorkspace('a', (db) =>
+        runCloudAction(db, 'a', { chatId: HERS, staffEmail: email, approvedBy: email, tool: 'delete_chat', input: { sessionId: CHAT } }),
+      );
+      expect(done).toMatchObject({ ok: true, result: { deleted: true } });
+      expect(
+        (await withRequestWorkspace('a', () => listChatSessions({ workspaceId: 'a', limit: 10, skip: 0 }))).items.map(({ id }) => id),
+      ).toEqual([HERS]);
+      expect(await ends()).toEqual([[idOf(2), 'not_sent', null]]);
+      expect(closeChat).toHaveBeenCalledOnce();
+    });
+
+    it('nobody is asked to stop when all have ended, or were confirmed alone', async () => {
+      keeps([{ n: 1 }]);
+      await confirm([1]);
+      results.set(idOf(1), { state: 'done' });
+      await answered(2, running(2));
+      expect(await standing()).toEqual({ [idOf(1)]: 'pushed', [idOf(2)]: 'in_progress' });
+      stopAdChanges.mockRejectedValue(new Error('down'));
+      expect((await remove()).status).toBe(200);
+      expect(stopAdChanges).not.toHaveBeenCalled();
+    });
+  });
+
+  it('lets only an owner of the workspace confirm or stop, in a chat of the workspace, from a page of the app', async () => {
+    keeps([{ n: 1 }, { n: 2 }]);
+    as('member');
+    expect([(await confirm([1, 2])).status, (await stop()).status]).toEqual([403, 403]);
+    as('owner');
+    expect([(await confirm([1, 2], OTHER_CHAT)).status, (await stop(OTHER_CHAT)).status]).toEqual([404, 404]);
+    const body = JSON.stringify({ sessionId: CHAT, changes: [{ changeId: idOf(1), seen: 'v1' }] });
+    for (const [route, path] of [
+      [confirmSeveral, 'confirmations'],
+      [stopWaiting, 'stop'],
+    ] as const) {
+      const elsewhere = { ...PAGE, origin: 'https://evil.test', 'content-type': 'application/json' };
+      expect((await route(new NextRequest(`${BASE}/ad-changes/${path}`, { method: 'POST', body, headers: elsewhere }))).status).toBe(403);
+    }
+    expect((await confirm([])).status).toBe(400);
+    expect((await confirm(Array.from({ length: 501 }, (_, n) => n))).status).toBe(400);
+    for (const call of [prepareAdChanges, startAdChanges, stopAdChanges]) expect(call).not.toHaveBeenCalled();
+  });
+
+  it('sends nothing when the rows cannot be written, and says so', async () => {
+    keeps([{ n: 1 }, { n: 2 }]);
+    h.failInsert = true;
+    const { status, body } = await confirm([1, 2]);
+    expect([status, body.code]).toEqual([503, 'temporarily_unavailable']);
+    expect(String(body.error)).toContain('nothing was sent');
+    expect(startAdChanges).not.toHaveBeenCalled();
+    expect(stopAdChanges).toHaveBeenCalledTimes(1);
+  });
+
+  it('asks for the start again when it got no answer, and shows them in progress until somebody can say more', async () => {
+    keeps([{ n: 1 }, { n: 2 }]);
+    startAdChanges.mockRejectedValue(new Error('lost'));
+    expect((await confirm([1, 2])).status).toBe(202);
+    expect(startAdChanges).toHaveBeenCalledTimes(3);
+    expect(await standing()).toEqual({ [idOf(1)]: 'in_progress', [idOf(2)]: 'in_progress' });
+  });
+
+  it('says that they go one by one when the object is from before this, with no row', async () => {
+    prepareAdChanges.mockRejectedValue(new TypeError('The RPC receiver does not implement the method "prepareAdChanges".'));
+    expect(await confirm([1, 2])).toEqual({ status: 200, body: { oneByOne: true } });
+    expect(await auditRows()).toEqual([]);
+  });
+
+  it('shows all 120 of one click, and tells the agent which ones wait and which ones came back', async () => {
+    keeps(Array.from({ length: 120 }, (_, at) => ({ n: at + 1, waits: at >= 20 })));
+    await confirm(Array.from({ length: 120 }, (_, at) => at + 1));
+    expect(Object.keys(await standing())).toHaveLength(120);
+    const news = () => adChangeNews({ workspaceId: 'a', sessionId: CHAT });
+    expect(await news()).toContain('waiting. Madison sends it after the others. Do not stage it again.');
+    for (let n = 1; n <= 120; n += 1) results.set(idOf(n), { state: 'done' });
+    results.set(idOf(9), { state: 'not_sent', reason: 'It came back.' });
+    await settled();
+    expect(await news()).toContain(`(change ${idOf(9)}): not sent. It came back. It is staged as before.`);
+    const { changes, pushedIds } = await read();
+    expect([changes.length, new Set(pushedIds).size]).toEqual([50, 119]);
+  });
 });
 
 describe('the pushed ad changes of a chat', () => {
@@ -323,8 +632,8 @@ describe('the pushed ad changes of a chat', () => {
     expect((await list()).changes).toEqual([]);
     expect(await standing()).toEqual({ [idOf(1)]: 'in_progress', [idOf(2)]: 'in_progress' });
     expect(adChangeResults).toHaveBeenCalledWith('a', [
-      { chatId: CHAT, changeId: idOf(2), jobId: 'job_2' },
-      { chatId: CHAT, changeId: idOf(1), jobId: 'job_1' },
+      { chatId: CHAT, changeId: idOf(2), jobId: 'job_2', batchId: null },
+      { chatId: CHAT, changeId: idOf(1), jobId: 'job_1', batchId: null },
     ]);
     // Nobody had the page open meanwhile, and another person looks.
     results.set(idOf(1), { state: 'done' });
@@ -357,7 +666,9 @@ describe('the pushed ad changes of a chat', () => {
     results.set(idOf(4), { state: 'done' });
     results.set(idOf(5), { state: 'not_sent' });
     expect(await standing()).toEqual({ [idOf(1)]: 'failed: It failed.', [idOf(2)]: 'unknown', [idOf(3)]: 'unknown', [idOf(4)]: 'pushed' });
-    expect(adChangeResults.mock.calls[0]![1]).toEqual([1, 2, 5, 4].map((n) => ({ chatId: CHAT, changeId: idOf(n), jobId: null })));
+    expect(adChangeResults.mock.calls[0]![1]).toEqual(
+      [1, 2, 5, 4].map((n) => ({ chatId: CHAT, changeId: idOf(n), jobId: null, batchId: null })),
+    );
   });
 
   it('keeps what it has when the object does not answer, or is from before this call', async () => {
@@ -392,7 +703,7 @@ describe('the pushed ad changes of a chat', () => {
     expect(await standing()).toEqual({ [idOf(1)]: 'pushed', [idOf(3)]: 'in_progress' });
     adChangeResults.mockClear();
     await settled();
-    expect(adChangeResults.mock.calls[0]![1]).toEqual([{ chatId: CHAT, changeId: idOf(3), jobId: 'job_1' }]);
+    expect(adChangeResults.mock.calls[0]![1]).toEqual([{ chatId: CHAT, changeId: idOf(3), jobId: 'job_1', batchId: null }]);
   });
 
   it('keeps a second confirm of one change when the end of the first one is read late', async () => {
@@ -407,23 +718,6 @@ describe('the pushed ad changes of a chat', () => {
     expect(await standing()).toEqual({ [idOf(1)]: 'in_progress' });
     results.set(idOf(1), { state: 'done' });
     expect(await standing()).toEqual({ [idOf(1)]: 'pushed' });
-  });
-
-  it('names the open confirms to the service before a confirm, and writes no row for one that waits its turn', async () => {
-    await answered(1, running(1));
-    await answered(2, {
-      status: 409,
-      body: { error: 'Not confirmed. Another ad is still being created in this ad account.', code: 'ad_account_busy' },
-    });
-    expect(decideAdChange).toHaveBeenLastCalledWith(
-      'a',
-      expect.objectContaining({ before: [{ changeId: idOf(1), jobId: 'job_1', adAccountId: '1234567890', at: expect.any(Number) }] }),
-    );
-    expect((await auditRows()).length).toBe(1);
-    results.set(idOf(1), { state: 'done' });
-    await settled();
-    await answered(2, { status: 200, change: changeOf(2) });
-    expect((decideAdChange.mock.lastCall![1] as { before?: object[] }).before).toBeUndefined();
   });
 
   it('marks the chat of a failed one until a person dismisses it or it works, and no old one with no result', async () => {

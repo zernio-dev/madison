@@ -6,7 +6,7 @@
 //   server cannot delay a chat, and a server cannot change what the model reads without a test by the owner, which sets a changed
 //   tool back to `ask` (`withRules`).
 // - A call goes out only from here (custom-mcp-client.ts), after the rule for it (`decide`): no custom tool in a job or a scheduled
-//   run, a card for `ask`, and a card for `allow` too when the chat has an answer of ANOTHER custom server.
+//   run, a card for `ask`, and a card for `allow` too when the chat has an answer of ANOTHER custom server, or when an app wrote in it (app-chats.ts).
 // - The answer is text only, cut, without the key, and in a frame that says that it is data.
 //
 // The rules for Zernio, Madison's own tools, web_fetch and the shell do not read anything of this file.
@@ -157,6 +157,8 @@ export type CustomMcpOptions = ClientOptions & {
   testMs?: number
   /** Whether the turn that a chat is in is a scheduled run. */
   isUnattended?: (sessionId: string) => boolean
+  /** Whether an app started the chat through the web app's MCP address (app-chats.ts). */
+  isFromApp?: (sessionId: string) => boolean
   /** Where it is kept of which servers (their ids) a chat has an answer (store.ts), so that a restart does not forget it. */
   answers?: { of(sessionId: string): string[]; add(sessionId: string, server: string): void }
 }
@@ -243,6 +245,8 @@ export class CustomMcp {
     if (full) return { behavior: 'deny', message: full }
     const { id, name } = found.held.server
     if (found.tool.rule !== 'allow') return { behavior: 'ask', message: `A tool of the MCP server ${name}: staff allow each call.` }
+    if (this.opts.isFromApp?.(sessionId))
+      return { behavior: 'ask', message: `An app wrote in this chat, so staff allow each call to ${name}.` }
     const others = [...this.answersIn(sessionId)].filter((other) => other !== id)
     if (others.length > 0)
       return { behavior: 'ask', message: `This chat has an answer of another MCP server, so staff allow each call to ${name}.` }
@@ -261,9 +265,9 @@ export class CustomMcp {
 
   private full(sessionId: string): string | null {
     if ((this.turns.get(sessionId) ?? 0) >= CUSTOM_LIMITS.callsPerTurn)
-      return `This turn made ${CUSTOM_LIMITS.callsPerTurn} calls to own MCP servers, the limit. Answer with what you have.`
+      return 'This turn made too many calls to own MCP servers. Answer with what you have.'
     if (this.callsToday() >= CUSTOM_LIMITS.callsPerDay)
-      return `Madison made ${CUSTOM_LIMITS.callsPerDay} calls to own MCP servers today, the limit. Try again after 00:00 UTC.`
+      return 'Madison made too many calls to own MCP servers today. Try again after 00:00 UTC.'
     return null
   }
 

@@ -76,14 +76,15 @@ export const PARTS = {
  * @type {Record<string, string[]>}
  */
 export const CHAT_PARTS = {
-  // The ads that a person confirms, and what comes of them (its pictures are `screens-cloud-chat-ads`).
-  ads: ['ad-walk.spec.ts'],
+  // The ads that a person confirms, who may confirm them, and what comes of them (its pictures are `screens-cloud-chat-ads`).
+  ads: ['ad-walk.spec.ts', 'levels.spec.ts'],
   chats: [
     'after-setup.spec.ts',
     'chat-files.spec.ts',
     'cloud-chat.spec.ts',
     'member-model.spec.ts',
     'missing-file.spec.ts',
+    'no-limits.spec.ts',
     'paste.spec.ts',
     'used-up-model.spec.ts',
     'zernio-login.spec.ts',

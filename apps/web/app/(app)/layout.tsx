@@ -3,10 +3,12 @@ import type { ReactNode } from 'react';
 import { AppProviders } from '@/components/shell/AppProviders';
 import { AppShell } from '@/components/shell/AppShell';
 import { SupportChatProvider } from '@/components/shell/SupportChat';
-import { ownerEmail, withStaffWorkspace } from '@/libs/auth';
+import { ownerEmail, type StaffSession, withStaffWorkspace } from '@/libs/auth';
 import { isLocalAuth, readAuthConfig } from '@/libs/auth/config';
 import { isCloudMode } from '@/libs/auth/cloud-staff';
 import { ViewerProvider } from '@/libs/auth/viewer';
+import { roleInWorkspace } from '@/libs/auth/workspace-owner';
+import { logger } from '@madison/core/logger';
 import { openRouterOn } from '@madison/core/madison/providers/openrouter';
 import { hasSetup, isSelfHosted } from '@/libs/setup/self-hosted';
 import { publicSiteOf } from '@/libs/site-links';
@@ -18,6 +20,7 @@ import { activeCompanyConfig } from '@madison/core/madison/active-workspace';
 import { madisonAccounts } from '@madison/core/madison/config';
 import { shownCompanyName } from '@madison/core/madison/setup/company-name';
 
+import { AccessProvider } from './access';
 import { ModelNeedProvider } from './model-provider/model-need';
 import { OpenRouterReturn } from './model-provider/OpenRouterReturn';
 import { AccountsProvider, AdsDashboardProvider } from './platform';
@@ -28,6 +31,16 @@ import { watchedAccounts } from './watched-accounts';
 
 /** The frame of the set-up too. */
 const DURING_SETUP = { duringSetup: true };
+
+/** The role that decides what the pages show. When it cannot be read, the page starts as one that only reads, and reads it again (AccessProvider). */
+async function shownRole(staff: StaffSession): Promise<string | null> {
+  try {
+    return await roleInWorkspace(staff);
+  } catch (error) {
+    logger.warn('[layout] the role of the person is not known', { error: String(error) });
+    return 'viewer';
+  }
+}
 
 export default async function AppLayout({ children }: { children: ReactNode }) {
   return withStaffWorkspace(async (staff) => {
@@ -44,6 +57,7 @@ export default async function AppLayout({ children }: { children: ReactNode }) {
     const signedOutTo = auth?.mode === 'cloud' ? publicSiteOf(auth.baseUrl) : '/';
     // In the cloud, the person who does the set-up is an owner of the workspace (`doesSetup`).
     const updates = isSelfHosted() && doesTheSetup && !setupOnly;
+    const role = await shownRole(staff);
     const chatRole = doesTheSetup ? 'owner' : 'member';
     return (
       <AppProviders>
@@ -65,8 +79,10 @@ export default async function AppLayout({ children }: { children: ReactNode }) {
                   updateButton={updates ? <UpdateButton /> : null}
                 >
                   <ViewerProvider userId={staff.userId}>
-                    <ModelNeedProvider>{isCloudMode() ? <AccessBar>{children}</AccessBar> : children}</ModelNeedProvider>
-                    {openRouterOn(process.env) ? <OpenRouterReturn /> : null}
+                    <AccessProvider role={role}>
+                      <ModelNeedProvider>{isCloudMode() ? <AccessBar>{children}</AccessBar> : children}</ModelNeedProvider>
+                      {openRouterOn(process.env) ? <OpenRouterReturn /> : null}
+                    </AccessProvider>
                   </ViewerProvider>
                 </AppShell>
               </UpdateNotice>

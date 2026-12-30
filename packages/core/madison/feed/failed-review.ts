@@ -1,4 +1,5 @@
 import { jobFailureOf } from '@madison/errors';
+import { isPausedText } from '@madison/errors/paused';
 import { namedMoment } from '../../limits/retry-time';
 import type { MadisonConfig } from '../config';
 import { findReviewGap, hasModelWorkedSince } from '../repositories/agent-jobs.repository';
@@ -11,19 +12,17 @@ import type { MadisonDb } from '../types';
 import { type AccountMessage, isEndedByPerson, type ReviewFailure } from './account-message';
 import { REPORT_REVIEW_STALE_MS } from './list-stream';
 
-/** The words of a cap of the workspace (limits/enforce.ts), and of the brain's files in a day. */
+/** The words of an older Madison for a cap of the workspace: the stored reports keep them. */
 const OWN_LIMIT = /^(?:(?:Stopped: t|T)his workspace (?:reached|has a limit of) |Madison read as many files of the brain)/;
-const OUT_OF_MINUTES = /^This job was stopped after /;
+const OUT_OF_MINUTES = /^This job (?:was stopped after |took too long and was stopped)/;
 /** A custom model address of a self-hosted Madison has a key of its own. */
 const NO_ENDPOINT_KEY = /^Madison has no API key for the chosen OpenAI-compatible endpoint\./;
 
 /** Why a review failed, out of the text that its job stored. */
 export function reviewFailureOf(stored: string | null): ReviewFailure {
   const text = stored === null ? '' : jobErrorText(stored);
-  if (OWN_LIMIT.test(text)) {
-    const per = /\ba day\b/.test(text) ? 'day' : /\ba month\b/.test(text) ? 'month' : null;
-    return { reason: 'own-limit', provider: null, per, startsAgain: namedMoment(text)?.toISOString() ?? null };
-  }
+  if (isPausedText(text) || OWN_LIMIT.test(text))
+    return { reason: 'own-limit', provider: null, startsAgain: namedMoment(text)?.toISOString() ?? null };
   if (OUT_OF_MINUTES.test(text)) return { reason: 'time', provider: null };
   if (NO_ENDPOINT_KEY.test(text)) return { reason: 'no-key', provider: null };
   const { kind, provider } = jobFailureOf(text) ?? { kind: 'other' as const, provider: null };

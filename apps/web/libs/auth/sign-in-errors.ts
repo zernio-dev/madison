@@ -155,7 +155,7 @@ const MESSAGES: Record<string, string> = {
   [WAITLISTED]: 'Madison has no free workspace now. You are on the waitlist.',
   [WORKSPACE_USED]: 'This account has no new workspace today. Try again tomorrow, or ask the owner of a workspace to invite you.',
   [WORKSPACE_USED_MONTH]:
-    'This account used up its free limit of this month. Log in again next month, or ask the owner of a workspace to invite you.',
+    'This account gets no new workspace this month. Log in again next month, or ask the owner of a workspace to invite you.',
   [WORKSPACE_SUSPENDED]:
     'The workspace of this account was suspended, so it gets no new one. The owner of a workspace can still invite you.',
   [NO_WORKSPACE]: 'You are not a member of this workspace any more. Log in again.',

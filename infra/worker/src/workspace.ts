@@ -12,18 +12,12 @@
 
 import { callKey } from '../../../apps/server/src/mcp-message.ts';
 import { restoreWaits, resultMemory, savedWaits } from '../../../apps/server/src/ad-change-results.ts';
-import {
-  type AdChangesClient,
-  adChangesClient,
-  confirmTurns,
-  type EarlierConfirm,
-  type KnownIds,
-} from '../../../apps/server/src/ad-changes.ts';
+import { type AdChangeBatches, adChangeBatches, type MayGo, ON_ITS_WAY } from '../../../apps/server/src/ad-change-batches.ts';
+import { type AdChangesClient, adChangesClient, confirmTurns, type KnownIds } from '../../../apps/server/src/ad-changes.ts';
 import { BRAIN_READS_PER_DAY, BRAIN_READS_PER_RUN, type BrainReader } from './brain-reads.ts';
 import { BodyRoom, countValues, MAX_BODY_VALUES, SMALL_BODY } from './request-body.ts';
 import { type Allowance, fullAllowance, takeRequest } from './request-rate.ts';
 import type {
-  AgentTime,
   ChatAnswer,
   ChatLastEvents,
   RefusedCall,
@@ -34,6 +28,7 @@ import type {
   WorkspaceChatMore,
   WorkspaceChatRpc,
 } from '../../../packages/core/madison/workspace-chat-rpc.ts';
+import { messageRefusal, pausedRun, pausedText } from '@madison/errors/paused';
 import type { JobModel, JobResultSchema, JobRunAnswer } from '../../../packages/core/madison/workspace-job-rpc.ts';
 import {
   actionAnswer,
@@ -132,6 +127,7 @@ import type {
   FetcherLike,
   HookHost,
   Limiter,
+  OwnCap,
   KeyCall,
   ModelAnswer,
   ModelVerdict,
@@ -211,12 +207,11 @@ export type WorkspaceDeps = {
    */
   hasModelKey?(workspaceId: string, provider: Provider): Promise<boolean>;
   /**
-   * Whether the person with this address is in the workspace now. Asked when a message leaves the line: its turn acts for that person,
-   * who may have been removed while it waited. When it throws, the message waits on. None: not asked.
+   * What this person may do in the workspace now, or null when they are not in it (`rightsOf` of core members/levels.ts). Asked
+   * for a message and an answer on a card, again when a message leaves the line (its turn acts for that person, whose level can have gone
+   * down while it waited), for who allowed a call, and before each call to Zernio with ad changes that a person confirmed. None: not asked.
    */
-  isMember?(workspaceId: string, email: string): Promise<boolean>;
-  /** The same by the person's id, for who allowed a call. */
-  isMemberId?(workspaceId: string, userId: string): Promise<boolean>;
+  rightsOf?(workspaceId: string, who: Person): Promise<Rights | null>;
   /** The workspace's own Zernio login or key, read for one list or decision of its staged ad changes (never kept). */
   zernioAccess?(workspaceId: string): Promise<ZernioAccess>;
   /** Whether two logins or keys are of one Zernio workspace (`sameSource` of the core). Without it no change with a source is confirmed. */
@@ -344,7 +339,7 @@ type SentMessage = Parameters<WorkspaceChatRpc['sendMessage']>[1];
 /** The most of an app's note that a message keeps. */
 const MAX_NOTE = 10_000;
 /** The most confirms that one call of the app names. */
-const MAX_CONFIRMS = 50;
+const MAX_CONFIRMS = 500;
 /** When a confirm whose result Zernio did not give may be read again (`savedWaits`). */
 const RESULT_WAITS = 'ad_change_result_waits';
 
@@ -515,10 +510,14 @@ const SEARCHES_PER_REQUEST = 2;
 /** A Zernio ad change id (ad-changes.ts). */
 const STAGED_CHANGE_ID = /^[0-9a-f]{24}$/;
 /** A refusal in Zernio's own shape (`{ error }`), which the app passes on as Zernio's. */
+const CONNECTED_AGAIN = 'Zernio was connected again after this change was made. Discard it, and ask Madison to make it again.';
 const zernioRefusal = (status: number, error: string): ZernioReply => ({ status, body: { error } });
 
 /** What a workspace calls Zernio with now: null without a login or key. */
 export type ZernioAccess = { secret: string | null; source: ZernioSource | null };
+
+/** What a person of the workspace may do next to reading it. */
+export type Rights = { chat: boolean; approve: boolean };
 
 /**
  * Whether the change was staged in the Zernio workspace that Madison calls now. For a change of before the sources were kept: it was, when
@@ -544,21 +543,19 @@ const BRAIN_LOST =
   'The sandbox of this answer stopped too early. If Madison changed files of the brain in it, those changes are lost: ask again for them.';
 const TOO_MANY = 'Madison made too many calls at once in this answer. Send your message again.';
 const TOO_MANY_JOB = 'Madison made too many calls at once in this job. Later checks run as planned.';
-/** When the UTC day of `now` ends, written as `momentText` (packages/core/limits/retry-time.ts): a page shows it in the person's own time. */
-const startsAgain = (now: number) => `It starts again at ${new Date(now + 24 * 60 * 60 * 1000).toISOString().slice(0, 10)} 00:00 UTC.`;
-const dayFull = (now: number) => `This workspace reached its limit of 100 MB of chats a day. ${startsAgain(now)}`;
-const readsDayFull = (now: number) => `Madison read as many files of the brain as she can in a day. ${startsAgain(now)}`;
+/** When the UTC day of `now` ends: a cap of a day starts again then. */
+const dayEnd = (now: number) => new Date(Date.parse(`${new Date(now).toISOString().slice(0, 10)}T00:00:00Z`) + 24 * 60 * 60 * 1000);
 const READS_RUN_FULL = 'Madison read too many files of the brain at once and was stopped from reading more. Ask for less in one message.';
 const LOST =
   'She still has the newest text of this chat, but long messages can be cut and images can be missing. She no longer has what she read before now: send again what she needs.';
 const HOME_TOO_BIG = `Madison's own files of this chat got too big to keep. ${LOST}`;
-const HOMES_FULL = `Madison's own files of all chats together reached their limit, so those of this chat were not kept. ${LOST}`;
+const HOMES_FULL = `Madison's own files of all chats together got too big, so those of this chat were not kept. ${LOST}`;
 /** The events that say what the chat's card of staged brain files shows. */
 const CARD_EVENTS = ['session.staged', 'session.committed', 'session.discarded'];
 /** The set-up's step waits this long for a card that is made for it: less than the app waits for the object (OBJECT_CALL_MS). */
 const STEP_CARD_MS = 20_000;
 const BRAIN_NOT_KEPT =
-  'Not all changes to the brain were kept: too many wait already (at most 1,000 files and 24 MB in a chat, and 200 MB in all chats), or a file could not be read. Publish or discard some, then ask again.';
+  'Not all changes to the brain were kept: too many wait already, or a file could not be read. Publish or discard some, then ask again.';
 const notTextLine = (paths: string[]) =>
   `Not kept: ${paths.slice(0, 3).join(', ')}${paths.length > 3 ? ` and ${paths.length - 3} more` : ''}. A page of the brain must be plain UTF-8 text. Ask Madison to write it again as UTF-8.`;
 const MASTER_KEPT = 'CLAUDE.md stays in the brain: Madison reads it in every chat, so a chat can change it, not remove it.';
@@ -574,6 +571,10 @@ export const EDIT_CHECK_MS = 15_000;
 const ALLOWED_CALL_RUNS = 'A call that staff allowed runs now. Wait for its answer, then make this call again.';
 /** Who allowed a call is read in this time. With the time of the call itself, less than the tools host waits (SHOW_MS, LAUNCH_SHOW_MS). */
 const ALLOWED_BY_MS = 2_500;
+/** How long the read of a person's level may take before a message or an answer on a card. */
+const ROLE_MS = 10_000;
+/** A person of the workspace, by the id or by the address that the caller has. */
+export type Person = { userId: string } | { email: string };
 /** The rest of a record for a copy that has none: its delete goes by the id, and nothing restores it. */
 const UNRECORDED = { dir: HOME_DIR, sha256: '0'.repeat(64), format: 'tar+zstd/1' };
 /** What a call reads once the workspace is being deleted (`destroy`). */
@@ -582,7 +583,7 @@ export const DELETED = 'This workspace is being deleted.';
 const DESTROY_WAIT_MS = KILL_GRACE_MS + 60_000;
 /** So many chats of a workspace wait at most: each waits with a stored message. */
 const MAX_LINE = 50;
-const LINE_FULL = `${MAX_LINE} chats of this workspace wait for Madison already. Try again when some of them have their answer.`;
+const LINE_FULL = 'Too many chats of this workspace wait for Madison already. Try again when some of them have their answer.';
 /** The most characters of a call's input on a card. The object reads the cards that wait whole, and a person has to read them too. */
 const MAX_CARD_INPUT = 256 * 1024;
 const CARD_TOO_LARGE = 'This call is too large for a card that staff can read. Make it smaller, or split it into several calls.';
@@ -591,6 +592,10 @@ const NOBODY_WATCHES =
   'This Zernio write is not available in a scheduled routine run: nobody is watching to approve it. Say in the summary what you would change, and staff can ask for it in a chat.';
 const NOBODY_ASKED = 'Madison does not know who asked for this.';
 const NOT_MEMBER = 'The person who sent this message is not in this workspace any more, so Madison did not start.';
+const ONLY_VIEWS_NOW = 'The person who sent this message can only view this workspace now, so Madison did not start.';
+const NOT_IN_WORKSPACE = 'You are not in this workspace any more.';
+const ONLY_VIEWS = 'You can only view this workspace. Its owner can change that in Settings, Members.';
+const NO_APPROVAL = 'Only the owner and people who may approve can confirm or reject an ad change.';
 const LOOK_AGAIN_MS = 5 * 60_000;
 /** The open ad changes of other chats that a list looks at: those of the last 30 days, some of them read for each list. */
 const OTHERS_AT_ONCE = 4;
@@ -605,7 +610,7 @@ const BUSY_HERE = 'Madison is busy with another turn in this chat. Try again whe
 /** The page asked to send a message once more, and a newer one is there, or a call could be done twice. */
 const NOT_THE_LAST = 'This chat has a newer message. Read it first.';
 const WORKED_ALREADY = 'Madison may have worked on this message already. Read the chat, then write what is still missing.';
-const refused = (status: 400 | 404 | 409 | 429 | 503, message: string): ChatAnswer<never> => ({ ok: false, status, message });
+const refused = (status: 400 | 403 | 404 | 409 | 429 | 503, message: string): ChatAnswer<never> => ({ ok: false, status, message });
 
 /** How long the object waits for R2 to keep a message's images. */
 const IMAGE_MS = 10_000;
@@ -655,8 +660,13 @@ export class Workspace implements HookHost {
   /** What the clients for Zernio's ad changes share: the ids they read, one confirm at a time in the workspace, and what came of the confirms. */
   private readonly knownIds: KnownIds = new Map();
   private readonly confirmTurn = confirmTurns();
+  /** The changes whose confirm, alone, is on its way: a click on several does not take them. */
+  private readonly confirming = new Set<string>();
   private readonly confirmResults = resultMemory();
   private areWaitsRead = false;
+  /** Sends the ad changes that an owner confirmed together, on the alarm. */
+  private readonly adBatches: AdChangeBatches;
+  private sending: Promise<void> | null = null;
   /** The short model calls of this object itself, by the token of each: no sandbox ever has one. */
   private readonly smallTurns = new Map<string, SmallTurnEntry>();
   /**
@@ -697,6 +707,17 @@ export class Workspace implements HookHost {
     this.randomHex = deps.randomHex ?? (() => hex(crypto.getRandomValues(new Uint8Array(32))));
     this.randomUUID = deps.randomUUID ?? (() => crypto.randomUUID());
     this.log = deps.log ?? (() => {});
+    this.adBatches = adChangeBatches({
+      store: this.store,
+      client: (asked) => this.clientFor(asked),
+      mayGo: (batch) => this.mayConfirm(batch),
+      wake: () => void this.keepWatch(),
+      log: (line) => this.log(`workspace ${this.workspaceId}: ${line}`),
+      now: this.now,
+      newId: this.randomUUID,
+      onTaken: (changeId) => this.store.adChangeDecided(changeId),
+      isConfirming: (changeId) => this.confirming.has(changeId),
+    });
     // Before anything reads a session: the HOME that all chats shared is put aside.
     if (this.store.retireSharedHome(this.now()))
       this.log(`workspace ${this.store.meta('workspace_id') ?? '?'}: the shared HOME is put aside; its chats start new CLI sessions`);
@@ -830,11 +851,6 @@ export class Workspace implements HookHost {
     const before = this.lanes.filter((lane) => (lane.run ? !run || lane.run.order < run.order : lane.restarting));
     const jobsApart = this.jobLane !== this.own;
     return { running: before.length, kept: kind === 'chat' && jobsApart && !before.includes(this.jobLane) ? 1 : 0 };
-  }
-
-  /** What the sandboxes of all runs hold of the day, as stored. */
-  get heldTime(): SandboxHold[] {
-    return this.lanes.flatMap((lane) => lane.held ?? []);
   }
 
   /** True while a sandbox that a restart left behind is not stopped yet: what its run held still counts. */
@@ -1086,7 +1102,7 @@ export class Workspace implements HookHost {
     const meanwhile = this.store.messageSeq(chatId, messageId);
     if (meanwhile !== null) return { ok: true, seq: meanwhile };
     if (this.hasTurn(chatId)) return refused(409, BUSY_HERE);
-    if (this.dayIsFull()) return refused(429, dayFull(this.now()));
+    if (this.dayIsFull()) return refused(429, messageRefusal(pausedText(dayEnd(this.now()))));
     // A message that waits is counted when it leaves the line. A cap that is reached is said now all the same.
     const { limiter } = this.deps;
     let counted = false;
@@ -1103,7 +1119,7 @@ export class Workspace implements HookHost {
     if (!turn.ok && !turn.busy) {
       // The same message, sent twice, may have taken the last turn: then it is stored.
       const taken = this.store.messageSeq(chatId, messageId);
-      return taken !== null ? { ok: true, seq: taken } : refused(429, turn.message);
+      return taken !== null ? { ok: true, seq: taken } : refused(429, messageRefusal(turn.message));
     }
     // The caps have room again beside the runs that go: staff raised one.
     if (turn.ok && !keyMissing) this.full = false;
@@ -1249,7 +1265,7 @@ export class Workspace implements HookHost {
     // After each wait: the person may have cancelled it, and may have sent another one.
     const gone = () => this.closed || !this.store.line().some((one) => one.chatId === chatId && one.seq === seq);
     const message = this.store.eventsAfter(chatId, seq - 1, 1)[0]?.payload;
-    if (this.dayIsFull()) return this.refuseWaiting(chatId, seq, dayFull(this.now()));
+    if (this.dayIsFull()) return this.refuseWaiting(chatId, seq, messageRefusal(pausedText(dayEnd(this.now()))));
     // The model and the key can have changed since the message came.
     const provider = await inTime('the model choice', () => this.choice());
     if (gone()) return !this.closed;
@@ -1260,11 +1276,11 @@ export class Workspace implements HookHost {
     const images = await this.imagesOf(chatId, seq, message);
     if (gone()) return !this.closed;
     if (!images) return this.refuseWaiting(chatId, seq, IMAGE_LOST);
-    const { isMember } = this.deps;
-    if (isMember) {
-      const member = await inTime('the check of the sender', () => isMember(this.workspaceId, String(message?.userEmail ?? '')));
+    const { rightsOf } = this.deps;
+    if (rightsOf) {
+      const rights = await inTime('the check of the sender', () => rightsOf(this.workspaceId, { email: String(message?.userEmail ?? '') }));
       if (gone()) return !this.closed;
-      if (!member) return this.refuseWaiting(chatId, seq, NOT_MEMBER);
+      if (!rights?.chat) return this.refuseWaiting(chatId, seq, rights === null ? NOT_MEMBER : ONLY_VIEWS_NOW);
     }
     if (!first.counted) {
       if (!this.hasRoom) return false;
@@ -1281,7 +1297,7 @@ export class Workspace implements HookHost {
       if (!answer.ok) {
         // Not known is no refusal: the message waits on.
         if (answer.unchecked) throw new Error('the limits could not be read');
-        if (!answer.busy) return this.refuseWaiting(chatId, seq, answer.message);
+        if (!answer.busy) return this.refuseWaiting(chatId, seq, messageRefusal(answer.message));
         if (this.ends !== ends) return true;
         this.full = true;
         return false;
@@ -1339,6 +1355,23 @@ export class Workspace implements HookHost {
       return refused(400, 'Not an image of a chat.');
     const found = await this.deps.chatImages?.read(this.workspaceId, chatId, messageId, index);
     return found ? { ok: true, ...found } : refused(404, 'Image not found');
+  }
+
+  /**
+   * Why this person may not write in the chats of the workspace, or null when they may. Asked before a message and before an answer on a
+   * card, also when the app checked it: the level is the one of now.
+   */
+  async notAllowedToChat(who: Person): Promise<Extract<ChatAnswer, { ok: false }> | null> {
+    const { rightsOf } = this.deps;
+    if (!rightsOf) return null;
+    try {
+      const rights = await withDeadline(this.deps.checkMs ?? ROLE_MS, 'the check of the person', () => rightsOf(this.workspaceId, who));
+      if (rights?.chat) return null;
+      return refused(403, rights === null ? NOT_IN_WORKSPACE : ONLY_VIEWS);
+    } catch (err) {
+      this.log(`workspace ${this.workspaceId}: the level of a person was not read (${(err as Error).name})`);
+      return refused(503, 'Madison could not check your access. Try again in a minute.');
+    }
   }
 
   /** Staff's answer on a card of `chatId`. */
@@ -1439,7 +1472,7 @@ export class Workspace implements HookHost {
     // The check waited: a turn or a card may have come meanwhile, or a whole turn that is over.
     const now = this.cannotRewind(chatId);
     if (now) return now;
-    if (this.dayIsFull()) return refused(429, dayFull(this.now()));
+    if (this.dayIsFull()) return refused(429, messageRefusal(pausedText(dayEnd(this.now()))));
     if (this.onlyStopping && !this.someRun) return refused(503, RESTARTING);
     if (this.store.line().length >= MAX_LINE) return refused(429, LINE_FULL);
     if (this.lastAsked(chatId) !== asked) return refused(409, 'This chat has a new message. Read it, then edit again.');
@@ -1482,7 +1515,7 @@ export class Workspace implements HookHost {
 
   /** Why a turn could not start now, as `takeMessage` would say it; null when it could. Nothing is counted or held. */
   private async noRoomForTurn(): Promise<ChatAnswer<never> | null> {
-    if (this.dayIsFull()) return refused(429, dayFull(this.now()));
+    if (this.dayIsFull()) return refused(429, messageRefusal(pausedText(dayEnd(this.now()))));
     const { limiter } = this.deps;
     try {
       return await withDeadline(this.deps.checkMs ?? EDIT_CHECK_MS, 'the check before an edit', async () => {
@@ -1490,12 +1523,12 @@ export class Workspace implements HookHost {
         if (!limiter.roomForTurn) return null;
         const room = await this.asked(null, () => limiter.roomForTurn!(this.workspaceId, this.runsBefore('chat')));
         // Only other chats are in the way: the edited message waits in the line.
-        return room.ok || room.busy ? null : refused(429, room.message);
+        return room.ok || room.busy ? null : refused(429, messageRefusal(room.message));
       });
     } catch (err) {
       if (this.closed) return refused(409, DELETED);
       this.log(`workspace ${this.workspaceId}: an edit was refused, its check failed: ${(err as Error).message}`);
-      return refused(503, 'Madison could not check the limits of this workspace. Try again in a moment.');
+      return refused(503, 'Madison could not check this workspace. Try again in a moment.');
     }
   }
 
@@ -1715,12 +1748,6 @@ export class Workspace implements HookHost {
     const over = (closed || answered) && !this.runsIn(chatId);
     if (over) this.closeTurn(chatId, 'interrupted');
     return over;
-  }
-
-  /** Today's agent time of the workspace, for Settings. */
-  async agentTime(): Promise<ChatAnswer<AgentTime>> {
-    const time = this.closed ? null : await this.deps.limiter.agentTime?.(this.workspaceId);
-    return time ? { ok: true, ...time } : refused(503, 'Madison could not read the agent time of today. Try again in a minute.');
   }
 
   /**
@@ -2087,13 +2114,13 @@ export class Workspace implements HookHost {
       // The caps before the sandbox starts, also for a chat that goes on after its card (that is not counted again).
       const kind = run.scope.kind === 'job' ? 'job' : 'turn';
       // Our own first: `beforeRun` holds the run's minutes of the day, which only a run that goes on gives back.
-      const readsFull = this.today('brain_reads_day').count >= (this.deps.brainReadsPerDay ?? BRAIN_READS_PER_DAY);
+      const readsFull = this.today('brain_reads_day').count >= this.brainReadsPerDay;
       const { beforeRun } = this.deps.limiter;
       const ask = () => beforeRun!.call(this.deps.limiter, this.workspaceId, kind, this.runsBefore(run.scope.kind, run));
       let limit: Awaited<ReturnType<typeof ask>> | null = null;
       const { ends } = this;
       if (!free) limit = { ok: false, message: RESTARTING, busy: true };
-      else if (readsFull) limit = { ok: false, message: readsDayFull(this.now()) };
+      else if (readsFull) limit = { ok: false, message: pausedText(dayEnd(this.now())) };
       else if (beforeRun && !this.closed) limit = await this.checked(run.lane, ask);
       // The workspace is being deleted: no sandbox starts.
       if (this.closed) limit = { ok: false, message: DELETED };
@@ -2109,7 +2136,6 @@ export class Workspace implements HookHost {
         run.brainReadsLeft = this.deps.brainReadsPerRun ?? BRAIN_READS_PER_RUN;
         run.deadline = limit?.deadline ?? null;
         if (limit?.held) run.lane.hold(limit.held);
-        if (chatId && limit?.lowTime) this.tellLowTime(chatId, limit.lowTime);
         this.mark(run, 'sandbox asked');
         await withDeadline(this.deps.setUpMs ?? SET_UP_MS, 'the set-up of the sandbox', (signal) => this.prepare(run, signal));
         this.mark(run, 'sandbox ready');
@@ -2362,7 +2388,7 @@ export class Workspace implements HookHost {
       ? await withDeadline(this.deps.startCliMs ?? START_CLI_MS, 'the note of the menus', () =>
           messageNote(run.lane.container, run.message),
         ).catch((err) => {
-          this.log(`workspace ${this.workspaceId}: run ${run.id}: ${(err as Error).message}`);
+          this.log(`workspace ${this.workspaceId}: run ${run.id}: the note of the menus is left out: ${(err as Error).message}`);
           return null;
         })
       : null;
@@ -2421,9 +2447,7 @@ export class Workspace implements HookHost {
     }
     const max = limit?.ms ?? (run.scope.kind === 'job' ? (this.deps.jobMaxMs ?? JOB_MAX_MS) : (this.deps.turnMaxMs ?? TURN_MAX_MS));
     const timer = setTimeout(() => {
-      run.stoppedFor =
-        limit?.message ??
-        `${run.scope.kind === 'job' ? 'The job' : 'This answer'} took longer than ${Math.round(max / 60_000)} minutes and was stopped.`;
+      run.stoppedFor = limit?.message ?? `${run.scope.kind === 'job' ? 'The job' : 'This answer'} took too long and was stopped.`;
       proc.kill(SIGTERM);
       stopLater();
     }, max);
@@ -2483,7 +2507,7 @@ export class Workspace implements HookHost {
           if (chatId) this.showLine(run, chatId, event);
           if (event.text || event.calls) this.mark(run, 'first word');
           // The end of the turn stores nothing more: a finished answer is not stopped.
-          if (chatId && !event.done && this.dayIsFull()) stopRun(dayFull(this.now()));
+          if (chatId && !event.done && this.dayIsFull()) stopRun(pausedRun(dayEnd(this.now())));
           if (event.structured !== undefined && !run.parkedBy) run.structured = event.structured;
           if (event.error) {
             failed = true;
@@ -2689,10 +2713,10 @@ export class Workspace implements HookHost {
     const run = (sandbox === 'own' ? this.own : this.others.get(sandbox))?.run;
     if (this.closed || !run || !Number.isSafeInteger(units) || units <= 0) return 0;
     const today = this.today('brain_reads_day').count;
-    const day = (this.deps.brainReadsPerDay ?? BRAIN_READS_PER_DAY) - today;
+    const day = this.brainReadsPerDay - today;
     const given = Math.max(0, Math.min(units, run.brainReadsLeft, day));
     if (given === 0) {
-      const message = day <= 0 ? readsDayFull(this.now()) : READS_RUN_FULL;
+      const message = day <= 0 ? pausedText(dayEnd(this.now())) : READS_RUN_FULL;
       if (run.readsFull !== message) this.log(`workspace ${this.workspaceId}: run ${run.id} reads too much of the brain mount`);
       run.refusal = { message };
       run.readsFull = message;
@@ -2898,13 +2922,13 @@ export class Workspace implements HookHost {
     const key = callKey(toolName, input);
     const since = this.now() - APPROVAL_MS;
     if (this.store.approval(chatId, key, since) === null) return false;
-    const { isMemberId } = this.deps;
+    const { rightsOf } = this.deps;
     const { by } = this.store.allowed(chatId, key);
     let member: boolean | null = true;
-    if (isMemberId) {
+    if (rightsOf) {
       // The Allow is used up after this wait, not before. A card of another call opens after it (beforeCard).
       member = await withDeadline(this.deps.checkMs ?? ALLOWED_BY_MS, 'the check of who allowed a call', async () =>
-        by === null ? false : isMemberId(this.workspaceId, by),
+        by === null ? false : ((await rightsOf(this.workspaceId, { userId: by }))?.chat ?? false),
       ).catch((err: unknown) => {
         this.log(`workspace ${this.workspaceId}: who allowed a call was not read (${(err as Error).name})`);
         return null;
@@ -3157,7 +3181,7 @@ export class Workspace implements HookHost {
     if (!run || run.scope.kind !== 'chat' || run.stoppedFor) return ended;
     if (run.shown >= MAX_SHOWN)
       return { ok: false, message: `This turn already shows ${MAX_SHOWN} charts and cards, which is the most. Go on in text.` };
-    if (this.dayIsFull()) return { ok: false, message: dayFull(this.now()) };
+    if (this.dayIsFull()) return { ok: false, message: pausedText(dayEnd(this.now())) };
     run.shown += 1;
     let opens = true;
     if (parks) opens = await this.beforeCard(run);
@@ -3685,78 +3709,221 @@ export class Workspace implements HookHost {
   }
 
   /**
-   * Staff's decision on a change of this chat: approve writes it to the ad network, reject discards it. Only an owner of
-   * the workspace (the app checked the person's role and says so), and only a change this chat staged.
+   * Staff's decision on a change of this chat: approve writes it to the ad network, reject discards it. Only a person who may approve
+   * (the app checked it and says so with `owner`; it is checked again here for `userId`), and only a change this chat staged.
    */
   async decideAdChange(input: {
     chatId: string;
     changeId: string;
     decision: 'approve' | 'reject';
     owner: boolean;
-    /** The `version` of the change that the owner saw: an approve is refused when it has another one now. */
+    /** Not from an app of before the access levels, which let only an owner decide. */
+    userId?: string;
+    /** The `version` of the change that the person saw: an approve is refused when it has another one now. */
     seen?: string | null;
-    /** The confirms that the app has as not ended. */
-    before?: EarlierConfirm[];
   }): Promise<ZernioReply & { asked: boolean; change?: unknown; changeStatus?: string }> {
-    const { chatId, changeId, decision, owner, seen } = input;
+    const { chatId, changeId, decision, owner, userId, seen } = input;
     const notAsked = (reply: ZernioReply) => ({ ...reply, asked: false });
-    if (owner !== true) return notAsked(zernioRefusal(403, 'Only an owner of the workspace can confirm or reject an ad change.'));
+    if (owner !== true) return notAsked(zernioRefusal(403, NO_APPROVAL));
     if (!PLAIN_ID.test(chatId) || !STAGED_CHANGE_ID.test(changeId) || (decision !== 'approve' && decision !== 'reject'))
       return notAsked(zernioRefusal(400, 'Not a chat, a change or a decision.'));
     const staged = this.store.adChange(chatId, changeId);
     if (!staged) return notAsked(zernioRefusal(404, 'This chat staged no such ad change.'));
-    // Not in a workspace that staff suspended. The list of the changes stays open, as the rest of its data.
-    try {
-      const verdict = await this.mayGoOn();
-      if (!verdict.ok) return notAsked(zernioRefusal(403, verdict.message));
-    } catch (err) {
-      this.log(`workspace ${this.workspaceId}: not read whether it is active (${(err as Error).name})`);
-      return notAsked(zernioRefusal(503, 'Madison could not check this workspace. Try again in a minute.'));
-    }
+    if (this.adBatches.isOnItsWay(changeId)) return notAsked(ON_ITS_WAY);
+    const stopped = (userId === undefined ? null : await this.notAnApprover(userId)) ?? (await this.notActive());
+    if (stopped) return notAsked(stopped);
     const access = await this.zernioAccess();
     if ('status' in access) return notAsked(access);
     // A discard writes nothing to an ad network, so it is the way to clear such a change.
     if (decision === 'approve' && !stagedWith(staged, access.source, this.deps.sameZernio))
-      return notAsked(
-        zernioRefusal(
-          409,
-          'Not confirmed. Zernio was connected again after this change was made. Discard it, and ask Madison to make it again.',
-        ),
-      );
+      return notAsked(zernioRefusal(409, `Not confirmed. ${CONNECTED_AGAIN}`));
     const client = this.zernioClient(access.secret);
     this.readWaits();
     let reply: ZernioReply;
+    let isOut = false;
+    let refusal: ZernioReply | null = null;
     try {
-      reply = await client.decide(changeId, decision, typeof seen === 'string' ? seen : null, (input.before ?? []).slice(0, MAX_CONFIRMS));
+      // Again right before the confirm goes out: it can wait for another one, and the level, the workspace or the change can be another one by then.
+      reply = await client.decide(changeId, decision, typeof seen === 'string' ? seen : null, async () => {
+        refusal = (userId === undefined ? null : await this.notAnApprover(userId)) ?? (await this.notActive());
+        if (!refusal && this.adBatches.isOnItsWay(changeId)) refusal = ON_ITS_WAY;
+        if (refusal) return refusal;
+        this.confirming.add(changeId);
+        isOut = true;
+        return null;
+      });
     } catch (err) {
       // Asked all the same: an approve that timed out may have reached the ad network.
       this.log(`workspace ${this.workspaceId}: ad change ${changeId} of chat ${chatId}: ${decision} failed (${(err as Error).name})`);
       return { ...zernioRefusal(502, 'Zernio did not answer. Read the change again before you decide it again.'), asked: true };
     } finally {
+      // Only the call that went out: a second one can give up while the first is still on its way.
+      if (isOut) this.confirming.delete(changeId);
       // A change that was confirmed again has no wait of before.
       this.keepWaits();
     }
     this.log(`workspace ${this.workspaceId}: ad change ${changeId} of chat ${chatId}: ${decision} -> ${reply.status}`);
     if (reply.status >= 200 && reply.status < 300) this.store.adChangeDecided(changeId);
-    return { ...reply, asked: true };
+    // Refused right before it went out: Zernio got nothing.
+    return { ...reply, asked: refusal === null };
   }
 
   /**
    * How confirms stand that had not ended when the app last asked. Reads only, also in a workspace that staff suspended. A change of another
    * Zernio workspace than the one of now is not asked for: that one does not know it.
    */
-  async adChangeResults(confirms: { chatId: string; changeId: string; jobId?: string | null }[]): Promise<{ results: unknown[] }> {
-    const access = await this.zernioAccess();
-    if ('status' in access) return { results: [] };
-    const own = confirms.slice(0, MAX_CONFIRMS).filter(({ chatId, changeId }) => {
-      const staged = PLAIN_ID.test(chatId) && STAGED_CHANGE_ID.test(changeId) ? this.store.adChange(chatId, changeId) : null;
-      return staged !== null && stagedWith(staged, access.source, this.deps.sameZernio);
-    });
-    if (own.length === 0) return { results: [] };
+  async adChangeResults(
+    confirms: { chatId: string; changeId: string; jobId?: string | null; batchId?: string | null }[],
+  ): Promise<{ results: unknown[] }> {
+    const asked = confirms.slice(0, MAX_CONFIRMS);
     this.readWaits();
-    const results = await this.zernioClient(access.secret).results(own.map(({ changeId, jobId }) => ({ changeId, jobId })));
+    // What Madison still holds, or read before, she knows also with no Zernio to ask.
+    const results = await this.adBatches.results(this.ownConfirms(asked));
+    const known = new Set(results.map(({ changeId }) => changeId));
+    const left = asked.filter(({ changeId }) => !known.has(changeId));
+    const access = left.length > 0 ? await this.zernioAccess() : null;
+    if (access && !('status' in access)) {
+      const own = left.filter(({ chatId, changeId }) => this.isStagedWith(access.source, chatId, changeId));
+      if (own.length > 0)
+        results.push(...(await this.zernioClient(access.secret).results(own.map(({ changeId, jobId }) => ({ changeId, jobId })))));
+    }
     this.keepWaits();
     return { results };
+  }
+
+  private ownConfirms<T extends { chatId: string; changeId: string }>(confirms: T[]): T[] {
+    return confirms.filter(
+      ({ chatId, changeId }) => PLAIN_ID.test(chatId) && STAGED_CHANGE_ID.test(changeId) && this.store.adChange(chatId, changeId) !== null,
+    );
+  }
+
+  /** Whether this chat staged the change in the Zernio workspace of `source`. */
+  private isStagedWith(source: ZernioSource | null, chatId: string, changeId: string): boolean {
+    const staged = PLAIN_ID.test(chatId) && STAGED_CHANGE_ID.test(changeId) ? this.store.adChange(chatId, changeId) : null;
+    return staged !== null && stagedWith(staged, source, this.deps.sameZernio);
+  }
+
+  /** A refusal when this person may not approve ad changes now. */
+  private async notAnApprover(userId: string): Promise<ZernioReply | null> {
+    try {
+      return (await this.mayApprove(userId)) ? null : zernioRefusal(403, NO_APPROVAL);
+    } catch (err) {
+      this.log(`workspace ${this.workspaceId}: not read whether a person may approve (${(err as Error).name})`);
+      return zernioRefusal(503, 'Madison could not check your access. Try again in a minute.');
+    }
+  }
+
+  private async mayApprove(userId: string): Promise<boolean> {
+    const { rightsOf } = this.deps;
+    if (!rightsOf) return true;
+    return withDeadline(
+      this.deps.checkMs ?? ROLE_MS,
+      'the check of who approves',
+      async () => (await rightsOf(this.workspaceId, { userId }))?.approve ?? false,
+    );
+  }
+
+  /** A refusal in a workspace that staff suspended. The list of the changes stays open, as the rest of its data. */
+  private async notActive(): Promise<ZernioReply | null> {
+    try {
+      const verdict = await this.mayGoOn();
+      return verdict.ok ? null : zernioRefusal(403, verdict.message);
+    } catch (err) {
+      this.log(`workspace ${this.workspaceId}: not read whether it is active (${(err as Error).name})`);
+      return zernioRefusal(503, 'Madison could not check this workspace. Try again in a minute.');
+    }
+  }
+
+  // ---- Several ad changes that a person confirmed with one click (ad-change-batches.ts of the agent service) ----
+
+  /**
+   * Compares them with what the person saw, and keeps them. It sends nothing: the app writes down who confirmed what, and then calls `startAdChanges`.
+   * The same rules as for one (`decideAdChange`).
+   */
+  async prepareAdChanges(click: {
+    chatId: string;
+    userId: string;
+    owner: boolean;
+    changes: { changeId: string; seen: string }[];
+  }): Promise<{ refusal: ZernioReply } | { prepared: unknown }> {
+    const { chatId, userId, owner, changes } = click;
+    if (owner !== true || typeof userId !== 'string' || !userId) return { refusal: zernioRefusal(403, NO_APPROVAL) };
+    const isOne = ({ changeId, seen }: { changeId: string; seen: string }) => STAGED_CHANGE_ID.test(changeId) && typeof seen === 'string';
+    if (!PLAIN_ID.test(chatId) || !Array.isArray(changes) || changes.length > MAX_CONFIRMS || !changes.every(isOne))
+      return { refusal: zernioRefusal(400, 'Not a chat, a change or a decision.') };
+    const stopped = (await this.notAnApprover(userId)) ?? (await this.notActive());
+    if (stopped) return { refusal: stopped };
+    const access = await this.zernioAccess();
+    if ('status' in access) return { refusal: access };
+    const refused: { changeId: string; status: number; body: unknown }[] = [];
+    const own = changes.filter(({ changeId }) => {
+      const reply = !this.store.adChange(chatId, changeId)
+        ? zernioRefusal(404, 'This chat staged no such ad change.')
+        : this.isStagedWith(access.source, chatId, changeId)
+          ? null
+          : zernioRefusal(409, `Not confirmed. ${CONNECTED_AGAIN}`);
+      if (reply) refused.push({ changeId, ...reply });
+      return !reply;
+    });
+    // All of `own` are of this source.
+    const prepared = await this.adBatches.prepare({ changes: own, chatId, by: userId, zernio: JSON.stringify(access.source) });
+    return { prepared: prepared.oneByOne ? prepared : { ...prepared, refused: [...refused, ...prepared.refused] } };
+  }
+
+  async startAdChanges(batchId: string): Promise<boolean> {
+    if (!this.adBatches.start(String(batchId))) return false;
+    // The alarm goes on with them if this object stops now.
+    await this.scheduleAlarm();
+    this.sendAdChanges();
+    return true;
+  }
+
+  stopAdChanges(confirms: { chatId: string; changeId: string; batchId: string }[]): string[] {
+    return this.adBatches.stop(this.ownConfirms(confirms.slice(0, MAX_CONFIRMS)));
+  }
+
+  /** Looks at all that is due, one look at a time. Nobody waits for it. */
+  private sendAdChanges(): void {
+    const at = this.adBatches.nextAt();
+    if (this.closed || this.sending || at === null || at > this.now()) return;
+    this.readWaits();
+    this.sending = this.adBatches.run().finally(() => {
+      this.sending = null;
+      if (this.closed) return;
+      this.keepWaits();
+      void this.keepWatch();
+    });
+    this.deps.waitUntil(this.writes(this.sending));
+  }
+
+  /**
+   * The client of now for the changes of one click; null when Zernio is not connected, or is another workspace than theirs. It goes by the source
+   * that is kept with the click: the chat can be deleted for good while Zernio still makes its ads, and the next ads of their ad account wait for
+   * the end of those. Such a chat only reads: `mayConfirm` asks for its record.
+   */
+  private async clientFor({ zernio }: { zernio: string | null }): Promise<AdChangesClient | null> {
+    if (this.closed || !zernio) return null;
+    const access = await this.zernioAccess();
+    if ('status' in access || !access.source) return null;
+    const theirs = JSON.parse(zernio) as ZernioSource | null;
+    return theirs && this.deps.sameZernio?.(theirs, access.source) ? this.zernioClient(access.secret) : null;
+  }
+
+  /** Asked before each call to Zernio: the person can have left or have another level, and Zernio can be connected again, since the click. */
+  private async mayConfirm({ chatId, by, ids }: Parameters<MayGo>[0]): ReturnType<MayGo> {
+    if (this.closed) return 'later';
+    const stopped = await this.notActive();
+    if (stopped) return stopped.status === 503 ? 'later' : { why: (stopped.body as { error: string }).error };
+    try {
+      if (!by || !this.deps.rightsOf || !(await this.mayApprove(by)))
+        return { why: 'The person who confirmed it may not approve ad changes any more, so it was not sent.' };
+    } catch (err) {
+      this.log(`workspace ${this.workspaceId}: who confirmed ad changes was not read (${(err as Error).name})`);
+      return 'later';
+    }
+    const access = await this.zernioAccess();
+    if ('status' in access) return 'later';
+    return (chatId !== null && ids.every((id) => this.isStagedWith(access.source, chatId, id))) || { why: CONNECTED_AGAIN };
   }
 
   /** The object sleeps between two looks of a person: a Zernio that gives no answer is not asked more often for that. */
@@ -3876,6 +4043,7 @@ export class Workspace implements HookHost {
       this.goOn();
       // Not waited for: a storage that does not answer must hold neither the alarm nor a chat.
       this.deps.waitUntil(this.writes(this.deleteHomes()));
+      this.sendAdChanges();
       failed = false;
     } finally {
       // After an error a card can still be past its end: not again at once, and again.
@@ -3939,6 +4107,7 @@ export class Workspace implements HookHost {
    * - A chat whose cards are answered, and which could not go on yet: at once.
    * - A message that waits in the line, with no run whose end moves it.
    * - A chat's old saved copy that must be removed from the storage.
+   * - Ad changes that an owner confirmed together, while Madison sends them.
    * With none of them, none is set: an idle object sleeps, and costs nothing.
    */
   private keepWatch(): Promise<void> {
@@ -3956,6 +4125,9 @@ export class Workspace implements HookHost {
     else if (this.store.line().length > 0) times.push(now + WATCH_MS);
     const homeDelete = this.store.nextHomeDelete();
     if (homeDelete !== null) times.push(homeDelete);
+    // While they are sent, the end of that sets the time.
+    const sendAt = this.sending ? now + WATCH_MS : this.adBatches.nextAt();
+    if (sendAt !== null) times.push(sendAt);
     if (times.length > 0) await this.deps.setAlarm(Math.max(Math.min(...times), now + earliest));
   }
 
@@ -4137,19 +4309,6 @@ export class Workspace implements HookHost {
     this.closeTurn(chatId, 'error', { didNothing: !this.carries(chatId) });
   }
 
-  /**
-   * Says how little agent time is left, before a run is cut for it: once a day in each chat for the workspace, and for each answer that
-   * ends early because other runs hold the rest.
-   */
-  private tellLowTime(chatId: string, text: string): void {
-    // Without its number the line about the workspace names the moment of the next day only: the same words were said today.
-    const ofDay = (line: string) => /^About \d+ minutes? of agent time (?:is|are) (left today for this workspace.*)$/.exec(line)?.[1];
-    const day = ofDay(text);
-    if (day && this.store.infos(chatId).some((said) => ofDay(said) === day)) return;
-    // `info`: nothing failed. The page shows it as a plain line; an older page shows it as any notice.
-    this.emit(chatId, 'error', { code: 'cloud_notice', message: text, info: true });
-  }
-
   /** The chat before the message that runs now, or before the answers on a card that it goes on from. */
   private before(chatId: string, resumed: boolean): ChatEvent[] {
     const events = currentEvents(forHistory(this.store.talk(chatId)));
@@ -4229,10 +4388,21 @@ export class Workspace implements HookHost {
   }
   private countToday(key: 'stored_day' | 'brain_reads_day', more: number): void {
     const { day, count } = this.today(key);
-    this.store.setMeta(key, `${day}:${count + more}`);
+    const used = count + more;
+    this.store.setMeta(key, `${day}:${used}`);
+    const [cap, max]: [OwnCap, number] =
+      key === 'stored_day' ? ['storedChatsPerDay', this.storedPerDay] : ['brainReadsPerDay', this.brainReadsPerDay];
+    const told = used >= max && this.boundWorkspace() !== null && this.deps.limiter.ownCapReached?.(this.workspaceId, cap, used, max);
+    if (told) this.deps.waitUntil(told);
+  }
+  private get storedPerDay(): number {
+    return this.deps.storedPerDay ?? MAX_STORED_PER_DAY;
+  }
+  private get brainReadsPerDay(): number {
+    return this.deps.brainReadsPerDay ?? BRAIN_READS_PER_DAY;
   }
   private dayIsFull(): boolean {
-    return this.today('stored_day').count >= (this.deps.storedPerDay ?? MAX_STORED_PER_DAY);
+    return this.today('stored_day').count >= this.storedPerDay;
   }
 
   /** Sends the event, and says how many characters it has. */

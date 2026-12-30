@@ -7,7 +7,7 @@ import type { MadisonConfig } from '../config';
 import { madisonWorkspace } from '../workspaces';
 import { changedValueOf, changedValuesSchema } from './changed-value';
 import { ALERT_ONLY_LEVELS, NO_PLAIN_REASON, type RuleLog, type RuleLogEntry, type undoChangeSchema, type UndoOutcome } from './contract';
-import { asked, ownerOnly, ownIdsOf, refused, type WritingCaller } from './manage-rules';
+import { asked, ownIdsOf, refused, type WritingCaller } from './manage-rules';
 import { canWriteRules, LIST_MS, timeLeft, writingRulesApi, type ZernioRulesApi, zernioRulesApi } from './zernio-rules-api';
 
 /** What rules changed on Madison's ad accounts, from Zernio's own log, and the undo of one change. */
@@ -125,7 +125,7 @@ async function findChange({
   return undefined;
 }
 
-/** Puts one change back, for an owner: it changes the live ad. Zernio refuses it when the ad changed since, or when it was undone already. */
+/** Puts one change back, for a person who may approve ad changes: it changes the live ad. Zernio refuses it when the ad changed since, or when it was undone already. */
 export async function undoRuleChange({
   caller,
   changeId,
@@ -135,7 +135,12 @@ export async function undoRuleChange({
   changeId: string;
   input: z.infer<typeof undoChangeSchema>;
 }): Promise<UndoOutcome> {
-  await ownerOnly(caller, 'undo a change of a rule');
+  if (!(await caller.mayApprove()))
+    throw new ApiError({
+      code: ErrorCodes.INSUFFICIENT_PERMISSIONS,
+      status: 403,
+      message: 'Only the owner and people who may approve can undo a change of a rule',
+    });
   const { accounts } = madisonWorkspace(caller.workspaceId);
   const api = await writingRulesApi();
   const action = await findChange({ api, changeId, ruleId, createdAt });

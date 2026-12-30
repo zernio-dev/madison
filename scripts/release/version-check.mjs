@@ -23,7 +23,7 @@ const PLACES = [
 const MAX_HIGHLIGHTS = 7;
 const MAX_PICTURE = 400 * 1024;
 // The public pull requests whose author the notes may name, each as "<login> <number>". Only in the words of CREDIT.
-const CREDITS = new Set(['Jotis86 4', 'Jotis86 6', 'Jotis86 9', 'Jotis86 11']);
+const CREDITS = new Set(['Jotis86 4', 'Jotis86 6', 'Jotis86 9', 'Jotis86 11', 'Jotis86 13']);
 const CREDIT = /\bby @([\w-]+) in https:\/\/github\.com\/zernio-dev\/madison\/pull\/(\d+)(?![\w/#?-])/g;
 
 /** The problems of the notes of `version`: none when they have the form of docs/releases/template.md. */

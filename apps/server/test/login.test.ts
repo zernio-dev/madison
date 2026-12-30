@@ -99,9 +99,12 @@ async function until(what: string, done: () => boolean): Promise<void> {
 
 const turns = (store: Store) => store.eventsAfter(SESSION, 0, 500).filter((e) => e.type === 'turn.completed')
 
-async function say(s: ReturnType<typeof service>, messageId: string, text = 'hi'): Promise<void> {
+async function say(s: ReturnType<typeof service>, messageId: string, text = 'hi', more: { fromApp?: string } = {}): Promise<void> {
   const before = turns(s.store).length
-  assert.equal((await s.call('POST', `/sessions/${SESSION}/messages`, { messageId, text, userEmail: 'a@example.com' })).status, 202)
+  assert.equal(
+    (await s.call('POST', `/sessions/${SESSION}/messages`, { messageId, text, userEmail: 'a@example.com', ...more })).status,
+    202,
+  )
   await until('the turn to end', () => turns(s.store).length > before && s.store.getSession(SESSION)!.status === 'idle')
 }
 
@@ -580,6 +583,33 @@ test('a job that waits for a Claude login runs when new work goes to another run
   s.jobs.retryWaiting()
   await until('the job to be tried again', () => s.logs.filter((line) => /waits for a Claude login/.test(line)).length === 2)
   assert.equal(s.store.getJob(JOB)!.status, 'queued')
+})
+
+test('a chat that an app started runs with no shell and no web tool, also for a person after it; an app does not write in the chat of a person', async (t) => {
+  const s = service(t, 'ok')
+  await s.watch.check()
+  await s.call('POST', '/sessions', { id: SESSION, userEmail: 'a@example.com' })
+  await say(s, 'a'.repeat(24), 'read @/made/up.txt', { fromApp: 'Laptop' })
+  await say(s, 'b'.repeat(24), 'read @/made/up.txt')
+  await say(s, 'c'.repeat(24), 'read @/made/up.txt', { fromApp: 'Laptop' })
+  // Claude Code would open a file by its @ before any hook sees it, so none comes to it, whoever wrote the message.
+  const said = readFileSync(join(s.dir, 'said'), 'utf8').trim().split('\n')
+  assert.equal(said.length, 3)
+  for (const line of said) assert.match(line, /read @ \/made\/up\.txt/)
+  const starts = readFileSync(join(s.dir, 'starts'), 'utf8')
+    .trim()
+    .split('\n')
+    .map((line) => (JSON.parse(line) as string[]).find((arg) => arg.startsWith('--tools=')))
+  assert.deepEqual(starts, ['--tools=Read,Glob,Grep,Skill,ToolSearch'], 'one process for all three messages')
+
+  const person = 'd'.repeat(24)
+  await s.call('POST', '/sessions', { id: person, userEmail: 'a@example.com' })
+  const body = { messageId: 'e'.repeat(24), text: 'hi', images: [], userEmail: 'a@example.com' }
+  s.store.append(person, 'user.message', body)
+  const refused = await s.call('POST', `/sessions/${person}/messages`, { ...body, messageId: 'f'.repeat(24), fromApp: 'Laptop' })
+  assert.equal(refused.status, 409)
+  assert.match(JSON.stringify(refused.body), /A person started this chat/)
+  assert.equal(s.store.eventsAfter(person, 0, 500).length, 1, 'nothing of the message is kept')
 })
 
 test('a scheduled run has no tool that runs a command or changes a file, and the messages of staff in the same chat have both', async (t) => {

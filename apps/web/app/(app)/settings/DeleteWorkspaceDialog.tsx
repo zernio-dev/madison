@@ -28,7 +28,7 @@ const GOES = [
 const STAYS = [
   'Everything in Zernio and in your ad accounts',
   'Rules in Zernio, also those made with Madison. They keep running',
-  'A record of who deleted it and when, our staff’s limit records, and the use of each day in numbers',
+  'A record of who deleted it and when, our staff’s records about the workspace, and the use of each day in numbers',
   'Copies of the last jobs of Madison’s checks, for a few days',
   'Copies in our database backups. They go when those backups end',
   'Each person’s login: name, email and picture, and when they got their free workspace',

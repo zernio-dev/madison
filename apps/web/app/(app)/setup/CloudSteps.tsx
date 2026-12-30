@@ -18,7 +18,7 @@ import { CLOUD_KEYS_KEY, useCloudKeys } from '../settings/cloud-keys-api';
 import { ZernioLoginField } from '../settings/ZernioLoginField';
 import { SETUP_KEY } from './use-setup';
 
-const OWNER_ONLY = 'Only an owner of the workspace can change this. Ask an owner to set it up.';
+const OWNER_ONLY = 'Only the owner of the workspace can change this. Ask the owner to set it up.';
 
 /** The keys of the workspace, and a change that the set-up reads again: the step's live state follows the saved key. */
 function useKeys() {

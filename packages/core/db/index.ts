@@ -5,6 +5,7 @@
 export { getDb, liveDatabase, type Database } from './client';
 export * from './schema/madison-agent-approvals';
 export * from './schema/madison-agent-jobs';
+export * from './schema/madison-app-keys';
 export * from './schema/madison-auth';
 export * from './schema/madison-campaign-notes';
 export * from './schema/madison-campaign-scorecards';

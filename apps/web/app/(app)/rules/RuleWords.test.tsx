@@ -320,7 +320,7 @@ describe('a new rule, described or set up manually', () => {
     show({ canChangeAds: false });
     await write('pause a campaign that spends twice its usual');
     expect((await screen.findByRole('alert')).textContent).toBe(
-      'Only an owner of the workspace can make a rule that changes ads. Ask for a rule that only sends an alert.',
+      'Only the owner of the workspace can make a rule that changes ads. Ask for a rule that only sends an alert.',
     );
     expect(wordsOf().value).toBe('pause a campaign that spends twice its usual');
     await choose('Set it up manually');
@@ -416,7 +416,7 @@ describe('what Madison misses to write a rule', () => {
       action: { label: 'Add the key' },
     });
     expect(modelNeedOf({ setup: setup({ cloud: true }), owner: false })).toEqual({
-      text: 'Madison needs the Anthropic API key of an owner of the workspace to write a rule.',
+      text: 'Madison needs the Anthropic API key of the owner of the workspace to write a rule.',
       action: null,
     });
   });

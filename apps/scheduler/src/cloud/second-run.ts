@@ -6,8 +6,8 @@ import type { MadisonDb } from '@madison/core/madison/types';
 import type { JobModel } from '@madison/core/madison/workspace-job-rpc';
 import type { AgentJobParams } from './jobs';
 
-/** The page says for two hours after the request that the report comes, and a run takes 15 minutes at most. */
-const LATEST_START_MS = 105 * 60 * 1000;
+/** The page says for two hours after the request that the report comes, and a run takes 25 minutes at most. */
+const LATEST_START_MS = 95 * 60 * 1000;
 
 /**
  * Whether a job that found its model busy may still run once more, asked just before: its row waits for a result, its ad account is on, no

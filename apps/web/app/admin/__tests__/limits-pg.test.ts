@@ -17,8 +17,11 @@ import {
   PgLimitsRepository,
   PgSpendLedger,
   pgUsageSink,
+  recordStaffAlert,
+  workspaceCost,
 } from '@madison/core/limits/pg';
 import { readCaps } from '@madison/core/limits/policy';
+import type { StaffAlert } from '@madison/core/limits/staff-alert';
 
 import { createTestDatabase } from '@/libs/auth/__tests__/sign-in-harness';
 
@@ -129,6 +132,50 @@ describe('the Postgres side of the limits', () => {
     expect((await listAdminWorkspaces(db, { now: NOW, search: '%' })).map((row) => row.id)).toEqual([]);
     // Next month starts from nothing.
     expect((await listAdminWorkspaces(db, { now: new Date('2027-01-02T00:00:00Z') })).every((row) => row.monthUsd === 0)).toBe(true);
+  });
+
+  it('a staff alert is one row, and stays seven days on the workspace, which comes before the ones that cost more', async () => {
+    const alert: StaffAlert = {
+      workspaceId: 'gone',
+      stage: 'high',
+      cap: 'modelTokensPerDay',
+      window: '2026-12-21',
+      used: 21_000_000,
+      max: 200_000_000,
+      costUsd: await workspaceCost('beta', NOW, db),
+    };
+    expect(alert.costUsd).toEqual({ today: 1.5, month: 10.5 });
+    expect(await recordStaffAlert(alert, NOW, db)).toBe(true);
+    expect(await recordStaffAlert({ ...alert, used: 22_000_000 }, NOW, db)).toBe(false);
+    const later = new Date(NOW.getTime() + 60_000);
+    expect(await recordStaffAlert({ ...alert, stage: 'reached', used: 200_000_000 }, later, db)).toBe(true);
+    // A change that found no room, and then the real use: each has its own mark.
+    const storage = { ...alert, cap: 'storageMb', max: 500 } as const;
+    expect(await recordStaffAlert({ ...storage, stage: 'reached', used: 600, refused: true }, NOW, db)).toBe(true);
+    expect(await recordStaffAlert({ ...storage, window: '2026-12', used: 260 }, later, db)).toBe(true);
+    const list = await listAdminWorkspaces(db, { now: later });
+    expect(list.map((row) => row.id)).toEqual(['old', 'gone', 'beta', 'acme']);
+    expect(list[1]!.alerts).toHaveLength(3);
+    expect(list[1]!.alerts).toEqual(
+      expect.arrayContaining([
+        { stage: 'reached', cap: 'modelTokensPerDay', window: '2026-12-21', used: 200_000_000, max: 200_000_000, refused: false },
+        { stage: 'high', cap: 'storageMb', window: '2026-12', used: 260, max: 500, refused: false },
+        { stage: 'reached', cap: 'storageMb', window: '2026-12-21', used: 600, max: 500, refused: true },
+      ]),
+    );
+    expect(list[2]!.alerts).toEqual([]);
+    const row = (await listLimitsAudit(db)).find(({ action, detail }) => action === 'limits.high_use' && detail?.cap === alert.cap);
+    expect(row).toMatchObject({ workspaceId: 'gone', actorUserId: null });
+    expect(row!.detail).toEqual({
+      cap: 'modelTokensPerDay',
+      window: '2026-12-21',
+      used: 21_000_000,
+      max: 200_000_000,
+      costTodayUsd: 1.5,
+      costMonthUsd: 10.5,
+    });
+    const nextWeek = await listAdminWorkspaces(db, { now: new Date(later.getTime() + 8 * 86_400_000) });
+    expect(nextWeek.every(({ alerts }) => alerts.length === 0)).toBe(true);
   });
 
   it('the kill switch pages once a day through the audit log', async () => {

@@ -10,6 +10,7 @@ import {
   restoreChatSession as restoreSessionRow,
 } from '../repositories/chat.repository';
 import { agentBackend } from './agent-backend';
+import { stopWaiting } from './confirm-together';
 
 /** Longer than any restore takes: a chat deleted this long before the purge's cut-off has no restore running. */
 const RESTORE_SETTLED_MS = 24 * 60 * 60 * 1000;
@@ -33,6 +34,8 @@ export async function renameChatSession({
  * Closes the session on madison-agentd, then moves the chat to Deleted. Nothing is removed: madison-agentd keeps its log and
  * staged edits, and the events stay stored, until the purge `DELETED_CHAT_DAYS` later. A session the service no longer knows
  * is as closed as it gets, so its 404 does not keep the chat in the list. False when the chat does not exist.
+ *
+ * The confirmed ad changes that Madison still holds are taken back first: nobody could see or stop them any more. Without an answer to that, the chat stays.
  */
 export async function removeChatSession({
   workspaceId,
@@ -45,6 +48,7 @@ export async function removeChatSession({
 }): Promise<boolean> {
   const db = getDb();
   if (!(await findChatSession(db, { workspaceId, sessionId }))) return false;
+  await stopWaiting({ workspaceId, sessionId });
   await agentBackend()
     .closeSession({ sessionId })
     .catch((error: unknown) => {

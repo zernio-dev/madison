@@ -6,7 +6,13 @@ import { cloudflareApi, parseJsonc } from '../../scripts/cloud/hyperdrive.mjs';
 import { checkWorkersDevOff, limited } from './workers-dev-off.mjs';
 
 const read = (file) => readFileSync(new URL(`../../${file}`, import.meta.url), 'utf8');
-const configs = ['apps/web', 'apps/scheduler', 'infra/worker'].map((dir) => parseJsonc(read(`${dir}/wrangler.jsonc`)));
+const FILES = [
+  'apps/web/wrangler.jsonc',
+  'apps/scheduler/wrangler.jsonc',
+  'infra/worker/wrangler.jsonc',
+  'infra/worker/wrangler.log-sender.jsonc',
+];
+const configs = FILES.map((file) => parseJsonc(read(file)));
 const OFF = { enabled: false, previews_enabled: false };
 const ACCOUNT_NAME = 'example-person';
 
@@ -45,7 +51,7 @@ const gone = () => new Response('<h1>There is nothing here yet</h1>', { status: 
 const madison = () => new Response('{"status":"ok"}');
 
 test('no Worker of Madison has a workers.dev or a preview address in its config', () => {
-  assert.equal(configs.length, 3);
+  assert.equal(configs.length, 4);
   for (const config of configs) assert.deepEqual([config.name, config.workers_dev, config.preview_urls], [config.name, false, false]);
 });
 
@@ -56,7 +62,7 @@ test('the log of each Worker keeps no query of an address', () => {
 
 test('the deploy checks each of these Workers, and gives the app Worker its domain in every case', () => {
   const workflow = read('.github/workflows/cloud-deploy.yml');
-  const checked = /workers-dev-off\.mjs ([a-z -]+)\n/.exec(workflow)[1].split(' ');
+  const checked = [...workflow.matchAll(/workers-dev-off\.mjs ([a-z -]+)\n/g)].flatMap(([, names]) => names.split(' '));
   assert.deepEqual(checked.sort(), configs.map((config) => config.name).sort());
   assert.match(workflow, /wrangler deploy --no-experimental-provision --secrets-file "\$secrets_file" "\$\{vars\[@\]\}" --domain "\$host"/);
 });

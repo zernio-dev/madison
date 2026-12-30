@@ -21,6 +21,7 @@ import {
   readCaps,
   WORKSPACE_CAP_NAMES,
 } from '@madison/core/limits/policy';
+import { WATCHED_CAPS } from '@madison/core/limits/staff-alert';
 import { stoppedByDeploy } from '@madison/core/limits/service-stop';
 import { listAdminPeople } from '@madison/core/madison/cloud/admin-people';
 import { countGoogleOnly } from '@madison/core/madison/cloud/zernio-join';
@@ -41,6 +42,8 @@ const input = 'rounded-md border border-border bg-background px-2 py-1 text-sm';
 function usd(value: number): string {
   return `$${value.toFixed(value < 10 ? 3 : 2)}`;
 }
+
+const amount = (value: number) => value.toLocaleString('en-US', { maximumFractionDigits: 2 });
 
 function Section({ title, children }: { title: string; children: ReactNode }) {
   return (
@@ -217,6 +220,12 @@ export default async function AdminPage({ searchParams }: { searchParams: Promis
                       Flagged {workspace.flaggedAt.toISOString().slice(0, 16).replace('T', ' ')}: {workspace.flagReason}
                     </span>
                   )}
+                  {workspace.alerts.map(({ stage, cap, window, used, max, refused }) => (
+                    <span key={`${cap}-${refused}`} className="rounded bg-amber-500/15 px-1.5 py-0.5 text-xs">
+                      {refused ? 'Change refused, it would have made' : stage === 'reached' ? 'Safety cap reached' : 'High use'} {window}{' '}
+                      UTC: {amount(used)} of {amount(max)} {WATCHED_CAPS[cap]}
+                    </span>
+                  ))}
                 </div>
                 <div className="mt-2 flex flex-wrap gap-2">
                   {(workspace.status === 'active' || workspace.status === 'deleting') && (

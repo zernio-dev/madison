@@ -12,8 +12,9 @@ import { sandboxUsage } from '../../../packages/core/limits/cost.ts';
 import { SqlCounterStore } from '../../../packages/core/limits/counters.ts';
 import { WorkspaceLimits } from '../../../packages/core/limits/enforce.ts';
 import { readKillSwitch } from '../../../packages/core/limits/kill-switch.ts';
-import { getStaffDb, loadWorkspaceLimits, PgSpendLedger, pgUsageSink } from '../../../packages/core/limits/pg.ts';
+import { getStaffDb, loadWorkspaceLimits, PgSpendLedger, pgUsageSink, recordStaffAlert } from '../../../packages/core/limits/pg.ts';
 import { readCaps } from '../../../packages/core/limits/policy.ts';
+import { alertLineText, SqlAlertMarks, StaffWatch } from '../../../packages/core/limits/staff-alert.ts';
 import { stoppedByDeploy } from '../../../packages/core/limits/service-stop.ts';
 import type { WorkspaceLimitRpc } from '../../../packages/core/limits/workspace-rpc.ts';
 import type { JobModel, JobResultSchema, JobRunAnswer, WorkspaceJobRpc } from '../../../packages/core/madison/workspace-job-rpc.ts';
@@ -31,7 +32,8 @@ import { dropChatImages, readChatImage, saveChatImages } from '../../../packages
 import { sniffImageType } from '../../../packages/core/madison/chat/sniff-image-type.ts';
 import { brainMount } from '../../../packages/core/madison/brain/store/mount.ts';
 import { setCloudChatObjects, type WorkspaceChatObject } from '../../../packages/core/madison/chat/agent-backend.ts';
-import { isMemberEmail, roleOf } from '../../../packages/core/madison/members/members.ts';
+import { rightsOf } from '../../../packages/core/madison/members/levels.ts';
+import { roleOf, roleOfEmail } from '../../../packages/core/madison/members/members.ts';
 import { publishChatReport } from '../../../packages/core/madison/repositories/chat-reports.repository.ts';
 import { readWorkspaceKey } from '../../../packages/core/madison/secrets/workspace-key.ts';
 import { readWorkspaceModelChoice } from '../../../packages/core/madison/secrets/workspace-model-choice.ts';
@@ -253,6 +255,7 @@ export class WorkspaceObject extends DurableObject<Env> implements WorkspaceLimi
         prune: (now) => counters.prune(now),
         clock: () => new Date(),
         holding: () => runLimiter.holding,
+        look: (workspaceId, caps) => runLimiter.look(workspaceId, caps),
       },
       new SweepGate(ctx.storage.sql),
     );
@@ -263,6 +266,21 @@ export class WorkspaceObject extends DurableObject<Env> implements WorkspaceLimi
         (error) =>
           logLine(`limits ${workspaceId}: usage not mirrored: ${(error instanceof Error ? error.message : 'unknown').slice(0, 200)}`),
       );
+    const errorLine = (error: unknown) => (error instanceof Error ? error.message : 'unknown').slice(0, 200);
+    const watch = new StaffWatch({
+      store: counters,
+      marks: new SqlAlertMarks(ctx.storage.sql),
+      // The line first: it needs no database. The audit row is the mark on the admin page.
+      send: (alert, at) => {
+        alertLine(alertLineText(alert));
+        ctx.waitUntil(
+          withRequestDatabase(env.HYPERDRIVE.connectionString, () => recordStaffAlert(alert, at)).catch((error) =>
+            logLine(`limits ${alert.workspaceId}: the staff alert of ${alert.cap} has no audit row: ${errorLine(error)}`),
+          ),
+        );
+      },
+      failed: (error) => logLine(`limits: a staff alert was not checked: ${errorLine(error)}`),
+    });
     // The limiter of the object's own turns and jobs (run-limits.ts): the same caps, counters and row as above.
     const runLimiter = new RunLimiter({
       database: (staff, run) =>
@@ -291,7 +309,7 @@ export class WorkspaceObject extends DurableObject<Env> implements WorkspaceLimi
           now: () => now,
         }),
       restarting: () => this.core.restarting,
-      stored: () => this.core.heldTime,
+      watch,
       prune: (now) => counters.prune(now),
       sandboxUsage,
       webSearchesPerTurn: (caps) => caps.webSearchesPerTurn,
@@ -370,16 +388,15 @@ export class WorkspaceObject extends DurableObject<Env> implements WorkspaceLimi
         );
         return (await secrets.modelKey(workspaceId, provider)) !== null;
       },
-      isMember: (workspaceId, email) => {
+      rightsOf: (workspaceId, who) => {
         const settings = env as unknown as Record<string, string | undefined>;
         return withRequestDatabase(env.HYPERDRIVE.connectionString, () =>
-          withWorkspace(workspaceId, (db) => isMemberEmail(db, workspaceId, email), settings),
-        );
-      },
-      isMemberId: (workspaceId, userId) => {
-        const settings = env as unknown as Record<string, string | undefined>;
-        return withRequestDatabase(env.HYPERDRIVE.connectionString, () =>
-          withWorkspace(workspaceId, async (db) => (await roleOf(db, workspaceId, userId)) !== null, settings),
+          withWorkspace(
+            workspaceId,
+            async (db) =>
+              rightsOf('email' in who ? await roleOfEmail(db, workspaceId, who.email) : await roleOf(db, workspaceId, who.userId)),
+            settings,
+          ),
         );
       },
       // A chat's brain edits: the brain's versions for its writable copy, and what it staged, in the brain
@@ -577,7 +594,7 @@ export class WorkspaceObject extends DurableObject<Env> implements WorkspaceLimi
   // RPC for the app's chats (WorkspaceChatRpc, packages/core/madison/chat/agent-backend.ts).
   async sendMessage(workspaceId: string, message: Parameters<WorkspaceChatRpc['sendMessage']>[1]) {
     this.bind(workspaceId);
-    return this.core.sendMessage(message);
+    return (await this.core.notAllowedToChat({ email: message.userEmail })) ?? this.core.sendMessage(message);
   }
   async chatImage(workspaceId: string, image: Parameters<WorkspaceChatRpc['chatImage']>[1]) {
     this.bind(workspaceId);
@@ -585,15 +602,15 @@ export class WorkspaceObject extends DurableObject<Env> implements WorkspaceLimi
   }
   async answerCard(workspaceId: string, answer: Parameters<WorkspaceChatRpc['answerCard']>[1]) {
     this.bind(workspaceId);
-    return this.core.answerCard(answer);
+    return (await this.core.notAllowedToChat({ userId: answer.userId })) ?? this.core.answerCard(answer);
   }
   async answerQuestion(workspaceId: string, answer: Parameters<WorkspaceChatRpc['answerQuestion']>[1]) {
     this.bind(workspaceId);
-    return this.core.answerQuestion(answer);
+    return (await this.core.notAllowedToChat({ userId: answer.userId })) ?? this.core.answerQuestion(answer);
   }
   async answerPlan(workspaceId: string, answer: Parameters<WorkspaceChatRpc['answerPlan']>[1]) {
     this.bind(workspaceId);
-    return this.core.answerPlan(answer);
+    return (await this.core.notAllowedToChat({ userId: answer.userId })) ?? this.core.answerPlan(answer);
   }
   async setChatMode(workspaceId: string, chat: Parameters<WorkspaceChatRpc['setChatMode']>[1]) {
     this.bind(workspaceId);
@@ -627,10 +644,6 @@ export class WorkspaceObject extends DurableObject<Env> implements WorkspaceLimi
     this.bind(workspaceId);
     return this.core.chatRuntime(chatId);
   }
-  async agentTime(workspaceId: string) {
-    this.bind(workspaceId);
-    return this.core.agentTime();
-  }
   async refusedCalls(workspaceId: string) {
     this.bind(workspaceId);
     return this.core.refusedCalls();
@@ -663,6 +676,18 @@ export class WorkspaceObject extends DurableObject<Env> implements WorkspaceLimi
   async adChangeResults(workspaceId: string, confirms: Parameters<WorkspaceChatRpc['adChangeResults']>[1]) {
     this.bind(workspaceId);
     return this.core.adChangeResults(confirms);
+  }
+  async prepareAdChanges(workspaceId: string, click: Parameters<WorkspaceChatRpc['prepareAdChanges']>[1]) {
+    this.bind(workspaceId);
+    return this.core.prepareAdChanges(click);
+  }
+  async startAdChanges(workspaceId: string, batchId: string) {
+    this.bind(workspaceId);
+    return this.core.startAdChanges(batchId);
+  }
+  async stopAdChanges(workspaceId: string, confirms: Parameters<WorkspaceChatRpc['stopAdChanges']>[1]) {
+    this.bind(workspaceId);
+    return this.core.stopAdChanges(confirms);
   }
   async brainRun(workspaceId: string, chatId: string) {
     this.bind(workspaceId);

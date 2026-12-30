@@ -33,8 +33,8 @@ const brainEdgeSchema = z.object({
 
 export const brainSchema = z.object({
   head: z.object({ sha: z.string(), date: z.string() }).nullable().default(null),
-  /** CLAUDE.md and its @imports, which every session loads, against their cap. */
-  alwaysLoaded: z.object({ bytes: z.number(), cap: z.number() }),
+  /** CLAUDE.md and its @imports, which every session loads, against their cap. No cap in the cloud: a person there sees no limit. */
+  alwaysLoaded: z.object({ bytes: z.number(), cap: z.number().optional() }),
   /** The company part is still the example, or missing: the Brain page offers to build it. False from a service that predates it. */
   starter: z.boolean().default(false),
   nodes: z.array(brainNodeSchema),

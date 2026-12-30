@@ -10,6 +10,7 @@ const h = vi.hoisted(() => ({
   createInvite: vi.fn(),
   cancelInvite: vi.fn(),
   removeMember: vi.fn(),
+  setLevel: vi.fn(),
   membersChoose: vi.fn(),
 }));
 vi.mock('@madison/core/madison/repositories/member-model.repository', () => ({ readMembersChooseModel: h.membersChoose }));
@@ -33,13 +34,14 @@ vi.mock('@madison/core/madison/members/members', async (actual) => ({
   createInvite: h.createInvite,
   cancelInvite: h.cancelInvite,
   removeMember: h.removeMember,
+  setLevel: h.setLevel,
 }));
 
 import { MembersError } from '@madison/core/madison/members/members';
 
 import { DELETE as CANCEL } from '../invites/[id]/route';
 import { POST as INVITE } from '../invites/route';
-import { DELETE as REMOVE } from '../members/[userId]/route';
+import { DELETE as REMOVE, PATCH as LEVEL } from '../members/[userId]/route';
 import { GET as LIST } from '../members/route';
 
 const SITE = 'https://madison.example';
@@ -56,9 +58,11 @@ const ROUTES = {
   list: () => LIST(),
   invite: (origin?: string | null) => INVITE(request('POST', { body: { email: 'new@a.example', workspaceId: 'b' }, origin })),
   cancel: (origin?: string | null) => CANCEL(request('DELETE', { origin }), params({ id: 'invite-1' })),
+  level: (origin?: string | null, level: unknown = 'approve') =>
+    LEVEL(request('PATCH', { body: { level, workspaceId: 'b' }, origin }), params({ userId: 'user-2' })),
   remove: (origin?: string | null) => REMOVE(request('DELETE', { origin }), params({ userId: 'user-2' })),
 };
-const core = [h.listPeople, h.createInvite, h.cancelInvite, h.removeMember];
+const core = [h.listPeople, h.createInvite, h.cancelInvite, h.removeMember, h.setLevel];
 
 beforeEach(() => {
   vi.resetAllMocks();
@@ -118,7 +122,7 @@ describe('the members routes', () => {
     for (const mock of core) expect(mock).not.toHaveBeenCalled();
   });
 
-  it.each(['invite', 'cancel', 'remove'])('%s: only from a page of this app', async (name) => {
+  it.each(['invite', 'cancel', 'level', 'remove'])('%s: only from a page of this app', async (name) => {
     for (const origin of [null, 'https://evil.example', 'null'])
       expect((await ROUTES[name as keyof typeof ROUTES](origin)).status, String(origin)).toBe(403);
     for (const mock of core) expect(mock).not.toHaveBeenCalled();
@@ -127,9 +131,17 @@ describe('the members routes', () => {
   it("works in the caller's workspace only, whatever the request names", async () => {
     await ROUTES.invite();
     await ROUTES.cancel();
+    await ROUTES.level();
     await ROUTES.remove();
-    expect(h.opened).toEqual(['a', 'a', 'a']);
-    expect(h.createInvite).toHaveBeenCalledWith({ workspace: 'a' }, { workspaceId: 'a', inviterId: 'user-1', email: 'new@a.example' });
+    expect(h.opened).toEqual(['a', 'a', 'a', 'a']);
+    expect(h.createInvite).toHaveBeenCalledWith(
+      { workspace: 'a' },
+      { workspaceId: 'a', inviterId: 'user-1', email: 'new@a.example', level: 'chat' },
+    );
+    expect(h.setLevel).toHaveBeenCalledWith(
+      { workspace: 'a' },
+      { workspaceId: 'a', actorId: 'user-1', userId: 'user-2', level: 'approve' },
+    );
     expect(h.cancelInvite).toHaveBeenCalledWith({ workspace: 'a' }, { workspaceId: 'a', actorId: 'user-1', inviteId: 'invite-1' });
     expect(h.removeMember).toHaveBeenCalledWith({ workspace: 'a' }, { workspaceId: 'a', actorId: 'user-1', userId: 'user-2' });
   });
@@ -138,6 +150,18 @@ describe('the members routes', () => {
     const response = await ROUTES.invite();
     expect(response.status).toBe(201);
     expect(await response.json()).toEqual({ invite: { id: 'hash', email: 'new@a.example' }, link: `${SITE}/?invite=${TOKEN}` });
+  });
+
+  it('takes the three levels only, for an invite and for a member', async () => {
+    for (const level of ['view', 'chat', 'approve']) expect((await ROUTES.level(undefined, level)).status).toBe(200);
+    h.setLevel.mockClear();
+    h.createInvite.mockClear();
+    for (const level of ['owner', 'admin', '', null, 1]) {
+      expect((await ROUTES.level(undefined, level)).status).toBe(400);
+      expect((await INVITE(request('POST', { body: { email: 'new@a.example', level } }))).status).toBe(400);
+    }
+    expect(h.setLevel).not.toHaveBeenCalled();
+    expect(h.createInvite).not.toHaveBeenCalled();
   });
 
   it('answers each reason with its status', async () => {
@@ -149,6 +173,8 @@ describe('the members routes', () => {
       ['too-many-today', 429],
       ['not-found', 404],
       ['last-owner', 409],
+      ['owner-level', 409],
+      ['bad-level', 400],
     ];
     for (const [problem, status] of cases) {
       h.removeMember.mockRejectedValueOnce(new MembersError(problem));

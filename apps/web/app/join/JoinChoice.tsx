@@ -167,7 +167,7 @@ function InTheWay({ own, inviter }: { own: Own; inviter: string }) {
     own.state === 'used'
       ? `Your own workspace has ${listOf(own.uses)} in it, and a person has one workspace in Madison. Nothing was changed. Ask ${inviter} to invite another email address of yours.${own.free ? ' Or delete your own workspace in Settings, then open the invite again.' : ''}`
       : own.state === 'member'
-        ? 'You are a member of another workspace, and a person has one workspace in Madison. Nothing was changed. Ask an owner there to remove you, then open the invite again.'
+        ? 'You are a member of another workspace, and a person has one workspace in Madison. Nothing was changed. Ask the owner there to remove you, then open the invite again.'
         : own.state === 'suspended'
           ? 'Your own workspace is suspended, so nothing was changed. Write to zernio.com/support.'
           : 'Madison could not check whether your own workspace is empty, so nothing was changed. Try again in a minute.';

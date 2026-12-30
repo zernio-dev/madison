@@ -1,4 +1,4 @@
-import { and, eq, isNull, lt, lte, or, sql } from 'drizzle-orm';
+import { and, eq, isNull, like, lt, lte, or, sql } from 'drizzle-orm';
 import { madisonRulesSetup, type MadisonRulesSetupRow } from '../../db/schema/madison-rules-setup';
 import type { MadisonPlatform } from '../config';
 import type { MadisonDb } from '../types';
@@ -36,6 +36,7 @@ export async function claimRulesSetup(
     now,
     holdMs,
     takesOlderTries = false,
+    takesProblem,
   }: Account & {
     platform: MadisonPlatform;
     trigger: 'choice' | 'retry';
@@ -43,6 +44,8 @@ export async function claimRulesSetup(
     holdMs: number;
     /** The cloud: a retry also takes a failed try of a version before `MAKING_RULES` (`made` null), with or without a next try. */
     takesOlderTries?: boolean;
+    /** A retry also takes a failed try with no next one, when its problem starts with this. */
+    takesProblem?: string;
   },
 ): Promise<RulesLease | null> {
   const until = new Date(now.getTime() + holdMs);
@@ -51,6 +54,7 @@ export async function claimRulesSetup(
     eq(t.state, 'making'),
     and(eq(t.state, 'failed'), lte(t.nextTryAt, now)),
     takesOlderTries ? and(eq(t.state, 'failed'), isNull(t.made)) : undefined,
+    takesProblem ? and(eq(t.state, 'failed'), isNull(t.nextTryAt), like(t.problem, `${takesProblem}%`)) : undefined,
   );
   const [row] = await db
     .insert(t)

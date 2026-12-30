@@ -9,14 +9,18 @@ import { requireStaffApi } from '@/libs/auth';
 
 /** The answer to each reason a change of the people cannot be made. */
 const ANSWERS: Record<MembersProblem, { status: number; code: ErrorCode; message: string }> = {
-  'not-owner': { status: 403, code: ErrorCodes.INSUFFICIENT_PERMISSIONS, message: 'Only an owner of the workspace can do this' },
+  'not-owner': { status: 403, code: ErrorCodes.INSUFFICIENT_PERMISSIONS, message: 'Only the owner of the workspace can do this' },
   'bad-email': { status: 400, code: ErrorCodes.INVALID_FIELD_VALUE, message: 'Type one email address' },
   'already-member': { status: 409, code: ErrorCodes.INVALID_RESOURCE_STATE, message: 'This person is already a member' },
-  'too-many': { status: 409, code: ErrorCodes.INVALID_RESOURCE_STATE, message: 'A workspace has at most 20 people, invites included' },
+  'too-many': {
+    status: 409,
+    code: ErrorCodes.INVALID_RESOURCE_STATE,
+    message: 'This workspace has no room for one more person. Remove a person or an open invite first',
+  },
   'too-many-today': {
     status: 429,
     code: ErrorCodes.USAGE_LIMIT_REACHED,
-    message: 'This workspace made 50 invites in 24 hours, the most it can. Try again tomorrow.',
+    message: 'This workspace made many invites today. Try again tomorrow.',
   },
   'not-found': { status: 404, code: ErrorCodes.RESOURCE_NOT_FOUND, message: 'Not found' },
   expired: { status: 409, code: ErrorCodes.INVALID_RESOURCE_STATE, message: 'This invite has expired' },
@@ -29,6 +33,8 @@ const ANSWERS: Record<MembersProblem, { status: number; code: ErrorCode; message
     code: ErrorCodes.INVALID_RESOURCE_STATE,
     message: 'Your own workspace is not empty, or Madison could not check it, so nothing was changed. Reload the page.',
   },
+  'owner-level': { status: 409, code: ErrorCodes.INVALID_RESOURCE_STATE, message: 'The owner of a workspace has no access level' },
+  'bad-level': { status: 400, code: ErrorCodes.INVALID_FIELD_VALUE, message: 'Choose View, Chat, or Chat and approve' },
   'last-owner': { status: 409, code: ErrorCodes.INVALID_RESOURCE_STATE, message: 'A workspace keeps at least one owner' },
 };
 

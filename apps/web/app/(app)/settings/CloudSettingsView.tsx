@@ -6,7 +6,6 @@ import { Button } from '@/components/ui/button';
 import { ZERNIO_PRIVACY, ZERNIO_TERMS } from '@/libs/site-links';
 import type { WorkspaceExit } from '@/libs/workspace-exit';
 
-import { AgentTimePanel } from './AgentTimePanel';
 import { AlertsBehindNotice } from './AlertsBehindNotice';
 import { CheckTimesPanel } from './CheckTimesPanel';
 import { CloudConnectionsPanel } from './CloudConnectionsPanel';
@@ -31,7 +30,6 @@ export function CloudSettingsView({ exit }: { exit: WorkspaceExit | null }) {
       <CloudKeysNotice />
       <CloudConnectionsPanel />
       <AlertsBehindNotice />
-      <AgentTimePanel />
       <CheckTimesPanel />
       <MembersPanel />
       <CloudKeysPanels />

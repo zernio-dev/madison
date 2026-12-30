@@ -665,3 +665,10 @@ export const afterHistory = (prompt: string): string => prompt.split('\n\n[Madis
 /** One MCP tools/call body. */
 export const toolCall = (name: string, args: Record<string, unknown>, id = 1): string =>
   JSON.stringify({ jsonrpc: '2.0', id, method: 'tools/call', params: { name, arguments: args } });
+
+/** What each access level may do next to reading (`rightsOf` of the core gives it to the workspace object). */
+export const RIGHTS = {
+  view: { chat: false, approve: false },
+  chat: { chat: true, approve: false },
+  approve: { chat: true, approve: true },
+} as const;

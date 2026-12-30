@@ -39,7 +39,8 @@ export type MadisonWorkspaceStatus = (typeof MADISON_WORKSPACE_STATUSES)[number]
 export const MADISON_WORKSPACE_PLANS = ['free'] as const;
 export type MadisonWorkspacePlan = (typeof MADISON_WORKSPACE_PLANS)[number];
 
-export const MADISON_MEMBER_ROLES = ['owner', 'admin', 'member'] as const;
+/** What each role may do: madison/members/levels.ts. `member` is Chat, `approver` Chat and approve, `viewer` View. */
+export const MADISON_MEMBER_ROLES = ['owner', 'admin', 'member', 'approver', 'viewer'] as const;
 export type MadisonMemberRole = (typeof MADISON_MEMBER_ROLES)[number];
 
 export const MADISON_INVITE_STATUSES = ['pending', 'accepted', 'rejected', 'canceled'] as const;

@@ -68,7 +68,7 @@ const RESULTS: Record<ZernioConnectResult, { tone: CalloutTone; text: string; in
     tone: 'danger',
     text: 'Zernio gave the access, but Madison could not save it. This is on our side. Try again in a minute.',
   },
-  'not-owner': { tone: 'warning', text: 'Only an owner of the workspace can connect Zernio. Ask an owner.' },
+  'not-owner': { tone: 'warning', text: 'Only the owner of the workspace can connect Zernio. Ask the owner.' },
   'other-account': {
     tone: 'warning',
     text: 'Zernio is not connected: you used another Zernio account than the one that you logged in with. Connect again with that account.',
@@ -163,7 +163,7 @@ function ReadOnlyKept({ ended, from, text, close }: { ended: boolean; from: Zern
   return (
     <NoticeBar
       tone={ended ? 'warning' : 'info'}
-      title={ended ? 'Zernio is not connected yet. You allowed more in Zernio than the “View only” that an owner chose here.' : text}
+      title={ended ? 'Zernio is not connected yet. You allowed more in Zernio than the “View only” that the owner chose here.' : text}
       action={
         <>
           {ended ? <Button {...way('connect')}>Connect again</Button> : null}
@@ -194,8 +194,8 @@ export const NOT_TAKEN = 'Zernio does not accept this connection now, so Madison
 /** The same for a member, who has no button: the state, and who acts. */
 const MEMBER_TEXT: typeof STATE_TEXT = {
   none: 'Not connected.',
-  reconnect: 'The connection has ended. Chats and checks cannot read your ads until an owner connects again.',
-  unavailable: 'Madison cannot use the connection right now. It tries again by itself. If this stays for an hour, tell an owner.',
+  reconnect: 'The connection has ended. Chats and checks cannot read your ads until the owner connects again.',
+  unavailable: 'Madison cannot use the connection right now. It tries again by itself. If this stays for an hour, tell the owner.',
 };
 
 /** The way to Zernio's page, from a button: busy until the browser leaves. */
@@ -404,7 +404,7 @@ export function ZernioLoginField({
         ? `${STATE_TEXT[login.state]}${login.state === 'reconnect' && !login.readOnlyChosen ? ` ${ZERNIO_FOR_ALERTS}` : ''}`
         : login.state === 'none' && hasKey
           ? keys.keys.zernio.state === 'unreadable'
-            ? 'Madison cannot open the saved API key. An owner must save it again.'
+            ? 'Madison cannot open the saved API key. The owner must save it again.'
             : 'Connected with an API key.'
           : MEMBER_TEXT[login.state];
 
@@ -433,7 +433,7 @@ export function ZernioLoginField({
         {orphan ? (
           <Callout tone="warning">
             The person who connected Zernio is no owner of this workspace any more.{' '}
-            {canChange ? 'Connect yours' : 'An owner must connect theirs'}, or checks stop when that person removes Madison at Zernio.
+            {canChange ? 'Connect yours' : 'The owner must connect theirs'}, or checks stop when that person removes Madison at Zernio.
             {canChange && login.mayWrite ? ` ${ZERNIO_FOR_ALERTS}` : null}
           </Callout>
         ) : null}

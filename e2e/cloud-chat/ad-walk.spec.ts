@@ -12,7 +12,7 @@ import { newOwner } from './people';
 
 /**
  * A person confirms two video ads together, and leaves: through the real app, the workspace object and the agent, with a made-up Zernio whose
- * writes run until the test ends them. As Zernio, it fails a new ad that comes while another one is written in the same ad account.
+ * writes run until the test ends them. As Zernio, it takes both with one call, and writes them one after the other.
  * Each step has a picture: `screens/ad-walk-<size>-<number>-<what>.png`.
  */
 
@@ -83,57 +83,47 @@ async function walk(context: BrowserContext, person: Person, size: string, isPho
   expect(await statuses()).toEqual(['staged', 'staged']);
   await picture(page, 'two-videos-wait-for-approval');
 
-  // Confirmed together: one is written, and the other one waits for it.
+  // Confirmed together: Zernio has both, with one call.
   await confirmAll(page, 'Confirm 2 changes');
-  await expect(signs(page, 'In progress')).toHaveCount(1, LATER);
-  await expect(signs(page, 'Waits for the ad before it')).toHaveCount(1, LATER);
-  await expect(panelOf(page).getByRole('button', { name: 'Waiting to send 2 of 2…' })).toBeVisible(LATER);
+  await expect(signs(page, 'In progress')).toHaveCount(2, LATER);
+  await expect(panelOf(page).getByRole('button', { name: 'Stop' })).toHaveCount(0);
   await expect(openRows(page)).toContainText(FIRST);
-  await picture(page, 'one-in-progress-one-waits');
+  await expect(openRows(page)).toContainText(SECOND);
+  await picture(page, 'both-in-progress');
   // A notice stays for some seconds only.
   for (let second = 0; second < 12; second += 1) {
     await page.waitForTimeout(1_000);
-    expect(await notice(page).count(), 'a notice while the ad is written').toBe(0);
+    expect(await notice(page).count(), 'a notice while the ads are written').toBe(0);
   }
-  expect((await statuses()).toSorted()).toEqual(['confirmed', 'staged']);
+  expect(await statuses()).toEqual(['confirmed', 'confirmed']);
 
-  // The person closes the page and comes back while the first one is still written.
+  // The person closes the page, the first one is done meanwhile, and the person comes back while the second one is still written.
   await page.close();
+  await fake.endAdJob();
   page = await context.newPage();
   await page.goto('/settings');
   await answerMedia(page);
   await page.goto(chat);
   await showChanges(page);
   await expect(signs(page, 'In progress')).toHaveCount(1, LATER);
-  await expect(panelOf(page).getByText('1 of 1 change selected')).toBeVisible();
-  await picture(page, 'back-while-the-first-is-written');
-
-  // The first one is done.
-  await fake.endAdJob();
-  await expect(openRows(page)).toHaveCount(0, LATER);
+  await expect(openRows(page)).toContainText(SECOND);
+  await expect(signs(page, 'Staged')).toHaveCount(0);
+  await picture(page, 'back-while-the-second-is-written');
   await panelOf(page).getByRole('button', { name: 'Pushed', exact: true }).click();
   await expect(panelOf(page).getByRole('list', { name: 'Pushed ad changes' }).getByRole('listitem')).toHaveCount(1);
   await expect(panelOf(page).getByRole('list', { name: 'Pushed ad changes' })).toContainText(FIRST);
   await picture(page, 'the-first-is-done');
-  // A page that sent the second one by itself would have asked again by now.
-  await page.waitForTimeout(12_000);
-  expect((await statuses()).toSorted(), 'nothing is sent without the person').toEqual(['confirmed', 'staged']);
   await panelOf(page).getByRole('button', { name: 'Pending', exact: true }).click();
 
-  // The second one fails, and says why.
-  await confirmAll(page, 'Confirm 1 change');
-  await expect(signs(page, 'In progress')).toHaveCount(1, LATER);
+  // The second one fails, and says why. Nobody sends it again.
   await fake.endAdJob({ fails: true });
-  // The notice goes after some seconds.
-  await Promise.all([
-    expect(openRows(page)).toContainText(REASON, LATER),
-    expect(notice(page)).toHaveText('The change failed.', LATER),
-    notice(page)
-      .waitFor(LATER)
-      .then(() => picture(page, 'the-second-failed-with-its-reason')),
-  ]);
+  await expect(openRows(page)).toContainText(REASON, LATER);
   await expect(openRows(page)).toContainText(SECOND);
   await expect(openRows(page)).not.toContainText(/Meta|act_/);
+  await picture(page, 'the-second-failed-with-its-reason');
+  await page.waitForTimeout(12_000);
+  const confirms = (await fake.log()).filter((line) => /POST \/v2\/ads\/changes\//.test(line));
+  expect(confirms, 'one call for both').toEqual(['202 POST /v2/ads/changes/confirmations']);
 
   // Who looks at another chat sees the mark.
   await page.goto('/chat');

@@ -4,6 +4,7 @@ import { chatRoutineDraftSchema, createChatRoutine, listChatRoutines } from '@ma
 
 import { NO_STORE, readJsonBody, withApiErrors, zodToApiError } from '@/libs/api/route';
 import { requireStaffApi } from '@/libs/auth';
+import { requireRight } from '@/libs/auth/member-level';
 
 export const GET = withApiErrors('chat/routines', async () => {
   const staff = await requireStaffApi();
@@ -11,7 +12,7 @@ export const GET = withApiErrors('chat/routines', async () => {
 });
 
 export const POST = withApiErrors('chat/routines/create', async (req: NextRequest) => {
-  const staff = await requireStaffApi();
+  const staff = await requireRight('chat');
   const input = await readJsonBody(req);
   const parsed = chatRoutineDraftSchema.safeParse(input);
   if (!parsed.success) throw zodToApiError(parsed.error, { input });

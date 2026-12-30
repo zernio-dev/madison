@@ -54,7 +54,7 @@ describe('the set-up page of a member', () => {
   it('names an owner of the workspace when the members cannot be read', async () => {
     h.getJson.mockRejectedValue(new Error('offline'));
     render(page(true));
-    expect(await screen.findByText('An owner of this workspace must finish the set-up first.')).toBeTruthy();
+    expect(await screen.findByText('The owner of this workspace must finish the set-up first.')).toBeTruthy();
   });
 
   it.each([
@@ -75,7 +75,7 @@ describe('the set-up page of a member', () => {
     );
     render(page(false));
     expect(await screen.findByText('Zernio')).toBeTruthy();
-    const said = 'Madison can see your ads, but can’t create alerts or change anything. Ask an owner of the workspace to allow it.';
+    const said = 'Madison can see your ads, but can’t create alerts or change anything. Ask the owner of the workspace to allow it.';
     expect(screen.queryAllByText(said)).toHaveLength(times);
     expect(screen.queryByRole('button')).toBeNull();
   });

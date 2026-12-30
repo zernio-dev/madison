@@ -242,7 +242,7 @@ Completions stream is asked for it with `stream_options.include_usage`); at its 
   provider's error answer gives it back. The limiter takes back only a reservation it gave, once; it keeps them in its
   memory for 2 hours (1,000 at most), so after a restart of the object an open reservation stays counted with its answer.
 - Calls at the same time see each other's reservations. Over the cap while some are open, the check answers 503 (try
-  again in a moment), not a refusal until tomorrow; an open reservation older than 20 minutes no longer counts as open.
+  again in a moment), not a refusal until tomorrow; an open reservation older than 30 minutes no longer counts as open.
 - An answer whose final usage is not read (cut off, a line over 1 MB, a JSON answer over 2 MB) counts at least an
   estimate: the usage read so far and the answer's bytes at 4 a token, with no usage read the request's bytes too; and
   at least its input read and its largest output, bounded at 1,000 tokens per second of the call, since a cut answer
@@ -262,10 +262,8 @@ with words that say so, not "until tomorrow". A check of a cap and its count are
 turns, jobs, web fetches and model calls. The cost of the sandbox counts its CPU as if it was busy all the time: the
 container does not tell its CPU time, and this is the most it can be.
 
-A person sees the day's time before it is used up. When a chat's run starts with 30 minutes or less left (or a quarter of a
-short day), the chat says so, once a day (`lowTimeMessage`, `tellLowTime`); a run that the day's time will cut within 30 minutes,
-since others hold the rest, says how long it can take. Settings shows the used and the total time of today
-(`agentTime`). In both, a run that goes counts with the time it took until now, not with its hold.
+No page and no chat shows the day's time or another cap: a person only reads that Madison is paused for the workspace
+(`packages/core/limits/paused.ts`), and staff see the numbers on the admin page.
 
 Keep `jobMinutes` under 28: a longer job passes the scheduler's 30-minute step (`apps/scheduler/src/cloud/jobs.ts`), which
 then retries the step and gets `busy`.

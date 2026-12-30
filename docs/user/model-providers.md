@@ -41,7 +41,7 @@ The button with the model's name, in the message box, changes the model of one c
 - The menu has the models of each provider that is connected. **Connect another provider** adds a key or a login there, and does not change the model of Settings.
 - A chat keeps its provider: a model of another provider, under **In a new chat**, starts a new one.
 - A model that `.env` sets is the only one in the menu for its provider. With `MADISON_PROVIDER`, the menu has that provider only.
-- In the cloud, an owner can turn off **Members can choose the model**, in the Members section of Settings. The chats of the members then use the model of Settings. A chat that started on another provider stays on that provider, on its default model.
+- In the cloud, the owner can turn off **Members can choose the model**, in the Members section of Settings. The chats of the members then use the model of Settings. A chat that started on another provider stays on that provider, on its default model.
 
 ### Settings in `.env` win
 

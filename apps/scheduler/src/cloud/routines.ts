@@ -1,6 +1,7 @@
 import { isWorkspaceDeleted } from '@madison/core/db/workspace-deleted';
 import type { ChatAnswer, WorkspaceChatRpc } from '@madison/core/madison/workspace-chat-rpc';
-import { isMemberEmail } from '@madison/core/madison/members/members';
+import { hasRight } from '@madison/core/madison/members/levels';
+import { roleOfEmail } from '@madison/core/madison/members/members';
 import { isHeldToWorkspaceModel } from '@madison/core/madison/members/workspace-model';
 import { type DueChatRoutineCursor, hasDueChatRoutine } from '@madison/core/madison/repositories/chat-routines.repository';
 import type { CloudProvider } from '@madison/core/madison/setup/cloud-keys-contract';
@@ -37,14 +38,14 @@ const LATE_MS = 60 * MINUTE_MS;
 export function objectRoutines({
   object,
   workspaceId,
-  isMember,
+  makerNow,
   isHeld,
   modelOf,
   clock = Date.now,
 }: {
   object: RoutineObject;
   workspaceId: string;
-  isMember: (userEmail: string) => Promise<boolean>;
+  makerNow: NonNullable<RoutineAgent['makerNow']>;
   /** Whether the owner holds this person to the workspace's model. */
   isHeld: (userEmail: string) => Promise<boolean>;
   /** The model of this provider, or of the one that the workspace chose for new chats. */
@@ -77,7 +78,7 @@ export function objectRoutines({
     },
     mayGoOn: () => !silent && clock() < until,
     silent: () => silent,
-    isMember,
+    makerNow,
     lateAfterMs: LATE_MS,
     giveUpAfterMs: GIVE_UP_MS,
     retryFirstMs: 5 * MINUTE_MS,
@@ -163,11 +164,14 @@ export async function runCloudRoutines({
             // Most workspaces have nothing due in a minute: no more reads for them.
             if (!(await hasDueChatRoutine(db, { workspaceId, now }))) return;
           }
-          const isMember = (userEmail: string) => isMemberEmail(db, workspaceId, userEmail);
+          const makerNow = async (userEmail: string) => {
+            const role = await roleOfEmail(db, workspaceId, userEmail);
+            return role === null ? 'gone' : hasRight(role, 'chat') ? 'may-chat' : 'views';
+          };
           const agent = objectRoutines({
             object: objectOf(workspaceId),
             workspaceId,
-            isMember,
+            makerNow,
             isHeld: (email) => isHeldToWorkspaceModel(db, workspaceId, { email }),
             modelOf: (provider) => modelOf(db, workspaceId, provider),
             clock,

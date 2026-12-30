@@ -126,6 +126,27 @@ describe('the routine, alert and chat tools of cloud chats, held by row-level se
     expect(await routines()).toEqual([]);
   });
 
+  it('runs nothing for a person who may only view the workspace now, not even a read', async () => {
+    const setRole = async (role: string) => {
+      await client.query('reset role');
+      await client.query(`update madison_members set role = $1 where id = 'mm-a'`, [role]);
+      await client.query('set role madison_app');
+    };
+    await setRole('viewer');
+    try {
+      for (const action of [
+        { tool: 'create_routine', input: ROUTINE },
+        { tool: 'list_routines', input: {}, approvedBy: null },
+      ] as const)
+        expect(await run('a', action)).toMatchObject({ ok: false, message: expect.stringMatching(/can only view this workspace now/) });
+      expect(await routines()).toEqual([]);
+      await setRole('approver');
+      expect(await run('a', { tool: 'create_routine', input: ROUTINE })).toMatchObject({ ok: true });
+    } finally {
+      await setRole('member');
+    }
+  });
+
   it("saves a colleague's routine as theirs in the chat of the owner, and none once they are out of the workspace", async () => {
     const create = { tool: 'create_routine', input: ROUTINE, staffEmail: 'member@a.example' } as const;
     expect(await run('a', create)).toMatchObject({ ok: true });

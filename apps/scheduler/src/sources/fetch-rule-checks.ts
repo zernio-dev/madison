@@ -6,7 +6,7 @@ import { sameJson } from '@madison/core/madison/rules/plan-rule-sync';
 import { isEventCheck } from '@madison/core/madison/rules/read-rule-findings';
 import { storedRuleSchema } from '@madison/core/madison/services/sync-rules';
 import { hasAlertsOf } from '@madison/core/madison/setup/login-rules';
-import { markOf } from '@madison/core/madison/services/update-own-alerts';
+import { markOf } from '@madison/core/madison/rules/plan-rule-sync';
 import type { RuleCheckState, RuleMatch } from '@madison/core/madison/types';
 import { loginRunOf } from '../ended-login';
 import type { Source, SourceContext } from './types';

@@ -31,7 +31,7 @@ export function realLimiter(
     counters = new SqlCounterStore(fakeSql()),
   }: {
     now?: () => number;
-    /** The object that holds the runs: what it still holds after a restart. */
+    /** The object that holds the runs: whether some still hold time after a restart. */
     workspace?: () => Workspace;
     counters?: InstanceType<typeof SqlCounterStore>;
   } = {},
@@ -44,10 +44,11 @@ export function realLimiter(
     killSwitchOn: async () => false,
     limits: ({ now: at }) => limits(at),
     counting: (_workspaceId, at) => limits(at),
-    ...(workspace && { restarting: () => workspace().restarting, stored: () => workspace().heldTime }),
+    ...(workspace && { restarting: () => workspace().restarting }),
     prune: (at) => counters.prune(at),
     sandboxUsage,
     webSearchesPerTurn: () => 0,
+    watch: { look: async () => {}, own: async () => {} },
     clock: () => new Date(now()),
     log: () => {},
   });

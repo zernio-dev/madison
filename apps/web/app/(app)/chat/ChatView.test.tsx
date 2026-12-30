@@ -10,9 +10,10 @@ const search = vi.hoisted(() => ({ current: '' }));
 
 vi.mock('next/navigation', () => ({ useSearchParams: () => new URLSearchParams(search.current) }));
 vi.mock('./MadisonChat', () => ({
-  MadisonChat: (props: { ask: { title: string; text: string } | null; onAskStarted: () => void; ofSetup: boolean }) => (
+  MadisonChat: (props: { ask: { title: string; text: string } | null; onAskStarted: () => void; ofSetup: boolean; ownMcp: boolean }) => (
     <>
       {props.ofSetup ? <p>of the set-up</p> : null}
+      {props.ownMcp ? <p>own servers</p> : null}
       <p>chat view{props.ask ? `: ${props.ask.title}` : ''}</p>
       <button type="button" onClick={props.onAskStarted}>
         started
@@ -38,6 +39,14 @@ describe('ChatView', () => {
     expect(screen.queryByText('of the set-up')).toBeNull();
     rerender(<ChatView userId="user-1" userEmail="staff@example.com" ofSetup />);
     expect(screen.getByText('of the set-up')).toBeTruthy();
+  });
+
+  it('tells the chat that a person can connect their own MCP servers', () => {
+    search.current = '';
+    const { rerender } = render(<ChatView userId="user-1" userEmail="staff@example.com" />);
+    expect(screen.queryByText('own servers')).toBeNull();
+    rerender(<ChatView userId="user-1" userEmail="staff@example.com" ownMcp />);
+    expect(screen.getByText('own servers')).toBeTruthy();
   });
 
   it('shows the chat with no ask', () => {

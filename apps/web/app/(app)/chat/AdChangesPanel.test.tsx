@@ -172,7 +172,7 @@ describe('choosing the changes', () => {
     expect(screen.getByRole('button', { name: 'Confirm 0 changes' }).hasAttribute('disabled')).toBe(true);
   });
 
-  it('a member of a cloud workspace sees the changes, and the buttons say only the owner can confirm', () => {
+  it('a teammate who does not approve sees the changes, no way to decide, and whom to ask', () => {
     render(
       <QueryClientProvider client={new QueryClient()}>
         <ConfirmProvider>
@@ -180,11 +180,9 @@ describe('choosing the changes', () => {
         </ConfirmProvider>
       </QueryClientProvider>,
     );
-    const confirm = screen.getByRole('button', { name: 'Confirm 1 change' });
-    expect(confirm.hasAttribute('disabled')).toBe(true);
-    expect(confirm.getAttribute('title')).toBe('Only the owner can confirm');
-    expect(screen.getByRole('button', { name: 'Discard 1' }).hasAttribute('disabled')).toBe(true);
-    expect(screen.getByRole('checkbox', { name: 'Select none' }).hasAttribute('disabled')).toBe(true);
+    expect(screen.queryByRole('button', { name: /Confirm|Discard/ })).toBeNull();
+    expect(screen.queryByRole('checkbox')).toBeNull();
+    expect(screen.getByRole('note').textContent).toBe('Ask the owner of the workspace to let you approve ad changes.');
   });
 
   it('says where the changes outside the count went, so the list and the selection add up', () => {

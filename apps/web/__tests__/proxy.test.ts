@@ -6,7 +6,7 @@ import { NextRequest } from 'next/server';
 import { describe, expect, it } from 'vitest';
 
 import { loginAddress, newAddressOf } from '../libs/addresses';
-import { opensWithoutSession, PUBLIC_FILES, PUBLIC_FOLDERS, PUBLIC_PAGES } from '../libs/auth/gate';
+import { KEY_ADDRESS, opensWithoutSession, PUBLIC_FILES, PUBLIC_FOLDERS, PUBLIC_PAGES } from '../libs/auth/gate';
 import nextConfig from '../next.config';
 import { config, proxy } from '../proxy';
 
@@ -81,6 +81,14 @@ describe('the gate, without a session', () => {
       page.toUpperCase(),
     ])
       expect(sentTo(other), other).toBe(LOGIN);
+  });
+
+  // A program calls it with a key, and has no session: it answers 401 or 404 itself (app/mcp).
+  it('has one open route outside /api, and only at its one address', () => {
+    const routes = listed('app').filter((file) => /\/route\.[jt]sx?$/.test(file) && !file.startsWith('/api/'));
+    expect(routes).toEqual([`${KEY_ADDRESS}/route.ts`]);
+    expect(sentTo(KEY_ADDRESS)).toBeNull();
+    for (const other of ['/mcp/', '/mcp/x', '/mcp.rsc', '/MCP', '/%6dcp', '/mcpx']) expect(sentTo(other), other).toBe(LOGIN);
   });
 
   it('closes an address that no page has, so a new page is closed from its first day', () => {

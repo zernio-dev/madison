@@ -1,5 +1,6 @@
 'use client';
 
+import { useAccess } from './access';
 import { useState } from 'react';
 import type { FeedItem, Problem } from '@madison/core/madison';
 import { CheckCircle2, MessageSquareText, X } from '@/components/ui/icons';
@@ -32,6 +33,7 @@ function Row({
   onOpenReport: (item: FeedItem) => void;
 }) {
   const askMadison = useAskMadison();
+  const { canChat } = useAccess();
   const moment = useMoment();
   const signal = row.type === 'signal';
   return (
@@ -62,15 +64,17 @@ function Row({
         >
           {age({ iso: row.at, now })}
         </time>
-        <Button
-          size="sm"
-          variant="outline"
-          className="relative ml-auto sm:w-36"
-          aria-label={`${signal && row.hasFix ? 'Fix with Madison' : 'Ask Madison'}: ${row.title}`}
-          onClick={() => askMadison(signal ? problemAsk(row.problem) : feedItemAsk(row.item))}
-        >
-          <MessageSquareText className="h-3.5 w-3.5" aria-hidden /> {signal && row.hasFix ? 'Fix with Madison' : 'Ask Madison'}
-        </Button>
+        {canChat ? (
+          <Button
+            size="sm"
+            variant="outline"
+            className="relative ml-auto sm:w-36"
+            aria-label={`${signal && row.hasFix ? 'Fix with Madison' : 'Ask Madison'}: ${row.title}`}
+            onClick={() => askMadison(signal ? problemAsk(row.problem) : feedItemAsk(row.item))}
+          >
+            <MessageSquareText className="h-3.5 w-3.5" aria-hidden /> {signal && row.hasFix ? 'Fix with Madison' : 'Ask Madison'}
+          </Button>
+        ) : null}
       </div>
     </li>
   );

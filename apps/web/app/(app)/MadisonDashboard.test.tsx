@@ -507,7 +507,7 @@ describe('a check by hand that starts none', () => {
       true,
     );
     await press();
-    expect(await screen.findByText('Madison has no ad account to check. An owner of the workspace connects one.')).toBeTruthy();
+    expect(await screen.findByText('Madison has no ad account to check. The owner of the workspace connects one.')).toBeTruthy();
     expect(screen.queryByRole('link', { name: 'Choose ad account' })).toBeNull();
   });
 
@@ -839,7 +839,7 @@ describe('two ad accounts, with a good check of one', () => {
         expect(button.getAttribute('href')).toBe(href);
         cleanup();
         look(both(failed({ reason }), failed({ reason })), { you: 'member' });
-        expect((await screen.findAllByText(/^No daily report today: (an owner must|the )/)).length).toBeGreaterThan(0);
+        expect((await screen.findAllByText(/^No daily report today: (the owner must|the )/)).length).toBeGreaterThan(0);
         expect(screen.queryByRole('link', { name: label })).toBeNull();
       });
 
@@ -954,7 +954,7 @@ describe('two ad accounts, with a good check of one', () => {
 
       it('tells a member whom to ask, with no button, and an owner has it', async () => {
         look(feedWith(STOPPED), removed, { you: 'member' });
-        expect((await screen.findAllByText('Ask an owner to connect it again.')).length).toBeGreaterThan(0);
+        expect((await screen.findAllByText('Ask the owner to connect it again.')).length).toBeGreaterThan(0);
         expect(screen.queryByRole('link', { name: 'Connect Meta Ads' })).toBeNull();
         cleanup();
         look(feedWith(STOPPED), removed, { you: 'owner' });
@@ -1315,7 +1315,7 @@ describe('ad accounts that no check watches', () => {
     see(none(), { keys: keysOf({ canChange: false }) });
     expect(
       await screen.findByText(
-        'Madison can see your ads, but can’t create alerts or change anything. Ask an owner of the workspace to allow it.',
+        'Madison can see your ads, but can’t create alerts or change anything. Ask the owner of the workspace to allow it.',
       ),
     ).toBeTruthy();
     expect(screen.queryByRole('button', { name: ALLOW })).toBeNull();

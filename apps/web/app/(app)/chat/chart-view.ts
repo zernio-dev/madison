@@ -67,6 +67,20 @@ export function viewOf(spec: ChartSpec) {
 }
 export type View = ReturnType<typeof viewOf>;
 
+const PLOT_HEIGHT = 260;
+/** A page of the PDF of a report holds a chart of this height. A higher one would be cut. */
+const MAX_PLOT_HEIGHT = 800;
+/** Room for the name of a horizontal bar. Recharts leaves out the names that do not fit. */
+const BAR_ROW_HEIGHT = 26;
+/** The value axis and the margin. */
+const PLOT_EDGES = 38;
+
+export const isHorizontal = ({ type, orientation }: ChartSpec) => type === 'bar' && orientation === 'horizontal';
+
+/** A chart of horizontal bars grows with its rows, so that each bar keeps its name. */
+export const plotHeightOf = ({ spec, rows }: View) =>
+  isHorizontal(spec) ? Math.min(MAX_PLOT_HEIGHT, Math.max(PLOT_HEIGHT, rows.length * BAR_ROW_HEIGHT + PLOT_EDGES)) : PLOT_HEIGHT;
+
 export const tableOf = ({ spec, rows, xText, xName, valueText }: View) =>
   rows.map((row) =>
     Object.fromEntries([

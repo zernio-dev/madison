@@ -181,11 +181,11 @@ describe('the pushed ad changes in the panel', () => {
     draw({ sessionId: 'runs' });
     fireEvent.click(await screen.findByRole('button', { name: 'Confirm 2 changes' }));
     fireEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name: 'Confirm 2 changes' }));
-    await screen.findByText(/1 of 2/);
+    await screen.findByText('Confirming 2 changes…');
     fireEvent.click(screen.getByRole('button', { name: 'Pushed' }));
     await pushedList();
     fireEvent.click(screen.getByRole('button', { name: 'Pending' }));
-    expect(screen.getByText(/1 of 2/)).toBeTruthy();
+    expect(screen.getByText('Confirming 2 changes…')).toBeTruthy();
     expect(sent).toBe(1);
   });
 

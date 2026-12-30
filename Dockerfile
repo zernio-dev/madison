@@ -133,7 +133,7 @@ RUN rm -rf /usr/local/lib/node_modules/npm /usr/local/bin/npm /usr/local/bin/npx
 # Claude Code is in a volume on /opt/claude-code. root writes there, and the other users may only run it.
 RUN mkdir /opt/claude-code && ln -s /opt/claude-code/claude /usr/local/bin/claude
 # Codex is in the image: its licence lets others publish it. It is below /usr, so the step below closes it too.
-COPY --from=codex /codex/codex /usr/local/bin/codex
+COPY --from=codex /codex/codex /codex/codex-code-mode-host /usr/local/bin/
 COPY --from=codex /codex/LICENSE /codex/NOTICE /usr/share/doc/codex/
 # The Gemini CLI is in the image too: its licence lets others publish it. It is a script, so it runs as node, which the step
 # below closes. Only root may change its files; every user may read and run them.

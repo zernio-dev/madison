@@ -33,11 +33,18 @@ export async function openApp(page: Page, person: Person, path = '/'): Promise<v
   await inTheApp(page);
 }
 
-/** The logged-in owner invites this person in Settings: the path of the invite link. */
-export async function invite(page: Page, person: Person): Promise<string> {
+/** What a teammate may do, as Settings names it. */
+export type Level = 'View' | 'Chat' | 'Chat and approve';
+
+/** The logged-in owner invites this person in Settings: the path of the invite link. With no `level`, the one that the form starts on. */
+export async function invite(page: Page, person: Person, level?: Level): Promise<string> {
   await page.goto('/settings');
   const members = page.getByRole('region', { name: 'Members' });
   await members.getByRole('textbox', { name: 'Email address to invite' }).fill(person.email);
+  if (level) {
+    await members.getByRole('combobox', { name: 'Access level', exact: true }).click();
+    await page.getByRole('option', { name: level, exact: true }).click();
+  }
   await members.getByRole('button', { name: 'Invite', exact: true }).click();
   const link = members.getByRole('textbox', { name: 'Invite link' });
   await expect(link).toHaveValue(/\?invite=\S+$/);

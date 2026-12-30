@@ -7,14 +7,14 @@ import { deleteUserRule, updateRuleSchema, updateUserRule } from '@madison/core/
 
 import { parseBody, parseParams, parseQuery, type Segment } from '@/libs/api/params';
 import { NO_STORE, withApiErrors } from '@/libs/api/route';
-import { requireStaffApi } from '@/libs/auth';
+import { requireRight } from '@/libs/auth/member-level';
 import { ownsWorkspace } from '@/libs/auth/workspace-owner';
 import { ruleParams } from '@/libs/rule-params';
 import { rulesCaller } from '@/libs/rules-caller';
 
 /** Saves a person's edit of a rule. A rule that changes ads is paused by it, and in the cloud only an owner edits one. */
 export const PATCH = withApiErrors('rules/update', async (req: NextRequest, segment: Segment) => {
-  const staff = await requireStaffApi();
+  const staff = await requireRight('chat');
   const { id: ruleId } = await parseParams(segment, ruleParams);
   const input = await parseBody(req, updateRuleSchema);
   return NextResponse.json({ rule: await updateUserRule({ caller: rulesCaller(staff), ruleId, input }) }, { headers: NO_STORE });
@@ -28,12 +28,12 @@ const deleteQuery = z.strictObject({ customerId: z.string().min(1).max(64) });
  * only send alerts, and pauses any.
  */
 export const DELETE = withApiErrors('rules/delete', async (req: NextRequest, segment: Segment) => {
-  const staff = await requireStaffApi();
+  const staff = await requireRight('chat');
   if (!(await ownsWorkspace(staff)))
     throw new ApiError({
       code: ErrorCodes.INSUFFICIENT_PERMISSIONS,
       status: 403,
-      message: 'Only an owner of the workspace can delete a rule',
+      message: 'Only the owner of the workspace can delete a rule',
     });
   const { id: ruleId } = await parseParams(segment, ruleParams);
   const { customerId } = parseQuery(req, deleteQuery);

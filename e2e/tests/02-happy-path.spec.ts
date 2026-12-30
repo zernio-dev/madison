@@ -103,7 +103,7 @@ test('the rules page opens', async () => {
 
 test('Brain > Files: the company folder opens as a tree, and a file is read', async () => {
   await page.goto('/brain');
-  await page.getByRole('tab', { name: 'Files' }).click();
+  await page.getByRole('tab', { name: 'Files', exact: true }).click();
   const tree = page.getByRole('navigation', { name: 'Company folder' });
   await expect(tree.getByRole('button', { name: 'knowledge' })).toBeVisible({ timeout: 60_000 });
   // The git folder is not listed.

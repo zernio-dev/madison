@@ -7,9 +7,8 @@ import { wireChangeOf } from '../src/ad-changes-v2.ts'
 type Json = Record<string, unknown>
 type Answer = { status: number; body?: unknown } | null
 const idOf = (letter: string) => letter.repeat(24)
-const [A, B, C, D] = [idOf('a'), idOf('b'), idOf('c'), idOf('d')]
+const [A, B] = [idOf('a'), idOf('b')]
 const ACCOUNT = 'act_1000001'
-const OTHER_ACCOUNT = 'act_1000002'
 const MINUTE = 60_000
 
 const create = (id: string, over: Json = {}): Json => ({
@@ -95,8 +94,8 @@ function madeUp({ runs = Infinity }: { runs?: number } = {}) {
     count: (start: string) => calls.filter((call) => call.startsWith(start)).length,
   }
 }
-const confirm = async (client: ReturnType<ReturnType<typeof madeUp>['service']>, change: Json, before: Json[] = []) =>
-  client.decide(String(change.id), 'approve', await seenOf(change), before as never)
+const confirm = async (client: ReturnType<ReturnType<typeof madeUp>['service']>, change: Json) =>
+  client.decide(String(change.id), 'approve', await seenOf(change))
 const codeOf = (reply: { body: unknown }) => (reply.body as { code?: string }).code
 const BUSY = { code: 'rate_limited', message: 'Another ad write to Meta ad account act_1 is still in progress: creates run one at a time.' }
 
@@ -285,44 +284,6 @@ test('without an answer the wait grows, and what was known stays', async () => {
   assert.equal((await client.results(one))[0]?.state, 'done')
 })
 
-test('after an outage the next create goes soon, also when a page asked all the time', async () => {
-  const zernio = madeUp()
-  zernio.stage(create(A), create(B))
-  const client = zernio.service()
-  await confirm(client, create(A))
-  zernio.refuse.set('GET /jobs/job_a', null)
-  for (let at = 0; at < 22 * MINUTE; at += 5_000) {
-    zernio.pass(5_000)
-    await client.results([{ changeId: A, jobId: 'job_a' }])
-  }
-  zernio.refuse.clear()
-  zernio.end('job_a', { status: 'succeeded' })
-  zernio.pass(10_000)
-  assert.equal(codeOf(await confirm(client, create(B))), 'change_in_progress')
-  assert.equal((await client.results([{ changeId: A, jobId: 'job_a' }]))[0]?.state, 'done')
-})
-
-test('in an outage a create that waits asks for one of the changes before it at a time', async () => {
-  const zernio = madeUp()
-  const earlier = Array.from({ length: 10 }, (_, at) => ({
-    changeId: (at + 1).toString(16).padStart(24, '0'),
-    jobId: `job_${at + 1}`,
-    adAccountId: ACCOUNT,
-    at: zernio.now(),
-  }))
-  for (const { jobId } of earlier) zernio.refuse.set(`GET /jobs/${jobId}`, null)
-  zernio.stage(create(B))
-  const client = zernio.service()
-  for (let at = 0; at < 10 * MINUTE; at += 10_000) {
-    assert.equal(codeOf(await confirm(client, create(B), earlier)), 'ad_account_busy')
-    zernio.pass(10_000)
-  }
-  assert.ok(zernio.count('GET /jobs') <= 61, `${zernio.count('GET /jobs')} reads in ten minutes`)
-  zernio.refuse.clear()
-  for (const { jobId } of earlier) zernio.jobs.set(jobId, { startedAt: 0, end: { status: 'succeeded' } })
-  assert.equal(codeOf(await confirm(client, create(B), earlier)), 'change_in_progress')
-})
-
 test('a create that is refused at once is not to be made again: a part of it can be there', async () => {
   for (const creates of [true, false]) {
     const zernio = madeUp()
@@ -337,60 +298,24 @@ test('a create that is refused at once is not to be made again: a part of it can
 })
 
 test('a confirm whose time is over is not sent, and goes the next time', async () => {
-  for (const [count, each] of [
-    [12, 8_000],
-    // The read of the values alone takes too long.
-    [0, 80_000],
-  ] as const) {
-    const zernio = madeUp()
-    const earlier = Array.from({ length: count }, (_, at) => ({
-      changeId: (at + 1).toString(16).padStart(24, '0'),
-      jobId: `job_${at + 1}`,
-      adAccountId: ACCOUNT,
-      at: zernio.now(),
-    }))
-    for (const { jobId } of earlier) zernio.jobs.set(jobId, { startedAt: 0, end: { status: 'succeeded' } })
-    zernio.stage(create(B))
-    const client = zernio.service()
-    zernio.slow(each)
-    const since = zernio.now()
-    const reply = await confirm(client, create(B), earlier)
-    assert.deepEqual(reply, {
-      status: 503,
-      body: {
-        error: 'Not confirmed. Zernio was too slow, so nothing was sent. Try again in a minute.',
-        code: 'temporarily_unavailable',
-      },
-    })
-    assert.ok(zernio.now() - since < 100_000, `${zernio.now() - since} ms`)
-    assert.equal(zernio.count('POST'), 0)
-    zernio.slow(0)
-    assert.equal(codeOf(await confirm(client, create(B), earlier)), 'change_in_progress')
-    assert.equal(zernio.count('POST'), 1)
-  }
-})
-
-test('a create that Zernio answered with nothing holds the next one back', async () => {
-  const zernio = madeUp()
-  zernio.stage(create(A), create(B))
-  const client = zernio.service()
-  zernio.refuse.set(`POST /ads/changes/${A}/confirm`, { status: 504 })
-  const reply = await confirm(client, create(A))
-  assert.equal(reply.status, 504)
-  assert.equal((reply as { change?: Json }).change?.id, A)
-  zernio.changes.set(A, { ...create(A), status: 'confirming' })
-  assert.equal(codeOf(await confirm(client, create(B))), 'ad_account_busy')
-})
-
-test('a confirm that the Zernio login of now does not know is asked for again', async () => {
   const zernio = madeUp()
   zernio.stage(create(B))
   const client = zernio.service()
-  const other = { changeId: A, jobId: 'job_a', adAccountId: ACCOUNT, at: zernio.now() }
-  assert.equal(codeOf(await confirm(client, create(B), [other])), 'change_in_progress')
-  // The login of before is back.
-  zernio.jobs.set('job_a', { startedAt: zernio.now(), end: { status: 'succeeded' } })
-  assert.equal((await client.results([other]))[0]?.state, 'done')
+  // The read of the values alone takes too long.
+  zernio.slow(80_000)
+  const since = zernio.now()
+  assert.deepEqual(await confirm(client, create(B)), {
+    status: 503,
+    body: {
+      error: 'Not confirmed. Zernio was too slow, so nothing was sent. Try again in a minute.',
+      code: 'temporarily_unavailable',
+    },
+  })
+  assert.ok(zernio.now() - since < 100_000, `${zernio.now() - since} ms`)
+  assert.equal(zernio.count('POST'), 0)
+  zernio.slow(0)
+  assert.equal(codeOf(await confirm(client, create(B))), 'change_in_progress')
+  assert.equal(zernio.count('POST'), 1)
 })
 
 test('a caller that sleeps between two calls keeps the waits, so it does not ask more often', async () => {
@@ -450,38 +375,37 @@ test('all pages together ask at most 20 times in a minute', async () => {
   assert.ok(most >= 15, 'the limit is used')
 })
 
-test('a second create of the same ad account is not sent before the first one ended', async () => {
-  const zernio = madeUp({ runs: 10 * MINUTE })
-  zernio.stage(create(A), create(B), create(C, { adAccountId: OTHER_ACCOUNT }), create(D, { creates: false, operation: 'updateAd' }))
-  // Two tabs of one service.
+test('in a long list the one that was not read for the longest time is read first', async () => {
+  const zernio = madeUp()
+  const ids = Array.from({ length: 50 }, (_, at) => at.toString(16).padStart(24, '0'))
+  const jobOf = (id: string) => `job_${id.slice(-3)}`
+  for (const id of ids) zernio.jobs.set(jobOf(id), { startedAt: zernio.now(), end: null })
   const client = zernio.service()
-  await confirm(client, create(A))
-  const waits = await confirm(client, create(B))
-  assert.equal(waits.status, 409)
-  assert.equal(codeOf(waits), 'ad_account_busy')
-  assert.equal(waits.change, undefined, 'nothing was sent')
-  assert.equal(zernio.count(`POST /ads/changes/${B}`), 0)
-  assert.equal(zernio.changes.get(B)?.status, 'staged')
-
-  // Another ad account, and an edit, do not wait.
-  assert.equal(codeOf(await confirm(client, create(C, { adAccountId: OTHER_ACCOUNT }))), 'change_in_progress')
-  await confirm(client, create(D, { creates: false, operation: 'updateAd' }))
-  assert.equal(zernio.count(`POST /ads/changes/${D}`), 1)
-
-  const reads = zernio.calls.length
-  for (let at = 0; at < 6; at += 1) {
-    zernio.pass(10_000)
-    assert.equal(codeOf(await confirm(client, create(B))), 'ad_account_busy')
+  const all = ids.map((changeId) => ({ changeId, jobId: jobOf(changeId) }))
+  for (let turn = 0; turn < 48; turn += 1) {
+    const states = await client.results(all)
+    assert.deepEqual(
+      states.map(({ changeId }) => changeId),
+      ids,
+      'the answer has the order of the question',
+    )
+    zernio.pass(5_000)
   }
-  assert.ok(zernio.calls.length - reads <= 6, `${zernio.calls.length - reads} reads in a minute of waiting`)
-  zernio.pass(10 * MINUTE)
-  assert.equal(codeOf(await confirm(client, create(B))), 'change_in_progress')
-  assert.equal(zernio.count(`POST /ads/changes/${B}`), 1)
+  for (const id of ids) assert.ok(zernio.count(`GET /jobs/${jobOf(id)}`) >= 1, `${id} was read`)
 })
 
-test('a second confirm of a change that did not take the first time has its own end, and holds the next create back', async () => {
-  const zernio = madeUp()
+test('a second create of the same ad account is sent at once: Zernio makes one after the other', async () => {
+  const zernio = madeUp({ runs: 10 * MINUTE })
   zernio.stage(create(A), create(B))
+  const client = zernio.service()
+  assert.equal(codeOf(await confirm(client, create(A))), 'change_in_progress')
+  assert.equal(codeOf(await confirm(client, create(B))), 'change_in_progress')
+  assert.equal(zernio.count('POST'), 2)
+})
+
+test('a second confirm of a change that did not take the first time has its own end', async () => {
+  const zernio = madeUp()
+  zernio.stage(create(A))
   const client = zernio.service()
   zernio.refuse.set(`POST /ads/changes/${A}/confirm`, { status: 503, body: { error: { code: 'temporarily_unavailable', message: 'No' } } })
   await confirm(client, create(A))
@@ -490,55 +414,6 @@ test('a second confirm of a change that did not take the first time has its own 
   assert.equal(codeOf(await confirm(client, create(A))), 'change_in_progress')
   const [now] = await client.results([{ changeId: A, jobId: 'job_a' }])
   assert.equal(now?.state, 'in_progress')
-  assert.equal(codeOf(await confirm(client, create(B))), 'ad_account_busy')
-  assert.equal(zernio.count(`POST /ads/changes/${B}`), 0)
-})
-
-test('two creates at the same moment: one is sent', async () => {
-  const zernio = madeUp()
-  zernio.stage(create(A), create(B))
-  const client = zernio.service()
-  const codes = (await Promise.all([confirm(client, create(A)), confirm(client, create(B))])).map(codeOf)
-  assert.deepEqual(codes, ['change_in_progress', 'ad_account_busy'])
-  assert.equal(zernio.count('POST'), 1)
-})
-
-test('after a restart the record of the caller holds the next create back, and a write of long ago does not', async () => {
-  const zernio = madeUp()
-  zernio.stage(create(A), create(B))
-  await confirm(zernio.service(), create(A))
-  const told = { changeId: A, jobId: 'job_a', adAccountId: '1000001', at: zernio.now() }
-  assert.equal(codeOf(await confirm(zernio.service(), create(B), [told])), 'ad_account_busy')
-  assert.equal(codeOf(await confirm(zernio.service(), create(B), [{ ...told, jobId: null }])), 'ad_account_busy', 'without its job too')
-  // Its confirm got no answer, so nobody knows its job, and Zernio does not answer now.
-  zernio.refuse.set(`GET /ads/changes/${A}`, null)
-  const unsure = await confirm(zernio.service(), create(B), [{ ...told, jobId: null }])
-  assert.equal(unsure.status, 503)
-  assert.equal(codeOf(unsure), 'ad_account_busy')
-  assert.match(String((unsure.body as Json).error), /^Not confirmed\. Zernio did not say/)
-  assert.equal(zernio.count(`POST /ads/changes/${B}`), 0)
-  const old = { ...told, jobId: null, at: zernio.now() - 70 * MINUTE }
-  assert.equal(codeOf(await confirm(zernio.service(), create(B), [old])), 'change_in_progress')
-})
-
-test('a new creative of an ad on Meta waits as a create, and one on another network does not', async () => {
-  const edit = (platform: string) =>
-    create(B, {
-      platform,
-      creates: false,
-      operation: 'updateAd',
-      input: { params: {}, query: {}, body: { creative: { headline: 'New' } } },
-    })
-  for (const [platform, code] of [
-    ['facebook', 'ad_account_busy'],
-    ['google', 'change_in_progress'],
-  ] as const) {
-    const zernio = madeUp()
-    zernio.stage(create(A), edit(platform))
-    const client = zernio.service()
-    await confirm(client, create(A))
-    assert.equal(codeOf(await confirm(client, edit(platform))), code)
-  }
 })
 
 test('a direct refusal for a busy ad account has our words too', async () => {

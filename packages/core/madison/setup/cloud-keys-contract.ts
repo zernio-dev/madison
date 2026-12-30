@@ -74,7 +74,7 @@ export const ZERNIO_FOR_ALERTS = `For alerts, ${ZERNIO_NEEDS_WRITE}.`;
 /** What to choose on Zernio's page. Both are needed, and either can be the missing one. */
 export const TO_ALLOW = 'To allow changes, choose “Read and write” for “Ads” and “Accounts and profiles” in Zernio.';
 /** Why a login may only read, when it is a choice in Madison (`readOnlyChosen`). */
-export const OWNER_VIEWS_ONLY = 'Madison can still only view your ads, because an owner chose “View only” in Settings.';
+export const OWNER_VIEWS_ONLY = 'Madison can still only view your ads, because the owner chose “View only” in Settings.';
 
 /** Where "Connect Zernio" starts, and where the person lands after Zernio's page. */
 export const ZERNIO_CONNECT_PATHS = {

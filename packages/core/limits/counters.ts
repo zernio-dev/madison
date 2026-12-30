@@ -21,8 +21,6 @@ export const METRICS = [
   'cpuSeconds',
   /** Dollars of infrastructure (cost.ts). */
   'infraUsd',
-  /** 1 once the 80% spend warning went out this month. */
-  'spendWarned',
 ] as const;
 export type Metric = (typeof METRICS)[number];
 

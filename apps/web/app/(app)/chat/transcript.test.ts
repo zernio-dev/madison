@@ -4,6 +4,7 @@ import { describe, expect, it } from 'vitest';
 import { MemoryCounterStore } from '@madison/core/limits/counters';
 import { WorkspaceLimits } from '@madison/core/limits/enforce';
 import { type Caps, readCaps } from '@madison/core/limits/policy';
+import { pausedRun, pausedText } from '@madison/errors/paused';
 import { localMoment } from '@madison/core/limits/retry-time';
 import type { ChatEvent } from '@madison/core/madison';
 import { clockText } from './chat-state';
@@ -54,7 +55,7 @@ describe('chat transcript', () => {
   it("says a limit of the day that ended a turn in Madison's words, with the time in the person's own zone", () => {
     const at = new Date('2026-12-22T00:00:00Z');
     const limit = (moment: string) =>
-      `This workspace reached the most AI use that Madison allows in a day. It starts again ${moment}. Your key is fine.`;
+      `Stopped: Madison is paused for this workspace because of unusually high use. Our team was told. It starts again ${moment}. Write to zernio.com/support.`;
     const told = play([stored(1, 'error', { code: 'cloud_notice', message: limit('at 2026-12-22 00:00 UTC') })]);
     expect(told.items).toEqual([{ kind: 'error', seq: 1, message: limit(localMoment(at)), opensAt: at.getTime() }]);
   });
@@ -153,11 +154,13 @@ describe('chat transcript', () => {
         stored(3, 'turn.completed', { status: 'error', result: null, didNothing: true }),
       ]);
     for (const message of [
+      `Your message did not run. ${pausedText(new Date(opens))}`,
+      pausedRun(new Date(opens)),
+      // The words of an older Madison, in the chats that are stored.
       'This workspace reached the most AI use that Madison allows in a day. It starts again at 2026-12-22 00:00 UTC. Your key is fine.',
       'This workspace reached its limit of 300 messages a day. It starts again at 2026-12-22 00:00 UTC.',
       'Stopped: this workspace reached its limit of 2 hours of agent time a day. It starts again at 2026-12-22 00:00 UTC.',
       'Madison read as many files of the brain as she can in a day. It starts again at 2026-12-22 00:00 UTC.',
-      // The words of an older Madison, in the chats that are stored.
       "You reached Madison's daily limit (2,000,000 model tokens). It starts again at 2026-12-22 00:00 UTC. Your key is fine.",
       "You reached Madison's limit (300 chat turns per day). It starts again at 2026-12-22 00:00 UTC.",
       'Madison read as many files of the brain today as one day allows. Go on at 2026-12-22 00:00 UTC.',

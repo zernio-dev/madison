@@ -1,7 +1,7 @@
 'use client';
 
 import { useEffect, useRef, useState, type ReactNode } from 'react';
-import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { type InfiniteData, useQuery, useQueryClient } from '@tanstack/react-query';
 import { ChevronDown, Trash2 } from '@/components/ui/icons';
 import { Button } from '@/components/ui/button';
 import { Callout } from '@/components/ui/callout';
@@ -18,6 +18,7 @@ import type { AdChangeParent } from '@madison/core/ads/zernio-reads';
 import { ownValue } from '@/libs/utils/own-value';
 import { getHierarchyLabel } from '@/libs/ads/config';
 import { PlatformTile, adNetworkKey } from '@/libs/platform-icons';
+import { AskForAccess } from '../access';
 import { EmptyState, MADISON_QUERY_KEY } from '../paged-list';
 import { countChanges, isKeywordWrite, tagOfChanges, type ObjectTag } from './ad-change-summary';
 import {
@@ -31,8 +32,8 @@ import {
 } from './ad-change-tree';
 import { AdChangeSummary, describeCounts } from './AdChangeSummary';
 import { canMoveSpend, ChangeLine, changeSummaryLine, idOfUnnamed, warningsOf, type ChangeActions } from './ChangeLine';
-import { isSending, runBatch, stopBatch, useAdBatch, type Batch, type DecideChange, type Standing } from './ad-batch';
-import { decideAdChange, dismissAdChange, listAdChanges, type PushedChange } from './chat-api';
+import { forgetInBatch, runBatch, useAdBatch, type Batch, type ConfirmTogether, type DecideChange, type Standing } from './ad-batch';
+import { decideAdChange, dismissAdChange, listAdChanges, stopAdChanges, type PushedChange } from './chat-api';
 import { OpenChangesList } from './PushedChanges';
 import {
   confirmLines,
@@ -43,6 +44,7 @@ import {
   selectionNotes,
   type BudgetImpact,
   type Decision,
+  type RowState,
 } from './staged-change-view';
 
 /** A dialog's text, one sentence a line. */
@@ -61,6 +63,10 @@ const REFRESH_MS = 30_000;
 const DEMO_CHAT = 'demo';
 const NO_CHANGES: PushedChange[] = [];
 const NO_STANDING: Standing = new Map();
+const NONE_RETURNED: ReturnedChange[] = [];
+
+/** Confirmed, not sent, and staged again. */
+type ReturnedChange = { changeId: string; reason: string };
 /** Past this many changes each one starts folded to a few lines, so the list can be scanned. */
 const OPEN_UP_TO = 20;
 
@@ -374,6 +380,7 @@ function ImpactLines({ impact }: { impact: BudgetImpact }) {
 }
 
 function Footer({
+  inView,
   selected,
   selectable,
   notes,
@@ -381,11 +388,14 @@ function Footer({
   batch,
   running,
   settled,
+  waiting,
   disabledReason,
   onSelectAll,
   onDecide,
   onStop,
 }: {
+  /** The changes that the list shows. */
+  inView: number;
   selected: number;
   selectable: number;
   /** Where the other changes in view went (selectionNotes). */
@@ -394,39 +404,49 @@ function Footer({
   batch: Batch | null;
   running: boolean;
   settled: number;
+  /** The confirmed changes that Madison did not send yet. */
+  waiting: number;
   disabledReason: string | undefined;
   onSelectAll: (on: boolean) => void;
   onDecide: (decision: Decision) => void;
-  /** Ends a batch whose rest only waits; null while one is being sent. */
+  /** Takes back those that wait; null without them, and for a person who may not. */
   onStop: (() => void) | null;
 }) {
-  const progress = batch && running ? `${Math.min(settled + 1, batch.order.length)} of ${batch.order.length}` : null;
-  const isWaiting = batch !== null && !isSending(batch) && [...batch.states.values()].some(({ kind }) => kind === 'held');
+  const isTogether = batch !== null && [...batch.states.values()].filter(({ kind }) => kind === 'running').length > 1;
+  const progress =
+    !batch || !running
+      ? null
+      : isTogether
+        ? plural(batch.order.length, 'change', 'changes')
+        : `${Math.min(settled + 1, batch.order.length)} of ${batch.order.length}`;
+  const isWaiting = waiting > 0 && selected === 0 && !running;
   const none = selected === 0 ? 'Nothing selected' : undefined;
   const blocked = disabledReason ?? none;
   const all = selectable > 0 && selected === selectable;
   return (
     <div className="shrink-0 space-y-1.5 border-t border-border p-1.5">
-      <div className="flex min-w-0 items-start gap-2 px-1">
-        <Checkbox
-          className="mt-0.5"
-          checked={all ? true : selected > 0 ? 'indeterminate' : false}
-          disabled={disabledReason !== undefined || selectable === 0}
-          onCheckedChange={() => onSelectAll(!all)}
-          aria-label={all ? 'Select none' : 'Select all'}
-        />
-        <div className="min-w-0 flex-1 space-y-0.5">
-          <p className="type-label-14 text-foreground">
-            {selected} of {plural(selectable, 'change', 'changes')} selected
-          </p>
-          {notes.map((note) => (
-            <p key={note} className="type-caption text-muted-foreground">
-              {note}
+      {inView > 0 ? (
+        <div className="flex min-w-0 items-start gap-2 px-1">
+          <Checkbox
+            className="mt-0.5"
+            checked={all ? true : selected > 0 ? 'indeterminate' : false}
+            disabled={disabledReason !== undefined || selectable === 0}
+            onCheckedChange={() => onSelectAll(!all)}
+            aria-label={all ? 'Select none' : 'Select all'}
+          />
+          <div className="min-w-0 flex-1 space-y-0.5">
+            <p className="type-label-14 text-foreground">
+              {selected} of {plural(selectable, 'change', 'changes')} selected
             </p>
-          ))}
-          <ImpactLines impact={impact} />
+            {notes.map((note) => (
+              <p key={note} className="type-caption text-muted-foreground">
+                {note}
+              </p>
+            ))}
+            <ImpactLines impact={impact} />
+          </div>
         </div>
-      </div>
+      ) : null}
       <div className="flex items-center gap-1.5">
         {onStop ? (
           <Button variant="ghost" onClick={onStop}>
@@ -441,7 +461,12 @@ function Footer({
           {running && batch?.decision === 'approve' ? (
             <>
               <Spinner />
-              {isWaiting ? 'Waiting to send' : 'Confirming'} {progress}…
+              Confirming {progress}…
+            </>
+          ) : isWaiting ? (
+            <>
+              <Spinner />
+              Waiting to send {plural(waiting, 'change', 'changes')}…
             </>
           ) : (
             `Confirm ${plural(selected, 'change', 'changes')}`
@@ -500,7 +525,9 @@ export function AdChangesPanel({
   canDecide = true,
   onAsk = null,
   sessionId = null,
+  confirmTogether = null,
   confirmed = NO_CHANGES,
+  returned = NONE_RETURNED,
   standing = NO_STANDING,
 }: {
   changes: StagedAdChange[];
@@ -509,14 +536,18 @@ export function AdChangesPanel({
   busy: boolean;
   /** The call that decides one change; the demo passes a fake. */
   decide?: DecideChange;
-  /** False for a member of a cloud workspace: the changes show, and only an owner confirms or discards them. */
+  /** False for a teammate whose level does not approve ad changes: the changes show, without the ways to decide. */
   canDecide?: boolean;
   /** Puts a request about one change in the composer. */
   onAsk?: ((text: string) => void) | null;
   /** The chat of the changes; null in the demo. */
   sessionId?: string | null;
+  /** The call that confirms several changes; null in the demo, which decides one after another. */
+  confirmTogether?: ConfirmTogether | null;
   /** The confirmed changes that are not on the ad network (yet). */
   confirmed?: PushedChange[];
+  /** The confirmed changes that were not sent, with the reason. */
+  returned?: ReturnedChange[];
   /** How each confirmed change stands. */
   standing?: Standing;
 }) {
@@ -537,7 +568,7 @@ export function AdChangesPanel({
   const running = batch !== null && !batch.finished;
   const settled = batch ? [...batch.states.values()].filter(({ kind }) => ['done', 'started', 'failed'].includes(kind)).length : 0;
   // The list of the staged changes is read less often than the one of the confirmed ones.
-  const staged = changes.filter(({ id }) => !['in_progress', 'pushed'].includes(standing.get(id) ?? ''));
+  const staged = changes.filter(({ id }) => !['waiting', 'in_progress', 'pushed'].includes(standing.get(id) ?? ''));
   // While a batch runs, a change it decided stays on screen with its mark until the list of the confirmed ones has it.
   const decidedNow = running ? batch.order.filter(({ id }) => !standing.has(id) && !changes.some((change) => change.id === id)) : [];
   const shown = [...staged, ...decidedNow];
@@ -546,22 +577,30 @@ export function AdChangesPanel({
   const tabs = levelItems(shown);
   const level = tabs.some((tab) => tab.value === filter) ? filter : 'all';
   const platforms = groupByPlatform(buildAdChangeTree({ changes: shown, filter: level }));
-  const decided = (change: StagedAdChange) => ['done', 'started'].includes(batch?.states.get(change.id)?.kind ?? '');
+  const waiting = confirmed.filter(({ outcome }) => outcome === 'waiting').length;
+  const reasons = new Map(returned.map(({ changeId, reason }) => [changeId, reason]));
+  /** A change of an ended batch that came back says why, as one that was refused at once. */
+  const states = new Map<string, RowState>(batch?.states);
+  if (!running)
+    for (const [id, message] of reasons)
+      if (states.get(id)?.kind !== 'failed') states.set(id, { kind: 'failed', decision: 'approve', message, notSent: true });
+  const decided = (change: StagedAdChange) => ['done', 'started'].includes(states.get(change.id)?.kind ?? '');
   // The selection is what the level tab shows: a confirm never takes changes that are not on screen.
   const inView = level === 'all' ? shown : shown.filter((change) => (change.level ?? 'other') === level);
   const selectable = inView.filter((change) => isDecidable({ change, now }) && !decided(change));
-  const picked = selectable.filter((change) => choices.get(change.id) ?? !change.unread);
+  const picked = selectable.filter((change) => choices.get(change.id) ?? (!change.unread && !reasons.has(change.id)));
   const selected = new Set(picked.map(({ id }) => id));
   const impact = dailyBudgetImpact(picked);
-  const disabledReason = !canDecide
-    ? 'Only the owner can confirm'
-    : busy
-      ? 'Madison is still answering'
-      : running
-        ? 'A batch is running'
-        : staged.length === 0
-          ? 'Nothing staged'
-          : undefined;
+  const disabledReason = busy
+    ? 'Madison is still answering'
+    : running
+      ? 'A batch is running'
+      : staged.length === 0
+        ? 'Nothing staged'
+        : undefined;
+  const closed = !canDecide || disabledReason !== undefined;
+
+  const pushedKey = [...AD_CHANGES_QUERY_KEY, sessionId, 'pushed'];
 
   const onDecide = async (decision: Decision) => {
     setDiscardError(null);
@@ -582,13 +621,26 @@ export function AdChangesPanel({
             confirmLabel: `Discard ${count}`,
           });
     if (!approved) return;
+    // Until the list is read again, how an earlier confirm of these ended says nothing of this one.
+    const ids = new Set(picked.map(({ id }) => id));
+    queryClient.setQueryData<InfiniteData<{ returned?: ReturnedChange[] }>>(
+      pushedKey,
+      (old) =>
+        old && {
+          ...old,
+          pages: old.pages.map((page) => ({ ...page, returned: page.returned?.filter(({ changeId }) => !ids.has(changeId)) })),
+        },
+    );
+    // One that comes back later starts with no tick of now.
+    if (decision === 'approve') setChoices((current) => new Map([...current].filter(([id]) => !ids.has(id))));
     await runBatch({
       chat,
       decision,
       changes: picked,
       decide,
+      confirmTogether,
       onRefused: (id) => choose([id], false),
-      onDecided: () => queryClient.invalidateQueries({ queryKey: [...AD_CHANGES_QUERY_KEY, sessionId, 'pushed'] }),
+      onDecided: () => queryClient.invalidateQueries({ queryKey: pushedKey }),
     });
     await queryClient.invalidateQueries({ queryKey: AD_CHANGES_QUERY_KEY });
   };
@@ -602,10 +654,21 @@ export function AdChangesPanel({
       setDiscardError(failure instanceof Error ? failure.message : String(failure));
     }
     await Promise.all([
-      queryClient.invalidateQueries({ queryKey: [...AD_CHANGES_QUERY_KEY, sessionId, 'pushed'] }),
+      queryClient.invalidateQueries({ queryKey: pushedKey }),
       // The mark of the chat.
       queryClient.invalidateQueries({ queryKey: [...MADISON_QUERY_KEY, 'chat', 'sessions'] }),
     ]);
+  };
+
+  const onStop = async () => {
+    if (!sessionId) return;
+    setDiscardError(null);
+    try {
+      forgetInBatch(chat, await stopAdChanges({ sessionId }));
+    } catch (failure) {
+      setDiscardError(failure instanceof Error ? failure.message : String(failure));
+    }
+    await queryClient.invalidateQueries({ queryKey: AD_CHANGES_QUERY_KEY });
   };
 
   const onDiscard = async (change: StagedAdChange) => {
@@ -625,11 +688,11 @@ export function AdChangesPanel({
     );
   const dismiss = canDecide ? (row: PushedChange) => void onDismiss(row) : null;
   const actions: ChangeActions = {
-    states: batch?.states ?? null,
-    onDiscard: disabledReason ? null : (change) => void onDiscard(change),
+    states,
+    onDiscard: closed ? null : (change) => void onDiscard(change),
     startOpen: shown.length <= OPEN_UP_TO,
     selected,
-    onSelect: disabledReason ? null : onSelect,
+    onSelect: closed ? null : onSelect,
     onAsk,
     now,
   };
@@ -662,8 +725,15 @@ export function AdChangesPanel({
           </>
         )}
       </div>
-      {shown.length > 0 ? (
+      {!canDecide ? (
+        shown.length > 0 || waiting > 0 ? (
+          <div className="shrink-0 border-t border-border p-3">
+            <AskForAccess to="let you approve ad changes" />
+          </div>
+        ) : null
+      ) : shown.length > 0 || waiting > 0 ? (
         <Footer
+          inView={shown.length}
           selected={picked.length}
           selectable={selectable.length}
           notes={selectionNotes({ inView, selectable, picked, now, decided })}
@@ -671,10 +741,11 @@ export function AdChangesPanel({
           batch={batch}
           running={running}
           settled={settled}
+          waiting={waiting}
           disabledReason={disabledReason}
           onSelectAll={onSelectAll}
           onDecide={(decision) => void onDecide(decision)}
-          onStop={running && !isSending(batch) ? () => stopBatch(chat) : null}
+          onStop={waiting > 0 && !running ? () => void onStop() : null}
         />
       ) : null}
     </>

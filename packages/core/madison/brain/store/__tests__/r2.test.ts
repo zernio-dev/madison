@@ -7,6 +7,7 @@ import { brainMount, BRAIN_MOUNT_PATH } from '../mount';
 import { BrainPathError, checkBrainPath, checkWorkspaceId } from '../paths';
 import { R2BrainStore, workspaceBrainStoreOn } from '../r2';
 import { changeOf, stagedFiles, type BaseFile } from '../staging';
+import type { StorageCaps, StorageUse } from '../types';
 import { fitsOneZip, writeZip, ZIP_LIMITS, zipStream } from '../zip';
 import { FakeR2 } from './fake-r2';
 import { readZip } from './read-zip';
@@ -656,11 +657,10 @@ describe('the storage of a brain', () => {
   const seen = async (of: R2BrainStore, paths: string[]) =>
     (await of.storage()).largest.filter(({ path }) => paths.includes(path)).map(({ path, version }) => ({ path, version }));
 
-  it('says what is used of the limits, and the largest files first, but for the one every chat loads', async () => {
+  it('says the largest files first, with no maximum, but for the one every chat loads', async () => {
     seedBig('assets/video.mp4', 2);
     const storage = await capped(10 * MB).storage();
-    expect(storage).toMatchObject({ maxBytes: 10 * MB, files: 4, maxFiles: 5000, undo: null });
-    expect(storage.bytes).toBeGreaterThan(2 * MB);
+    expect(storage).toEqual({ largest: expect.any(Array), undo: null, importing: [] });
     expect(storage.largest.map(({ path }) => path)).toEqual(['assets/video.mp4', 'knowledge/icp.md', 'assets/logo.png']);
   });
 
@@ -882,7 +882,7 @@ describe('the storage of a brain', () => {
     expect(copiesOf('assets/logo.png')).toEqual(['\u0000PNG']);
   });
 
-  it('says how much room is missing: for a publish, and in the preview of an import before anything is chosen', async () => {
+  it('says with no number that there is no room: for a publish, and in the preview of an import before anything is chosen', async () => {
     seedBig('assets/a.mp4', 2);
     const small = capped(3 * MB);
     const big = { path: 'assets/new.bin', data: new Uint8Array(1.5 * MB) };
@@ -890,13 +890,46 @@ describe('the storage of a brain', () => {
       small.publish({ writes: [big], deletes: [], base: { [big.path]: null }, author: 'o', subject: 's', source: 'chat' }),
     );
     expect(refused.status).toBe(413);
-    expect(refused.message).toMatch(
-      /^The brain has no room for this change: it needs 0\.6 MB more than the 3 MB of this workspace\. Delete large files/,
-    );
+    const room =
+      'Our team was told. Delete files on the Brain page, under Largest files, or ask the owner of the workspace to do it. Then try again';
+    expect(refused.message).toBe(`The brain has no room for this change. ${room}`);
     const { mergeConflict } = await small.previewImport(await zipOf({ 'assets/new.bin': 'y'.repeat(1.5 * MB) }));
-    expect(mergeConflict).toMatch(/^Merge has no room: it needs 0\.6 MB more than the 3 MB .* Only Replace can take this zip now$/);
+    expect(mergeConflict).toBe(`The brain has no room to merge this zip. ${room}. Only Replace can take this zip now`);
     const alone = await refusal(small.previewImport(await zipOf({ 'assets/new.bin': 'y'.repeat(4 * MB) })));
-    expect(alone.message).toBe('The brain has no room for this zip: it needs 1 MB more than the 3 MB of this workspace');
+    expect(alone.message).toBe('The brain has no room for this zip. Our team was told');
+  });
+
+  it('tells what the brain holds after each change, and what a change without room would have made of it', async () => {
+    seedBig('assets/a.mp4', 2);
+    const seen: [string, StorageUse][] = [];
+    const caps: StorageCaps = {
+      maxBytes: () => 3 * MB,
+      maxFileBytes: () => 3 * MB,
+      seen: async (workspaceId, use) => void seen.push([workspaceId, use]),
+    };
+    const watched = new R2BrainStore({ bucket, workspaceId: 'w1', caps });
+    const add = (path: string, size: number) =>
+      watched.publish({
+        writes: [{ path, data: new Uint8Array(size) }],
+        deletes: [],
+        base: { [path]: null },
+        author: 'o',
+        subject: 's',
+        source: 'chat',
+      });
+    const before = [...bucket.objects.keys()].filter((key) => key.startsWith('ws/w1/brain/')).length;
+    await add('assets/small.bin', 1000);
+    expect(seen).toHaveLength(1);
+    expect(seen[0]![0]).toBe('w1');
+    expect(seen[0]![1]).toMatchObject({ used: { files: before + 1 }, max: { bytes: 3 * MB } });
+    expect(seen[0]![1].used.bytes).toBeLessThan(3 * MB);
+    await refusal(add('assets/new.bin', 1.5 * MB));
+    expect(seen).toHaveLength(2);
+    expect(seen[1]![1].used.bytes).toBeGreaterThan(3 * MB);
+    expect(seen.map(([, { refused }]) => refused)).toEqual([undefined, true]);
+    await refusal(watched.previewImport(await zipOf({ 'assets/new.bin': 'y'.repeat(4 * MB) })));
+    expect(seen).toHaveLength(3);
+    expect(seen[2]![1].refused).toBe(true);
   });
 });
 

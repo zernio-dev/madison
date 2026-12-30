@@ -133,7 +133,7 @@ export function notCheckedText({
 export const SETTING_UP = 'Madison is setting up its checks';
 /** Where no try left a reason. */
 export const ALERTS_MISSING = "Madison's alerts in Zernio are missing or turned off.";
-export const OWNER_ALLOWS = 'Ask an owner of the workspace to allow it.';
+export const OWNER_ALLOWS = 'Ask the owner of the workspace to allow it.';
 
 /** One platform of two has its name, because Madison watches the other one. `gone`: the alerts were there before. */
 export function notWatched({

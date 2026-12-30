@@ -59,8 +59,8 @@ const send = async (call: Parameters<typeof post>[0]) => (await post<{ rule: Use
 const confirmation = ({ change }: RuleDraft) => (change?.approval === 'automatic' ? { automaticConfirmed: true } : {});
 
 /**
- * `canDelete`: whether this person may delete a rule. `canChangeAds`: whether they may make, edit or turn on a rule that changes ads,
- * and undo its change. In the cloud both are for an owner of the workspace only; the server checks each write again.
+ * `canDelete`: whether this person may delete a rule. `canChangeAds`: whether they may make, edit or turn on a rule that changes ads.
+ * In the cloud both are for an owner of the workspace only; the server checks each write again.
  */
 export type RulesPage = UserRulesPage & { canDelete?: boolean; canChangeAds?: boolean };
 export const listRules = () => getJson<RulesPage>('/api/rules');

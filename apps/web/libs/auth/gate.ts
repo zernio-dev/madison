@@ -10,6 +10,9 @@ export const PUBLIC_PAGES: ReadonlySet<string> = new Set([
   '/workspace-deleted',
 ]);
 
+/** The MCP address of a self-hosted Madison (app/mcp): a program calls it, with a key and no session, and it answers 401 or 404 itself. */
+export const KEY_ADDRESS = '/mcp';
+
 /** The files that Next makes from app/ for the browser tab and for a shared link. */
 export const PUBLIC_FILES: ReadonlySet<string> = new Set([
   '/favicon.ico',
@@ -27,6 +30,6 @@ const TWO_READINGS = /\\|%(?:2f|5c|2e|25)/i;
 
 /** Whether an address opens without a session. It takes the path as it came, not decoded. */
 export function opensWithoutSession(path: string): boolean {
-  if (PUBLIC_PAGES.has(path) || PUBLIC_FILES.has(path)) return true;
+  if (PUBLIC_PAGES.has(path) || PUBLIC_FILES.has(path) || path === KEY_ADDRESS) return true;
   return PUBLIC_FOLDERS.some((folder) => path.startsWith(folder)) && !TWO_READINGS.test(path);
 }

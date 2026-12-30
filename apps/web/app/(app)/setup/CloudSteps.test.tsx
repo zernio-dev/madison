@@ -119,7 +119,7 @@ describe('Connections in the cloud', () => {
     cleanup();
     keys = { ...keys, keys: { ...keys.keys, zernio: none }, canChange: false };
     show(answer({ zernio: 'no_key', zernioKey: { source: 'none', last4: null, canStore: true } }), 'connect');
-    expect(await screen.findByText(/Only an owner of the workspace can change this/)).toBeTruthy();
+    expect(await screen.findByText(/Only the owner of the workspace can change this/)).toBeTruthy();
     expect(screen.queryByText(/No Zernio account yet/)).toBeNull();
   });
 

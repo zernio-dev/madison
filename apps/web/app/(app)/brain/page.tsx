@@ -11,7 +11,7 @@ import { BrainView } from './BrainView';
 export const metadata = { title: 'Brain' };
 
 /**
- * Madison's knowledge base as a map. `?view=storage` opens what it takes of its limit (the cloud). `?demo=1` draws a made-up brain without madison-agentd. A self-hosted Madison has Export and
+ * Madison's knowledge base as a map. `?view=storage` opens its largest files (the cloud). `?demo=1` draws a made-up brain without madison-agentd. A self-hosted Madison has Export and
  * Import of the company brain too, and so has the cloud (the workspace's files in R2); the hosted one does not.
  */
 export default async function BrainPage(props: { searchParams: Promise<SearchParams> }) {

@@ -52,19 +52,21 @@ export interface Caller {
 }
 /**
  * Who asks for a write. `isOwner`: whether this person owns the workspace, read only when the write can change ads. In the cloud a
- * member confirms no staged ad change, so no rule of theirs changes ads either: a member makes and turns on alerts, and pauses any rule.
+ * rule that changes ads acts later with nobody looking, so it is the owner's: a member makes and turns on alerts, and pauses any rule.
+ * `mayApprove`: whether the person may approve one ad change (members/levels.ts), which is enough to undo one that a rule made.
  */
 export interface WritingCaller extends Caller {
   isOwner: () => Promise<boolean>;
+  mayApprove: () => Promise<boolean>;
 }
 
 /** Refuses a member. Call it before anything is sent to Zernio. */
-export async function ownerOnly({ isOwner }: WritingCaller, what: string): Promise<void> {
+async function ownerOnly({ isOwner }: WritingCaller, what: string): Promise<void> {
   if (await isOwner()) return;
   throw new ApiError({
     code: ErrorCodes.INSUFFICIENT_PERMISSIONS,
     status: 403,
-    message: `Only an owner of the workspace can ${what}`,
+    message: `Only the owner of the workspace can ${what}`,
   });
 }
 

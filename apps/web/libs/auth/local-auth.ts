@@ -18,6 +18,7 @@ import {
 } from '@madison/core/db';
 import { logger } from '@madison/core/logger';
 import { activeWorkspaceId } from '@madison/core/madison/active-workspace';
+import { endAppKeys } from '@madison/core/madison/app-keys/app-keys';
 import {
   DEFAULT_OWNER_NAME,
   loadZernioKey,
@@ -235,8 +236,11 @@ function localSignIn(db: Database) {
   const hasUser = async () =>
     (await db.select({ id: madisonAuthUsers.id }).from(madisonAuthUsers).limit(1)).length > 0 && !(await waitsForNewOwner(db));
 
-  const endOtherSessions = async (sessionId: string | null) =>
-    void (await db.delete(madisonAuthSessions).where(sessionId === null ? undefined : ne(madisonAuthSessions.id, sessionId)));
+  /** The keys of the apps end with them: whoever had them had them from the owner of before. */
+  const endOtherSessions = async (sessionId: string | null) => {
+    await db.delete(madisonAuthSessions).where(sessionId === null ? undefined : ne(madisonAuthSessions.id, sessionId));
+    await endAppKeys(db);
+  };
 
   /**
    * The key of a person who signs in at an install that has no key on file: the first run, or the owner of the Zernio login. Gives the

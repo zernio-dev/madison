@@ -9,6 +9,7 @@
     ".": "./src/index.ts",
     "./anthropic-key": "./src/anthropic-key.ts",
     "./leaks": "./src/leaks.ts",
+    "./paused": "./src/paused.ts",
     "./redact": "./src/redact-url-secrets.ts"
   },
   "scripts": {

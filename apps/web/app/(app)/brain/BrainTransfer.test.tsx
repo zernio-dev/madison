@@ -252,7 +252,7 @@ describe('BrainTransfer', () => {
     show();
     const dialog = await chooseZip(PREVIEW, false);
     expect(dialog.getByRole('radio', { name: 'Replace (2 removed)' })).toHaveProperty('disabled', true);
-    expect(dialog.getByText('Only an owner of the workspace can use Replace, because it removes files.')).toBeTruthy();
+    expect(dialog.getByText('Only the owner of the workspace can use Replace, because it removes files.')).toBeTruthy();
     const merge = dialog.getByRole('radio', { name: 'Merge' });
     merge.focus();
     await userEvent.keyboard('{ArrowRight}');

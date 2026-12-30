@@ -2,6 +2,7 @@
 
 import { useState, type ReactNode } from 'react';
 import { keepPreviousData, useQuery } from '@tanstack/react-query';
+import { isPausedText } from '@madison/errors/paused';
 import { Button } from '@/components/ui/button';
 import { ErrorMark } from '@/components/ui/marks';
 import { Pagination } from '@/components/ui/pagination';
@@ -29,7 +30,7 @@ export interface Pager {
   onPageChange: (page: number) => void;
 }
 
-/** An error with an id is one that the person cannot solve alone: support gets the id. `leave`: closes the dialog that it is in. */
+/** An error with an id, and a paused workspace, are what the person cannot solve alone: support gets the id. `leave`: closes the dialog that it is in. */
 export function ErrorBanner({ message, leave, onRetry }: { message: string; leave?: () => void; onRetry?: () => void }) {
   return (
     <div
@@ -46,7 +47,7 @@ export function ErrorBanner({ message, leave, onRetry }: { message: string; leav
             Try again
           </Button>
         ) : null}
-        {ERROR_ID.test(message) ? <ContactSupport problem={message} leave={leave} /> : null}
+        {ERROR_ID.test(message) || isPausedText(message) ? <ContactSupport problem={message} leave={leave} /> : null}
       </div>
     </div>
   );
@@ -121,8 +122,10 @@ export const postJson = <T = void,>(url: string, body: unknown, limit: { limitMs
 
 export const putJson = <T = void,>(url: string, body: unknown): Promise<T> => sendJson<T>('PUT', url, body);
 
+export const patchJson = <T = void,>(url: string, body: unknown): Promise<T> => sendJson<T>('PATCH', url, body);
+
 async function sendJson<T>(
-  method: 'POST' | 'PUT',
+  method: 'POST' | 'PUT' | 'PATCH',
   url: string,
   body: unknown,
   limit: { limitMs?: number; next?: string } = {},

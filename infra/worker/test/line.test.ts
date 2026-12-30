@@ -7,8 +7,8 @@ import { test } from 'node:test';
 import type { Limiter } from '../src/ports.ts';
 import { hasPlace } from '../src/run-limits.ts';
 import { realLimiter } from './real-limits.ts';
-import type { WorkspaceDeps } from '../src/workspace.ts';
-import { claudeLines, type FakeContainer, type Harness, harness, type Program, runAddresses, toolCall, WS } from './fakes.ts';
+import type { Rights, WorkspaceDeps } from '../src/workspace.ts';
+import { claudeLines, type FakeContainer, type Harness, harness, type Program, RIGHTS, runAddresses, toolCall, WS } from './fakes.ts';
 
 const MINUTE = 60_000;
 const tick = () => new Promise((resolve) => setTimeout(resolve, 10));
@@ -282,10 +282,10 @@ test('who sent it and the key are checked again when it leaves the line; a check
   let member: boolean | null = null;
   let key = true;
   const deps: Partial<WorkspaceDeps> = {
-    isMember: async (_ws, email) => {
-      assert.equal(email, 'staff@example.com');
+    rightsOf: async (_ws, who) => {
+      assert.deepEqual(who, { email: 'staff@example.com' });
       if (member === null) throw new Error('no database');
-      return member;
+      return member ? RIGHTS.chat : null;
     },
     hasModelKey: async () => key,
   };
@@ -419,9 +419,9 @@ test('a cap that is reached refuses a message and an edit at once, also while al
   await fill('turns', 1000);
   const { messageId } = h.socket.of('user.message')[0]!.payload as { messageId: string };
   const edit = await h.workspace.rewindChat({ chatId: 'a', messageId });
-  assert.ok(!edit.ok && edit.status === 429 && / messages? an hour/.test(edit.message), JSON.stringify(edit));
+  assert.ok(!edit.ok && edit.status === 429 && /^Your message did not run\. Madison is paused/.test(edit.message), JSON.stringify(edit));
   assert.deepEqual(h.socket.of('session.rewound'), []);
-  assert.match((await h.send('a', 'ask-new')) ?? '', / messages? an hour/);
+  assert.match((await h.send('a', 'ask-new')) ?? '', /^Your message did not run\. Madison is paused/);
 });
 
 test('a chat whose waiting message was cancelled or refused keeps its session over a restart', async () => {
@@ -536,15 +536,23 @@ test('a chat that is deleted while its message comes in does not wait, and one t
   assert.deepEqual(order, ['ask-busy0']);
 });
 
+test('a message whose sender may only view the workspace by now does not start, and the chat says so', async () => {
+  const { h, order, end } = await line(['a'], { rightsOf: async () => RIGHTS.view });
+  await end('ask-busy0');
+  await tick();
+  assert.match(noticesOf(h, 'a')[0] ?? '', /can only view this workspace now/);
+  assert.deepEqual(order, ['ask-busy0']);
+});
+
 test('a message that comes in while the first of the line is checked goes behind it', async () => {
-  let checked!: (member: boolean) => void;
-  const isMember = () => new Promise<boolean>((resolve) => (checked = resolve));
-  const { h, order, end } = await line(['a'], { isMember });
+  let checked!: (rights: Rights) => void;
+  const rightsOf = () => new Promise<Rights>((resolve) => (checked = resolve));
+  const { h, order, end } = await line(['a'], { rightsOf });
   await end('ask-busy0');
   assert.equal(await h.send('late', 'ask-late'), null);
   await tick();
   assert.deepEqual([order, turnsOf(h, 'late')], [['ask-busy0'], ['queued 2']]);
-  checked(true);
+  checked(RIGHTS.chat);
   await tick();
   await tick();
   assert.equal(order.at(-1), 'ask-a');
@@ -592,7 +600,10 @@ test('a message waits in the line, and is not refused, while one sandbox stops a
 
 test('a chat whose waiting message is refused goes on from its answered card at once', async () => {
   const { limiter } = counts(1);
-  const h = harness({ limiter, deps: { isMember: async (_workspaceId, email) => email !== 'gone@example.com' } });
+  const h = harness({
+    limiter,
+    deps: { rightsOf: async (_workspaceId, who) => ('email' in who && who.email === 'gone@example.com' ? null : RIGHTS.chat) },
+  });
   const { order, end } = clis(h);
   h.container.programs.unshift(async ({ exec, out, request, killed }) => {
     out(claudeLines('sess-card', '')[0]!);
@@ -631,7 +642,7 @@ test('tokens that the model calls of now only reserve make a message wait, and e
   // Used up for real: said at once, also while a call reserves more.
   assert.ok((await limiter.canCallModel(WS, 1000)).ok);
   await fill('tokens', 90_000);
-  assert.match((await h.send('e', 'ask-e')) ?? '', /^This workspace reached the most AI use that Madison allows in a day/);
+  assert.match((await h.send('e', 'ask-e')) ?? '', /^Your message did not run\. Madison is paused for this workspace/);
 });
 
 test('with too little time left beside the others, a cap that is reached still refuses an edit before the cut (the real limits)', async () => {
@@ -647,7 +658,7 @@ test('with too little time left beside the others, a cap that is reached still r
   const { messageId } = h.socket.of('user.message')[0]!.payload as { messageId: string };
   await fill('turns', 1000);
   const edit = await h.workspace.rewindChat({ chatId: 'a', messageId });
-  assert.ok(!edit.ok && / messages? an hour/.test(edit.message), JSON.stringify(edit));
+  assert.ok(!edit.ok && /^Your message did not run\. Madison is paused/.test(edit.message), JSON.stringify(edit));
   assert.deepEqual(h.socket.of('session.rewound'), []);
 });
 
@@ -764,6 +775,6 @@ test('nothing of the line starts once the workspace is deleted', async () => {
 
 test('at most 50 chats wait', async () => {
   const { h } = await line(Array.from({ length: 50 }, (_, i) => `w${i}`));
-  assert.match((await h.send('more', 'ask-more')) ?? '', /50 chats of this workspace wait/);
+  assert.match((await h.send('more', 'ask-more')) ?? '', /^Too many chats of this workspace wait/);
   assert.equal(h.socket.sent.filter((e) => e.sessionId === 'more').length, 0);
 });

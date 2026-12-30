@@ -59,7 +59,7 @@ describe('the words of the stopped checks', () => {
       'Madison stopped the checks of Meta Ads, because it no longer finds this connection in Zernio.',
       'Connect it again to start the checks.',
     ]);
-    expect(say({ mayConnect: false })[1]).toBe('Ask an owner to connect it again.');
+    expect(say({ mayConnect: false })[1]).toBe('Ask the owner to connect it again.');
     expect(say({ mayConnect: null })[1]).toBeNull();
   });
   it('say when the checks start, once the connection is back', () => {
@@ -86,27 +86,27 @@ describe('the words of a failed review', () => {
   };
 
   it.each([
-    ['credit', 'claude', `add credit at Anthropic.${TOMORROW}`, `an owner must add credit at Anthropic.${TOMORROW}`],
+    ['credit', 'claude', `add credit at Anthropic.${TOMORROW}`, `the owner must add credit at Anthropic.${TOMORROW}`],
     [
       'limit',
       'claude',
       `check your key and billing at Anthropic.${TOMORROW}`,
-      `an owner must check the key and billing at Anthropic.${TOMORROW}`,
+      `the owner must check the key and billing at Anthropic.${TOMORROW}`,
     ],
-    ['no-key', 'codex', 'add your OpenAI key.', 'an owner must add the OpenAI key.'],
-    ['key', 'claude', 'Anthropic refused your key.', 'an owner must change the Anthropic key.'],
-    ['login', 'claude', 'log in to Anthropic again.', 'an owner must log in to Anthropic again.'],
+    ['no-key', 'codex', 'add your OpenAI key.', 'the owner must add the OpenAI key.'],
+    ['key', 'claude', 'Anthropic refused your key.', 'the owner must change the Anthropic key.'],
+    ['login', 'claude', 'log in to Anthropic again.', 'the owner must log in to Anthropic again.'],
     ['plan', 'claude', 'your Claude plan reached its limit.', 'the Claude plan reached its limit.'],
-    ['no-quota', 'gemini', 'your Google key has no quota for this model.', 'an owner must choose another model.'],
+    ['no-quota', 'gemini', 'your Google key has no quota for this model.', 'the owner must choose another model.'],
     ['day', 'gemini', 'your Google key used all its calls for the day.', 'the Google key used all its calls for the day.'],
-    ['model', 'claude', 'your key cannot use the chosen model.', 'an owner must choose another model.'],
+    ['model', 'claude', 'your key cannot use the chosen model.', 'the owner must choose another model.'],
     [
       'feature',
       'claude',
       'your Anthropic organization does not allow a feature that Madison needs.',
-      'an owner must choose another provider.',
+      'the owner must choose another provider.',
     ],
-    ['place', 'claude', 'Anthropic does not offer its API here.', 'an owner must choose another provider.'],
+    ['place', 'claude', 'Anthropic does not offer its API here.', 'the owner must choose another provider.'],
   ])('tell an owner what to do, and a member that an owner does it: %s', (reason, provider, owner, member) => {
     expect(say({ reason, provider })).toBe(owner);
     expect(say({ reason, provider }, { mayConnect: false })).toBe(member);
@@ -131,15 +131,12 @@ describe('the words of a failed review', () => {
     expect(say({ reason: 'down', nextAt: '2026-12-25T07:00:00.000Z' })).toBe('Google did not answer. The next one comes soon.');
   });
 
-  it('name the limit of the workspace, and its end when that is after the next check', () => {
+  it('say that the workspace is paused, and its end when that is after the next check', () => {
     const limit = { reason: 'own-limit', provider: null };
-    expect(say({ ...limit, per: 'day', startsAgain: '2026-12-26T00:00:00.000Z' })).toBe(
-      `this workspace used its limit for the day.${TOMORROW}`,
-    );
-    expect(say({ ...limit, per: 'month', startsAgain: '2027-01-01T00:00:00.000Z' })).toMatch(
-      /^this workspace used its limit for the month\. Madison starts again on Fri,? 1 Jan at 01:00\.$/,
-    );
-    expect(say({ ...limit, per: null, startsAgain: null })).toBe('this workspace reached its limit.');
+    const paused = 'Madison is paused for this workspace because of unusually high use.';
+    expect(say({ ...limit, startsAgain: '2026-12-26T00:00:00.000Z' })).toBe(`${paused}${TOMORROW}`);
+    expect(say({ ...limit, startsAgain: '2027-01-01T00:00:00.000Z' })).toMatch(/ high use\. It starts again on Fri,? 1 Jan at 01:00\.$/);
+    expect(say({ ...limit, startsAgain: null })).toBe('Madison is paused for this workspace.');
   });
 
   it('name the ad account that has none when another one has a report, and the first day without one', () => {

@@ -10,13 +10,15 @@ const fieldsOf = (value: unknown): Json => (isRecord(value) ? value : {})
 
 /**
  * `failed`: with the reason and what to do, in words for a person. `unknown`: it ended, and nobody can say how. `not_sent`: the confirm did
- * not take, so nothing was written. `later`: Zernio was not asked now, or did not answer.
+ * not take, so nothing was written; with the reason when there is one to tell. `waiting`: Madison still holds it (ad-change-batches.ts).
+ * `later`: Zernio was not asked now, or did not answer.
  */
 export type AdChangeState =
   | { state: 'done' }
   | { state: 'failed'; reason: string }
   | { state: 'unknown' }
-  | { state: 'not_sent' }
+  | { state: 'not_sent'; reason?: string }
+  | { state: 'waiting' }
   | { state: 'in_progress'; jobId?: string }
   | { state: 'later' }
 
@@ -103,6 +105,53 @@ export function stateOfJob(job: Json, jobId: string): AdChangeState {
   return { state: 'failed', reason: isGone && !errors.some(({ code }) => code === SECURITY_CHECK) ? `${reason} ${AGAIN}` : reason }
 }
 
+/** How the job of one call for several changes stands (`ad_change_confirmations`). `gone`: Zernio does not have it any more. */
+export type CallState =
+  | { state: 'running' | 'later' | 'gone' }
+  /** `rows`: what came of each change, as far as the job got. `error`: why the job itself failed. */
+  | { state: 'ended'; rows: ConfirmedRow[]; error: Json | null }
+export type ConfirmedRow = { id: string; outcome: 'confirmed' | 'failed' | 'not_staged' | 'not_found'; jobId: string | null; error: Json }
+
+const OUTCOMES: readonly unknown[] = ['confirmed', 'failed', 'not_staged', 'not_found']
+const rowsOf = (value: unknown): ConfirmedRow[] =>
+  (Array.isArray(value) ? value : [])
+    .filter(isRecord)
+    .filter(({ id, outcome }) => typeof id === 'string' && OUTCOMES.includes(outcome))
+    .map(({ id, outcome, jobId, error }) => ({
+      id: id as string,
+      outcome: outcome as ConfirmedRow['outcome'],
+      jobId: isJobId(jobId) ? jobId : null,
+      error: fieldsOf(error),
+    }))
+
+export function stateOfCall(job: Json | null | undefined): CallState {
+  if (job === null) return { state: 'gone' }
+  if (job?.status === 'queued' || job?.status === 'running') return { state: 'running' }
+  if (job?.status === 'succeeded') return { state: 'ended', rows: rowsOf(fieldsOf(job.result).data), error: null }
+  if (job?.status !== 'failed') return { state: 'later' }
+  const error = fieldsOf(Array.isArray(job.errors) ? job.errors[0] : null)
+  return { state: 'ended', rows: rowsOf(fieldsOf(error.details).confirmations), error }
+}
+
+/** Whether a write that ended with this code can be done all the same. One that Zernio had no time for is still staged, so its own record says it. */
+export const mayBeDone = ({ code }: Json): boolean => code === 'outcome_unknown' || code === 'change_outcome_unknown'
+
+/** Why Zernio did not take a change that is still staged, and what to do. */
+export function notTakenWords(error: Json): string {
+  const { code, message } = error
+  if (code === 'change_target_changed') return 'Its values changed on the ad network. Look at it, and confirm it again.'
+  if (code === 'invalid_resource_state') return 'It changed before Zernio took it. Look at it, and confirm it again.'
+  if (code === 'change_approval_pending') return 'It needs an approval in Zernio first.'
+  if (code === 'invalid_credentials' || code === 'reconnect_required')
+    return 'Zernio does not accept this Madison, or the account must be connected again. Check Zernio in Settings.'
+  if (code === undefined || UNKNOWN_CODES.includes(code)) return 'Zernio did not take it. Confirm it again.'
+  return sentence(
+    limitWords(error, false) ??
+      relayedReason({ where: 'ad change, not taken', said: message }) ??
+      'Zernio did not take it. Confirm it again',
+  )
+}
+
 /** Zernio calls a write on a list done also when some of its items failed. */
 function doneOr(result: unknown): AdChangeState {
   const failure = partFailureOf(result)
@@ -161,12 +210,8 @@ type Kept = {
 export type ResultMemory = {
   kept: Map<string, Kept>
   reads: number[]
-  /** The writes that were sent, take a turn in their ad account, and had not ended at the last look. */
-  creates: (OpenConfirm & { account: string; at: number })[]
-  /** By change, the ad account where it waits for the one before it. */
-  waiting: Map<string, string>
 }
-export const resultMemory = (): ResultMemory => ({ kept: new Map(), reads: [], creates: [], waiting: new Map() })
+export const resultMemory = (): ResultMemory => ({ kept: new Map(), reads: [] })
 
 /** The reads with no answer and when each may be tried again, as text for a caller that sleeps between two calls; null when there are none. */
 export function savedWaits({ kept, reads }: ResultMemory): string | null {
@@ -184,10 +229,7 @@ export function restoreWaits({ kept, reads }: ResultMemory, saved: string | null
   reads.push(...before)
 }
 
-/**
- * Asks Zernio how confirms stand, each one seldom enough. An answer that ended is asked for once. `atOnce`: for a confirm that waits on the
- * answer. The limit of a minute does not hold it up, nor the long waits after an outage.
- */
+/** Asks Zernio how confirms stand, each one seldom enough. An answer that ended is asked for once. */
 export function resultReader({
   memory,
   now,
@@ -227,12 +269,11 @@ export function resultReader({
     return state
   }
 
-  return async ({ changeId, jobId }: OpenConfirm, { atOnce = false } = {}): Promise<AdChangeState> => {
+  return async ({ changeId, jobId }: OpenConfirm): Promise<AdChangeState> => {
     const before = kept.get(changeId)
     if (before?.reading) return before.reading
-    const next = before && (atOnce && before.misses > 0 ? Math.min(before.next, before.asked + MISSED_AGAIN_MS) : before.next)
-    if (before && (now() < next! || (!atOnce && isFull()))) return before.state
-    if (!before && !atOnce && isFull()) return { state: 'later' }
+    if (before && (now() < before.next || isFull())) return before.state
+    if (!before && isFull()) return { state: 'later' }
     if (!before && kept.size >= KEPT_MAX) kept.delete(kept.keys().next().value!)
     const entry: Kept = before ?? { state: { state: 'later' }, asked: 0, next: 0, since: now(), misses: 0 }
     kept.set(changeId, entry)
@@ -253,6 +294,6 @@ export function resultReader({
           state.state === 'not_sent'
           ? now() + RUNNING_AGAIN_MS
           : Infinity
-    return atOnce ? state : entry.state
+    return entry.state
   }
 }

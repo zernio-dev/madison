@@ -28,7 +28,7 @@ import { NOT_CONNECTED, NOT_TAKEN, ONLY_WHEN, useZernioConnection } from './Zern
 /** What an owner needs to know to do the next step, in place of the help that every member reads. */
 function helpFor(login: CloudZernioLogin, { label, help }: StateText, { canChange, byKey }: { canChange: boolean; byKey: boolean }) {
   if (label === 'No answer' && login.state !== 'none')
-    return help && `${help} If this stays for an hour, ${canChange ? 'connect again' : 'tell an owner'}.`;
+    return help && `${help} If this stays for an hour, ${canChange ? 'connect again' : 'tell the owner'}.`;
   if (byKey) return null;
   if (label === 'Not working') help = NOT_TAKEN;
   if (!canChange) return help;
@@ -191,7 +191,7 @@ export function ZernioRow({
         {orphan ? (
           <Callout className="look-v2:text-foreground">
             The person who connected Zernio is no owner of this workspace any more.{' '}
-            {canChange ? 'Connect yours' : 'An owner must connect theirs'}, or checks stop when that person removes Madison at Zernio.
+            {canChange ? 'Connect yours' : 'The owner must connect theirs'}, or checks stop when that person removes Madison at Zernio.
             {canChange && login.mayWrite ? ` ${ZERNIO_FOR_ALERTS}` : null}
           </Callout>
         ) : null}

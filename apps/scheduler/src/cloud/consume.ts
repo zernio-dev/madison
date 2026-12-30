@@ -1,6 +1,7 @@
 import { isWorkspaceDeleted } from '@madison/core/db/workspace-deleted';
 import type { MadisonConfig } from '@madison/core/madison/config';
 import { followSpend } from '@madison/core/madison/setup/follow-spend';
+import type { IsElsewhere } from '@madison/core/madison/services/lost-alerts';
 import { addLeftOutRules } from '@madison/core/madison/setup/left-out-rules';
 import { retryMissingRules } from '@madison/core/madison/setup/setup-rules';
 import { canNumbersGrow, hasAdNumbers } from '@madison/core/madison/services/ad-numbers';
@@ -93,6 +94,8 @@ export interface CloudSweepDeps {
   inWorkspace?: <T>(workspaceId: string, run: () => Promise<T>) => Promise<T>;
   /** Where a sweep sends the agent jobs it asks for: a Workflow per job in the cloud (jobs.ts). */
   handOff?: JobHandOff;
+  /** Whether this alert at Zernio can be of another workspace. Unset: nobody can say, and no alert that lost its id is taken. */
+  isElsewhere?: IsElsewhere;
   /** What to do with Madison's late rules (`lateRulesMode`), and whether another workspace has such a rule on the ad account. Unset: nothing. */
   lateRules?: {
     setting: string;
@@ -404,7 +407,7 @@ async function runMessage(
         // Before the try, which takes the ad account again. Both lines only count: they name no workspace and no ad account.
         const before = await look();
         if (before?.how === 'stopped') logger.warn('A set-up of the rules stopped before its end', { failures: before.failures });
-        await retryMissingRules({ db, log: logger, clock: now, accounts: [config] });
+        await retryMissingRules({ db, log: logger, clock: now, accounts: [config], isElsewhere: deps.isElsewhere });
         // Once a day, with the daily check: its second try the same day says nothing more.
         const after = body.kinds.includes('daily') && !body.after ? await look() : null;
         if (after?.how === 'waits') logger.warn('A set-up of the rules failed and waits for a person', { failures: after.failures });
@@ -421,14 +424,15 @@ async function runMessage(
           log: logger,
           clock: now,
           setting: lateRules.setting,
+          isElsewhere: deps.isElsewhere,
           hasOther: (checks) => lateRules.anotherWorkspaceHas({ workspaceId, customerId, checks }),
         }),
       ),
     ).catch((error: unknown) => logger.warn('The late rules of Madison were not settled', { ...context, error: errorText(error) }));
   if (hourlyNumbers && !stop.signal.aborted)
-    await timed('rules', () => runtime.withDb((db) => addLeftOutRules({ db, config: target.config, log: logger, clock: now }))).catch(
-      (error: unknown) => logger.warn("Madison's hourly rules were not added", { ...context, error: errorText(error) }),
-    );
+    await timed('rules', () =>
+      runtime.withDb((db) => addLeftOutRules({ db, config: target.config, log: logger, clock: now, isElsewhere: deps.isElsewhere })),
+    ).catch((error: unknown) => logger.warn("Madison's hourly rules were not added", { ...context, error: errorText(error) }));
   const { startFirstDaily } = deps;
   const hasNumbers = () => hasAdNumbers({ client: target.client, config: target.config, now: now() });
   // The first good check of a new ad account: its first daily one, and so its first report, does not wait for the next day.

@@ -19,6 +19,12 @@ type UsageEvent = { workspaceId: string; metric: string; amount: number; at: Dat
 const core = '../../../packages/core/limits/';
 const { WorkspaceLimits } = (await import(`${core}enforce.ts`)) as { WorkspaceLimits: CoreLimits };
 const { SqlCounterStore } = (await import(`${core}counters.ts`)) as { SqlCounterStore: CoreStore };
+type Alert = { workspaceId: string; stage: string; cap: string; used: number; max: number };
+type CoreWatch = new (options: Record<string, unknown>) => ConstructorParameters<typeof RunLimiter<Caps>>[0]['watch'];
+const { SqlAlertMarks, StaffWatch } = (await import(`${core}staff-alert.ts`)) as {
+  SqlAlertMarks: new (sql: SqlLike) => unknown;
+  StaffWatch: CoreWatch;
+};
 const { sandboxUsage } = (await import(`${core}cost.ts`)) as { sandboxUsage: (seconds: number) => { sandboxSeconds: number } };
 const { readCaps, effectiveCaps } = (await import(`${core}policy.ts`)) as {
   readCaps: (env: Record<string, string>) => Caps;
@@ -28,6 +34,18 @@ const { readCaps, effectiveCaps } = (await import(`${core}policy.ts`)) as {
 const WS = 'ws-test-1';
 const AT = '2026-12-21T14:10:00Z';
 
+/** Low caps, so that a test reaches them; the defaults are far above. */
+const SMALL = {
+  infraUsdPerMonth: 2,
+  sandboxHoursPerDay: 2,
+  turnMinutes: 10,
+  jobMinutes: 15,
+  turnsPerHour: 60,
+  turnsPerDay: 300,
+  jobRunsPerDay: 20,
+  webFetchesPerDay: 200,
+};
+
 function setup({
   status = 'active',
   overrides = {},
@@ -35,10 +53,8 @@ function setup({
   gone = false,
   failRead = false,
   restarting = false,
-  stored = [],
   sink,
 }: {
-  stored?: { seconds: number; at: number }[];
   restarting?: boolean;
   sink?: { record(event: UsageEvent): void | Promise<void> };
   status?: RunLimitsRow<Caps>['status'];
@@ -49,11 +65,12 @@ function setup({
 } = {}) {
   const sql = fakeSql();
   const counters = new SqlCounterStore(sql);
-  const caps = effectiveCaps(readCaps({}), overrides);
+  const caps = effectiveCaps(readCaps({}), { ...SMALL, ...overrides });
   const scopes: boolean[] = [];
   const switchReads: Date[] = [];
   const mirrored: UsageEvent[] = [];
   const logs: string[] = [];
+  const alerts: Alert[] = [];
   let staffOpen = false;
   let clock = new Date(AT);
   let failing = failRead;
@@ -88,9 +105,16 @@ function setup({
         killSwitchOn: async () => killSwitchOn,
       }),
     restarting: () => restarting,
-    stored: () => stored,
     counting: (workspaceId, now) =>
       new WorkspaceLimits({ workspaceId, caps: {}, status: 'active', store: counters, sinks, now: () => now }),
+    watch: new StaffWatch({
+      store: counters,
+      marks: new SqlAlertMarks(sql),
+      send: (alert: Alert) => alerts.push(alert),
+      failed: (error: unknown) => {
+        throw error;
+      },
+    }),
     prune: (now) => counters.prune(now),
     sandboxUsage,
     webSearchesPerTurn: (c) => c.webSearchesPerTurn ?? 0,
@@ -105,6 +129,7 @@ function setup({
   const fill = (metric: string, amount: number) => counters.add(WS, metric, amount, clock);
   return {
     limiter,
+    alerts: () => alerts.splice(0).map(({ stage, cap }) => `${stage} ${cap}`),
     scopes,
     switchReads,
     mirrored,
@@ -115,6 +140,14 @@ function setup({
     setFailing: (next: boolean) => (failing = next),
   };
 }
+
+/** What a person reads when a cap of the day is reached: no number of it, and not which one. */
+const PAUSED_TODAY =
+  /^Madison is paused for this workspace because of unusually high use\. Our team was told\. It starts again at 2026-12-22 00:00 UTC\./;
+const PAUSED_THIS_HOUR =
+  /^Madison is paused for this workspace because of unusually high use\. .* It starts again at 2026-12-21 15:00 UTC\./;
+/** A cap of 0. */
+const PAUSED_BY_STAFF = /^Madison is paused for this workspace\. Write to zernio\.com\/support\.$/;
 
 const refused = (message: RegExp) => (answer: { ok: boolean; message?: string }) => !answer.ok && message.test(answer.message ?? '');
 
@@ -138,10 +171,7 @@ test('turns per hour: the 61st turn of the hour is refused until the next hour, 
   const s = setup();
   await s.fill('turns', 60);
   const answer = await s.limiter.allow(WS, 'turn');
-  assert.ok(
-    refused(/^This workspace reached its limit of 60 messages an hour\. It starts again at \d{4}-\d\d-\d\d 15:00 UTC\.$/)(answer),
-    JSON.stringify(answer),
-  );
+  assert.ok(refused(PAUSED_THIS_HOUR)(answer), JSON.stringify(answer));
   assert.equal(s.count('turns', '2026-12-21T14'), 60);
 });
 
@@ -150,11 +180,7 @@ test('turns per day: past the day cap a turn is refused until tomorrow', async (
   s.setClock('2026-12-21T09:00:00Z');
   await s.fill('turns', 5);
   s.setClock(AT);
-  assert.ok(
-    refused(/^This workspace reached its limit of 5 messages a day\. It starts again at \d{4}-\d\d-\d\d 00:00 UTC\.$/)(
-      await s.limiter.allow(WS, 'turn'),
-    ),
-  );
+  assert.ok(refused(PAUSED_TODAY)(await s.limiter.allow(WS, 'turn')));
 });
 
 test('room for a turn: the same answer as a new turn gets, for each cap, and nothing is counted or held', async () => {
@@ -180,36 +206,27 @@ test('room for a turn: the same answer as a new turn gets, for each cap, and not
 test('sandbox hours per day: a turn and a job are refused when today’s agent time is used up', async () => {
   const s = setup();
   await s.limiter.used(WS, 2 * 3600);
-  for (const kind of ['turn', 'job'] as const)
-    assert.ok(
-      refused(/^This workspace reached its limit of 2 hours of agent time a day\. It starts again at \d{4}-\d\d-\d\d 00:00 UTC\.$/)(
-        await s.limiter.allow(WS, kind),
-      ),
-    );
+  for (const kind of ['turn', 'job'] as const) assert.ok(refused(PAUSED_TODAY)(await s.limiter.allow(WS, kind)));
   assert.equal(s.count('turns', '2026-12-21'), 0);
 });
 
 test('one sandbox at a time: a cap of 0 sandboxes refuses every run', async () => {
   const s = setup({ overrides: { sandboxes: 0 } });
-  assert.ok(refused(/^This workspace has a limit of 0 chats and jobs at a time\.$/)(await s.limiter.allow(WS, 'turn')));
-  assert.ok(refused(/^This workspace has a limit of 0 chats and jobs at a time\.$/)(await s.limiter.allow(WS, 'job')));
+  assert.ok(refused(PAUSED_BY_STAFF)(await s.limiter.allow(WS, 'turn')));
+  assert.ok(refused(PAUSED_BY_STAFF)(await s.limiter.allow(WS, 'job')));
 });
 
 test('model tokens per day: a run is refused when the day’s tokens are used up', async () => {
   const s = setup({ overrides: { modelTokensPerDay: 1000 } });
   await s.fill('tokens', 1000);
-  assert.ok(
-    refused(
-      /^This workspace reached the most AI use that Madison allows in a day\. It starts again at \d{4}-\d\d-\d\d 00:00 UTC\. Your key is fine\.$/,
-    )(await s.limiter.allow(WS, 'turn')),
-  );
+  assert.ok(refused(PAUSED_TODAY)(await s.limiter.allow(WS, 'turn')));
 });
 
 test('job runs per day, and the kill switch, refuse a job; a job reads the switch with the staff login', async () => {
   const s = setup({ overrides: { jobRunsPerDay: 2 } });
   assert.deepEqual(await s.limiter.allow(WS, 'job'), { ok: true, places: 4 });
   assert.deepEqual(await s.limiter.allow(WS, 'job'), { ok: true, places: 4 });
-  assert.ok(refused(/^This workspace reached its limit of 2 jobs a day/)(await s.limiter.allow(WS, 'job')));
+  assert.ok(refused(PAUSED_TODAY)(await s.limiter.allow(WS, 'job')));
   assert.equal(s.count('jobs', '2026-12-21'), 2);
   assert.deepEqual(s.scopes, [true, true, true]);
   assert.equal(s.switchReads.length, 3);
@@ -242,19 +259,19 @@ test('limits that cannot be read refuse the run, with a message for the person a
   const s = setup({ failRead: true });
   assert.deepEqual(await s.limiter.allow(WS, 'turn'), {
     ok: false,
-    message: 'Madison could not check the limits of this workspace. Try again in a moment.',
+    message: 'Madison could not check this workspace. Try again in a moment.',
     unchecked: true,
   });
   assert.match(s.logs[0]!, /^limits ws-test-1: the turn was refused, its limits could not be read: connection refused$/);
   // Before a run's sandbox (also a chat after its card): refused too, never run with no caps.
   assert.deepEqual(await s.limiter.beforeRun(WS, 'turn'), {
     ok: false,
-    message: 'Madison could not check the limits of this workspace. Try again in a moment.',
+    message: 'Madison could not check this workspace. Try again in a moment.',
     unchecked: true,
   });
   assert.match(s.logs.at(-1)!, /^limits ws-test-1: the turn was stopped before it ran, its limits could not be read: connection refused$/);
   // A job: nobody sends it again.
-  const job = { ok: false, message: 'Madison could not check the limits of this workspace. Later checks run as planned.', unchecked: true };
+  const job = { ok: false, message: 'Madison could not check this workspace. Later checks run as planned.', unchecked: true };
   assert.deepEqual([await s.limiter.allow(WS, 'job'), await s.limiter.beforeRun(WS, 'job')], [job, job]);
   assert.match(s.logs.at(-1)!, /^limits ws-test-1: the job was stopped before it ran, its limits could not be read: connection refused$/);
   // What was used counts all the same: no caps are read for it.
@@ -279,15 +296,19 @@ test('before a run (also a chat after its card): a suspended, paused or gone wor
   });
   const spent = setup();
   await spent.fill('infraUsd', 2);
-  assert.ok(refused(/reached its limit of \$2 of use a month/)(await spent.limiter.beforeRun(WS, 'turn')));
+  assert.ok(
+    refused(/^Madison is paused for this workspace .* It starts again at 2027-01-01 00:00 UTC\./)(
+      await spent.limiter.beforeRun(WS, 'turn'),
+    ),
+  );
   const tired = setup();
   await tired.limiter.used(WS, 2 * 3600);
-  assert.ok(refused(/^This workspace reached its limit of 2 hours of agent time a day/)(await tired.limiter.beforeRun(WS, 'job')));
+  assert.ok(refused(PAUSED_TODAY)(await tired.limiter.beforeRun(WS, 'job')));
   const tokens = setup({ overrides: { modelTokensPerDay: 10 } });
   await tokens.fill('tokens', 10);
-  assert.ok(refused(/^This workspace reached the most AI use that Madison allows in a day/)(await tokens.limiter.beforeRun(WS, 'turn')));
+  assert.ok(refused(PAUSED_TODAY)(await tokens.limiter.beforeRun(WS, 'turn')));
   const none = setup({ overrides: { sandboxes: 0 } });
-  assert.ok(refused(/limit of 0 chats and jobs at a time/)(await none.limiter.beforeRun(WS, 'turn')));
+  assert.ok(refused(PAUSED_BY_STAFF)(await none.limiter.beforeRun(WS, 'turn')));
   // Nothing is counted: a chat that goes on after its card is the same turn.
   assert.equal(none.count('turns', '2026-12-21'), 0);
 });
@@ -298,16 +319,14 @@ test('the time cap of a run: its turn or job minutes, as set for the workspace',
   assert.deepEqual(await s.limiter.beforeRun(WS, 'turn'), {
     ok: true,
     places: 4,
-    deadline: { ms: 3 * 60_000, message: 'This answer was stopped after 3 minutes. Ask for less in one message.' },
+    deadline: { ms: 3 * 60_000, message: 'This answer took too long and was stopped. Ask for less in one message.' },
     held: { seconds: 180, at },
-    lowTime: null,
   });
   assert.deepEqual(await s.limiter.beforeRun(WS, 'job'), {
     ok: true,
     places: 4,
-    deadline: { ms: 15 * 60_000, message: 'This job was stopped after 15 minutes.' },
+    deadline: { ms: 15 * 60_000, message: 'This job took too long and was stopped.' },
     held: { seconds: 900, at },
-    lowTime: null,
   });
   assert.deepEqual(s.scopes, [false, false]);
 });
@@ -320,10 +339,10 @@ test('the time cap ends sooner when today’s sandbox hours end first', async ()
     places: 4,
     deadline: {
       ms: 120_000,
-      message: 'Stopped: this workspace reached its limit of 2 hours of agent time a day. It starts again at 2026-12-22 00:00 UTC.',
+      message:
+        'Stopped: Madison is paused for this workspace because of unusually high use. Our team was told. It starts again at 2026-12-22 00:00 UTC. Write to zernio.com/support.',
     },
     held: { seconds: 120, at: Date.parse(AT) },
-    lowTime: 'About 2 minutes of agent time are left today for this workspace. It starts again at 2026-12-22 00:00 UTC.',
   });
 });
 
@@ -336,7 +355,7 @@ test('runs that start together share what is left of the day: together they neve
     [15, 10, 5, true],
   );
   const last = starts[3]!;
-  assert.match(last.ok ? '' : last.message, /^The chats and jobs that run now hold the rest of today's agent time\./);
+  assert.match(last.ok ? '' : last.message, /^Other chats and jobs of this workspace run now\. Try again when one of them ends\.$/);
   assert.equal(s.count('sandboxSeconds', '2026-12-21'), 1800);
   // A turn counted before its run starts sees the holds too, and is not counted.
   assert.deepEqual(await s.limiter.allow(WS, 'turn', beside(3)), last);
@@ -502,7 +521,7 @@ test('what the runs that go now can still cost counts for the spend of the month
   const gone = starts.filter((r) => r.ok);
   assert.ok(gone.length >= 1 && gone.length < 4, `${gone.length} started`);
   const last = starts[3]!;
-  assert.match(last.ok ? '' : last.message, /may use the rest of this month's budget/);
+  assert.match(last.ok ? '' : last.message, /^Other chats and jobs of this workspace run now\./);
   assert.equal(!last.ok && last.busy, true);
   assert.equal((await s.limiter.allow(WS, 'turn', beside(1))).ok, false);
   assert.equal(s.count('turns', '2026-12-21'), 0, 'a refused turn is not counted');
@@ -530,6 +549,20 @@ test('used counts sandbox seconds for today and their cost for the admin page; n
   assert.ok(Math.abs(cost - 90 * (0.0000025 + 4 * 0.00000007 + 0.25 * 0.00002)) < 1e-9, String(cost));
 });
 
+test('the tokens of a day do not change when a run is cut: its minutes and the day’s agent time do', async () => {
+  const s = setup();
+  await s.limiter.recordTokens(WS, 150_000_000);
+  const call = await s.limiter.canCallModel(WS, 1_000_000);
+  assert.ok(call.ok && call.reserved);
+  await s.limiter.recordTokens(WS, 300, call.reserved);
+  assert.equal(s.count('tokens', '2026-12-21'), 150_000_300);
+  const run = await s.limiter.beforeRun(WS, 'turn');
+  assert.ok(run.ok);
+  assert.equal(run.deadline.ms, SMALL.turnMinutes * 60_000);
+  await s.limiter.used(WS, SMALL.sandboxHoursPerDay * 3600, run.held);
+  assert.ok(refused(PAUSED_TODAY)(await s.limiter.beforeRun(WS, 'turn')));
+});
+
 test('model calls: allowed under the day’s tokens, refused past them; tokens counted in the object, also when Postgres fails', async () => {
   const s = setup({ overrides: { modelTokensPerDay: 1000 } });
   assert.deepEqual(await s.limiter.canCallModel(WS), { ok: true });
@@ -539,19 +572,15 @@ test('model calls: allowed under the day’s tokens, refused past them; tokens c
   await s.limiter.recordTokens(WS, 400);
   assert.equal(s.count('tokens', '2026-12-21'), 1000);
   // The row read in the last 30 s is used again: no Postgres read for each model call.
-  assert.ok(refused(/^This workspace reached the most AI use that Madison allows in a day/)(await s.limiter.canCallModel(WS)));
+  assert.ok(refused(PAUSED_TODAY)(await s.limiter.canCallModel(WS)));
   s.setClock(new Date(Date.parse(AT) + 30_000).toISOString());
   assert.deepEqual(await s.limiter.canCallModel(WS), {
     ok: false,
-    message: 'Madison could not check the limits of this workspace. Try again in a moment.',
+    message: 'Madison could not check this workspace. Try again in a moment.',
     unchecked: true,
   });
   s.setFailing(false);
-  assert.ok(
-    refused(
-      /^This workspace reached the most AI use that Madison allows in a day\. It starts again at \d{4}-\d\d-\d\d 00:00 UTC\. Your key is fine\.$/,
-    )(await s.limiter.canCallModel(WS)),
-  );
+  assert.ok(refused(PAUSED_TODAY)(await s.limiter.canCallModel(WS)));
   assert.ok(refused(/suspended/)(await setup({ status: 'suspended' }).limiter.canCallModel(WS)));
   // Nothing is counted for no tokens.
   await s.limiter.recordTokens(WS, 0);
@@ -583,7 +612,7 @@ test("a model call's reservation is counted at its check; its answer settles it 
   await s.limiter.recordTokens(WS, 0, { tokens: 1e12, at: Date.parse(AT) });
   assert.equal(s.count('tokens', '2026-12-21'), 1050);
   // No reservation open: over the cap is refused until tomorrow.
-  assert.ok(refused(/^This workspace reached the most AI use that Madison allows in a day/)(await s.limiter.canCallModel(WS, 10)));
+  assert.ok(refused(PAUSED_TODAY)(await s.limiter.canCallModel(WS, 10)));
 });
 
 test('a reservation of yesterday settled today is taken from yesterday; one call reserves at most 1,200,000', async () => {
@@ -598,23 +627,20 @@ test('a reservation of yesterday settled today is taken from yesterday; one call
   assert.deepEqual(await s.limiter.canCallModel(WS), { ok: true });
 });
 
-test('a reservation no answer settled stays counted, and is no longer open after 20 minutes', async () => {
+test('a reservation no answer settled stays counted, and is no longer open after 30 minutes', async () => {
   const s = setup({ overrides: { modelTokensPerDay: 1000 } });
   assert.ok((await s.limiter.canCallModel(WS, 1000)).ok);
   assert.equal((await s.limiter.canCallModel(WS, 1)).ok, false);
-  s.setClock(new Date(Date.parse(AT) + 20 * 60_000).toISOString());
-  assert.ok(refused(/^This workspace reached the most AI use that Madison allows in a day/)(await s.limiter.canCallModel(WS, 1)));
+  s.setClock(new Date(Date.parse(AT) + 30 * 60_000).toISOString());
+  assert.ok(refused(PAUSED_TODAY)(await s.limiter.canCallModel(WS, 1)));
   assert.equal(s.count('tokens', '2026-12-21'), 1000);
 });
 
-test("a long call's answer still settles its own reservation after 20 minutes (no double count)", async () => {
+test("a long call's answer still settles its own reservation after 30 minutes (no double count)", async () => {
   const s = setup({ overrides: { modelTokensPerDay: 1000 } });
   const call = await s.limiter.canCallModel(WS, 1000);
-  s.setClock(new Date(Date.parse(AT) + 25 * 60_000).toISOString());
-  assert.ok(
-    refused(/^This workspace reached the most AI use that Madison allows in a day/)(await s.limiter.canCallModel(WS, 1)),
-    'no longer holds others with a 503',
-  );
+  s.setClock(new Date(Date.parse(AT) + 35 * 60_000).toISOString());
+  assert.ok(refused(PAUSED_TODAY)(await s.limiter.canCallModel(WS, 1)), 'no longer holds others with a 503');
   await s.limiter.recordTokens(WS, 300, call.ok ? call.reserved : undefined);
   assert.equal(s.count('tokens', '2026-12-21'), 300);
 });
@@ -625,7 +651,11 @@ test('web fetches: counted per day against the workspace cap, refused past it, w
   assert.deepEqual(await s.limiter.webFetch(WS), { ok: true });
   assert.equal(s.count('webFetches', '2026-12-21'), 2);
   const capped = await s.limiter.webFetch(WS);
-  assert.ok(!capped.ok && /^This workspace reached its limit of 2 web pages a day/.test(capped.message) && !capped.unchecked);
+  assert.ok(
+    !capped.ok &&
+      /^Madison cannot open more web pages for this workspace because of unusually high use/.test(capped.message) &&
+      !capped.unchecked,
+  );
   assert.equal(s.count('webFetches', '2026-12-21'), 2);
   assert.equal((await setup({ status: 'suspended' }).limiter.webFetch(WS)).ok, false);
   const down = await setup({ failRead: true }).limiter.webFetch(WS);
@@ -666,82 +696,49 @@ test('a sandbox that is not stopped yet after a restart still holds its time: a 
   }
 });
 
-test('a run that starts with little of the day left says how much, and a run that goes counts with its time until now', async () => {
-  const s = setup();
-  const low = async (kind: 'turn' | 'job' = 'turn') => {
-    const answer = await s.limiter.beforeRun(WS, kind, beside(0));
-    assert.ok(answer.ok);
-    return answer;
-  };
-  await s.fill('sandboxSeconds', 80 * 60);
-  // 40 minutes are left, of which this run holds 10.
-  const first = await low();
-  assert.equal(first.lowTime, null);
-  // 5 minutes later it is 35: the hold of the first run does not count as used.
-  s.setClock('2026-12-21T14:15:00Z');
-  assert.equal((await low()).lowTime, null);
-  assert.deepEqual(await s.limiter.agentTime(WS), { usedSeconds: 85 * 60, totalSeconds: 7200, resetsAt: '2026-12-22T00:00:00.000Z' });
-  // Both work for 3 minutes more: 29 are left.
-  s.setClock('2026-12-21T14:18:00Z');
-  const third = await low();
-  assert.equal(third.lowTime, 'About 30 minutes of agent time are left today for this workspace. It starts again at 2026-12-22 00:00 UTC.');
-  // At its end the real time takes the place of the hold.
-  await s.limiter.used(WS, 8 * 60, first.held);
-  assert.equal((await s.limiter.agentTime(WS))?.usedSeconds, (80 + 8 + 3) * 60);
-  // The next day a hold of yesterday is not in the counters.
-  s.setClock('2026-12-22T00:05:00Z');
-  assert.equal((await s.limiter.agentTime(WS))?.usedSeconds, 20 * 60, 'two runs that go on count on the day they end');
+test('staff hear of high use at a tenth of a cap and at the cap, once each, from the turns, the tokens, the pages and the agent time', async () => {
+  const h = setup({
+    overrides: { turnsPerHour: 1000, turnsPerDay: 20, webFetchesPerDay: 10, modelTokensPerDay: 1000, sandboxHoursPerDay: 10 },
+  });
+  await h.limiter.allow(WS, 'turn');
+  assert.deepEqual(h.alerts(), []);
+  await h.limiter.allow(WS, 'turn');
+  await h.limiter.allow(WS, 'turn');
+  assert.deepEqual(h.alerts(), ['high turnsPerDay']);
+  await h.limiter.recordTokens(WS, 100);
+  await h.limiter.webFetch(WS);
+  assert.deepEqual(h.alerts(), ['high modelTokensPerDay', 'high webFetchesPerDay']);
+  await h.limiter.recordTokens(WS, 900);
+  assert.deepEqual(h.alerts(), ['reached modelTokensPerDay']);
+  await h.limiter.used(WS, 3600);
+  assert.deepEqual(h.alerts(), ['high sandboxHoursPerDay']);
+  assert.equal((await h.limiter.allow(WS, 'turn')).ok, false);
+  assert.deepEqual(h.alerts(), []);
 });
 
-test('a run that the day will cut because others hold the rest says how long it can take', async () => {
-  const s = setup();
-  await s.fill('sandboxSeconds', 88 * 60);
-  for (const kind of ['job', 'turn'] as const) {
-    const before = await s.limiter.beforeRun(WS, kind);
-    assert.ok(before.ok && before.lowTime === null, '32 minutes are left');
-  }
-  const cut = await s.limiter.beforeRun(WS, 'turn');
-  assert.ok(cut.ok);
-  assert.equal(cut.deadline.ms, 7 * 60_000);
-  assert.match(cut.lowTime!, /^About 7 minutes of agent time are left today for this answer\./);
+test('a run that starts holds its time and its tokens: staff hear nothing until they are used', async () => {
+  const h = setup({ overrides: { sandboxHoursPerDay: 1, modelTokensPerDay: 1000 } });
+  const run = await h.limiter.beforeRun(WS, 'turn');
+  assert.ok(run.ok);
+  const call = await h.limiter.canCallModel(WS, 500);
+  assert.ok(call.ok);
+  await h.limiter.allow(WS, 'turn');
+  assert.deepEqual(h.alerts(), []);
+  await h.limiter.recordTokens(WS, 20, call.reserved);
+  await h.limiter.used(WS, 60, run.held);
+  assert.deepEqual(h.alerts(), []);
 });
 
-test('a long answer that only the end of the day bounds has no line while enough is left', async () => {
-  const s = setup({ overrides: { turnMinutes: 200 } });
-  await s.fill('sandboxSeconds', 30);
-  const alone = await s.limiter.beforeRun(WS, 'turn');
-  assert.ok(alone.ok && alone.deadline.ms < 120 * 60_000);
-  assert.equal(alone.lowTime, null);
+test('use that nobody saw when it was counted, as after a restart, is told at the next check', async () => {
+  const h = setup();
+  await h.fill('jobs', 20);
+  assert.equal((await h.limiter.allow(WS, 'job')).ok, false);
+  assert.deepEqual(h.alerts(), ['reached jobRunsPerDay']);
 });
 
-test('on a short day an answer that its end cuts has the line too', async () => {
-  const s = setup({ overrides: { sandboxHoursPerDay: 0.5 } });
-  await s.fill('sandboxSeconds', 21 * 60);
-  const alone = await s.limiter.beforeRun(WS, 'turn');
-  assert.ok(alone.ok && alone.deadline.ms === 9 * 60_000);
-  assert.match(alone.lowTime!, /^About 9 minutes of agent time are left today for this workspace\./);
-});
-
-test('after a restart of the object the holds that it stored do not count as used', async () => {
-  const stored: { seconds: number; at: number }[] = [];
-  const s = setup({ stored });
-  await s.fill('sandboxSeconds', 65 * 60);
-  // Two runs from before the restart: the counters have their holds, this limiter's memory does not.
-  for (const seconds of [600, 900]) {
-    await s.fill('sandboxSeconds', seconds);
-    stored.push({ seconds, at: Date.parse(AT) - 60_000 });
-  }
-  assert.equal((await s.limiter.agentTime(WS))?.usedSeconds, 67 * 60);
-  // One of this memory is not taken twice.
-  const run = await s.limiter.beforeRun(WS, 'turn');
-  assert.ok(run.ok && run.lowTime === null);
-  stored.push({ ...run.held });
-  assert.equal((await s.limiter.agentTime(WS))?.usedSeconds, 67 * 60);
-});
-
-test("today's agent time that cannot be read is said as that, with the reason in the log", async () => {
-  const failing = setup({ failRead: true });
-  assert.equal(await failing.limiter.agentTime(WS), null);
-  assert.match(failing.logs[0]!, /connection refused/);
-  assert.equal(await setup({ gone: true }).limiter.agentTime(WS), null);
+test('what the object counts itself is told when it is full', async () => {
+  const h = setup();
+  await h.limiter.ownCapReached(WS, 'storedChatsPerDay', 100, 100);
+  await h.limiter.ownCapReached(WS, 'storedChatsPerDay', 101, 100);
+  assert.deepEqual(h.alerts(), ['reached storedChatsPerDay']);
 });

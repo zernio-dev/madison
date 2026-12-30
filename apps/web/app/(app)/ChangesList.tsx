@@ -1,5 +1,6 @@
 'use client';
 
+import { useAccess } from './access';
 import { useMutation } from '@tanstack/react-query';
 import { useViewerTimeZone } from '@/hooks/use-viewer-time-zone';
 import { useState, type ReactNode } from 'react';
@@ -171,7 +172,8 @@ function changeColumns({
 }: {
   opened: string | null;
   onToggle: (change: ChangeItem) => void;
-  onAsk: (change: ChangeItem) => void;
+  /** Null for a person who only views. */
+  onAsk: ((change: ChangeItem) => void) | null;
   moment: ReturnType<typeof useMoment>;
 }): DataTableColumn<ChangeItem>[] {
   return [
@@ -221,9 +223,11 @@ function changeColumns({
       className: 'w-28',
       cell: (change) => (
         <span className="flex items-center justify-end gap-1">
-          <Button variant="ghost" size="icon-xs" aria-label={`Ask Madison about ${change.text}`} onClick={() => onAsk(change)}>
-            <MessageSquareText aria-hidden />
-          </Button>
+          {onAsk ? (
+            <Button variant="ghost" size="icon-xs" aria-label={`Ask Madison about ${change.text}`} onClick={() => onAsk(change)}>
+              <MessageSquareText aria-hidden />
+            </Button>
+          ) : null}
           {hasDetails(change) ? (
             <Button
               variant="ghost"
@@ -246,6 +250,7 @@ function changeColumns({
 /** What changed in the ad account, one line each; a click opens the old and new values. */
 export function ChangesList({ changes, pager, filtered }: { changes: ChangesPage; pager: Pager; filtered: boolean }) {
   const askMadison = useAskMadison();
+  const { canChat } = useAccess();
   const moment = useMoment();
   const [opened, setOpened] = useState<string | null>(null);
   if (changes.items.length === 0) {
@@ -255,7 +260,7 @@ export function ChangesList({ changes, pager, filtered }: { changes: ChangesPage
   return (
     <div>
       <DataTable
-        columns={changeColumns({ opened, onToggle: toggle, onAsk: (change) => askMadison(changeAsk(change)), moment })}
+        columns={changeColumns({ opened, onToggle: toggle, onAsk: canChat ? (change) => askMadison(changeAsk(change)) : null, moment })}
         rows={changes.items}
         rowKey={(change) => change.id}
         onRowClick={toggle}

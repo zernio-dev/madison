@@ -203,7 +203,7 @@ export async function addMcpServer(db: Db, input: unknown, env: Env = process.en
 }
 
 const nameTaken = (name: string) => refuse(409, `There is a server with the name ${name}. Use another name.`, 'name');
-const full = () => refuse(409, `Madison keeps at most ${CUSTOM_LIMITS.servers} servers. Remove one first.`);
+const full = () => refuse(409, 'There is no room for one more server. Remove one first.');
 const otherText = (tool: string) => refuse(409, `The server changed ${tool}, so it is not allowed. Read it, then choose Allow again.`);
 const gone = () => refuse(404, 'This server is not there any more. Reload the page.');
 

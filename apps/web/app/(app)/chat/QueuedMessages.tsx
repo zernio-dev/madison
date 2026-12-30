@@ -3,6 +3,7 @@
 import { Clock, X } from '@/components/ui/icons';
 import { Button } from '@/components/ui/button';
 import { ErrorMark } from '@/components/ui/marks';
+import { useAccess } from '../access';
 import { describeQueued, type QueuedMessage } from './message-queue';
 
 /**
@@ -20,13 +21,15 @@ export function QueuedMessages({
   onRetry: () => void;
   onRemove: (id: string) => void;
 }) {
+  // The owner can take the right to send away while messages wait: the person can still read and remove them.
+  const { canChat } = useAccess();
   if (messages.length === 0) return null;
   const one = messages.length === 1;
   return (
     <section aria-label="Queued messages" className="rounded-lg border border-border bg-muted/40 px-3 py-2">
       <p className="flex items-center gap-1.5 text-[11px] text-muted-foreground">
         <Clock className="size-3" />
-        {messages[0]!.id === refusedId
+        {!canChat || messages[0]!.id === refusedId
           ? one
             ? '1 message waits'
             : `${messages.length} messages wait`
@@ -43,7 +46,7 @@ export function QueuedMessages({
               <span className="min-w-0 flex-1 truncate" title={label}>
                 {label}
               </span>
-              {message.id === refusedId ? (
+              {canChat && message.id === refusedId ? (
                 <>
                   <span className="shrink-0 text-xs text-foreground">
                     <ErrorMark />

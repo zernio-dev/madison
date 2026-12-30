@@ -19,7 +19,8 @@ import {
 } from '../repositories/check-save.repository';
 import { findRulesSetup } from '../repositories/rules-setup.repository';
 import { storedRuleSchema } from '../services/sync-rules';
-import { type AlertPlan, changesMoneyOnly, judged, markOf } from '../services/update-own-alerts';
+import { markOf } from '../rules/plan-rule-sync';
+import { type AlertPlan, changesMoneyOnly, judged } from '../services/update-own-alerts';
 import type { MadisonDb } from '../types';
 import { ownRulesApis } from '../user-rules/zernio-rules-api';
 import { requireActiveWorkspace } from '../workspace-active';

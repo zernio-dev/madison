@@ -589,7 +589,7 @@ describe('the ad account through another login', () => {
       expect(await status()).toMatchObject({ state: 'ready', told: told() });
     });
 
-    it('says what to do in each step when an answer is lost and the alert is there', async () => {
+    it('makes the rest at the next choice when an answer is lost and the alert is there', async () => {
       const { post } = api;
       // Zernio makes the fourth one, and its answer does not come.
       vi.spyOn(api, 'post').mockImplementation(async (...call) => {
@@ -606,16 +606,9 @@ describe('the ad account through another login', () => {
       expect((await status()).problem).toBe(
         `Zernio did not confirm that it created "${lost.name}". Choose the ad account again to make the rest.`,
       );
-      const made = creates();
       await choose(OLD);
-      expect(creates()).toBe(made);
-      expect((await status()).problem).toContain(`"${lost.name}"`);
-      expect((await status()).problem).toMatch(/rename it there, then choose the ad account again\.$/);
-      const { name } = lost;
-      lost.name = 'An alert of ours';
-      await choose(OLD);
-      expect(namesOn(OLD)).toEqual([...allNames, 'An alert of ours'].sort());
-      expect(rulesOn(OLD).filter((rule) => rule.name === name)).toHaveLength(1);
+      expect(namesOn(OLD)).toEqual(allNames);
+      expect(await ownIds()).toHaveProperty(lost.id);
       expect(await status()).toMatchObject({ state: 'ready' });
     });
   });
@@ -1059,14 +1052,17 @@ describe('the ad account through another login', () => {
     },
   );
 
-  it('never calls a first set ready by itself that stopped in the middle on an own server, and starts none where sync-rules made them', async () => {
+  it('looks at a first set whose process ended in the middle on an own server, and starts none where sync-rules made them', async () => {
     vi.stubEnv('MADISON_MODE', '');
     await madeOn(OLD);
     h.accounts = [on(OLD)];
     await db.update(madisonRulesSetup).set({ state: 'making', made: -1, lockedUntil: new Date(Date.now() + 60_000) });
     await hourly(1);
-    expect((await status()).state).toBe('making');
+    // Nothing was left to make.
+    expect((await status()).state).toBe('ready');
+    expect(creates()).toBe(0);
     await db.delete(madisonRulesSetup);
+    zernio.calls = [];
     await hourly(1);
     expect(await readRulesStatus()).toEqual([]);
     expect(zernio.calls).toEqual([]);

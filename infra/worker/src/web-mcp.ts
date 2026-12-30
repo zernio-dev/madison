@@ -400,7 +400,7 @@ async function openPage(
   const verdict = await deps.webFetch(token).catch((): FetchVerdict => ({ ok: false, message: '', unchecked: true }));
   if (!verdict.ok) {
     log(webFetchLogLine(workspaceId, url, verdict.unchecked ? 'failed' : 'capped'));
-    return toolText(id, verdict.message || 'Madison could not check the limits of this workspace. Try again in a moment.', true);
+    return toolText(id, verdict.message || 'Madison could not check this workspace. Try again in a moment.', true);
   }
   try {
     const page = await fetchPublicPage(url, { fetch: deps.fetch, refusal, ...(deps.resolve ? { resolve: deps.resolve } : {}) });

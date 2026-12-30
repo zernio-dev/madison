@@ -6,6 +6,7 @@ import { readAgentState } from '@madison/core/madison/services/agent-client';
 
 import { NO_STORE, withApiErrors } from '@/libs/api/route';
 import { requireStaffApi } from '@/libs/auth';
+import { requireRight } from '@/libs/auth/member-level';
 import { isCloudMode } from '@/libs/auth/cloud-staff';
 
 /** The check can send Claude one short message: up to 70 seconds (agent-client.ts). */
@@ -40,7 +41,7 @@ export const GET = withApiErrors('claude-login', async (request: Request) => {
  * a login in the page, where Claude must also answer one short message: `proof` says what that showed.
  */
 export const POST = withApiErrors('claude-login/check', async (request: Request) => {
-  await requireStaffApi();
+  await requireRight('chat');
   if (new URL(request.url).searchParams.get('prove') !== '1') return answer(await checkAgentLogin());
   const { login, proof } = await proveAgentLogin();
   return answer(login, { proof });

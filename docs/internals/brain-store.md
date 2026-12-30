@@ -79,8 +79,8 @@ checked before anything is written (413).
 
 ## Storage and the owner's delete
 
-The Storage view of the Brain page (the cloud only) shows what the brain takes of its limit and its largest files. An owner of the
-workspace can delete files there. The page sends the version of each file that the person saw: if one changed since then, nothing
+The tab "Largest files" of the Brain page (the cloud only) lists them. No page shows the storage caps or what the brain takes of
+them. The owner of the workspace can delete files there. The page sends the version of each file that the person saw: if one changed since then, nothing
 is deleted. `CLAUDE.md` cannot be deleted there. A delete is in the history, with its undo, before the first file goes, so a Worker
 that is stopped halfway leaves an undo that puts the removed files back. The undo works until the brain changes again.
 
@@ -90,7 +90,7 @@ that is stopped halfway leaves an undo that puts the removed files back. The und
   has a limit of calls per request.
 - One request of an import takes a zip of at most 26 MB, with at most 50 MB of files and 5,000 files. It may add or change at most 1,000 of
   them. A Replace that would also remove more than that is refused at the
-  import. Only an owner of the workspace can use Replace, as for a delete of files; a member can use Merge.
+  import. Only an owner of the workspace can use Replace, as for a delete of files; a teammate who may chat can use Merge.
 - A zip above that, or one that changes more than 1,000 files, goes in parts (`import-parts.ts`), so a big export comes back in too. The page reads the zip on
   the person's computer (at most 4 GB and 5,000 files), and `?mode=check` checks the whole list before the first part: paths,
   sizes, and room. The person sees which files are replaced. Then each part goes as a small zip with `?mode=part`, and gets every
@@ -117,7 +117,7 @@ that is stopped halfway leaves an undo that puts the removed files back. The und
 - A Merge that brings a product file also removes Madison's example product, only while its text is one that Madison shipped, and only
   when the preview said so (`example`, with a token of its own; `apps/server/src/example-product.ts`). It stays when the index of the
   products in the zip names it or is not UTF-8 text. An import in parts never does.
-- In the cloud, any member of the workspace can import with Merge. Replace, which removes the files that the zip does not have, is for an
+- In the cloud, each person of the workspace who may chat can import with Merge. Replace, which removes the files that the zip does not have, is for an
   owner. Self-hosted, only the owner can import.
 
 ## The sandbox mount

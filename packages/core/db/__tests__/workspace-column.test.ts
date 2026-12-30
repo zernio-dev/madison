@@ -18,9 +18,9 @@ const GLOBAL_TABLES = [...AUTH_TABLES, ...TENANCY_TABLES, ...SIGNUP_TABLES, ...A
 const tables = allTables.filter((table) => !GLOBAL_TABLES.includes(getTableName(table)));
 
 describe('Madison tables', () => {
-  it('are the 29 madison_* tables of a workspace, the 4 of login, the 3 of workspaces and members and the 1 of sign-ups', () => {
-    expect(tables).toHaveLength(29);
-    expect(allTables).toHaveLength(29 + GLOBAL_TABLES.length);
+  it('are the 30 madison_* tables of a workspace, the 4 of login, the 3 of workspaces and members and the 1 of sign-ups', () => {
+    expect(tables).toHaveLength(30);
+    expect(allTables).toHaveLength(30 + GLOBAL_TABLES.length);
     expect(allTables.every((table) => getTableName(table).startsWith('madison_'))).toBe(true);
   });
 

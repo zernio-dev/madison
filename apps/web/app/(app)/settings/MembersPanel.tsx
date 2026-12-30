@@ -1,5 +1,6 @@
 'use client';
 
+import { ACCESS_LEVELS, type AccessLevel, levelOf } from '@madison/core/madison/members/levels';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { useId, useState, type FormEvent } from 'react';
 
@@ -9,14 +10,15 @@ import { RetryCallout } from '@/components/ui/callout';
 import { useConfirm } from '@/components/ui/confirm-context';
 import { Check, Copy, Trash2, UserPlus } from '@/components/ui/icons';
 import { Input } from '@/components/ui/input';
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Skeleton } from '@/components/ui/skeleton';
 import { toast } from '@/components/ui/sonner';
 import { Switch } from '@/components/ui/switch';
 
-import { deleteJson, postJson, putJson } from '../paged-list';
+import { deleteJson, patchJson, postJson, putJson } from '../paged-list';
 import { useCloudKeys } from './cloud-keys-api';
 import { SettingsPanel } from './SettingsPanel';
-import { type Invite, type Member, PEOPLE_KEY, useWorkspacePeople } from './workspace-people';
+import { type Invite, LEVEL_NAMES, type Member, PEOPLE_KEY, roleName, useWorkspacePeople } from './workspace-people';
 import { OwnersLoginGoes } from './ZernioLoginField';
 
 const DAY = new Intl.DateTimeFormat(undefined, { day: 'numeric', month: 'short' });
@@ -57,6 +59,33 @@ function NewLink({ email, link, onDone }: { email: string; link: string; onDone:
   );
 }
 
+function LevelSelect({
+  label,
+  value,
+  disabled = false,
+  onChange,
+}: {
+  label: string;
+  value: AccessLevel;
+  disabled?: boolean;
+  onChange: (level: AccessLevel) => void;
+}) {
+  return (
+    <Select value={value} onValueChange={(next) => onChange(next as AccessLevel)} disabled={disabled}>
+      <SelectTrigger aria-label={label} className="w-44 shrink-0">
+        <SelectValue />
+      </SelectTrigger>
+      <SelectContent>
+        {ACCESS_LEVELS.map((level) => (
+          <SelectItem key={level} value={level}>
+            {LEVEL_NAMES[level]}
+          </SelectItem>
+        ))}
+      </SelectContent>
+    </Select>
+  );
+}
+
 /** The owner's switch: off, each member uses the workspace's model. */
 function ModelSwitch({ on }: { on: boolean }) {
   const queryClient = useQueryClient();
@@ -82,7 +111,8 @@ function ModelSwitch({ on }: { on: boolean }) {
 }
 
 /**
- * The people of a hosted workspace: its members and open invites. An owner invites, cancels an invite and removes a member. `canInvite`
+ * The people of a hosted workspace: its members and open invites, each with an access level. An owner invites, cancels an invite,
+ * changes the level of a teammate and removes one. `canInvite`
  * false: during the set-up, when no person can join yet.
  */
 export function MembersPanel({ canInvite = true }: { canInvite?: boolean }) {
@@ -91,16 +121,24 @@ export function MembersPanel({ canInvite = true }: { canInvite?: boolean }) {
   const { data, isPending, isError, refetch } = useWorkspacePeople();
   const login = useCloudKeys().data?.zernioLogin;
   const [email, setEmail] = useState('');
+  const [level, setLevel] = useState<AccessLevel>('approve');
   const [created, setCreated] = useState<{ email: string; link: string } | null>(null);
   const changed = () => void queryClient.invalidateQueries({ queryKey: PEOPLE_KEY });
 
   const invite = useMutation({
-    mutationFn: (address: string) => postJson<{ invite: Invite; link: string }>('/api/workspace/invites', { email: address }),
+    mutationFn: (address: string) => postJson<{ invite: Invite; link: string }>('/api/workspace/invites', { email: address, level }),
     onSuccess: ({ invite: made, link }) => {
       setCreated({ email: made.email, link });
       setEmail('');
       changed();
     },
+    onError: failed,
+  });
+  const change = useMutation({
+    mutationFn: ({ userId, to }: { userId: string; to: AccessLevel }) =>
+      patchJson(`/api/workspace/members/${encodeURIComponent(userId)}`, { level: to }),
+    // The list is read again before the choice of the person goes: the box never shows the old level in between.
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: PEOPLE_KEY }),
     onError: failed,
   });
   const cancel = useMutation({
@@ -143,7 +181,7 @@ export function MembersPanel({ canInvite = true }: { canInvite?: boolean }) {
     <SettingsPanel title="Members">
       {created ? <NewLink {...created} onDone={() => setCreated(null)} /> : null}
       {owner && canInvite ? (
-        <form onSubmit={onInvite} className="flex gap-2 border-b border-border px-4 py-3">
+        <form onSubmit={onInvite} className="flex flex-wrap gap-2 border-b border-border px-4 py-3">
           <Input
             type="email"
             required
@@ -151,7 +189,9 @@ export function MembersPanel({ canInvite = true }: { canInvite?: boolean }) {
             aria-label="Email address to invite"
             value={email}
             onChange={(event) => setEmail(event.target.value)}
+            className="min-w-48 flex-1"
           />
+          <LevelSelect label="Access level" value={level} onChange={setLevel} />
           <Button type="submit" disabled={invite.isPending}>
             <UserPlus />
             {invite.isPending ? 'Inviting…' : 'Invite'}
@@ -174,7 +214,16 @@ export function MembersPanel({ canInvite = true }: { canInvite?: boolean }) {
               ) : null}
             </div>
             <div className="flex items-center gap-2">
-              <Badge variant="neutral">{member.role === 'owner' ? 'Owner' : 'Member'}</Badge>
+              {owner && member.role !== 'owner' ? (
+                <LevelSelect
+                  label={`Access level of ${member.email}`}
+                  value={change.isPending && change.variables.userId === member.userId ? change.variables.to : levelOf(member.role)}
+                  disabled={change.isPending}
+                  onChange={(to) => change.mutate({ userId: member.userId, to })}
+                />
+              ) : (
+                <Badge variant="neutral">{roleName(member.role)}</Badge>
+              )}
               {owner && member.userId !== data.me ? (
                 <Button
                   type="button"
@@ -196,11 +245,14 @@ export function MembersPanel({ canInvite = true }: { canInvite?: boolean }) {
               <p className="truncate text-sm text-foreground">{open.email}</p>
               <p className="text-xs text-muted-foreground">Invited, until {DAY.format(new Date(open.expiresAt))}</p>
             </div>
-            {owner ? (
-              <Button type="button" size="sm" variant="outline" disabled={cancel.isPending} onClick={() => cancel.mutate(open.id)}>
-                Cancel invite
-              </Button>
-            ) : null}
+            <div className="flex items-center gap-2">
+              <Badge variant="neutral">{roleName(open.role)}</Badge>
+              {owner ? (
+                <Button type="button" size="sm" variant="outline" disabled={cancel.isPending} onClick={() => cancel.mutate(open.id)}>
+                  Cancel invite
+                </Button>
+              ) : null}
+            </div>
           </li>
         ))}
       </ul>

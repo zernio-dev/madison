@@ -127,6 +127,8 @@ const INVITE_CODES: Record<MembersProblem, string> = {
   'too-many': SIGN_IN_FAILED,
   'too-many-today': SIGN_IN_FAILED,
   'last-owner': SIGN_IN_FAILED,
+  'owner-level': SIGN_IN_FAILED,
+  'bad-level': SIGN_IN_FAILED,
 };
 
 type CheckInvite = (inviteId: string, person: { id: string; email: string; emailVerified: boolean }) => Promise<void>;

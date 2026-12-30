@@ -18,10 +18,6 @@ vi.mock('next/dynamic', () => ({ default: () => () => <p>canvas</p> }));
 const MB = 1024 * 1024;
 const LINKED = TEST_BRAIN.edges.find((edge) => !edge.broken && edge.from !== edge.to)!;
 const ANSWER: StorageAnswer = {
-  bytes: 412 * MB,
-  maxBytes: 500 * MB,
-  files: 40,
-  maxFiles: 5000,
   largest: [
     { path: 'assets/video.mp4', size: 24.5 * MB, version: 'e7' },
     { path: LINKED.to, size: 2 * MB, version: 'e8' },
@@ -54,7 +50,8 @@ const show = (props: Partial<Parameters<typeof BrainView>[0]> = {}) =>
 
 beforeEach(() => {
   storage = ANSWER;
-  brain = () => Response.json(TEST_BRAIN);
+  // As the cloud answers: with no cap.
+  brain = () => Response.json({ ...TEST_BRAIN, alwaysLoaded: { bytes: 33000 } });
   changes.length = 0;
   answerChange = () => Response.json({ result: { id: 'a'.repeat(40), added: 0, changed: 0, removed: 1 } });
   vi.stubGlobal('fetch', fetchMock);
@@ -66,11 +63,10 @@ afterEach(() => {
 });
 
 describe('the storage of a cloud brain', () => {
-  it('warns from 80% on with the way to the largest files, and an owner deletes one after a confirm that names it', async () => {
+  it('an owner deletes one of the largest files after a confirm that names it', async () => {
     show();
-    expect(await screen.findByText(notice(/The brain is 82% full: 412 MB of 500 MB\. Delete files that you don't need\./))).toBeTruthy();
-    await userEvent.click(screen.getByRole('button', { name: 'See the largest files' }));
-    expect(screen.getByRole('meter', { name: 'Storage used' }).getAttribute('aria-valuenow')).toBe('82');
+    await userEvent.click(await screen.findByRole('tab', { name: 'Largest files' }));
+    await screen.findByRole('checkbox', { name: LINKED.to });
     expect(screen.queryByRole('button', { name: /^Delete/ })).toBeNull();
     await userEvent.click(screen.getByRole('checkbox', { name: LINKED.to }));
     await userEvent.click(screen.getByRole('button', { name: 'Delete 1 file' }));
@@ -153,7 +149,7 @@ describe('the storage of a cloud brain', () => {
   });
 
   it('says that an import of another person runs, with nothing to do', async () => {
-    storage = { ...ANSWER, bytes: MB, importing: [{ id: 'e'.repeat(64), done: 1500, total: 4200, running: true }] };
+    storage = { ...ANSWER, importing: [{ id: 'e'.repeat(64), done: 1500, total: 4200, running: true }] };
     show();
     expect(await screen.findByText('An import is running: 1,500 of 4,200 files are in the brain.')).toBeTruthy();
     expect(screen.queryByText(/not finished|Import the same zip again/)).toBeNull();
@@ -161,7 +157,7 @@ describe('the storage of a cloud brain', () => {
   });
 
   it('says that an import is not finished, and lets a person keep the brain as it is', async () => {
-    storage = { ...ANSWER, bytes: MB, importing: [{ id: 'f'.repeat(64), done: 1500, total: 4200, running: false }] };
+    storage = { ...ANSWER, importing: [{ id: 'f'.repeat(64), done: 1500, total: 4200, running: false }] };
     show();
     expect(
       await screen.findByText(notice(/An import is not finished: 1,500 of 4,200 files are in the brain\. Import the same zip again/)),
@@ -176,39 +172,37 @@ describe('the storage of a cloud brain', () => {
     expect(String(fetchMock.mock.calls[0]![0])).toBe(`/api/brain/import?mode=end&id=${'f'.repeat(64)}`);
   });
 
-  it('a member who is not an owner sees the files, whom to ask, and nothing to delete with', async () => {
-    storage = { ...ANSWER, bytes: 500 * MB, owner: false, undo: { id: 'a'.repeat(40), files: 2 } };
+  it('a member who is not an owner sees the files, and nothing to delete with', async () => {
+    storage = { ...ANSWER, owner: false, undo: { id: 'a'.repeat(40), files: 2 } };
     show({ openStorage: true });
-    expect(await screen.findByText(notice(/The brain is full: 500 MB of 500 MB\..*Ask an owner of the workspace/))).toBeTruthy();
-    expect(screen.getByText('assets/video.mp4')).toBeTruthy();
+    expect(await screen.findByText('assets/video.mp4')).toBeTruthy();
     expect(screen.queryByRole('checkbox')).toBeNull();
     expect(screen.queryByRole('button', { name: /Delete|Undo/ })).toBeNull();
   });
 
-  it('offers the undo of the last delete after a reload, and counts files against their limit too', async () => {
-    storage = { ...ANSWER, bytes: MB, files: 4500, undo: { id: 'c'.repeat(40), files: 2 } };
+  it('offers the undo of the last delete after a reload', async () => {
+    storage = { ...ANSWER, undo: { id: 'c'.repeat(40), files: 2 } };
     show({ openStorage: true });
-    expect(await screen.findByText(/The brain is 90% full: 4,500 of 5,000 files\./)).toBeTruthy();
-    await userEvent.click(screen.getByRole('button', { name: 'Undo the delete of 2 files' }));
+    await userEvent.click(await screen.findByRole('button', { name: 'Undo the delete of 2 files' }));
     await waitFor(() => expect(changes).toEqual([{ undo: 'c'.repeat(40) }]));
   });
 
-  it('is quiet below 80%, and not there for a self-hosted brain or the demo', async () => {
-    storage = { ...ANSWER, bytes: 390 * MB };
-    show();
-    expect(await screen.findByRole('tab', { name: 'Storage' })).toBeTruthy();
-    expect(screen.queryByText(/full/)).toBeNull();
+  it('says nothing of a maximum or a share, and is not there for a self-hosted brain or the demo', async () => {
+    show({ openStorage: true });
+    expect(await screen.findByText('assets/video.mp4')).toBeTruthy();
+    expect(screen.queryByRole('meter')).toBeNull();
+    expect(document.body.textContent).not.toMatch(/\bfull\b|%|\blimit|\bstorage\b|\bMB of\b/i);
     for (const props of [{ cloud: false }, { demo: true }]) {
       cleanup();
       fetchMock.mockClear();
       show({ ...props, openStorage: true });
       await screen.findByText('canvas');
-      expect(screen.queryByRole('tab', { name: 'Storage' })).toBeNull();
+      expect(screen.queryByRole('tab', { name: 'Largest files' })).toBeNull();
       expect(fetchMock.mock.calls.map(([url]) => String(url))).not.toContain('/api/brain/storage');
     }
   });
 
-  it('writes sizes as the limit counts them', () => {
+  it('writes sizes in MB of 1,024 × 1,024 bytes', () => {
     expect([12, 2048, 1.5 * MB, 499.6 * MB].map(storageSize)).toEqual(['12 B', '2 KB', '1.5 MB', '500 MB']);
   });
 });

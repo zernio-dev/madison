@@ -12,6 +12,7 @@ const h = vi.hoisted(() => ({
   sendAgentMessage: vi.fn(),
   rewindAgentSession: vi.fn(),
   closeAgentSession: vi.fn(),
+  stopWaiting: vi.fn(),
   markChatSessionDeleted: vi.fn(),
   reopenAgentSession: vi.fn(),
   purgeAgentSession: vi.fn(),
@@ -24,8 +25,11 @@ const h = vi.hoisted(() => ({
   insertChatRoutine: vi.fn(),
   upsertChatReport: vi.fn(),
   requireModel: vi.fn(),
+  pageStaff: vi.fn(),
 }));
+vi.mock('../../limits/page-staff', () => ({ pageStaff: h.pageStaff }));
 vi.mock('@madison/core/db', () => ({ getDb: () => ({ fake: true }) }));
+vi.mock('../chat/confirm-together', () => ({ stopWaiting: h.stopWaiting }));
 vi.mock('../chat/write-title', () => ({ writeChatTitle: vi.fn() }));
 vi.mock('../../limits/pg', () => ({
   PgLimitsRepository: class {
@@ -252,7 +256,7 @@ describe('createChatSession', () => {
     );
     expect(h.deleteChatSession).toHaveBeenCalledWith(db, { workspaceId: 'zernio', sessionId: SESSION_ID });
   });
-  it('starts at most 300 chats in a day in a hosted workspace, also of routines run by hand, or as many as its messages of a day', async () => {
+  it('starts as many chats in a day as its messages in a hosted workspace, also of routines run by hand, and 300 at least', async () => {
     const start = (routine?: { id: string; name: string }) =>
       createChatSession({ workspaceId: 'acme', userEmail: 'mia@example.com', permissionMode: 'plan', routine });
     h.insertChatSession.mockRejectedValue(new Error('it goes on'));
@@ -260,16 +264,21 @@ describe('createChatSession', () => {
     await expect(start()).rejects.toThrow('it goes on');
     vi.stubEnv('MADISON_MODE', 'cloud');
     try {
+      await expect(start()).rejects.toThrow('it goes on');
+      h.readLimits.mockResolvedValue({ overrides: { turnsPerDay: 5 } });
       await expect(start()).rejects.toMatchObject({ status: 429 });
       await expect(start({ id: 'r', name: 'Weekly CPA' })).rejects.toMatchObject({ status: 429 });
       h.readLimits.mockResolvedValue({ overrides: { turnsPerDay: 1000 } });
+      h.pageStaff.mockClear();
       await expect(start()).rejects.toThrow('it goes on');
+      expect(h.pageStaff).not.toHaveBeenCalled();
       h.countNewChatSessions.mockResolvedValue(1000);
       await expect(start()).rejects.toMatchObject({ status: 429, message: expect.any(String) });
+      expect(h.pageStaff).toHaveBeenCalledWith('acme', { cap: 'newChatsPerDay', used: 1000, max: 1000 }, 'day', expect.any(Date));
       // The count is of the UTC day, so it starts again at its end.
       const tomorrow = new Date(Date.now() + 86_400_000).toISOString().slice(0, 10);
       await expect(start()).rejects.toThrow(
-        `This workspace reached its limit of 1,000 new chats a day. It starts again at ${tomorrow} 00:00 UTC.`,
+        `Your message did not run. Madison is paused for this workspace because of unusually high use. Our team was told. It starts again at ${tomorrow} 00:00 UTC.`,
       );
       h.readLimits.mockResolvedValue(null);
       // The day of the messages: from 00:00 UTC.
@@ -543,6 +552,15 @@ describe('removeChatSession', () => {
     h.findChatSession.mockResolvedValue(null);
     expect(await removeChatSession({ workspaceId: 'zernio', sessionId: OTHER_ID, now })).toBe(false);
     expect(h.closeAgentSession).toHaveBeenCalledTimes(1);
+  });
+  it('takes back the ad changes that wait before anything else, and keeps the chat when that got no answer', async () => {
+    h.markChatSessionDeleted.mockResolvedValue(true);
+    expect(await removeChatSession({ workspaceId: 'zernio', sessionId: SESSION_ID, now })).toBe(true);
+    expect(h.stopWaiting).toHaveBeenCalledExactlyOnceWith({ workspaceId: 'zernio', sessionId: SESSION_ID });
+    expect(h.stopWaiting.mock.invocationCallOrder[0]).toBeLessThan(h.closeAgentSession.mock.invocationCallOrder[0]);
+    h.stopWaiting.mockRejectedValueOnce(new ApiError({ code: ErrorCodes.INTERNAL_ERROR, status: 502, message: 'Madison did not answer.' }));
+    await expect(removeChatSession({ workspaceId: 'zernio', sessionId: SESSION_ID, now })).rejects.toMatchObject({ status: 502 });
+    expect([h.closeAgentSession.mock.calls.length, h.markChatSessionDeleted.mock.calls.length]).toEqual([1, 1]);
   });
   it('hides a chat the service no longer knows, but keeps it when the service cannot be reached', async () => {
     h.markChatSessionDeleted.mockResolvedValue(true);

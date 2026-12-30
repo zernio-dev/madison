@@ -3,6 +3,7 @@
 
 import { type CustomServer, readCustomServers } from '@madison/chat-tools'
 import { isUnattendedTurn } from './agent-actions.ts'
+import { isAppChat } from './app-chats.ts'
 import type { Config } from './config.ts'
 import { CustomMcp, secretsOf } from './custom-mcp.ts'
 import { selfHosted } from './features.ts'
@@ -29,6 +30,7 @@ export function customMcpFor(
     appUrl: app.baseUrl,
     port: cfg.port,
     isUnattended: (sessionId) => isUnattendedTurn(store, sessionId),
+    isFromApp: (sessionId) => isAppChat(store, sessionId),
     answers: { of: (sessionId) => store.customAnswers(sessionId), add: (sessionId, server) => store.addCustomAnswer(sessionId, server) },
   })
   cfg.mcpProxy.setCustom(custom)

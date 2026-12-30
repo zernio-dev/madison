@@ -1,7 +1,7 @@
 /**
  * What a workspace costs us in infrastructure, from the platform's unit prices (read
  * 20 Dec 2026; prices change, so check them again now and then). Model tokens are not in it: the workspace pays them with
- * its own key, and the cloud's outbound hook caps them (modelTokensPerDay, infra/worker/src/model-usage.ts).
+ * its own key. The cloud's outbound hook counts them (infra/worker/src/model-usage.ts), and staff can cap them (modelTokensPerDay).
  *
  * The free amounts of Workers Paid are left out on purpose: they are shared by all workspaces, so one workspace's share
  * of them is unknown. The figure is therefore a little high, which is the safe side for a cap.

@@ -40,6 +40,8 @@ vi.mock('../config', async (original) => ({ ...(await original<typeof import('..
 vi.mock('../repositories/own-rules.repository', async (original) => ({
   ...(await original<object>()),
   findOwnRuleIds: h.findOwnRuleIds,
+  // No try was cut here: apps/scheduler/src/cloud/lost-alerts.test.ts.
+  findOwnRules: async () => null,
   insertOwnRuleIds: h.insert,
 }));
 vi.mock('../repositories/rules-setup.repository', () => ({
@@ -50,7 +52,12 @@ vi.mock('../repositories/rules-setup.repository', () => ({
   letRulesSetupGo: h.letGo,
   MAKING_RULES: -1,
 }));
-vi.mock('../repositories/check-save.repository', async (original) => ({ ...(await original<object>()), isCheckSaveHeld: h.saveHeld }));
+vi.mock('../repositories/check-save.repository', async (original) => ({
+  ...(await original<object>()),
+  isCheckSaveHeld: h.saveHeld,
+  readRepairTries: async () => null,
+  noteRepairTries: async () => {},
+}));
 vi.mock('../workspace-settings-write', async (original) => ({ ...(await original<object>()), readWorkspaceSettingsAgain: h.readAgain }));
 // The look at a login has its own tests, with a database (apps/scheduler/src/cloud/login-rules.test.ts). Here nobody chose another one.
 vi.mock('../repositories/sweeps.repository', () => ({ findStop: h.findStop }));

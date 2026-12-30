@@ -333,7 +333,7 @@ test('4. a zip imported into the brain of the test workspace shows in Brain', as
 
   // The file is in the brain's Files view, read again from the store.
   await page.reload();
-  await page.getByRole('tab', { name: 'Files' }).click();
+  await page.getByRole('tab', { name: 'Files', exact: true }).click();
   const folder = page.getByTitle('knowledge', { exact: true });
   if ((await folder.getAttribute('aria-expanded')) !== 'true') await folder.click();
   await expect(page.getByTitle(SMOKE_FILE, { exact: true })).toBeVisible();

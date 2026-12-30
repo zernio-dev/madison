@@ -1,4 +1,4 @@
-// Today's agent time as a person reads it in Settings: the real limiter on the real object, over a restart of the object while runs go.
+// Today's agent time in the counters: the real limiter on the real object, over a restart of the object while runs go.
 
 import './long-timers.ts';
 import assert from 'node:assert/strict';
@@ -9,16 +9,12 @@ import { realLimiter } from './real-limits.ts';
 
 const tick = () => new Promise((resolve) => setTimeout(resolve, 15));
 
-test('runs that go count with the time they took, before a restart of the object, during it and after it', async () => {
+test('runs that go hold their time, also over a restart of the object, and then count with the time they took', async () => {
   const clock = { now: Date.parse('2026-12-21T14:00:00Z') };
   let current: Workspace | null = null;
   const now = () => clock.now;
   const first = realLimiter({}, { now, workspace: () => current! });
-  const minutes = async () => {
-    const time = await current!.agentTime();
-    assert.ok(time.ok);
-    return time.usedSeconds / 60;
-  };
+  const minutes = async () => (await first.today('sandboxSeconds')) / 60;
   const sql = fakeSql();
   await first.fill('sandboxSeconds', 65 * 60);
 
@@ -29,9 +25,9 @@ test('runs that go count with the time they took, before a restart of the object
   for (const chat of ['chat-1', 'chat-2', 'chat-3']) assert.equal(await before.send(chat, 'Hi'), null);
   void before.workspace.runJob('job-1', 'Check', { type: 'object', properties: {} });
   await tick();
-  assert.equal(before.workspace.heldTime.length, 4);
+  const held = await minutes();
+  assert.ok(held > 65 + 4 * 2, 'each run holds the most that it can take');
   clock.now += 2 * 60_000;
-  assert.equal(await minutes(), 65 + 4 * 2);
 
   // The new object knows the holds from its storage only, until the old sandboxes stop.
   let open!: () => void;
@@ -52,11 +48,10 @@ test('runs that go count with the time they took, before a restart of the object
   current = after.workspace;
   await tick();
   assert.equal(after.workspace.restarting, true);
-  assert.ok((await first.today('sandboxSeconds')) > 100 * 60, 'the counters still have the holds');
-  assert.equal(await minutes(), 65 + 4 * 2);
+  assert.equal(await minutes(), held, 'the counters still have the holds');
   open();
   await tick();
   await after.settle();
-  assert.deepEqual([after.workspace.restarting, after.workspace.heldTime], [false, []]);
+  assert.equal(after.workspace.restarting, false);
   assert.equal(await minutes(), 65 + 4 * 2);
 });

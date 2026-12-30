@@ -117,7 +117,10 @@ export function requireAgentEndpoint(): AgentEndpoint {
 class NoSuchRouteError extends ApiError {}
 
 /** The agent cannot be reached, or did not answer in time. */
-class AgentUnreachableError extends ApiError {}
+class AgentUnreachableError extends ApiError {
+  /** The connection was never open. */
+  neverSent = false;
+}
 
 /** The text for the person, and what happened in the log: names of services, settings and paths stay there. */
 const reported = (error: unknown, text: string): string =>
@@ -160,7 +163,12 @@ function notReached(error: unknown): ApiError {
       ...failed,
       message: reported(error, "Madison's agent service refused this app. Check the settings of the install."),
     });
-  return new AgentUnreachableError({ ...failed, message: reported(error, 'Madison did not answer. Check that she runs, and try again.') });
+  const unreachable = new AgentUnreachableError({
+    ...failed,
+    message: reported(error, 'Madison did not answer. Check that she runs, and try again.'),
+  });
+  unreachable.neverSent = wasNeverSent(error);
+  return unreachable;
 }
 
 async function call(request: Parameters<typeof agentFetch>[1], ownError?: OwnError): Promise<Response> {
@@ -187,6 +195,13 @@ const NEVER_SENT: readonly unknown[] = ['ECONNREFUSED', 'ENOTFOUND', 'EAI_AGAIN'
 const wasNeverSent = (error: unknown) =>
   error instanceof MissingAgentHeadersError ||
   (error instanceof Error && NEVER_SENT.includes((error.cause as { code?: unknown } | undefined)?.code));
+
+/**
+ * Whether it is sure that a message was not taken: something refused it, or it never left this app. After a lost connection, a time-out or an
+ * answer that nobody can read (502), the agent may work on it.
+ */
+export const wasNotTaken = (error: unknown): boolean =>
+  error instanceof ApiError && (error.status !== 502 || (error instanceof AgentUnreachableError && error.neverSent));
 
 async function callJson<T>(
   { timeoutMs = REQUEST_TIMEOUT_MS, ...request }: Omit<Parameters<typeof agentFetch>[1], 'signal'> & { timeoutMs?: number },
@@ -254,6 +269,8 @@ export async function sendAgentMessage(message: {
   stills?: Array<{ data: string; mediaType: ChatImageType }>;
   /** What the app tells the agent with this message; the chat does not show it. */
   note?: string;
+  /** As in agentMessageRequest. An older agent service refuses such a message, and it is never sent without this. */
+  fromApp?: string;
   userEmail: string;
 }): Promise<{ seq: number }> {
   const send = (sent: typeof message) => callJson({ ...agentMessageRequest(sent), timeoutMs: MESSAGE_TIMEOUT_MS }, messageAcceptedSchema);
@@ -474,9 +491,6 @@ export function parseStagedAdChanges(body: unknown): MadisonStagedAdChange[] | n
   return parsed.success ? parsed.data.changes : null;
 }
 
-/** A confirm that has not ended, with its ad account and its time (ms). */
-export type EarlierConfirm = { changeId: string; jobId: string | null; adAccountId: string; at: number };
-
 /** The answer to a decision: Zernio's status and body as they came. */
 export type AdChangeDecision = {
   status: number;
@@ -520,11 +534,11 @@ export function adChangesNotRead(status: number, body: unknown): ApiError {
 const adChangeResultSchema = z.object({
   changeId: z.string(),
   /** A state of a newer service that is not known here reads as not asked. */
-  state: z.enum(['done', 'failed', 'unknown', 'not_sent', 'in_progress', 'later']).catch('later'),
-  /** Why it failed and what to do, for a person. */
+  state: z.enum(['done', 'failed', 'unknown', 'not_sent', 'waiting', 'in_progress', 'later']).catch('later'),
+  /** Why it failed or was not sent, and what to do, for a person. */
   reason: z.string().optional(),
 });
-/** How a confirmed change stands: ended (`not_sent`: nothing was written), in progress, or `later` when Zernio was not asked or gave no answer. */
+/** How a confirmed change stands: ended (`not_sent`: nothing was written), `waiting` in Madison, in progress, or `later` when Zernio was not asked or gave no answer. */
 export type AdChangeResult = z.infer<typeof adChangeResultSchema>;
 
 /** The results in an answer of the agent service or of the cloud's workspace object; none when it is another answer. */
@@ -538,16 +552,77 @@ const AD_CHANGE_RESULTS_TIMEOUT_MS = 30_000;
 
 /** How confirms stand that had not ended. None from a service from before this route. */
 export async function readAgentAdChangeResults(
-  confirms: { changeId: string; jobId: string | null }[],
+  confirms: { changeId: string; jobId: string | null; batchId: string | null }[],
   agent: AgentEndpoint = requireAgentEndpoint(),
 ): Promise<AdChangeResult[]> {
-  const response = await agentFetch(agent, {
-    path: '/ad-change-results',
-    method: 'POST',
-    body: { confirms },
-    signal: AbortSignal.timeout(AD_CHANGE_RESULTS_TIMEOUT_MS),
-  });
+  const send = (asked: object[]) =>
+    agentFetch(agent, {
+      path: '/ad-change-results',
+      method: 'POST',
+      body: { confirms: asked },
+      signal: AbortSignal.timeout(AD_CHANGE_RESULTS_TIMEOUT_MS),
+    });
+  const alone = confirms.map(({ changeId, jobId }) => ({ changeId, jobId }));
+  let response = await send(confirms.map(({ batchId }, at) => ({ ...alone[at], ...(batchId ? { batchId } : {}) })));
+  // A service from before the batches refuses the field, and more than 50. It reads each change itself.
+  if (await isOwnBadRequest(response)) response = await send(alone.slice(0, 50));
   return response.ok ? parseAdChangeResults(await response.json().catch(() => null)) : [];
+}
+
+/** Changes that a person confirmed together, kept by the agent side, which has sent nothing yet. */
+export type PreparedAdChanges = {
+  batchId: string;
+  /** Each change as it was read. `waits`: it goes after others of its ad account. */
+  accepted: { change: MadisonStagedAdChange; waits: boolean }[];
+  /** Zernio's or Madison's own refusal of one of them, as an answer to one decision. */
+  refused: { changeId: string; status: number; body?: unknown }[];
+};
+const preparedSchema = z.discriminatedUnion('oneByOne', [
+  z.object({ oneByOne: z.literal(true) }),
+  z.object({
+    oneByOne: z.literal(false),
+    batchId: z.string(),
+    accepted: z.array(z.object({ change: stagedAdChangeSchema, waits: z.boolean() })),
+    refused: z.array(z.object({ changeId: z.string(), status: z.number(), body: z.unknown() })),
+  }),
+]);
+/** The answer of the agent service or of the cloud's workspace object. Null: this Zernio takes one change at a time. */
+export function parsePreparedAdChanges(body: unknown): PreparedAdChanges | null {
+  const parsed = preparedSchema.safeParse(body);
+  if (!parsed.success) throw badAnswer('the agent side answered the confirmed ad changes with an unexpected shape');
+  if (parsed.data.oneByOne) return null;
+  const { batchId, accepted, refused } = parsed.data;
+  return { batchId, accepted, refused };
+}
+
+/** Compares and keeps changes that a person confirmed together. Null: the service cannot send them together, so they go one by one. */
+export async function prepareAgentAdChanges(input: {
+  changes: { changeId: string; seen: string }[];
+  userEmail: string;
+}): Promise<PreparedAdChanges | null> {
+  const request = { path: '/ad-change-batches', method: 'POST', body: input, timeoutMs: AD_CHANGES_TIMEOUT_MS } as const;
+  try {
+    return parsePreparedAdChanges(await callJson(request, z.unknown()));
+  } catch (error) {
+    // A service from before this route.
+    if (error instanceof ApiError && error.status === 404) return null;
+    throw error;
+  }
+}
+
+/** Sends them. A batch that is gone was given back: the results say so. */
+export async function startAgentAdChanges(batchId: string): Promise<void> {
+  try {
+    await callJson({ path: `/ad-change-batches/${encodeURIComponent(batchId)}/start`, method: 'POST', body: {} }, z.unknown());
+  } catch (error) {
+    if (!(error instanceof ApiError && error.status === 404)) throw error;
+  }
+}
+
+/** Takes back those that are not sent yet: their ids. */
+export async function stopAgentAdChanges(confirms: { changeId: string; batchId: string }[]): Promise<string[]> {
+  const request = { path: '/ad-change-batches/stop', method: 'POST', body: { confirms } } as const;
+  return (await callJson(request, z.object({ stopped: z.array(z.string()) }))).stopped;
 }
 
 /** Whether the service itself refused the form of a request, before it did anything: its own errors are objects, and Zernio's come as a text. */
@@ -574,36 +649,29 @@ function lostDecision(error: unknown, decision: 'approve' | 'reject') {
  * A staff decision on one staged ad change: approve writes it to the ad network, reject discards it. The service
  * passes Zernio's own status and body on, so a refusal (the object changed since staging) reaches the caller as it is. `asked`: Zernio may
  * have been asked, so it is not the service's own refusal, which has an error object. A request that left and got no answer is a 502 with
- * `asked`. `change`: the one that a confirm was sent for. `changeStatus`: Zernio's status of it after a refusal. `before`: the confirms that
- * have not ended, for the order of the writes in one ad account.
+ * `asked`. `change`: the one that a confirm was sent for. `changeStatus`: Zernio's status of it after a refusal.
  */
 export async function decideAgentAdChange({
   changeId,
   decision,
   userEmail,
   seen = null,
-  before = [],
 }: {
   changeId: string;
   decision: 'approve' | 'reject';
   userEmail: string;
   /** The `version` of the change that the person saw: an approve is refused when the change has another one now. */
   seen?: string | null;
-  before?: EarlierConfirm[];
 }): Promise<AdChangeDecision> {
   const target = requireAgentEndpoint();
   let response: Response;
-  const send = (told: EarlierConfirm[]) =>
-    agentFetch(target, {
+  try {
+    response = await agentFetch(target, {
       path: `/ad-changes/${encodeURIComponent(changeId)}`,
       method: 'POST',
-      body: { decision, userEmail, ...(seen ? { seen } : {}), ...(told.length > 0 ? { before: told } : {}) },
+      body: { decision, userEmail, ...(seen ? { seen } : {}) },
       signal: AbortSignal.timeout(AD_CHANGES_TIMEOUT_MS),
     });
-  try {
-    response = await send(before);
-    // An agent service from before the order of the confirms refuses the field, and asked nobody. A 400 of Zernio is not sent again.
-    if (before.length > 0 && (await isOwnBadRequest(response))) response = await send([]);
   } catch (error) {
     if (wasNeverSent(error)) throw notReached(error);
     return lostDecision(error, decision);

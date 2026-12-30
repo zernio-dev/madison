@@ -16,13 +16,17 @@ import {
   decideAgentAdChange,
   decideAgentStaged,
   adChangesNotRead,
-  type EarlierConfirm,
   listAgentAdChanges,
   openAgentChatImage,
   type MadisonStagedAdChange,
+  type PreparedAdChanges,
+  prepareAgentAdChanges,
+  startAgentAdChanges,
+  stopAgentAdChanges,
   parseAdChangeResults,
   parseAlsoIn,
   parseConfirmedAdChange,
+  parsePreparedAdChanges,
   parseStagedAdChanges,
   interruptAgentSession,
   openAgentEventStream,
@@ -43,7 +47,6 @@ import { chatStagedChange, compareStaged, MASTER_FILE, type SeenConflict, type S
 import { brainStore } from '../brain/store';
 import { CLOUD_PROVIDERS } from '../setup/cloud-keys-contract';
 import type {
-  AgentTime,
   ChatAnswer,
   RefusedCalls,
   StagedBrainFile,
@@ -51,6 +54,7 @@ import type {
   WorkspaceChatMore,
   WorkspaceChatRpc,
 } from '../workspace-chat-rpc';
+import type { AskedConfirm } from './ad-change-ends';
 import { readChatSession } from './list-sessions';
 import { type ChatFile, describeChatFiles } from '@madison/chat-tools';
 import { agentEventSchema, type AgentSession, type ChatImageType, type ChatResolution } from './contract';
@@ -81,6 +85,8 @@ export interface AgentBackend {
     stills?: Array<{ data: string; mediaType: ChatImageType }>;
     /** What the app tells the agent with this message; the chat does not show it. */
     note?: string;
+    /** The app that sent it through the MCP address (self-hosted only). */
+    fromApp?: string;
     /** The person is held to the workspace's model: the chat drops a model of its own with this message. Only the cloud has it. */
     onWorkspaceModel?: boolean;
     userEmail: string;
@@ -126,21 +132,35 @@ export interface AgentBackend {
   listAdChanges(input: { sessionId: string }): Promise<{ changes: MadisonStagedAdChange[]; alsoIn: Record<string, string[]> }>;
   /**
    * Staff's decision on a staged change: Zernio's status and body as they came. In the cloud, only a change of this chat,
-   * and only by an owner (`owner`, which the route checked); self-hosted, the service's own rule (its one owner).
+   * and only by a person who may approve (`owner`: the route checked it; the object checks it again for `userId`); self-hosted, the service's own rule (its one owner).
    */
   decideAdChange(input: {
     sessionId: string | null;
     changeId: string;
     decision: 'approve' | 'reject';
     userEmail: string;
+    userId?: string;
     owner: boolean;
     /** The `version` of the change that the person saw: an approve is refused without it, and when the change has another one now. */
     seen?: string | null;
-    /** The confirms of the workspace that have not ended: a create waits for the one before it in its ad account. */
-    before?: EarlierConfirm[];
   }): Promise<AdChangeDecision>;
+  /**
+   * Several changes that a person confirmed with one click, under the rules of `decideAdChange`. The agent side compares and keeps them, and sends
+   * nothing before `startAdChanges`. Null: it cannot send them together, so they go one by one.
+   */
+  prepareAdChanges(input: {
+    sessionId: string;
+    changes: { changeId: string; seen: string }[];
+    userEmail: string;
+    userId: string;
+    owner: boolean;
+  }): Promise<PreparedAdChanges | null>;
+  /** Asked again, it changes nothing. */
+  startAdChanges(input: { batchId: string }): Promise<void>;
+  /** Takes back those of these changes that are not sent yet: their ids. */
+  stopAdChanges(input: { confirms: { chatId: string; changeId: string; batchId: string }[] }): Promise<string[]>;
   /** How confirms stand that had not ended. It can say less than was asked, and nothing at all when the agent side is older. */
-  adChangeResults(input: { confirms: { chatId: string; changeId: string; jobId: string | null }[] }): Promise<AdChangeResult[]>;
+  adChangeResults(input: { confirms: AskedConfirm[] }): Promise<AdChangeResult[]>;
   /**
    * Staff's decision on the brain files the chat staged: approve publishes them, reject drops them. Refused
    * (409) while the chat's turn runs. Self-hosted: the service commits them as Madison; in the cloud the app publishes them
@@ -247,8 +267,12 @@ const selfHostedBackend: AgentBackend = {
   reopenSession: ({ sessionId }) => reopenAgentSession({ sessionId }),
   purgeSession: ({ sessionId, ifClosed }) => purgeAgentSession({ sessionId, ifClosed }),
   listAdChanges: async ({ sessionId }) => ({ changes: await listAgentAdChanges({ sessionId }), alsoIn: {} }),
-  decideAdChange: ({ changeId, decision, userEmail, seen, before }) => decideAgentAdChange({ changeId, decision, userEmail, seen, before }),
-  adChangeResults: ({ confirms }) => readAgentAdChangeResults(confirms.map(({ changeId, jobId }) => ({ changeId, jobId }))),
+  decideAdChange: ({ changeId, decision, userEmail, seen }) => decideAgentAdChange({ changeId, decision, userEmail, seen }),
+  prepareAdChanges: ({ changes, userEmail }) => prepareAgentAdChanges({ changes, userEmail }),
+  startAdChanges: ({ batchId }) => startAgentAdChanges(batchId),
+  stopAdChanges: ({ confirms }) => stopAgentAdChanges(confirms.map(({ changeId, batchId }) => ({ changeId, batchId }))),
+  adChangeResults: ({ confirms }) =>
+    readAgentAdChangeResults(confirms.map(({ changeId, jobId, batchId }) => ({ changeId, jobId, batchId }))),
   decideStaged: async ({ sessionId, decision, userEmail, seen = null }) => {
     if (decision === 'reject') return decideAgentStaged({ sessionId, decision, userEmail });
     if (!seen) throw pageIsOld();
@@ -310,7 +334,7 @@ export const OBJECT_CALL_MS = 25_000;
 
 /**
  * The staged ad changes call Zernio, which is slow by design: a list reads up to 10 pages and then each change, and an
- * approve waits for the confirms before it and some seconds for the ad network's job (apps/server/src/ad-changes.ts). A list that takes longer ends
+ * approve waits some seconds for the ad network's job (apps/server/src/ad-changes.ts). A list that takes longer ends
  * in a 504 with an error id. (The routes' maxDuration of 150 s is not enforced on Workers.)
  */
 export const AD_CHANGE_CALL_MS = 140_000;
@@ -543,7 +567,9 @@ function cloudBackend(object: WorkspaceChatObject, workspaceId: string): AgentBa
       );
       return { seq };
     },
-    sendMessage: async ({ sessionId, messageId, text, images, files, stills = [], note, onWorkspaceModel, userEmail }) => {
+    sendMessage: async ({ sessionId, messageId, text, images, files, stills = [], note, fromApp, onWorkspaceModel, userEmail }) => {
+      // The cloud has no MCP address, and its agent has no such limits: never as a message of the person.
+      if (fromApp !== undefined) throw new Error('an app writes only in a self-hosted Madison');
       const { seq } = taken(
         await inTime(
           'sending the message',
@@ -650,13 +676,13 @@ function cloudBackend(object: WorkspaceChatObject, workspaceId: string): AgentBa
         return [];
       }
     },
-    decideAdChange: async ({ sessionId, changeId, decision, owner, seen, before }) => {
+    decideAdChange: async ({ sessionId, changeId, decision, owner, userId, seen }) => {
       if (!sessionId)
         throw new ApiError({ code: ErrorCodes.INVALID_FIELD_VALUE, status: 400, message: 'sessionId is required', param: 'sessionId' });
       try {
         const answer = await inTime(
           'deciding the staged ad change',
-          () => object.decideAdChange(workspaceId, { chatId: sessionId, changeId, decision, owner, seen, before }),
+          () => object.decideAdChange(workspaceId, { chatId: sessionId, changeId, decision, owner, userId, seen }),
           { ms: AD_CHANGE_CALL_MS, after: 'It may still be done: reload the list before you try again.' },
         );
         return { ...answer, change: parseConfirmedAdChange(answer.change), changeStatus: answer.changeStatus ?? null };
@@ -682,6 +708,27 @@ function cloudBackend(object: WorkspaceChatObject, workspaceId: string): AgentBa
         };
       }
     },
+    prepareAdChanges: async ({ sessionId, changes, userId, owner }) => {
+      let answer: Awaited<ReturnType<WorkspaceChatRpc['prepareAdChanges']>>;
+      try {
+        answer = await inTime(
+          'preparing the confirmed ad changes',
+          () => object.prepareAdChanges(workspaceId, { chatId: sessionId, userId, owner, changes }),
+          { ms: AD_CHANGE_CALL_MS, after: 'Nothing was sent. Try again in a minute.' },
+        );
+      } catch (error) {
+        // An object from before this call.
+        if (error instanceof Error && /does not implement/.test(error.message)) return null;
+        throw error;
+      }
+      if ('prepared' in answer) return parsePreparedAdChanges(answer.prepared);
+      const { status, body } = answer.refusal;
+      return { batchId: '', accepted: [], refused: changes.map(({ changeId }) => ({ changeId, status, body })) };
+    },
+    startAdChanges: async ({ batchId }) => {
+      await inTime('sending the confirmed ad changes', () => object.startAdChanges(workspaceId, batchId));
+    },
+    stopAdChanges: ({ confirms }) => inTime('stopping the ad changes', () => object.stopAdChanges(workspaceId, confirms)),
     decideStaged: async ({ sessionId, decision, userEmail, seen = null, isOwner }) => {
       if (decision === 'approve' && !seen) throw pageIsOld();
       const staged = taken(
@@ -721,7 +768,7 @@ function cloudBackend(object: WorkspaceChatObject, workspaceId: string): AgentBa
           throw new ApiError({
             code: ErrorCodes.INSUFFICIENT_PERMISSIONS,
             status: 403,
-            message: `These changes remove ${removals.length === 1 ? removals[0]!.path : `${removals.length} brain files`}. Only an owner of the workspace can publish that. Ask an owner to publish them in this chat`,
+            message: `These changes remove ${removals.length === 1 ? removals[0]!.path : `${removals.length} brain files`}. Only the owner of the workspace can publish that. Ask the owner to publish them in this chat`,
           });
         if (compared?.conflict) throw changedMeanwhile(compared.conflict);
         const change = chatStagedChange(
@@ -793,20 +840,6 @@ export function agentBackend(): AgentBackend {
   if (!workspaceId)
     throw new ApiError({ code: ErrorCodes.INSUFFICIENT_PERMISSIONS, status: 403, message: 'This request has no workspace' });
   return cloudBackend(cloudObjects(workspaceId), workspaceId);
-}
-
-/** Today's agent time of the request's workspace. Of a hosted Madison only: a self-hosted one has no such limit. */
-export async function readAgentTime(): Promise<AgentTime> {
-  const workspaceId = currentWorkspaceId();
-  if (!cloudObjects || !workspaceId)
-    throw new ApiError({
-      code: ErrorCodes.TEMPORARILY_UNAVAILABLE,
-      status: 503,
-      message: 'The agent time is not available in this Madison',
-    });
-  const object = cloudObjects(workspaceId);
-  const { usedSeconds, totalSeconds, resetsAt } = taken(await inTime("reading today's agent time", () => object.agentTime(workspaceId)));
-  return { usedSeconds, totalSeconds, resetsAt };
 }
 
 /** A page with the keys does not wait longer than this for the sign beside them. */

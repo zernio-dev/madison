@@ -4,7 +4,7 @@ import { sql } from 'drizzle-orm';
 import { drizzle } from 'drizzle-orm/pglite';
 import { migrate } from 'drizzle-orm/pglite/migrator';
 import type { ZodType } from 'zod';
-import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
 // The rule that Madison makes no more, with the real statements on the real migrations and a Zernio that keeps what it gets.
 
@@ -23,7 +23,8 @@ import { claimCheckSave, endCheckSave, readCheckSave } from '@madison/core/madis
 import { checkOf, madisonRules } from '@madison/core/madison/rules/definitions';
 import { readRemovedRules } from '@madison/core/madison/repositories/removed-rules.repository';
 import { readOwnRuleIds } from '@madison/core/madison/services/read-own-rules';
-import { markOf, noteOwnAlerts } from '@madison/core/madison/services/update-own-alerts';
+import { markOf } from '@madison/core/madison/rules/plan-rule-sync';
+import { noteOwnAlerts } from '@madison/core/madison/services/update-own-alerts';
 import { lateRulesMode, settleLateRules } from '@madison/core/madison/setup/spike-rule';
 import type { MadisonDb } from '@madison/core/madison/types';
 import { ZernioApiError } from '@madison/core/zernio-api/client';
@@ -104,12 +105,15 @@ async function withRules({ config = google, createdAt = LATE, made = 8 as number
 }
 const spike = () => zernio.rules.find(({ id }) => id === 'cpc-blowout')!;
 const hasOther = vi.fn(async (_checks: readonly string[]) => false);
-const run = (config = google, mode = 'take') => settleLateRules({ db, config, log, hasOther, setting: `${mode}:${config.customerId}` });
+const isElsewhere = vi.fn(async () => false);
+const run = (config = google, mode = 'take') =>
+  settleLateRules({ db, config, log, hasOther, isElsewhere, setting: `${mode}:${config.customerId}` });
 const removed = async () => [...(await readRemovedRules(db, google.workspaceId))].map(([id, { state }]) => [id, state]);
 
 beforeAll(async () => {
   await migrate(pg, { migrationsFolder: fileURLToPath(new URL('../../../../packages/core/drizzle', import.meta.url)) });
 }, 60_000);
+afterEach(() => vi.unstubAllEnvs());
 beforeEach(async () => {
   for (const table of ['madison_own_rules', 'madison_rules_setup', 'madison_state']) await pg.execute(sql.raw(`delete from ${table}`));
   Object.assign(zernio, { rules: [], calls: [], refuse: null, lost: false, onRead: null, made: 0 });
@@ -564,11 +568,39 @@ describe('a late rule that went away', () => {
     zernio.lost = true;
     await expect(run(google, 'put-back')).rejects.toThrow('did not confirm');
     zernio.lost = false;
+    zernio.rules.at(-1)!.createdAt = new Date().toISOString();
     await run(google, 'put-back');
     const { name } = madisonRules(google).find((one) => checkOf(one) === 'cpc-blowout')!.body;
     const same = zernio.rules.filter((rule) => rule.name === name);
     expect(same).toHaveLength(1);
     expect((await findOwnRuleIds(db, google))![same[0]!.id]).toBe('cpc-blowout');
+  });
+
+  it('is known again when an older version asked for it, got no answer and left no note; one that differs, or can be of another workspace, stays', async () => {
+    const isLeft = async () => {
+      await withRules();
+      await run();
+      zernio.lost = true;
+      await expect(run(google, 'put-back')).rejects.toThrow('did not confirm');
+      zernio.lost = false;
+      const values = { asked: `asked:${google.customerId}:cpc-blowout` };
+      await pg.execute(sql`update madison_state set pending_findings = pending_findings - ${values.asked}::text`);
+      return zernio.rules.at(-1)!;
+    };
+    const known = async () => (await findOwnRuleIds(db, google)) ?? {};
+    const rule = await isLeft();
+    vi.stubEnv('MADISON_MODE', 'cloud');
+    const { cooldownMinutes } = rule;
+    rule.cooldownMinutes = 5;
+    await run(google, 'put-back');
+    expect(await known()).not.toHaveProperty(rule.id);
+    rule.cooldownMinutes = cooldownMinutes;
+    isElsewhere.mockResolvedValueOnce(true);
+    await run(google, 'put-back');
+    expect(await known()).not.toHaveProperty(rule.id);
+    await run(google, 'put-back');
+    expect(await known()).toHaveProperty(rule.id, 'cpc-blowout');
+    expect(zernio.rules.filter(({ name }) => name === rule.name)).toHaveLength(1);
   });
 
   it('comes back too when its delete had no clear answer, and only when it is gone', async () => {

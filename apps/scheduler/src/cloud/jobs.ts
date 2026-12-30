@@ -7,7 +7,7 @@ import { readModelState } from '@madison/core/madison/setup/model-state';
 import { JOB_LIMIT, storedJobError } from '@madison/core/madison/stored-errors';
 import type { AgentJobKind, MadisonDb } from '@madison/core/madison/types';
 import type { JobModel, JobResultSchema, JobRunAnswer, WorkspaceJobRpc } from '@madison/core/madison/workspace-job-rpc';
-import { errorForLog, hasErrorId } from '@madison/errors';
+import { errorForLog, errorIdOf, hasErrorId } from '@madison/errors';
 import { checkJobConsistency, fitJobResult, forModel, JOB_KINDS } from '@madison/jobs';
 import type { JobHandOff, RunLogger } from '../run-scheduled';
 import type { WorkspaceLimiter } from './limits';
@@ -102,7 +102,7 @@ const HAND_OFF_AGAIN_MS = 5_000;
  * The run of the job in the sandbox. The Durable Object runs a job once (WorkspaceJobRpc): a second `runJob` of the same
  * job gets its stored answer, or `busy` while it runs, so a retry after a lost call or a step that ran out of time reads
  * the answer and never runs the agent again (no alert or staged change goes out twice). Its time limit is above the job's
- * own (15 minutes from the start of the CLI) plus the sandbox's start.
+ * own (25 minutes from the start of the CLI) plus the sandbox's start.
  */
 const AGENT_STEP: JobStepConfig = { retries: { limit: 2, delay: 60_000 }, timeout: '30 minutes' };
 
@@ -198,6 +198,7 @@ async function runJobSteps({
       runner: ports.runner,
       limiter: ports.limiter,
       waits,
+      logger: ports.logger,
       prompt: prepared.prompt,
       schema: forModel(kind.result),
     });
@@ -221,7 +222,7 @@ async function runJobSteps({
     }
   }
   if (answer.status !== 'done') {
-    // `busy` for 2 hours or more: the object runs a job for 15 minutes at most, so this is almost always another run's.
+    // `busy` for 2 hours or more: the object runs a job for 25 minutes at most, so this is almost always another run's.
     // The rare exception: on the last attempt the first call started this job and was lost, and the retry got its `busy`.
     if (answer.status === 'busy') return closed('not-accepted', `the workspace's sandbox stayed busy: ${answer.error}`);
     const told = answer.plain ? `${JOB_LIMIT}${answer.error}` : hasErrorId(answer.error) ? answer.error : null;
@@ -300,6 +301,7 @@ async function waitForCaps({
   name,
   checks,
   deadline = null,
+  allowed,
 }: {
   job: AgentJobParams;
   step: JobWorkflowStep;
@@ -309,9 +311,15 @@ async function waitForCaps({
   /** Counts the checks of this name over the calls, so each step name is used once. */
   checks: { n: number };
   deadline?: number | null;
+  /** Called in the step that let the job through, so a Workflow that the platform runs again does not call it twice. */
+  allowed?: () => void;
 }): Promise<string | null> {
   for (;;) {
-    const refusal = await step.do(`${name} ${checks.n++}`, () => askCaps(job, limiter));
+    const refusal = await step.do(`${name} ${checks.n++}`, async () => {
+      const refused = await askCaps(job, limiter);
+      if (!refused) allowed?.();
+      return refused;
+    });
     if (!refusal) return (waits.allowed(), null);
     if (deadline !== null && (!refusal.retryAt || Date.parse(refusal.retryAt) > deadline)) return refusal.reason;
     const end = await waits.wait(refusal);
@@ -337,6 +345,7 @@ async function runInSandbox({
   runner,
   limiter,
   waits,
+  logger,
   prompt,
   schema,
   again,
@@ -347,6 +356,7 @@ async function runInSandbox({
   runner: WorkspaceJobRpc;
   limiter: Pick<WorkspaceLimiter, 'check'>;
   waits: CapWaits;
+  logger: JobPorts['logger'];
   prompt: string;
   schema: JobResultSchema;
   again?: { model: JobModel; until: number; wanted: () => Promise<boolean> };
@@ -356,7 +366,10 @@ async function runInSandbox({
   let deadline: number | null = again?.until ?? null;
   const busyWait = busyWaitMs(job.jobId);
   for (let attempt = 0; ; attempt++) {
-    const caps = await waitForCaps({ job, step, limiter, waits, name: `check the caps before run${names}`, checks, deadline });
+    // From here the time of the run counts, without the waits before it: the last such line of a job is its real start.
+    const allowed = () => logger.info('Agent job runs now', { jobId: job.jobId, kind: job.kind, workspaceId: job.workspaceId });
+    const name = `check the caps before run${names}`;
+    const caps = await waitForCaps({ job, step, limiter, waits, name, checks, deadline, allowed });
     if (caps) return { capsRefused: caps, sent: attempt > 0 };
     // The wait for the place can be long: the job is looked at again just before each start.
     if (again && !(await step.do(`look at the job before run again ${attempt}`, again.wanted)))
@@ -411,6 +424,7 @@ async function runOnceMore({
       runner: ports.runner,
       limiter: ports.limiter,
       waits,
+      logger: ports.logger,
       prompt: prepared.prompt,
       schema,
       again: { model, until: at + SECOND_RUN_WITHIN_MS, wanted: () => ports.mayRunAgain(job, model) },
@@ -494,6 +508,8 @@ export function agentJobOf({
   return { ...base, status: 'succeeded', result: record, error: null };
 }
 
+const LOGGED_BY_THE_WORKSPACE = 'what went wrong is in the other line with this id';
+
 /**
  * The `close` of a job's Workflow. `not-accepted` changes only a row still `requested`. `failed` changes only a row
  * still open, in one transaction, so a result that was already stored is never written over.
@@ -504,7 +520,15 @@ export function closeJobRow(
 ): (job: AgentJobParams, close: JobClose) => Promise<void> {
   return ({ workspaceId, jobId, kind }, { status, error: raw }) => {
     let stored: string | null = null;
-    const storeError = () => (stored ??= storedJobError({ where: `job ${jobId} (${kind}) of workspace ${workspaceId}`, error: raw, log }));
+    const storeError = () => {
+      if (stored !== null) return stored;
+      const where = `job ${jobId} (${kind}) of workspace ${workspaceId}`;
+      // The workspace Worker logged what happened, and does not know the job: this line has its id and the job.
+      const id = errorIdOf(raw);
+      if (id) log(`error ${id} ${where}: ${LOGGED_BY_THE_WORKSPACE}`);
+      stored = storedJobError({ where, error: raw, log });
+      return stored;
+    };
     return withDb(workspaceId, async (db) => {
       const error = storeError();
       const now = new Date();

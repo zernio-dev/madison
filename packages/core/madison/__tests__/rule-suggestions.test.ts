@@ -36,7 +36,7 @@ import { STARTER_RULES, type StarterRule } from '../user-rules/starter-rules';
 
 const [google] = madisonAccounts();
 const meta = madisonAccounts().find(({ platform }) => platform === 'meta')!;
-const caller = { workspaceId: google.workspaceId, email: 'person@example.com', isOwner: async () => true };
+const caller = { workspaceId: google.workspaceId, email: 'person@example.com', isOwner: async () => true, mayApprove: async () => true };
 const REQUEST_ID = '5f0c6a52-3a2e-4d0b-9d0c-0d8b4f1f2a10';
 const OWN = 'b'.repeat(24);
 

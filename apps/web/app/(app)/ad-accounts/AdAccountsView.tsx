@@ -62,7 +62,7 @@ function ZernioProblem({
   if (!canChange)
     return (
       <NoticeBar tone="warning" title={text}>
-        An owner of the workspace can change that.
+        The owner of the workspace can change that.
       </NoticeBar>
     );
   return (
@@ -135,7 +135,7 @@ export function AdAccountsView({ canChange }: { canChange: boolean }) {
       ) : null}
       {connected.length === 0 && zernio === 'connected' ? (
         <p className="text-sm text-foreground">
-          {canChange ? 'No ad account is connected yet.' : 'No ad account is connected yet. An owner of the workspace connects them.'}
+          {canChange ? 'No ad account is connected yet.' : 'No ad account is connected yet. The owner of the workspace connects them.'}
         </p>
       ) : null}
       {connected.length + others.length > 0 ? (

@@ -62,6 +62,11 @@ CREATE TABLE IF NOT EXISTS jobs (
   callback_done INTEGER NOT NULL DEFAULT 0,
   callback_app TEXT
 );
+CREATE TABLE IF NOT EXISTS ad_change_batches (
+  id TEXT PRIMARY KEY,
+  at INTEGER NOT NULL,
+  record TEXT NOT NULL
+);
 `
 
 type Row = Record<string, any>
@@ -405,6 +410,26 @@ export class Store {
     return row ? toEvent(row) : null
   }
 
+  /** Whether a person wrote the first message of the chat; false for a chat with no message. */
+  startedByPerson(sessionId: string): boolean {
+    const row = this.db
+      .prepare(
+        `SELECT json_extract(payload, '$.fromApp') AS app FROM events WHERE session_id = ? AND type = 'user.message' ORDER BY seq LIMIT 1`,
+      )
+      .get(sessionId)
+    return row !== undefined && row.app === null
+  }
+
+  /** Whether any message of the chat came from an app (app-chats.ts). */
+  hasMessageFromApp(sessionId: string): boolean {
+    const row = this.db
+      .prepare(
+        `SELECT 1 FROM events WHERE session_id = ? AND type = 'user.message' AND json_extract(payload, '$.fromApp') IS NOT NULL LIMIT 1`,
+      )
+      .get(sessionId)
+    return row !== undefined
+  }
+
   /**
    * The words that the chat's turn follows, as `personOfTurn` of the hosted version has them: the last message or, later than that, an
    * answer to a question, what to change in a plan, or why a call was denied. An Allow, an approved plan and a Deny with no words do
@@ -692,5 +717,24 @@ export class Store {
 
   markJobCallbackDone(id: string): void {
     this.db.prepare('UPDATE jobs SET callback_done = 1 WHERE id = ?').run(id)
+  }
+
+  // ---- the ad changes that a person confirmed with one click (ad-change-batches.ts)
+
+  adBatches(since: number): string[] {
+    return this.db
+      .prepare('SELECT record FROM ad_change_batches WHERE at >= ? ORDER BY at, rowid')
+      .all(since)
+      .map((r) => r.record as string)
+  }
+
+  keepAdBatch({ id, at, record }: { id: string; at: number; record: string }): void {
+    this.db
+      .prepare('INSERT INTO ad_change_batches (id, at, record) VALUES (?, ?, ?) ON CONFLICT (id) DO UPDATE SET record = excluded.record')
+      .run(id, at, record)
+  }
+
+  dropAdBatches(before: number): void {
+    this.db.prepare('DELETE FROM ad_change_batches WHERE at < ?').run(before)
   }
 }

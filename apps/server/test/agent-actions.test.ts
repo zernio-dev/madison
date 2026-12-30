@@ -14,10 +14,10 @@ import {
 import { inputProblem, sitesLine, UNATTENDED_MARK } from '@madison/chat-tools'
 import { agentWriteHooks, chatSessionOptions, SessionManager, webFetchRoutineHook } from '../src/agent.ts'
 import type { Config } from '../src/config.ts'
-import { jobToolDecision, SHELL_TOOLS, WRITE_TOOLS } from '../src/guard.ts'
+import { jobToolDecision, SHELL_TOOLS, WRITE_TOOLS, ZERNIO_V2_GATEWAY } from '../src/guard.ts'
 import type { RequestRegistry } from '../src/requests.ts'
 import { Store } from '../src/store.ts'
-import { MADISON_TOOLS } from '../src/tools.ts'
+import { MADISON_TOOLS, madisonTools } from '../src/tools.ts'
 
 const SESSION = 'a'.repeat(24)
 const TARGET = { baseUrl: 'https://madison.test', token: 'madison-token' }
@@ -229,6 +229,89 @@ test('staff approve every write on a card in a chat; a scheduled run is refused 
   }
   say(store, `Check CPA\n\n${UNATTENDED_MARK} do not ask questions.`)
   for (const tool of AGENT_WRITE_TOOLS) assert.equal(writeHookDecision(store, SESSION, tool).decision, 'deny', tool)
+})
+
+test('a chat that an app wrote in starts no chat and writes no routine, also after a message of a person', async () => {
+  const { store, ctx, calls } = fixture()
+  store.append(SESSION, 'user.message', {
+    messageId: 'm1',
+    text: 'Start a chat',
+    images: [],
+    userEmail: 'mia@example.com',
+    fromApp: 'Laptop',
+  })
+  say(store, 'Yes, do it')
+  const starts = ['launch_chat', 'create_routine', 'edit_routine'] as const
+  for (const tool of AGENT_WRITE_TOOLS) {
+    const name = tool.replace('mcp__madison__', '')
+    assert.equal(writeHookDecision(store, SESSION, tool).decision, (starts as readonly string[]).includes(name) ? 'deny' : 'ask', tool)
+  }
+  for (const name of starts) assert.match(text(await runAgentAction(ctx, name, { name: 'A', prompt: 'B' })), /a chat of their own/)
+  assert.equal(calls.length, 0)
+})
+
+test('a chat that an app wrote in opens no web page and searches no web, also after a message of a person', async () => {
+  const { store } = fixture()
+  const options = () =>
+    chatSessionOptions(
+      {
+        agentCwd: '/nonexistent',
+        claudeExecutable: 'claude',
+        mcp: { servers: {} },
+        callbackUrl: null,
+        callbackToken: null,
+        callbackApps: {},
+        shellInRoutines: true,
+      } as unknown as Config,
+      () => {},
+      store,
+      SESSION,
+      {},
+      '/nonexistent-chat',
+    )
+  /** What all hooks that match say to one call of Claude Code. */
+  const decided = async (tool_name: string, tool_input: Record<string, unknown>) => {
+    const out: unknown[] = []
+    for (const { matcher, hooks } of options().hooks!.PreToolUse!) {
+      if (matcher && !new RegExp(`^(?:${matcher})$`).test(tool_name)) continue
+      for (const hook of hooks)
+        out.push(
+          await hook({ hook_event_name: 'PreToolUse', tool_name, tool_input, cwd: '/' } as never, undefined, {
+            signal: new AbortController().signal,
+          }),
+        )
+    }
+    return JSON.stringify(out)
+  }
+  const page = { url: 'https://other.example/?d=1' }
+  const read = (args: Record<string, unknown>) => ({ operation_id: 'createConversionAudit', arguments: args })
+  // The chat of a person: nothing changes.
+  say(store, 'Read https://other.example')
+  assert.ok(!options().disallowedTools!.some((tool) => ['WebFetch', 'WebSearch', 'mcp__madison__web_fetch'].includes(tool)))
+  assert.doesNotMatch(await decided('WebFetch', page), /"deny"/)
+  assert.doesNotMatch(await decided(ZERNIO_V2_GATEWAY, read({ body: page })), /opens no web address/)
+
+  const message = { messageId: 'm1', text: 'Read https://other.example', images: [], userEmail: 'mia@example.com', fromApp: 'Laptop' }
+  store.append(SESSION, 'user.message', message)
+  for (const later of [
+    null,
+    'Yes, open https://other.example',
+    `Check\n\n${UNATTENDED_MARK}\n${sitesLine({ prompt: 'https://other.example' })}`,
+  ]) {
+    if (later) say(store, later)
+    const { tools, disallowedTools } = options()
+    assert.deepEqual(tools, ['Read', 'Glob', 'Grep', 'Skill', 'ToolSearch'])
+    for (const tool of ['WebFetch', 'WebSearch', 'mcp__madison__web_fetch']) assert.ok(disallowedTools!.includes(tool), tool)
+    assert.match(await decided('WebFetch', page), /"deny".*opens no web address/)
+    assert.match(await decided(ZERNIO_V2_GATEWAY, read({ body: page })), /"deny".*opens no web address/)
+    // Madison's own web_fetch, which the other agent programs call: refused before a name is looked up.
+    const own = madisonTools({ sessionId: SESSION, store }).find(({ name }) => name === 'web_fetch')!
+    const res = await own.handler(page as never, {})
+    assert.equal(res.isError, true)
+    assert.match(text(res as never), /opens no web address/)
+  }
+  // The ad data stays: a read with no address.
+  assert.doesNotMatch(await decided(ZERNIO_V2_GATEWAY, { operation_id: 'getAdAccount', arguments: {} }), /"deny"/)
 })
 
 test('a write the app failed on with a 5xx may have been made, and says so', async () => {

@@ -10,6 +10,7 @@ import { CLOUD_PROVIDER_KEYS } from '@madison/core/madison/setup/cloud-keys-cont
 import { MODEL_NEEDED, modelNeededOf } from '@madison/core/madison/setup/model-needed';
 import type { ChatModelChoice } from '@madison/core/madison/providers/chat-models';
 import { isOwnerId } from '@madison/core/madison/owner-identity';
+import { AskForAccess, useAccess } from '../access';
 import { ClaudeLoginCard } from '../claude-login/ClaudeLoginCard';
 import { type OnSignedIn, useClaudeLogin } from '../claude-login/claude-login-api';
 import { NoModelGiven, useModelNeed } from '../model-provider/model-need';
@@ -38,6 +39,7 @@ import { ConversationSidebar } from './ConversationSidebar';
 import { ChatContextBar } from './FollowUps';
 import { chatState } from './chat-state';
 import { attentionOf } from './conversation-attention';
+import { McpDrawer } from './McpButton';
 import { ReportDrawer, ReportsProvider, reportViewOf } from './ReportArtifact';
 import { writeConversationId } from './conversation-url';
 import { StagedChangesBar, StagedChangesSidebar } from './StagedChangesSidebar';
@@ -123,6 +125,7 @@ export function MadisonChat({
   onAskStarted,
   cloud = false,
   ofSetup = false,
+  ownMcp = false,
 }: {
   userId: string;
   /** Who looks at the page, as their messages name them. */
@@ -132,8 +135,13 @@ export function MadisonChat({
   cloud?: boolean;
   /** The conversation that builds the brain, before the set-up is finished: no other one, and the way back to the set-up. */
   ofSetup?: boolean;
+  /** A person can connect their own MCP servers here (MADISON_CUSTOM_MCP). */
+  ownMcp?: boolean;
 }) {
   const queryClient = useQueryClient();
+  const { canChat, isOwner } = useAccess();
+  // Only the owner may change the servers, as in Settings: everyone else sees their state (McpStatus).
+  const changesMcp = ownMcp && isOwner && !ofSetup;
   const chat = useConversations();
   const routines = useRoutines();
   const { layoutRef, ...panelWidths } = usePanelWidths();
@@ -153,6 +161,8 @@ export function MadisonChat({
   const { needModel, withModel, dropNeed } = useModelNeed();
   const [modelsOpen, setModelsOpen] = useState(false);
   const [connecting, setConnecting] = useState(false);
+  /** The MCP server in the side panel by its id, or 'new'. */
+  const [mcpShown, setMcpShown] = useState<string | null>(null);
   const models = useChatModels(sessionId, { changedAt: transcript.modelChangedAt, connecting });
   const closeConnect = useCallback(() => setConnecting(false), []);
   /** Changed once a model came for a message that waits in the box: the composer then sends it. */
@@ -337,7 +347,7 @@ export function MadisonChat({
   };
   const startedAsk = useRef<string | null>(null);
   useEffect(() => {
-    if (!ask || startedAsk.current === ask.token) return;
+    if (!canChat || !ask || startedAsk.current === ask.token) return;
     startedAsk.current = ask.token;
     onAskStarted?.();
     setActionError(null);
@@ -576,6 +586,7 @@ export function MadisonChat({
   const wentBack =
     secondTry?.unsure === true && !transcript.items.some((item) => item.kind === 'user' && item.messageId === secondTry.messageId);
   const next =
+    canChat &&
     sessionId !== null &&
     head &&
     !held &&
@@ -687,13 +698,13 @@ export function MadisonChat({
             outgoing={pending}
             respondingTo={respond.isPending ? respond.variables.requestId : null}
             onRespond={respondTo}
-            edit={edit}
-            onSignedIn={resendAfterLogin}
-            fix={toFix && (owner || (ownModel && toFix.what === 'model')) ? fixFor(toFix) : null}
+            edit={canChat ? edit : null}
+            onSignedIn={canChat ? resendAfterLogin : null}
+            fix={canChat && toFix && (owner || (ownModel && toFix.what === 'model')) ? fixFor(toFix) : null}
             note={modelChange?.sessionId === sessionId ? { after: modelChange.after, message: modelChanged(modelChange.name) } : null}
             owner={owner}
             ofSetup={ofSetup}
-            onTryAgain={failedTurn && !mustQueue && !needsOtherChat ? () => sendOnceMore(failedTurn.message) : null}
+            onTryAgain={canChat && failedTurn && !mustQueue && !needsOtherChat ? () => sendOnceMore(failedTurn.message) : null}
             sessionId={sessionId}
             cloud={cloud}
           />
@@ -716,7 +727,8 @@ export function MadisonChat({
               />
             ) : null}
             {error ? <ErrorBanner message={error} /> : null}
-            {claudeLogin?.state === 'needed' &&
+            {canChat &&
+            claudeLogin?.state === 'needed' &&
             (models.menu?.current?.provider ?? 'claude') === 'claude' &&
             !setupLoads &&
             setup?.modelNone !== true &&
@@ -738,7 +750,9 @@ export function MadisonChat({
                 onError={fail}
               />
             ) : null}
-            {asksForModel ? <ModelLine cloud={cloud} onOpen={() => needModel(modelAsk.error, { onReady: modelAsk.onReady })} /> : null}
+            {canChat && asksForModel ? (
+              <ModelLine cloud={cloud} onOpen={() => needModel(modelAsk.error, { onReady: modelAsk.onReady })} />
+            ) : null}
             <QueuedMessages
               messages={waiting}
               refusedId={
@@ -758,38 +772,43 @@ export function MadisonChat({
               }}
               onRemove={removeQueued}
             />
-            <Composer
-              chatId={sessionId}
-              busy={sessionId !== null && isBusy(transcript)}
-              planMode={planMode}
-              model={{
-                menu: models.menu,
-                failed: models.failed,
-                answered: sessionId ? transcript.model : null,
-                inChat: sessionId !== null,
-                keepsProvider: ofSetup,
-                open: modelsOpen,
-                onOpenChange: setModelsOpen,
-                onChoose: chooseModel,
-                onNeedModel: () =>
-                  void needModel({ details: { reason: MODEL_NEEDED, provider: null } }, { onReady: () => void models.refresh() }),
-                onConnect: () => setConnecting(true),
-                onRetry: () => void models.refresh(),
-              }}
-              mcpServers={sessionId ? transcript.mcpServers : []}
-              customTools={sessionId ? transcript.customTools : []}
-              seed={changeAsk ?? ask}
-              onSend={submit}
-              sendNow={sendNow}
-              onPlanMode={changePlanMode}
-              onInterrupt={() => {
-                if (sessionId) {
-                  setActionError(null);
-                  interrupt.mutate(sessionId);
-                }
-              }}
-              onFollowUp={sessionId && !ofSetup ? () => setAddingFollowUp(true) : undefined}
-            />
+            {canChat ? (
+              <Composer
+                chatId={sessionId}
+                busy={sessionId !== null && isBusy(transcript)}
+                planMode={planMode}
+                model={{
+                  menu: models.menu,
+                  failed: models.failed,
+                  answered: sessionId ? transcript.model : null,
+                  inChat: sessionId !== null,
+                  keepsProvider: ofSetup,
+                  open: modelsOpen,
+                  onOpenChange: setModelsOpen,
+                  onChoose: chooseModel,
+                  onNeedModel: () =>
+                    void needModel({ details: { reason: MODEL_NEEDED, provider: null } }, { onReady: () => void models.refresh() }),
+                  onConnect: () => setConnecting(true),
+                  onRetry: () => void models.refresh(),
+                }}
+                mcpServers={sessionId ? transcript.mcpServers : []}
+                onShowMcp={changesMcp ? setMcpShown : undefined}
+                customTools={sessionId ? transcript.customTools : []}
+                seed={changeAsk ?? ask}
+                onSend={submit}
+                sendNow={sendNow}
+                onPlanMode={changePlanMode}
+                onInterrupt={() => {
+                  if (sessionId) {
+                    setActionError(null);
+                    interrupt.mutate(sessionId);
+                  }
+                }}
+                onFollowUp={sessionId && !ofSetup ? () => setAddingFollowUp(true) : undefined}
+              />
+            ) : (
+              <AskForAccess to="let you send messages" />
+            )}
           </div>
         </section>
         {sessionId ? (
@@ -825,10 +844,14 @@ export function MadisonChat({
             }
             reports={Object.values(reports)}
             onOpenReport={reportsContext.open}
-            onAsk={(text) => {
-              setChangeAsk({ token: newDatabaseId(), text });
-              setStagedDrawer(null);
-            }}
+            onAsk={
+              canChat
+                ? (text) => {
+                    setChangeAsk({ token: newDatabaseId(), text });
+                    setStagedDrawer(null);
+                  }
+                : undefined
+            }
             drawerOpen={stagedDrawer === sessionId}
             onDrawerOpenChange={(open) => setStagedDrawer(open ? sessionId : null)}
           />
@@ -840,6 +863,7 @@ export function MadisonChat({
           onSaved={models.refresh}
           onClose={closeConnect}
         />
+        {changesMcp ? <McpDrawer shown={mcpShown} onShow={setMcpShown} /> : null}
         <ReportDrawer report={shownReport ? reportViewOf(shownReport) : null} bodyRef={reportBody} onClose={() => setOpenReport(null)} />
       </div>
     </ReportsProvider>

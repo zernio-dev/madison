@@ -1,4 +1,3 @@
-import { createHash } from 'node:crypto';
 import { z } from 'zod';
 
 import type { ZernioApi } from '../../zernio-api/client';
@@ -7,7 +6,7 @@ import { logger } from '../../logger';
 import { noteMadeAlerts } from '../repositories/check-save.repository';
 import { findOwnRuleIds, type RuleIds } from '../repositories/own-rules.repository';
 import { checkOf, madisonRules } from '../rules/definitions';
-import { canonical, comparable, planRuleSync, type RuleSyncStep, sameJson, type StoredRule } from '../rules/plan-rule-sync';
+import { comparable, markOf, planRuleSync, type RuleSyncStep, sameJson, type StoredRule } from '../rules/plan-rule-sync';
 import type { MadisonDb } from '../types';
 import { readStoredRules, splitRefused } from './sync-rules';
 
@@ -40,13 +39,6 @@ export interface AlertPlan {
   /** The change is of what an alert looks for, not only of its time: Zernio then closes its open alerts. */
   closes: boolean;
 }
-
-/** One version of a rule, its name included, in a few characters. */
-export const markOf = (rule: Body): string =>
-  createHash('sha256')
-    .update(JSON.stringify(canonical({ ...comparable(rule), name: rule.name })))
-    .digest('hex')
-    .slice(0, 20);
 
 /** `value` without the amounts of its spend conditions: two rules that are equal then differ in their money limits only. */
 function withoutAmounts(value: unknown): unknown {

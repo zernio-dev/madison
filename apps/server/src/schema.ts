@@ -4,7 +4,6 @@ import { MAX_IMAGES_PER_MESSAGE } from './chat-images.ts'
 import { MAX_IMAGE_BASE64_CHARS } from './images.ts'
 import { invalid } from './types.ts'
 import type { OpenConfirm } from './ad-change-results.ts'
-import type { EarlierConfirm } from './ad-changes.ts'
 
 export { fitJobResult, forModel, JOB_KINDS, type JobKind } from '@madison/jobs'
 
@@ -89,6 +88,8 @@ export type MessageBody = {
   filesNote?: string
   /** What the web app tells the agent with this message. The person does not see it. */
   note?: string
+  /** The name of the app that sent the message with a key of this person (app-chats.ts). An older service refuses the field, on purpose. */
+  fromApp?: string
   userEmail: string
 }
 
@@ -131,6 +132,7 @@ export const parseMessage = compile<MessageBody>({
     },
     filesNote: { type: 'string', minLength: 1, maxLength: 60_000 },
     note: { type: 'string', minLength: 1, maxLength: 10_000 },
+    fromApp: { type: 'string', pattern: '^[^\\u0000-\\u001f\\u007f]{1,60}$' },
     userEmail: EMAIL,
   },
 })
@@ -182,17 +184,14 @@ export const parseStagedDecision = compile<{ decision: 'approve' | 'reject'; use
 })
 
 const JOB_ID = { type: 'string', maxLength: 100, nullable: true } as const
-const CONFIRMS_MAX = 50
+/** As many changes as a person can confirm with one click. */
+const CONFIRMS_MAX = 500
 
-/**
- * POST /ad-changes/:changeId. `seen`: the `version` of the change that the person saw, for an approve. `before`: the confirms that the web app
- * has as not ended, with the ad account and the time of each one.
- */
+/** POST /ad-changes/:changeId. `seen`: the `version` of the change that the person saw, for an approve. */
 export const parseAdChangeDecision = compile<{
   decision: 'approve' | 'reject'
   userEmail?: string
   seen?: string
-  before?: EarlierConfirm[]
 }>({
   type: 'object',
   required: ['decision'],
@@ -201,21 +200,35 @@ export const parseAdChangeDecision = compile<{
     decision: { enum: ['approve', 'reject'] },
     userEmail: EMAIL,
     seen: { type: 'string', maxLength: 100 },
-    before: {
-      type: 'array',
-      maxItems: CONFIRMS_MAX,
-      items: {
-        type: 'object',
-        required: ['changeId', 'adAccountId', 'at'],
-        additionalProperties: false,
-        properties: { changeId: ID, jobId: JOB_ID, adAccountId: { type: 'string', maxLength: 300 }, at: { type: 'number' } },
-      },
-    },
   },
 })
 
-/** POST /ad-change-results: the confirms that had not ended, with the job of each one when it is known. */
-export const parseAdChangeResults = compile<{ confirms: OpenConfirm[] }>({
+/** POST /ad-change-batches: the changes that a person confirmed with one click, in the order to send them, each with the `version` that they saw. */
+export const parseAdChangeBatch = compile<{ changes: { changeId: string; seen: string }[]; userEmail?: string }>({
+  type: 'object',
+  required: ['changes'],
+  additionalProperties: false,
+  properties: {
+    changes: {
+      type: 'array',
+      minItems: 1,
+      maxItems: CONFIRMS_MAX,
+      items: {
+        type: 'object',
+        required: ['changeId', 'seen'],
+        additionalProperties: false,
+        properties: { changeId: ID, seen: { type: 'string', maxLength: 100 } },
+      },
+    },
+    userEmail: EMAIL,
+  },
+})
+
+/**
+ * POST /ad-change-results and /ad-change-batches/stop: the confirms that had not ended, with the job of each one when it is known, and the batch
+ * of one that was confirmed with others.
+ */
+export const parseAdChangeResults = compile<{ confirms: (OpenConfirm & { batchId?: string | null })[] }>({
   type: 'object',
   required: ['confirms'],
   additionalProperties: false,
@@ -227,7 +240,7 @@ export const parseAdChangeResults = compile<{ confirms: OpenConfirm[] }>({
         type: 'object',
         required: ['changeId'],
         additionalProperties: false,
-        properties: { changeId: ID, jobId: JOB_ID },
+        properties: { changeId: ID, jobId: JOB_ID, batchId: { type: 'string', maxLength: 100, nullable: true } },
       },
     },
   },

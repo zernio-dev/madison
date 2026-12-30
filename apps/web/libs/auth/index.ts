@@ -11,6 +11,7 @@ import { isWorkspaceDeleted } from '@madison/core/db/workspace-deleted';
 import { takesZernioLogin } from '@madison/core/madison/zernio-login/install-switch';
 import { zernioApiKey } from '@madison/core/zernio-api';
 import { activeWorkspaceId } from '@madison/core/madison/active-workspace';
+import { endAppKeys } from '@madison/core/madison/app-keys/app-keys';
 import { withMadisonRequest } from '@madison/core/madison/workspaces';
 
 import { joinAddress, loginAddress, setupAddress } from '@/libs/addresses';
@@ -251,7 +252,8 @@ export async function openSessionLook(requestHeaders: Headers): Promise<(() => P
 
 /**
  * Signs every other browser out: deletes every session but the one of this request. Called after the key that signs people in
- * is replaced, so a session that was made with the old key does not outlive it. Without a session it ends them all.
+ * is replaced, so a session that was made with the old key does not outlive it. Without a session it ends them all. On a self-hosted
+ * Madison the keys of the apps end too: a page that the old key opened could have made one.
  */
 export async function endOtherSessions(): Promise<void> {
   const { auth, cloud } = getInstance();
@@ -266,6 +268,7 @@ export async function endOtherSessions(): Promise<void> {
     return;
   }
   await (session ? db.delete(madisonAuthSessions).where(ne(madisonAuthSessions.id, session.session.id)) : db.delete(madisonAuthSessions));
+  await endAppKeys(db);
 }
 
 /**

@@ -27,6 +27,10 @@ test('the CLIs use the self-hosted pins and fetch scripts', () => {
   }
 });
 
+test('Codex has its code mode host next to it, or it cannot run a tool', () => {
+  assert.match(dockerfile, /^COPY --from=codex \/codex\/codex \/codex\/codex-code-mode-host \/usr\/local\/bin\/$/m);
+});
+
 test('every file the Dockerfile copies from the context is let in by the root .dockerignore', () => {
   // Wrangler builds the image from the repository root with the root .dockerignore: an allow-list after `*`.
   const ignore = read('.dockerignore');

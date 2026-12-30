@@ -1,5 +1,5 @@
 -- Madison forgets who owns this install, and takes the next Zernio account that connects as the owner. A Madison that has an ad account or made a rule takes only an account of its own Zernio workspace.
--- scripts/new-owner runs it. It takes away the owner, their Zernio login and their stored Zernio key, and ends every session. The rest stays.
+-- scripts/new-owner runs it. It takes away the owner, their Zernio login and their stored Zernio key, and ends every session and every key of an app. The rest stays.
 BEGIN;
 -- Only a hosted Madison has this role (packages/core/db/roles.ts): its database has the logins of every customer.
 DO $$ BEGIN
@@ -26,4 +26,10 @@ INSERT INTO madison_secrets (workspace_id, name, sealed, last4, created_at, upda
   ON CONFLICT (workspace_id, name) DO UPDATE SET sealed = excluded.sealed, updated_at = now();
 DELETE FROM madison_secrets WHERE name IN ('zernio-owner', 'zernio-login', 'zernio-api-key');
 DELETE FROM madison_auth_sessions;
+-- The keys of the owner's apps too (packages/core/madison/app-keys). A database of an older Madison has no such table.
+DO $$ BEGIN
+  IF to_regclass('public.madison_app_keys') IS NOT NULL THEN
+    DELETE FROM madison_app_keys;
+  END IF;
+END $$;
 COMMIT;

@@ -280,6 +280,6 @@ export const ruleSubject = ({ level, filters }: Pick<RuleDraft, 'level' | 'filte
   `${levelLabel(level)}${filters.length ? ` with ${filters.map(filterText).join(' and ')}` : ''}`;
 
 /** For a member of a cloud workspace, in the form and next to a draft. */
-export const OWNER_CHANGES_ADS = 'Only an owner of the workspace can make a rule that changes ads.';
+export const OWNER_CHANGES_ADS = 'Only the owner of the workspace can make a rule that changes ads.';
 /** Under an open rule that changes ads, for the same person. */
-export const OWNERS_RULE = 'This rule can change ads. Only an owner of the workspace can edit it or turn it on.';
+export const OWNERS_RULE = 'This rule can change ads. Only the owner of the workspace can edit it or turn it on.';

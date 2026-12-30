@@ -34,12 +34,14 @@ function setup({
 }: { holding?: boolean; status?: LimitsRow<Caps>['status']; killSwitch?: boolean; gone?: boolean; at?: string } = {}) {
   const sql = fakeSql();
   const counters = new SqlCounterStore(sql);
-  const caps = readCaps({});
+  // Low caps, so that a test reaches them; the defaults are far above.
+  const caps = { ...readCaps({}), sandboxHoursPerDay: 2, jobRunsPerDay: 20 };
   /** Each database scope (with the staff login or not), and each kill switch read with its time. */
   const scopes: boolean[] = [];
   const switchReads: Date[] = [];
   let staffOpen = false;
   let clock = new Date(at);
+  const looks: Caps[] = [];
   const rpcs = new LimitRpcs<Caps>(
     {
       database: async (staff, run) => {
@@ -69,6 +71,7 @@ function setup({
       prune: (now) => counters.prune(now),
       clock: () => clock,
       holding: () => holding,
+      look: async (_workspaceId, own) => void looks.push(own),
     },
     new SweepGate(sql),
   );
@@ -77,7 +80,7 @@ function setup({
       sql.exec("SELECT amount FROM madison_limit_counters WHERE metric = 'sweeps' AND window_key = ?", hour).toArray()[0]?.amount ?? 0,
     );
   const fill = (metric: string, amount: number) => counters.add(WS, metric, amount, clock);
-  return { rpcs, scopes, switchReads, sweeps, fill, setClock: (next: string) => (clock = new Date(next)) };
+  return { rpcs, looks, scopes, switchReads, sweeps, fill, setClock: (next: string) => (clock = new Date(next)) };
 }
 
 test('the kill switch holds back the jobs until 00:00 UTC, read at the one time of the check', async () => {
@@ -135,4 +138,8 @@ test('a job may ask to run while only the runs that go now hold the rest of the 
   const jobs = setup({ holding: true });
   await jobs.fill('jobs', 20);
   assert.equal((await jobs.rpcs.checkJob(WS)).allowed, false);
+  assert.equal(jobs.looks[0]?.jobRunsPerDay, 20, 'a refusal is looked at, so staff hear of the cap');
+  const free = setup();
+  assert.deepEqual(await free.rpcs.checkJob(WS), { allowed: true });
+  assert.equal(free.looks.length, 0);
 });

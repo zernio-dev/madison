@@ -118,6 +118,7 @@ test("a v2 campaign edit reads as a v1 one: its type, the network ids, and Zerni
     platform: 'google',
     accountId: OTHER,
     adAccountId: '1234567890',
+    zernioAdAccountId: ACCOUNT,
     targetId: '111',
     targetName: 'Search',
     status: 'staged',
@@ -800,6 +801,13 @@ test('two confirms at the same moment: the second one compares after the first o
   const [first, second] = await Promise.all([client().decide(ID, 'approve', AT_40), client().decide(OTHER, 'approve', AT_40)])
   assert.deepEqual([first.status, second.status], [200, 409])
   assert.equal(calls.filter((call) => call.startsWith('POST')).length, 1)
+})
+
+test('what refuses a confirm right before it goes out is the answer, and nothing is sent', async () => {
+  const { client, calls } = zernio({ ...OBJECTS, [`GET /ads/changes/${ID}`]: { status: 200, body: budgetChange(40) } })
+  const refusal = { status: 403, body: { error: 'Not any more.' } }
+  assert.deepEqual(await client.decide(ID, 'approve', AT_40, async () => refusal), refusal)
+  assert.equal(calls.filter((call) => JSON.stringify(call).includes('/confirm')).length, 0)
 })
 
 test('a confirm that waits too long for another one is refused, and the next one goes on when that ends', async () => {

@@ -10,7 +10,12 @@ import { isCloudMode } from '@/libs/auth/cloud-staff';
  * keys (`requireSettingsChange`), and a delete of a rule. A read of the role that fails throws.
  */
 export async function ownsWorkspace(staff: StaffSession): Promise<boolean> {
-  if (!isCloudMode()) return true;
+  return !isCloudMode() || (await roleInWorkspace(staff)) === 'owner';
+}
+
+/** The role of this person in the workspace of the session; null on an install of one workspace, which has no roles. */
+export async function roleInWorkspace(staff: StaffSession): Promise<string | null> {
+  if (!isCloudMode()) return null;
   const workspaceId = staffWorkspaceId(staff);
-  return (await withWorkspace(workspaceId, (db) => roleOf(db as unknown as MembersDb, workspaceId, staff.userId))) === 'owner';
+  return (await withWorkspace(workspaceId, (db) => roleOf(db as unknown as MembersDb, workspaceId, staff.userId))) ?? 'viewer';
 }

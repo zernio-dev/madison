@@ -7,7 +7,7 @@ import { redactUrlSecrets } from './redact-url-secrets.ts';
 /** No 0, 1, I, L, O or U: the id is read aloud and typed. */
 const ID_LETTERS = '23456789ABCDEFGHJKMNPQRSTVWXYZ';
 const ID_LENGTH = 8;
-const ID_IN_TEXT = String.raw` \(Error ID: [${ID_LETTERS}]{${ID_LENGTH}}\)`;
+const ID_IN_TEXT = String.raw` \(Error ID: ([${ID_LETTERS}]{${ID_LENGTH}})\)`;
 const WITH_ID = new RegExp(`${ID_IN_TEXT}$`);
 const LOG_CHARS = 2_000;
 const LOG_FRAMES = 4;
@@ -22,6 +22,9 @@ function newErrorId(): string {
 
 /** True for a text that `reportError` made. A stored error with no id is one that an older Madison wrote, with raw text in it. */
 export const hasErrorId = (text: string): boolean => WITH_ID.test(text);
+
+/** The id of a text that `reportError` made. */
+export const errorIdOf = (text: string): string | null => WITH_ID.exec(text)?.[1] ?? null;
 
 /** A stored error as a page may show it: the text that `reportError` made, or `fallback` in place of an older, raw one. */
 export const storedErrorText = (stored: string, fallback: string): string => (hasErrorId(stored) ? stored : fallback);

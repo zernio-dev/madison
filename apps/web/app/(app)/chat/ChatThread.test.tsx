@@ -4,6 +4,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-libra
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ChatEvent } from '@madison/core/madison';
+import { messageRefusal, pausedText } from '@madison/errors/paused';
 import { applyEvent, emptyTranscript, openChatState } from './transcript';
 
 // The scroll container and the token renderer are not what these tests are about.
@@ -329,6 +330,17 @@ describe('ChatThread with a failed turn', () => {
       />,
     );
   const ended = (seq: number) => stored(seq, 'turn.completed', { status: 'error', result: 'RAW ERROR', durationMs: 10, costUsd: 0 });
+  it('a message that did not run in a paused workspace: the reason, and the way to support', () => {
+    const paused = messageRefusal(pausedText(new Date('2026-12-22T00:00:00.000Z')));
+    showEvents([
+      stored(1, 'user.message', { messageId: 'u1', text: 'Check spend', images: [], userEmail: 'staff@example.com' }),
+      stored(2, 'error', { code: 'cloud_notice', message: paused }),
+      stored(3, 'turn.completed', { status: 'error', result: null, durationMs: 10, costUsd: 0 }),
+    ]);
+    screen.getByText(/^Your message did not run\. Madison is paused/);
+    expect(screen.getByRole('link', { name: 'Contact support' }).getAttribute('href')).toBe('https://zernio.com/support');
+  });
+
   it('says once what happened: the end of the turn adds no second line', () => {
     showEvents([
       stored(1, 'error', { code: 'cloud_notice', message: 'Madison has no OpenAI API key yet. The owner can add it in Settings.' }),
@@ -355,9 +367,9 @@ describe('ChatThread with a failed turn', () => {
     expect(said({ owner: true, cloud: true, fix })).toBe('FailedAnthropic refused your key. Change it.Change key');
   });
   it('shows a plain line of Madison as information, in the time of the reader, and no alert', () => {
-    const line = 'About 30 minutes of agent time are left today for this workspace. It starts again at 2027-01-01 00:00 UTC.';
+    const line = 'Madison works in another chat now. It starts again at 2027-01-01 00:00 UTC.';
     showEvents([stored(1, 'error', { code: 'cloud_notice', message: line, info: true }), ended(2)]);
-    const shown = screen.getByText(/^About 30 minutes of agent time are left today for this workspace\. It starts again/);
+    const shown = screen.getByText(/^Madison works in another chat now\. It starts again/);
     expect(shown.textContent).not.toContain('UTC');
     expect(shown.closest('[role="alert"]')).toBeNull();
     // It is not the reason of a turn that failed.

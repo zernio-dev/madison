@@ -10,13 +10,13 @@ import {
 } from '@madison/core/madison';
 
 import { NO_STORE, readJsonBody, withApiErrors, zodToApiError } from '@/libs/api/route';
-import { requireStaffApi } from '@/libs/auth';
+import { requireRight } from '@/libs/auth/member-level';
 import { requirePurge } from '@/libs/chat/may-purge';
 import { type IdSegment, parseRoutineId, routineNotFound } from '@/libs/chat/params';
 
 /** `{ enabled }` alone pauses or resumes the routine; anything else is the whole routine as the dialog saves it. */
 export const PATCH = withApiErrors('chat/routine/update', async (req: NextRequest, segment: IdSegment) => {
-  const staff = await requireStaffApi();
+  const staff = await requireRight('chat');
   const routineId = await parseRoutineId(segment);
   const input = await readJsonBody(req);
   const { workspaceId } = staff;
@@ -38,7 +38,7 @@ export const PATCH = withApiErrors('chat/routine/update', async (req: NextReques
  * ran, or an owner (403).
  */
 export const DELETE = withApiErrors('chat/routine/delete', async (req: NextRequest, segment: IdSegment) => {
-  const staff = await requireStaffApi();
+  const staff = await requireRight('chat');
   const routineId = await parseRoutineId(segment);
   const permanent = req.nextUrl.searchParams.get('permanent') === 'true';
   const done = permanent

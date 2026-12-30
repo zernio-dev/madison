@@ -58,10 +58,11 @@ echo 'Reading the data…'
 agent_image_command DAC_READ_SEARCH --name "$reader" --volumes-from "$agent:ro" -- \
   /usr/bin/tini -- python3 -I -c "$(cat scripts/backup_files.py)" pack "$newest" ${most:+"$most"}
 reading=1
-# No owners and roles: a new computer has another password. No sign-in sessions: a person signs in again.
+# No owners and roles: a new computer has another password. No sign-in sessions and no keys of apps: a person signs in again, and makes a new key.
 # Both docker commands without a function around them (agent_image_command).
 docker compose exec -T postgres env PGAPPNAME=madison-backup pg_dump -U madison -d madison --format=custom --no-owner --no-acl \
-  --exclude-table-data=public.madison_auth_sessions --exclude-table-data=public.madison_auth_verifications < /dev/null |
+  --exclude-table-data=public.madison_auth_sessions --exclude-table-data=public.madison_auth_verifications \
+  --exclude-table-data=public.madison_app_keys < /dev/null |
   "${docker_run[@]}" > "$file.partial"
 reading=
 # A Madison that is broken can be backed up too.

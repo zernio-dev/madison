@@ -118,6 +118,24 @@ A hosted Madison with many workspaces (`MADISON_MODE=cloud`) logs people in with
 - Before a workspace is known, the login and the gate read memberships through `cloudMembershipDb()` (the staff login, per request on Workers) and `workspacesOfUser`, never the app's own login: `madison_members` gets row-level security, and then these two point at its narrow function. `workspaceOfRequest()` gives the checked workspace of a request, for the step that opens it.
 - The session names its workspace (`activeOrganizationId`), set only by the login and by `/join`. Every page and API route checks again that the person is a member of it, and that it is not being deleted (`requireStaff`, `requireStaffApi`). `endOtherSessions` ends only the caller's own other sessions.
 
+### What each person of a hosted workspace may do
+
+A workspace has one owner. The owner gives each teammate one level in Settings, Members, and in the invite (`packages/core/madison/members/levels.ts`; the role in `madison_members` is in brackets). Everybody reads everything, and can export the brain.
+
+| Level                         | What the person may do more                                                                                                                                       |
+| ----------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| View (`viewer`)               | Nothing: no message, no button that changes something                                                                                                             |
+| Chat (`member`)               | Chats and their cards, routines, reports, notes and feedback, rules that only alert, a pause of any rule, brain changes and Import with Merge                     |
+| Chat and approve (`approver`) | Also: confirm, discard, dismiss and stop staged ad changes, undo an ad change of a rule, and decide a change that a rule holds for them                           |
+| Owner (`owner`)               | Also: rules that change ads, the delete of a rule, brain files (delete, Replace), keys, model, ad accounts, people and levels, export and delete of the workspace |
+
+- The server reads the level again for each request (`libs/auth/member-level.ts`), and the workspace's object reads it again for a message, a card and each ad change that it sends. So a lower level counts from the next action on, also on an open page. The page asks for its level every minute and when the person comes back to it (`access.tsx`).
+- An answer that runs goes on to its end, but its tools that write are refused. A message in the queue is not sent, and the chat says why. A confirmed ad change that was not sent yet is not sent.
+- Routines and follow-ups of a person who has View now are switched off when they would run next, with the reason. They do not start again by themselves.
+- Members and open invites from before the levels have Chat. A change of a level is a row in `madison_audit`.
+- `libs/auth/__tests__/route-levels.test.ts` has the level of each route that writes. A new one without a level fails it.
+- A self-hosted Madison has one person, with every right.
+
 ### What the support chat gets
 
 Only a hosted Madison with `CRISP_WEBSITE_ID` has the support chat (Crisp, `libs/support-chat/`). Nothing goes to Crisp before the person opens the chat. Then Crisp gets:

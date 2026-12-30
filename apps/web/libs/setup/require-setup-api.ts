@@ -7,6 +7,7 @@ import { type MembersDb, roleOf } from '@madison/core/madison/members/members';
 import { notOwnPage, ownPageOrigin } from '@/libs/api/own-page';
 import { requireStaffApi } from '@/libs/auth';
 import { isCloudMode } from '@/libs/auth/cloud-staff';
+import { assertRight } from '@/libs/auth/member-level';
 import { ownsWorkspace } from '@/libs/auth/workspace-owner';
 
 import { isSelfHosted } from './self-hosted';
@@ -37,8 +38,8 @@ function sameOrigin(request: Request): string {
 /**
  * For the company settings that the set-up, Ad accounts and Settings pages read and change (the ad accounts, the company's name): the
  * owner of a self-hosted Madison, as for the set-up; in a hosted Madison with many workspaces, a signed-in member reads
- * them and only an owner changes them (`requireSettingsChange`), and the settings are the ones of that person's workspace
- * (workspace-settings-write.ts). Members still chat, see everything and stage changes. No other install has them.
+ * them and only the owner changes them (`requireSettingsChange`), and the settings are the ones of that person's workspace
+ * (workspace-settings-write.ts). What a member does next to that: libs/auth/member-level.ts. No other install has them.
  */
 export async function requireSettingsApi(): Promise<void> {
   if (!isCloudMode()) return requireSetupApi();
@@ -62,7 +63,7 @@ export async function requireOwnerChange(request: Request): Promise<{ origin: st
     throw new ApiError({
       code: ErrorCodes.INSUFFICIENT_PERMISSIONS,
       status: 403,
-      message: 'Only an owner of the workspace can change this',
+      message: 'Only the owner of the workspace can change this',
     });
   return { origin, workspaceId, userId };
 }
@@ -92,7 +93,7 @@ export async function requireBrainTransfer(): Promise<void> {
   await requireStaffApi();
 }
 
-/** The same for an import or its undo: also from a page of this app. Gives who it is in the cloud, for the brain's history. */
+/** The same for an import or its undo: also from a page of this app, and with the right to chat. Gives who it is in the cloud, for the brain's history. */
 export async function requireBrainTransferChange(request: Request): Promise<string | null> {
   if (!hasCloudBrainStore()) {
     await requireSetupChange(request);
@@ -100,6 +101,7 @@ export async function requireBrainTransferChange(request: Request): Promise<stri
   }
   const caller = await requireStaffApi();
   sameOrigin(request);
+  await assertRight(caller, 'chat');
   return caller.email ?? null;
 }
 
@@ -129,17 +131,18 @@ export async function requireBrainDelete(request: Request): Promise<string> {
     throw new ApiError({
       code: ErrorCodes.INSUFFICIENT_PERMISSIONS,
       status: 403,
-      message: 'Only an owner of the workspace can delete brain files',
+      message: 'Only the owner of the workspace can delete brain files',
     });
   return caller.email ?? 'owner';
 }
 
 /**
- * For a decision on the brain files a chat staged: any staff member, as on a self-hosted Madison. In the cloud, where it
- * publishes to the workspace's brain store, also from a page of this app, as an import of the brain.
+ * For a decision on the brain files a chat staged: a person who may chat. In the cloud, where it publishes to the workspace's brain
+ * store, also from a page of this app, as an import of the brain.
  */
 export async function requireStagedBrainDecision(request: Request): Promise<Awaited<ReturnType<typeof requireStaffApi>>> {
   const staff = await requireStaffApi();
   if (isCloudMode()) sameOrigin(request);
+  await assertRight(staff, 'chat');
   return staff;
 }

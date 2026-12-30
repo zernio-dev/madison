@@ -68,8 +68,8 @@ export function currentEvents<E extends Pick<ChatEvent, 'seq' | 'type' | 'payloa
   return kept;
 }
 
-/** A line of the app's note that says how one ad change ended (settle-ad-changes.ts in packages/core). One in progress is told each time. */
-const END_LINE = /^- (?:".*" \(change \w+\)|Change \w+): (?:done|failed|the result is not known)\b/;
+/** A line of the app's note that says how one ad change ended (settle-ad-changes.ts in packages/core). One that waits or runs is told each time. */
+const END_LINE = /^- (?:".*" \(change \w+\)|Change \w+): (?:done|failed|not sent|the result is not known)\b/;
 
 /** The app's note without the ends that `heard`, an earlier note, has in the same words. Nothing when no line is left. */
 export function withoutHeard(note: string, heard: string): string {

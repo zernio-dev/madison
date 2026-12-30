@@ -59,6 +59,8 @@ const SCHEMA = [
   'CREATE TABLE IF NOT EXISTS ad_change_sources (change_id TEXT PRIMARY KEY, zernio_workspace TEXT, since TEXT NOT NULL)',
   // The staged ad changes that an owner decided here: the other chats need not ask Zernio for them any more.
   'CREATE TABLE IF NOT EXISTS decided_ad_changes (change_id TEXT PRIMARY KEY)',
+  // The ad changes that an owner confirmed with one click, while Madison sends them (apps/server/src/ad-change-batches.ts).
+  'CREATE TABLE IF NOT EXISTS ad_change_batches (id TEXT PRIMARY KEY, at INTEGER NOT NULL, record TEXT NOT NULL)',
 ];
 
 const TALK = new Set(['user.message', 'assistant.message', 'tool.result', 'request.opened', 'request.resolved', 'session.rewound']);
@@ -465,6 +467,23 @@ export class Store {
   }
   adChangeDecided(changeId: string): void {
     this.sql.exec('INSERT OR IGNORE INTO decided_ad_changes (change_id) VALUES (?)', changeId);
+  }
+  adBatches(since: number): string[] {
+    return this.sql
+      .exec('SELECT record FROM ad_change_batches WHERE at >= ? ORDER BY at, rowid', since)
+      .toArray()
+      .map((r) => s(r.record));
+  }
+  keepAdBatch({ id, at, record }: { id: string; at: number; record: string }): void {
+    this.sql.exec(
+      'INSERT INTO ad_change_batches (id, at, record) VALUES (?, ?, ?) ON CONFLICT (id) DO UPDATE SET record = excluded.record',
+      id,
+      at,
+      record,
+    );
+  }
+  dropAdBatches(before: number): void {
+    this.sql.exec('DELETE FROM ad_change_batches WHERE at < ?', before);
   }
   /** The changes that the other chats staged since `since` and that nobody decided here, newest first. */
   adChangesOfOthers(chatId: string, since: number): { chatId: string; changeId: string }[] {

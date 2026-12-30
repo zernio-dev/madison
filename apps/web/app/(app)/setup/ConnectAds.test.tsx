@@ -258,7 +258,7 @@ describe('connect ads: one state for each row, never two equal buttons', () => {
     });
 
     it('tells a member who can do it, and offers no button', () => {
-      expect(show({ state: 'failed', problem, asks: { usual: id('b') } }, false)).toBe(`${problem} An owner can make them.`);
+      expect(show({ state: 'failed', problem, asks: { usual: id('b') } }, false)).toBe(`${problem} The owner can make them.`);
       expect(screen.queryByRole('button', { name: 'Make the usual alerts' })).toBeNull();
     });
 

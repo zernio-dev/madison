@@ -222,15 +222,21 @@ describe('the scheduler Worker entry', () => {
     // Nothing happens to a rule at Zernio without the secret.
     expect(deps.lateRules).toBeUndefined();
     const withLate = { ...bindings(), LATE_RULES: 'count:all', HYPERDRIVE_STAFF: { connectionString: 'postgres://staff' } };
-    const { lateRules } = cloudSweepDeps(withLate as never, waitUntil);
+    const { lateRules, isElsewhere } = cloudSweepDeps(withLate as never, waitUntil);
+    // Without the staff login nobody can say whose an alert is.
+    expect(deps.isElsewhere).toBeUndefined();
     expect(lateRules?.setting).toBe('count:all');
     // Another workspace's rows are read with the staff login alone. Without an answer it throws: that is not a no.
     const { requestStaffDatabase } = await import('@madison/core/db/request-database');
-    h.getStaffDb.mockImplementationOnce(async () => {
+    const asStaffOnly = async () => {
       expect(requestStaffDatabase((connectionString) => connectionString as never)?.connectionString).toBe('postgres://staff');
       throw new Error('no staff database');
-    });
+    };
+    h.getStaffDb.mockImplementationOnce(asStaffOnly).mockImplementationOnce(asStaffOnly);
     await expect(lateRules?.anotherWorkspaceHas({ workspaceId: 'acme', customerId: '1', checks: ['a'] })).rejects.toThrow(
+      'no staff database',
+    );
+    await expect(isElsewhere?.({ workspaceId: 'acme', customerId: '1', ruleId: 'r', check: 'a', createdAt: '' })).rejects.toThrow(
       'no staff database',
     );
     await expect(deps.runtime.withDb(async () => 1)).rejects.toThrow('database of their workspace');

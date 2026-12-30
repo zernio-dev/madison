@@ -7,12 +7,10 @@ import type { StagedAdChange } from './ad-change-tree';
 export type Decision = 'approve' | 'reject';
 
 /**
- * Where one change stands in a batch run here: still to go (`held`: when the one before it in its ad account has ended), being sent, taken and in
- * progress, done, or refused with a reason. `mayBeSent`: nobody can say if it reached the ad network. `notSent`: it was held back before that.
+ * Where one change stands in a batch run here: still to go, being sent, taken and in progress, done, or refused with a reason. `mayBeSent`: nobody can say if it reached the ad network. `notSent`: it was held back before that.
  */
 export type RowState =
   | { kind: 'waiting'; decision: Decision }
-  | { kind: 'held'; decision: Decision }
   | { kind: 'running'; decision: Decision }
   | { kind: 'started'; decision: Decision }
   | { kind: 'done'; decision: Decision }
@@ -21,7 +19,6 @@ export type RowState =
 export type ChipKind =
   | 'staged'
   | 'queued'
-  | 'held'
   | 'confirming'
   | 'in_progress'
   | 'confirmed'
@@ -42,7 +39,6 @@ export interface Chip {
 const CHIPS: Record<ChipKind, Omit<Chip, 'error' | 'kind'>> = {
   staged: { label: 'Staged', variant: 'neutral' },
   queued: { label: 'Queued', variant: 'neutral' },
-  held: { label: 'Waits for the ad before it', variant: 'neutral' },
   confirming: { label: 'Confirming', variant: 'info' },
   in_progress: { label: 'In progress', variant: 'info' },
   confirmed: { label: 'Confirmed', variant: 'success' },
@@ -71,7 +67,6 @@ function statusKind({ change, now }: { change: StagedAdChange; now: number }): C
  */
 export function chipOf({ change, state, now }: { change: StagedAdChange; state: RowState | undefined; now: number }): Chip {
   if (state?.kind === 'waiting') return chip('queued');
-  if (state?.kind === 'held') return chip('held');
   if (state?.kind === 'started') return chip('in_progress');
   if (state?.kind === 'running') return chip(state.decision === 'approve' ? 'confirming' : 'discarding');
   if (state?.kind === 'done') return chip(state.decision === 'approve' ? 'confirmed' : 'discarded');

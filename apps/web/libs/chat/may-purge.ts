@@ -3,6 +3,7 @@ import { ErrorCodes } from '@madison/core/api/error-codes';
 import { logger } from '@madison/core/logger';
 
 import type { StaffCaller } from '@/libs/auth';
+import { mayDo } from '@/libs/auth/member-level';
 import { ownsWorkspace } from '@/libs/auth/workspace-owner';
 
 type Made = { userEmail: string };
@@ -22,12 +23,16 @@ export const requirePurge = (staff: StaffCaller, what: keyof typeof WHO) => asyn
   throw new ApiError({
     code: ErrorCodes.INSUFFICIENT_PERMISSIONS,
     status: 403,
-    message: `Only the person ${WHO[what]}, or an owner of the workspace, can delete it forever`,
+    message: `Only the person ${WHO[what]}, or the owner of the workspace, can delete it forever`,
   });
 };
 
-/** The same rule for the lists of Deleted: which rows get "Delete forever". With no answer about the role, only the person's own. */
+/**
+ * The same rule for the lists of Deleted: which rows get "Delete forever". None for a person who may only view, as its route says. With no
+ * answer about the role, only the person's own.
+ */
 export async function mayPurge(staff: StaffCaller): Promise<(item: Made) => boolean> {
+  if (!(await mayDo(staff, 'chat').catch(() => true))) return () => false;
   const owner = await ownsWorkspace(staff).catch((error: unknown) => {
     logger.warn('[madison/chat] the role was not read; Deleted shows "Delete forever" only on the own rows', { error });
     return false;

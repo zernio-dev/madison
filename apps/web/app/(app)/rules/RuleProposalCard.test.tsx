@@ -188,7 +188,7 @@ describe('a rule that Madison proposes in the chat', () => {
     page.canChangeAds = false;
     const { unmount } = show({ ...alert, change });
     await userEvent.click(screen.getByRole('button', { name: 'Open in the form' }));
-    expect((await screen.findByRole('alert')).textContent).toMatch(/^Only an owner of the workspace can make a rule that changes ads\./);
+    expect((await screen.findByRole('alert')).textContent).toMatch(/^Only the owner of the workspace can make a rule that changes ads\./);
     expect(screen.queryByRole('dialog')).toBeNull();
     unmount();
     show(alert);

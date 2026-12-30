@@ -184,7 +184,7 @@ describe('the notice of alerts that do not match the settings', () => {
   it('tells a member whom to ask, and is not there when the alerts match', async () => {
     answer = { ...settings, alertsBehind: true, canChange: false };
     show(<AlertsBehindNotice />);
-    expect(await screen.findByText(/An owner of the workspace can update them/)).toBeTruthy();
+    expect(await screen.findByText(/The owner of the workspace can update them/)).toBeTruthy();
     expect(screen.queryByRole('button')).toBeNull();
     cleanup();
     answer = settings;

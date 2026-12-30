@@ -55,7 +55,7 @@ export interface ZernioApiRequest<T> {
 export interface ZernioApi {
   request<T>(request: ZernioApiRequest<T>): Promise<T>;
   get<T>(path: string, query: ZernioApiQuery, schema: ZodType<T>): Promise<T>;
-  post<T>(path: string, body: unknown, schema: ZodType<T>): Promise<T>;
+  post<T>(path: string, body: unknown, schema: ZodType<T>, idempotencyKey?: string): Promise<T>;
 }
 
 export interface ZernioApiOptions {
@@ -190,7 +190,7 @@ export function createZernioApi({ baseUrl, apiKey, timeoutMs = DEFAULT_TIMEOUT_M
   return {
     request,
     get: (path, query, schema) => request({ method: 'GET', path, query, schema }),
-    post: (path, body, schema) => request({ method: 'POST', path, body, schema }),
+    post: (path, body, schema, idempotencyKey) => request({ method: 'POST', path, body, idempotencyKey, schema }),
   };
 }
 

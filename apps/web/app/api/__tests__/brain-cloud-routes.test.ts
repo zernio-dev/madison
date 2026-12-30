@@ -174,7 +174,8 @@ describe('the brain routes in the cloud', () => {
     const exported = await readZip(new Uint8Array(await (await exportZip(new Request(`${SITE}/api/brain/export`))).arrayBuffer()));
     expect(exported.map(({ path }) => path)).toEqual(['knowledge/icp.md']);
     h.ownsWorkspace.mockResolvedValue(true);
-    expect(await (await readStorage()).json()).toMatchObject({ files: 1, bytes: 5 });
+    const { largest } = await (await readStorage()).json();
+    expect(largest).toEqual([{ path: 'knowledge/icp.md', size: 5, version: expect.any(String) }]);
     const deleted = await changeStorage(
       new Request(`${SITE}/api/brain/storage`, {
         method: 'POST',
@@ -286,10 +287,12 @@ describe('the brain routes in the cloud', () => {
         }),
       );
 
-    it('any member sees what is used; only an owner deletes, from a page of the app, and can take it back', async () => {
+    it('any member sees the largest files; only an owner deletes, from a page of the app, and can take it back', async () => {
       h.ownsWorkspace.mockResolvedValue(false);
       const storage = await (await readStorage()).json();
-      expect(storage).toMatchObject({ bytes: 5, files: 1, owner: false, undo: null });
+      // No maximum and no sum: a person never reads a cap of the workspace.
+      expect(Object.keys(storage).sort()).toEqual(['importing', 'largest', 'owner', 'undo']);
+      expect(storage).toMatchObject({ owner: false, undo: null });
       const files = storage.largest.map(({ path, version }: { path: string; version: string }) => ({ path, version }));
       expect(files).toEqual([{ path: 'knowledge/icp.md', version: 'e1' }]);
       expect((await change({ files })).status).toBe(403);

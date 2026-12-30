@@ -4,8 +4,17 @@ import { createServer, type Server } from 'node:net';
 import { eq } from 'drizzle-orm';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { type Database, madisonAudit, madisonAuthSessions, madisonAuthUsers, madisonOwnRules, madisonSecrets } from '@madison/core/db';
+import {
+  type Database,
+  madisonAppKeys,
+  madisonAudit,
+  madisonAuthSessions,
+  madisonAuthUsers,
+  madisonOwnRules,
+  madisonSecrets,
+} from '@madison/core/db';
 import { activeWorkspaceId } from '@madison/core/madison/active-workspace';
+import { createAppKey } from '@madison/core/madison/app-keys/app-keys';
 import type { InstallLook } from '@madison/core/madison/zernio-login/install-owner';
 import { loginTransaction } from '@madison/core/madison/zernio-login/install-token';
 import { readZernioLogin, storeZernioLogin, type ZernioLogin } from '@madison/core/madison/zernio-login/login';
@@ -530,7 +539,9 @@ describe('another person takes over with scripts/new-owner', () => {
   it('takes the next account that connects as the owner, once, and the data is there', async () => {
     const old = await connect({ person: ANA });
     const [ana] = await users();
+    await createAppKey(db as never, { workspaceId: 'w', userId: ana!.id, name: 'Laptop' });
     await newOwner();
+    expect(await db.select().from(madisonAppKeys)).toEqual([]);
     await start();
     await expect(call(old.session)).rejects.toMatchObject({ status: 401 });
     expect(await rows()).toEqual(['zernio-install-client', 'zernio-owner-open']);
@@ -588,7 +599,10 @@ describe('another person takes over with scripts/new-owner', () => {
     };
     for (const takeOver of [() => connect({ person: BEN }), async () => typeKey(BENS_KEY)]) {
       await db.insert(madisonAuthSessions).values(slipped);
+      // A key of an app too: the user stays the same one, so it would go on for the new owner.
+      await createAppKey(db as never, { workspaceId: 'w', userId: ana!.id, name: 'Slipped' });
       await takeOver();
+      expect(await db.select().from(madisonAppKeys)).toEqual([]);
       expect((await db.select().from(madisonAuthSessions)).map(({ id }) => id)).not.toContain('slipped');
       expect(await db.select().from(madisonAuthSessions)).toHaveLength(1);
       await newOwner();

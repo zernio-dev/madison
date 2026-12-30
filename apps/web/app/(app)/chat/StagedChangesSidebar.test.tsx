@@ -27,7 +27,7 @@ vi.mock('./AdChangesPanel', async () => {
 // Their list has its own tests (PushedChanges.test.tsx).
 vi.mock('./PushedChanges', async (original) => ({
   ...(await original<object>()),
-  usePushedChanges: () => ({ changes: [], open: [], refetch: async () => {} }),
+  usePushedChanges: () => ({ changes: [], open: [], pushedIds: [], returned: [], refetch: async () => {} }),
 }));
 
 afterEach(() => {

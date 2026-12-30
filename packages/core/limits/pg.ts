@@ -27,6 +27,7 @@ import {
   type WorkspaceLimitsRecord,
 } from './admin';
 import { type UsageSink, windowKey } from './counters';
+import { alertAction, alertKey, type StaffAlert, type StaffAlertStage, WATCHED_CAPS, type WatchedCap } from './staff-alert';
 import type { WorkspaceStatus } from './enforce';
 import type { SpendLedger } from './kill-switch';
 import { SERVICE_STOP_ACTIONS, type ServiceStopLog, type ServiceStopRow } from './service-stop';
@@ -305,6 +306,40 @@ export function pgUsageSink(db?: Database): UsageSink {
   };
 }
 
+/** What a workspace cost us today and this month (UTC), from the day mirror. */
+export async function workspaceCost(workspaceId: string, now: Date, db?: Database): Promise<StaffAlert['costUsd']> {
+  const today = windowKey('day', now);
+  const [row] = await inWorkspace(db, workspaceId, (own) =>
+    own
+      .select({
+        today: sql<string | null>`sum(${madisonUsage.costUsd}) filter (where ${madisonUsage.day} = ${today})`,
+        month: sql<string | null>`sum(${madisonUsage.costUsd})`,
+      })
+      .from(madisonUsage)
+      .where(and(eq(madisonUsage.workspaceId, workspaceId), gte(madisonUsage.day, `${windowKey('month', now)}-01`))),
+  );
+  return { today: Number(row?.today ?? 0), month: Number(row?.month ?? 0) };
+}
+
+/**
+ * The audit row of a staff alert, which is also the mark on the admin page. False: it was there already (its id is made of the
+ * alert's key). Without `db`, in `withWorkspace`.
+ */
+export async function recordStaffAlert(alert: StaffAlert, at: Date, db?: Database): Promise<boolean> {
+  const { workspaceId, stage, cap, window, used, max, refused, costUsd } = alert;
+  const hash = new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(alertKey(alert))));
+  const id = [...hash.slice(0, 12)].map((byte) => byte.toString(16).padStart(2, '0')).join('');
+  const detail = { cap, window, used, max, ...(refused ? { refused } : {}), costTodayUsd: costUsd.today, costMonthUsd: costUsd.month };
+  const written = await inWorkspace(db, workspaceId, (own) =>
+    own
+      .insert(madisonAudit)
+      .values({ id, workspaceId, action: alertAction(stage), actorUserId: null, detail, createdAt: at, updatedAt: at })
+      .onConflictDoNothing({ target: madisonAudit.id })
+      .returning({ id: madisonAudit.id }),
+  );
+  return written.length > 0;
+}
+
 /** The total of all workspaces: give it the staff login. */
 export class PgSpendLedger implements SpendLedger {
   constructor(private readonly db: Database) {}
@@ -340,9 +375,31 @@ export type AdminWorkspaceRow = {
   overrides: CapOverrides;
   flaggedAt: Date | null;
   flagReason: string | null;
+  /** The staff alerts of the last days, the newest one of each cap, and of the changes of it that found no room. */
+  alerts: AdminAlert[];
 };
 
-/** The admin page's list: flagged workspaces first, then by this month's spend. `search` matches the id or the name. Give it the staff login. */
+export type AdminAlert = { stage: StaffAlertStage; cap: WatchedCap; window: string; used: number; max: number; refused: boolean };
+/** How long an alert stays on the admin page. */
+const ALERT_SHOWN_MS = 7 * 86_400_000;
+const ALERT_ACTIONS = [alertAction('high'), alertAction('reached')];
+
+/** From audit rows, newest first. A row of another shape is left out: the page must open. */
+function adminAlerts(rows: unknown): AdminAlert[] {
+  // A refused change says nothing of what the workspace holds: it has its own mark.
+  const byCap = new Map<string, AdminAlert>();
+  for (const { action, detail } of (rows ?? []) as { action: string; detail: Record<string, unknown> | null }[]) {
+    const { cap, window, used, max } = detail ?? {};
+    const refused = detail?.refused === true;
+    const key = `${String(cap)}|${refused}`;
+    if (typeof cap !== 'string' || !Object.hasOwn(WATCHED_CAPS, cap) || byCap.has(key)) continue;
+    if (typeof window !== 'string' || typeof used !== 'number' || typeof max !== 'number') continue;
+    byCap.set(key, { stage: action === alertAction('reached') ? 'reached' : 'high', cap: cap as WatchedCap, window, used, max, refused });
+  }
+  return [...byCap.values()];
+}
+
+/** The admin page's list: flagged workspaces first, then the ones with a staff alert, then by this month's spend. `search` matches the id or the name. Give it the staff login. */
 export async function listAdminWorkspaces(
   db: Database,
   { now = new Date(), search, limit = 100 }: { now?: Date; search?: string; limit?: number } = {},
@@ -358,6 +415,17 @@ export async function listAdminWorkspaces(
     .where(gte(madisonUsage.day, `${windowKey('month', now)}-01`))
     .groupBy(madisonUsage.workspaceId)
     .as('month');
+  const alerts = db
+    .select({
+      workspaceId: madisonAudit.workspaceId,
+      rows: sql<unknown>`json_agg(json_build_object('action', ${madisonAudit.action}, 'detail', ${madisonAudit.detail}) order by ${madisonAudit.createdAt} desc, ${madisonAudit.action})`.as(
+        'rows',
+      ),
+    })
+    .from(madisonAudit)
+    .where(and(inArray(madisonAudit.action, ALERT_ACTIONS), gte(madisonAudit.createdAt, new Date(now.getTime() - ALERT_SHOWN_MS))))
+    .groupBy(madisonAudit.workspaceId)
+    .as('alerts');
   const term = search?.trim();
   const pattern = term ? `%${term.replace(/[\\%_]/g, (c) => `\\${c}`)}%` : null;
   const rows = await db
@@ -373,12 +441,19 @@ export async function listAdminWorkspaces(
       caps: madisonWorkspaceLimits.caps,
       flaggedAt: madisonWorkspaceLimits.flaggedAt,
       flagReason: madisonWorkspaceLimits.flagReason,
+      alerts: alerts.rows,
     })
     .from(madisonWorkspaces)
+    .leftJoin(alerts, eq(alerts.workspaceId, madisonWorkspaces.id))
     .leftJoin(month, eq(month.workspaceId, madisonWorkspaces.id))
     .leftJoin(madisonWorkspaceLimits, eq(madisonWorkspaceLimits.workspaceId, madisonWorkspaces.id))
     .where(pattern ? or(ilike(madisonWorkspaces.id, pattern), ilike(madisonWorkspaces.name, pattern)) : undefined)
-    .orderBy(sql`${madisonWorkspaceLimits.flaggedAt} is null`, desc(sql`coalesce(${month.usd}, 0)`), madisonWorkspaces.id)
+    .orderBy(
+      sql`${madisonWorkspaceLimits.flaggedAt} is null`,
+      sql`${alerts.workspaceId} is null`,
+      desc(sql`coalesce(${month.usd}, 0)`),
+      madisonWorkspaces.id,
+    )
     .limit(Math.min(Math.max(1, limit), 500));
   return rows.map((row) => ({
     id: row.id,
@@ -392,6 +467,7 @@ export async function listAdminWorkspaces(
     overrides: storedOverrides(row.caps),
     flaggedAt: row.flaggedAt ?? null,
     flagReason: row.flagReason ?? null,
+    alerts: adminAlerts(row.alerts),
   }));
 }
 

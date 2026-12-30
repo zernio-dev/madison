@@ -263,7 +263,7 @@ const notRead = (problem: keyof typeof BODY_PROBLEMS): Response => {
   return forbidden(status === 503 ? `${text} Wait a few seconds, then try again.` : text, status);
 };
 
-const LIMITS_NOT_CHECKED = 'Madison could not check the limits of this workspace.';
+const LIMITS_NOT_CHECKED = 'Madison could not check this workspace.';
 
 async function model(
   request: Request,

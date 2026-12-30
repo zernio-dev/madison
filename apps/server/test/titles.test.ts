@@ -60,6 +60,23 @@ test('a title is one turn of the small model, with no tools, MCP servers, projec
   })
 })
 
+test('no @ in the text of a title opens a file; addresses and links stay', async () => {
+  const sent = async (text: string) => {
+    const calls: Call[] = []
+    await titleWriter(cfg, () => {}, fakeRun([success('A title')], calls))(text)
+    return calls[0]!.prompt
+  }
+  for (const [text, safe] of [
+    ['Read @/a/b.txt', 'Read @ /a/b.txt'],
+    ['Read @@/a/b.txt and @@@~/b', 'Read @ @ /a/b.txt and @ @ @ ~/b'],
+    ['Read @"/a b" (@/a) @../b @notes.md', 'Read @ "/a b" (@ /a) @ ../b @ notes.md'],
+    ['x@/a/b', 'x@ /a/b'],
+  ] as const)
+    assert.equal(await sent(text), safe)
+  for (const text of ['Mail ana@example.com', 'https://www.youtube.com/@zernio', 'https://www.tiktok.com/@brand/video/7', 'CPA @ 5'])
+    assert.equal(await sent(text), text)
+})
+
 test('a title for a chat is written on the runtime of that chat, not on the one of new work', async () => {
   const calls: Call[] = []
   const newWork = () => {

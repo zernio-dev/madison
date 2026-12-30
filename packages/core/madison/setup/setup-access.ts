@@ -68,6 +68,9 @@ export async function seeConnection({ config, v2 }: { config: MadisonConfig; v2:
 
 export const textOf = (error: unknown) => (error instanceof Error ? error.message : String(error));
 
+export const NO_CONNECTION =
+  'Zernio does not find the connection of this ad account. Choose the ad account again on the Ad accounts page, or give Madison access to it in Zernio.';
+
 /** `otherwise`: what to say of a failure that has no words of its own here. */
 export function problemOf(error: unknown, otherwise = 'Madison could not read the rules of this ad account. Look again.'): string {
   if (error instanceof SetupProblem) return error.message;
@@ -77,8 +80,7 @@ export function problemOf(error: unknown, otherwise = 'Madison could not read th
     return 'Zernio does not accept this Madison. Check Zernio in Settings.';
   if (error instanceof ZernioApiError && error.details.status === 403)
     return 'Madison may not read this ad account and its rules in Zernio.';
-  if (error instanceof ZernioApiError && error.details.status === 404)
-    return 'Zernio does not find the connection of this ad account. Choose the ad account again on the Ad accounts page, or give Madison access to it in Zernio.';
+  if (error instanceof ZernioApiError && error.details.status === 404) return NO_CONNECTION;
   return otherwise;
 }
 

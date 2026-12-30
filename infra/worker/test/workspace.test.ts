@@ -9,7 +9,7 @@ import { wireChangeOf } from '../../../apps/server/src/ad-changes-v2.ts';
 import type { ZernioSource } from '../../../packages/core/madison/workspace-chat-rpc.ts';
 import type { ChatImagesLike, SandboxHold } from '../src/ports.ts';
 import { RUN_BURST, RUN_PER_SECOND } from '../src/request-rate.ts';
-import { claudeLines, FakeSocket, fakeSql, harness, type Program, runAddresses, toolCall, WS } from './fakes.ts';
+import { claudeLines, FakeSocket, fakeSql, harness, type Program, RIGHTS, runAddresses, toolCall, WS } from './fakes.ts';
 import { REPLAY_PART } from '../src/config.ts';
 import type { Store } from '../src/store.ts';
 
@@ -233,14 +233,14 @@ test('Allow resumes the chat in a new sandbox, and the allowed call passes once'
 });
 
 /** A chat whose call of ASK was allowed by `user-1`; `go` is what the model program does then. */
-async function allowedCall(isMemberId: () => Promise<boolean>, go: Program, checkMs = 50) {
+async function allowedCall(isMember: () => Promise<boolean>, go: Program, checkMs = 50) {
   const asked: string[] = [];
   const h = harness({
     deps: {
       checkMs,
-      isMemberId: (_workspaceId, userId) => {
-        asked.push(userId);
-        return isMemberId();
+      rightsOf: async (_workspaceId, who) => {
+        asked.push('userId' in who ? who.userId : who.email);
+        return (await isMember()) ? RIGHTS.chat : null;
       },
     },
   });
@@ -528,7 +528,7 @@ test('a turn longer than its cap is stopped, and the chat says so', async () => 
   await h.send('chat-1', 'Hi');
   await h.settle();
   assert.equal(h.socket.turns().at(-1), 'error');
-  assert.match(h.socket.texts().at(-1)!, /took longer than/);
+  assert.match(h.socket.texts().at(-1)!, /took too long and was stopped/);
 });
 
 test("the limiter's time cap stops a turn, and the chat gives the limiter's message", async () => {
@@ -1263,7 +1263,11 @@ test('a run that prints too much is stopped with a plain text; a very long line 
 });
 
 test('the chats of a workspace store only so much in one day: a turn stops, no new one starts, and the next day goes on', async () => {
-  const h = harness({ deps: { storedPerDay: 3000 } });
+  const told: string[] = [];
+  const h = harness({
+    deps: { storedPerDay: 3000 },
+    limiter: { allow: async () => ({ ok: true }), ownCapReached: async (_ws, cap, used, max) => void told.push(`${cap} ${used >= max}`) },
+  });
   h.container.programs = [
     async ({ out, killed }) => {
       out(JSON.stringify({ type: 'assistant', message: { content: [{ type: 'text', text: 'y'.repeat(4000) }] } }));
@@ -1275,10 +1279,11 @@ test('the chats of a workspace store only so much in one day: a turn stops, no n
   await h.settle();
   assert.match(
     h.socket.texts().at(-1)!,
-    /^notice: This workspace reached its limit of 100 MB of chats a day\. It starts again at \d{4}-\d\d-\d\d 00:00 UTC\./,
+    /^notice: Stopped: Madison is paused for this workspace because of unusually high use\. Our team was told\. It starts again at \d{4}-\d\d-\d\d 00:00 UTC\./,
   );
+  assert.equal(told[0], 'storedChatsPerDay true');
   const starts = h.container.starts.length;
-  assert.match((await h.send('chat-2', 'More'))!, /It starts again at 2027-01-16 00:00 UTC\.$/);
+  assert.match((await h.send('chat-2', 'More'))!, /It starts again at 2027-01-16 00:00 UTC\. Write to/);
   assert.equal(h.container.starts.length, starts);
   h.clock.now += 24 * 60 * 60 * 1000;
   assert.equal(await h.send('chat-2', 'More'), null);
@@ -1321,18 +1326,44 @@ test('a run reads only so much from the brain mount, and all runs of a day too; 
   await h.settle();
   assert.deepEqual(given.slice(3), [200, 0, 0]);
   assert.equal(h.socket.turns().at(-1), 'done');
-  assert.match(h.socket.texts().at(-1)!, /^notice: Madison read as many files/);
+  assert.match(h.socket.texts().at(-1)!, /^notice: Madison is paused for this workspace because of unusually high use\./);
   const starts = h.container.starts.length;
   await h.send('chat-1', 'More');
   await h.settle();
   assert.equal(h.container.starts.length, starts);
   assert.equal(begun, 2, 'nothing of the day is held for a run that does not start');
-  assert.match(h.socket.texts().at(-1)!, /as many files of the brain as she can in a day\. It starts again at 2027-01-16 00:00 UTC\.$/);
+  assert.match(
+    h.socket.texts().at(-1)!,
+    /^notice: Madison is paused for this workspace .* It starts again at 2027-01-16 00:00 UTC\. Write to zernio\.com\/support\.$/,
+  );
   h.clock.now += 24 * 60 * 60 * 1000;
   h.container.programs = [async () => 0];
   await h.send('chat-1', 'Tomorrow');
   await h.settle();
   assert.equal(h.container.starts.length, starts + 1);
+});
+
+test('who may write in a chat: the level of now, and nobody when it cannot be read', async () => {
+  let level: keyof typeof RIGHTS | null | 'unread' = 'view';
+  const h = harness({
+    deps: {
+      checkMs: 20,
+      rightsOf: async () => {
+        if (level === 'unread') throw new Error('connection refused');
+        return level && RIGHTS[level];
+      },
+    },
+  });
+  const answers: [string | null, number | null][] = [];
+  for (level of ['approve', 'chat', 'view', null, 'unread'] as const)
+    answers.push([level, (await h.workspace.notAllowedToChat({ userId: 'user-1' }))?.status ?? null]);
+  assert.deepEqual(answers, [
+    ['approve', null],
+    ['chat', null],
+    ['view', 403],
+    [null, 403],
+    ['unread', 503],
+  ]);
 });
 
 test('no staged ad change is decided in a suspended workspace, nor when its status cannot be read; the list stays open', async () => {
@@ -1354,6 +1385,8 @@ test('no staged ad change is decided in a suspended workspace, nor when its stat
       adChanges: () => ({
         listStaged: async () => (calls.push('list'), { status: 200, body: { changes: [{ id }] } }),
         campaignsOf: async () => null,
+        compare: async () => [],
+        together: null,
         results: async () => [],
         decide: async () => (calls.push('decide'), { status: 200, body: { ok: true } }),
       }),
@@ -1478,9 +1511,9 @@ test('a sandbox left running by a restart is stopped, and its time counted up to
   const later = { now: third.clock.now + 24 * 60 * 60 * 1000 };
   const fourth = harness({ deps: { sql: sql2, container: third.container, now: () => later.now }, limiter });
   await fourth.settle();
-  // TURN_MAX_MS (10 min) + the set-up with its HOME copy (4 min) + the start of the CLI (3 min) + HOME's size and save (4 min)
+  // TURN_MAX_MS (20 min) + the set-up with its HOME copy (4 min) + the start of the CLI (3 min) + HOME's size and save (4 min)
   // + the brain's copy and staging (6 min) + grace (15 s) + inactivity (2 min).
-  assert.equal(used.at(-1), 10 * 60 + 4 * 60 + 3 * 60 + 4 * 60 + 6 * 60 + 15 + 2 * 60);
+  assert.equal(used.at(-1), 20 * 60 + 4 * 60 + 3 * 60 + 4 * 60 + 6 * 60 + 15 + 2 * 60);
   finish2(0);
   await third.settle();
 
@@ -1563,9 +1596,11 @@ test("staged ad changes: the hook keeps them for the run's chat; only that chat 
           calls.push(`results ${apiKey} ${confirms.map(({ changeId, jobId }) => `${changeId} ${jobId}`).join(',')}`);
           return confirms.map(({ changeId }) => ({ changeId, state: 'in_progress' as const }));
         },
-        decide: async (changeId, decision, seen, before = []) => {
+        compare: async () => [],
+        together: null,
+        decide: async (changeId, decision, seen) => {
           if (failing) throw new Error('timeout');
-          calls.push(`${decision} ${apiKey} ${changeId} ${seen}${before.map((one) => ` after ${one.changeId}`).join('')}`);
+          calls.push(`${decision} ${apiKey} ${changeId} ${seen}`);
           return { status: 200, body: { ok: true }, ...(decision === 'approve' ? { change: { id: changeId } } : {}) };
         },
       }),
@@ -1602,7 +1637,7 @@ test("staged ad changes: the hook keeps them for the run's chat; only that chat 
   assert.deepEqual(await decide({ decision: 'reject' }), { status: 200, body: { ok: true }, asked: true });
   assert.deepEqual(calls.slice(1), [`approve zr-key ${first} v1`, `reject zr-key ${first} null`]);
 
-  // How confirms stand: only of changes that this chat staged. The app's list of open ones goes with a confirm.
+  // How confirms stand: only of changes that this chat staged.
   assert.deepEqual(
     await h.workspace.adChangeResults([
       { chatId: 'chat-1', changeId: first, jobId: 'job_1' },
@@ -1612,8 +1647,7 @@ test("staged ad changes: the hook keeps them for the run's chat; only that chat 
     ]),
     { results: [{ changeId: first, state: 'in_progress' }] },
   );
-  await decide({ seen: 'v1', before: [{ changeId: second, adAccountId: '1', at: 1 }] });
-  assert.deepEqual(calls.slice(3), [`results zr-key ${first} job_1`, `approve zr-key ${first} v1 after ${second}`]);
+  assert.deepEqual(calls.slice(3), [`results zr-key ${first} job_1`]);
 
   // No Zernio key: a 503 that says so, and no call.
   keys[0] = null;
@@ -1624,7 +1658,7 @@ test("staged ad changes: the hook keeps them for the run's chat; only that chat 
     body: { error: 'Zernio is not connected for this workspace. Connect it in Settings.' },
     asked: false,
   });
-  assert.equal(calls.length, 5);
+  assert.equal(calls.length, 4);
   // Zernio that does not answer: a 502, and a decision counts as asked (it may have reached the ad network).
   keys[0] = 'zr-key';
   failing = true;
@@ -1735,6 +1769,8 @@ async function stagedChats(
           return campaigns(id);
         },
         results: async (confirms) => confirms.map(({ changeId: of }) => ({ changeId: of, state: 'done' as const })),
+        compare: async () => [],
+        together: null,
         // As Zernio answers a discard.
         decide: async (id, decision) => {
           decided.push(`${decision} ${id}`);
@@ -2313,7 +2349,7 @@ test('a run that hangs ends its object, also with a page open, and the next alar
   first.container.helper = () => ({ code: 0, never: true });
   await first.send('chat-1', 'Hi');
   await new Promise((r) => timeout(r, 10));
-  // Its set-up hangs. No run that goes well is ended: 10 minutes for the turn, and 35 for all that can be around it.
+  // Its set-up hangs. No run that goes well is ended: 20 minutes for the turn, and 35 for all that can be around it.
   const from = first.clock.now;
   while (first.restarts.length === 0 && first.alarms.length < 200) {
     first.clock.now = first.alarms.at(-1)!;
@@ -2323,7 +2359,7 @@ test('a run that hangs ends its object, also with a page open, and the next alar
   }
   assert.deepEqual(first.restarts, ['a run hangs']);
   const minutes = (first.clock.now - from) / 60_000;
-  assert.ok(minutes > 45 && minutes < 46, String(minutes));
+  assert.ok(minutes > 55 && minutes < 56, String(minutes));
   assert.equal(first.alarms.at(-1)! - first.clock.now, 1000, 'it comes back at once');
   first.container.helper = null;
   const back = harness({

@@ -1,16 +1,13 @@
 /**
  * The moment in a limit's message, written once for every reader. A message travels as plain text (a turn's error, a job's reason,
- * the chat history, an email), so the server writes the exact moment with its zone, `2026-12-22 00:00 UTC`: right for anyone,
+ * the chat history, an email), so the server writes the exact moment with its zone, `2026-12-22 00:00 UTC` (`momentText` in packages/errors): right for anyone,
  * at any time. A browser knows the person's zone and turns that form, and only that form, into their own time. No import: the
  * browser loads this file.
  */
 
-/** `2026-12-22 00:00 UTC`: how a message of the server says a moment, after "at" or "until". */
-export const momentText = (at: Date): string => `${at.toISOString().slice(0, 16).replace('T', ' ')} UTC`;
-
 const MOMENT = /\b(at|until) (\d{4}-\d{2}-\d{2}) (\d{2}:\d{2}) UTC(?![\w+-])/g;
 
-/** The latest moment that a text of the server names (`momentText`): a limit starts again then. Null when it names none. */
+/** The latest moment that a text of the server names (`momentText`): Madison starts again then. Null when it names none. */
 export function namedMoment(text: string): Date | null {
   const times = [...text.matchAll(MOMENT)].map(([, , day, time]) => Date.parse(`${day}T${time}:00Z`)).filter(Number.isFinite);
   return times.length > 0 ? new Date(Math.max(...times)) : null;

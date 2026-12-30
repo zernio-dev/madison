@@ -55,11 +55,11 @@ The checksum finds a broken or cut download. It does not find a release that was
 Get the files of a release. [The list of releases](https://github.com/zernio-dev/madison/releases) has the newest one:
 
 ```sh
-git clone --branch v0.1.9 https://github.com/zernio-dev/madison
+git clone --branch v0.1.10 https://github.com/zernio-dev/madison
 cd madison
 ```
 
-To use the newest code, leave out `--branch v0.1.9`. The steps are the same: your computer then builds the images itself.
+To use the newest code, leave out `--branch v0.1.10`. The steps are the same: your computer then builds the images itself.
 
 Run these in that folder.
 
@@ -251,7 +251,7 @@ Madison runs on Claude by default. In **Settings > Connections**, and in the pan
 
 ## Update
 
-A release is a version, such as 0.1.9. [The list of releases](https://github.com/zernio-dev/madison/releases) says what changed.
+A release is a version, such as 0.1.10. [The list of releases](https://github.com/zernio-dev/madison/releases) says what changed.
 
 **Madison tells you.** When there is a newer release, the side menu has the button **Update to** with its number. It opens the command for your install, which you copy and run in a terminal, or this guide when the computer has no Node.js: Madison never updates by itself. For this, Madison asks `https://github.com/zernio-dev/madison/releases/latest` for the number of the newest release, at most once in 24 hours, and only while you have a page of Madison open. The request has no version, no id, no cookie and no other data of your install: only the name `Madison`, and the same general headers as every program that uses this kind of request. GitHub sees the internet address of your computer, as when you install or update. When GitHub cannot be reached, nothing happens. To turn it off, go to **Settings > Check for new versions**: then Madison asks nothing. A clone of another repository, such as your own copy, gets its new versions from there: then Madison asks nothing, and Settings has no such switch.
 
@@ -275,10 +275,10 @@ When step 3 fails, it says how things are. If the files are still the old ones, 
 
    Go on only when it gives no error. Write down the file, and the last line: that is the version you run now. [`backup.md`](backup.md) says what is in the file.
 
-2. Get the files of the new release, and start it. On `main`, use `git pull` in place of `git checkout v0.1.9`:
+2. Get the files of the new release, and start it. On `main`, use `git pull` in place of `git checkout v0.1.10`:
 
    ```sh
-   git fetch --tags && git checkout v0.1.9 &&
+   git fetch --tags && git checkout v0.1.10 &&
      scripts/setup
    ```
 
@@ -405,7 +405,7 @@ What stays open:
 
 - **Do not publish the port on another address, and do not put a public tunnel or a proxy in front of it.** The login is made for one person on this computer, and it works only at `http://127.0.0.1` or `http://localhost`.
 - **Madison on a server.** Open it from your own computer with an SSH tunnel: run `ssh -L 3000:127.0.0.1:3000 <user>@<server>`, keep it open, and go to <http://127.0.0.1:3000>. Use the same port on both sides. **Log in with Zernio** and the API key both work there.
-- **A chat or a routine that you delete** stays in **Deleted** for 30 days, and you can restore it there. **Delete forever** removes it at once, and after the 30 days Madison does that by itself. A chat goes with its files, its reports and its staged edits. What you published to the company folder stays, and so do a backup that you made before and an ad change that waits in Zernio. Without Docker, a chat that ran on Codex needs Codex for this: if you uninstalled it, install it again and press **Delete forever** again. Madison keeps those chats in the folder `codex` of its data folder: it and the folders in it must be real folders that Madison can read, not links, or the chat stays in **Deleted**. Codex's own database can keep old bytes of a deleted chat until it uses that space again.
+- **A chat or a routine that you delete** stays in **Deleted** for 30 days, and you can restore it there. **Delete forever** removes it at once, and after the 30 days Madison does that by itself. A chat goes with its files, its reports and its staged edits. What you published to the company folder stays, and so do a backup that you made before and an ad change that waits in Zernio. Confirmed ad changes that Madison did not send yet are not sent. Without Docker, a chat that ran on Codex needs Codex for this: if you uninstalled it, install it again and press **Delete forever** again. Madison keeps those chats in the folder `codex` of its data folder: it and the folders in it must be real folders that Madison can read, not links, or the chat stays in **Deleted**. Codex's own database can keep old bytes of a deleted chat until it uses that space again.
 - If Madison goes through an HTTP proxy, use only a proxy that you trust, and do not put a password in the address of the company folder's git remote.
 - `MADISON_POSTGRES_PASSWORD` counts at the first start only. To change it later, change it in Postgres too.
 - The database is in another network than the agent, because with it the agent could approve its own ad changes. With Docker Desktop (Mac, Windows), a container can reach the ports of the computer. There only `MADISON_POSTGRES_PASSWORD` keeps the agent out, so never leave it at its default.

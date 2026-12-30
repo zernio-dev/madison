@@ -4,6 +4,7 @@ import { chatFollowupDraftSchema, createChatFollowup, listChatFollowups } from '
 
 import { NO_STORE, readJsonBody, withApiErrors, zodToApiError } from '@/libs/api/route';
 import { requireStaffApi } from '@/libs/auth';
+import { requireRight } from '@/libs/auth/member-level';
 import { type IdSegment, parseSessionId, requireChatSession, sessionNotFound } from '@/libs/chat/params';
 
 export const GET = withApiErrors('chat/session/followups', async (_req: NextRequest, segment: IdSegment) => {
@@ -16,7 +17,7 @@ export const GET = withApiErrors('chat/session/followups', async (_req: NextRequ
 
 /** A check Madison runs later in this same chat. Cancelling one deletes it like any routine, through `DELETE /routines/:id`. */
 export const POST = withApiErrors('chat/session/followups/create', async (req: NextRequest, segment: IdSegment) => {
-  const staff = await requireStaffApi();
+  const staff = await requireRight('chat');
   const sessionId = await parseSessionId(segment);
   const input = await readJsonBody(req);
   const parsed = chatFollowupDraftSchema.safeParse(input);

@@ -14,17 +14,18 @@ import { useSidebarRoomFor } from '@/components/ui/sidebar';
 import { SubNav, type SubNavItem } from '@/components/ui/sub-nav';
 import { useLasting } from '@/hooks/use-lasting';
 import { useMediaQuery } from '@/hooks/use-media-query';
+import { AskForAccess, useAccess } from '../access';
 import { EmptyState } from '../paged-list';
-import { isSending, useAdBatch, useBatchNotice, type DecideChange } from './ad-batch';
+import { isSending, useAdBatch, useBatchNotice, type DecideChange, type Standing } from './ad-batch';
 import { AdChangesPanel, useStagedAdChanges } from './AdChangesPanel';
-import { decideAdChange } from './chat-api';
+import { confirmAdChanges, decideAdChange, type PushedChange } from './chat-api';
 import { PlanForm, type PlanRequest, type Respond } from './RequestCard';
 import type { StagedConflict } from '@madison/core/madison/brain/store/chat-staged';
 import type { ReportEvent } from '@madison/core/madison/chart-spec';
 import type { StagedAdChange } from './ad-change-tree';
 import { ChangedFiles, StagedFileRow, unshownNote } from './StagedFiles';
 import { useCloseAtWidth } from './use-close-at-width';
-import { PublishedFilesList, PushedChangesPanel, pushedWords, usePushedChanges } from './PushedChanges';
+import { isOnItsWay, PublishedFilesList, PushedChangesPanel, pushedWords, usePushedChanges } from './PushedChanges';
 import type { PublishedFiles, StagedDecision, StagedFile } from './transcript';
 
 interface Props {
@@ -106,6 +107,7 @@ function KnowledgePanel({
   Props,
   'staged' | 'lastDecision' | 'published' | 'busy' | 'deciding' | 'decisionError' | 'conflict' | 'conflictAgain' | 'onDecide'
 >) {
+  const { canChat } = useAccess();
   // The changed files are shown on their own, against the brain as it is now; the rest as they were staged.
   const changed = new Set(conflict?.files.map(({ path }) => path));
   const rest = staged.filter(({ path }) => !changed.has(path));
@@ -136,7 +138,11 @@ function KnowledgePanel({
           <Callout tone="danger">{decisionError}</Callout>
         </div>
       ) : null}
-      {staged.length > 0 ? (
+      {staged.length > 0 && !canChat ? (
+        <div className="shrink-0 border-t border-border p-3">
+          <AskForAccess to="let you publish changes of the brain" />
+        </div>
+      ) : staged.length > 0 ? (
         <div className="flex shrink-0 items-center gap-1.5 border-t border-border p-1.5">
           <Button
             variant="ghost"
@@ -258,16 +264,23 @@ export function StagedChangesSidebar({
   drawerOpen = false,
   onDrawerOpenChange = () => {},
 }: Props) {
+  const { canApprove } = useAccess();
   const planId = plan?.request.requestId ?? null;
   const [picked, setPicked] = useState<{ planId: string | null; kind: Kind } | null>(null);
   const chat = sessionId ?? 'demo';
   const adBatch = useAdBatch(chat);
   const adBatchRunning = adBatch !== null && !adBatch.finished;
   const adChanges = useStagedAdChanges({ sessionId, busy, paused: isSending(adBatch) });
-  const stagedAds = demoAdChanges ?? adChanges.data?.changes ?? [];
   const pushed = usePushedChanges(demoAdChanges ? null : sessionId);
-  const standing = new Map([...pushed.changes, ...pushed.open].map(({ changeId, outcome }) => [changeId, outcome]));
-  useBatchNotice({ chat, standing });
+  const stagedAds = demoAdChanges ?? stillStaged(adChanges.data?.changes, pushed);
+  const cameBack = pushed.returned.flatMap(({ changeId, reason }) => (reason ? [{ changeId, reason }] : []));
+  const stopped = pushed.returned.flatMap(({ changeId, reason }) => (reason ? [] : [changeId]));
+  const standing: Standing = new Map([
+    ...cameBack.map(({ changeId }) => [changeId, 'not_sent'] as const),
+    ...pushed.pushedIds.map((id) => [id, 'pushed'] as const),
+    ...[...pushed.changes, ...pushed.open].map(({ changeId, outcome }) => [changeId, outcome] as const),
+  ]);
+  useBatchNotice({ chat, standing, stopped });
   const hasFailed = pushed.open.some(({ outcome }) => outcome === 'failed');
   const [pickedAds, setPickedAds] = useState<AdsPart | null>(null);
   // A first read of the staged changes that fails shows under Pending, with its error. A later one leaves the person where they are.
@@ -389,10 +402,12 @@ export function StagedChangesSidebar({
             error={adChanges.error ? adChanges.error.message : null}
             busy={busy}
             decide={demoAdChanges ? (demoDecide ?? refuseDemo) : (input) => decideAdChange({ ...input, sessionId })}
-            canDecide={demoAdChanges ? true : (adChanges.data?.canDecide ?? true)}
+            canDecide={demoAdChanges ? true : canApprove && adChanges.data?.canDecide !== false}
             onAsk={onAsk ?? null}
             sessionId={demoAdChanges ? null : sessionId}
+            confirmTogether={demoAdChanges || !sessionId ? null : (changes) => confirmAdChanges({ sessionId, changes })}
             confirmed={pushed.open}
+            returned={cameBack}
             standing={standing}
           />
         </div>
@@ -434,6 +449,15 @@ export function StagedChangesSidebar({
   );
 }
 
+/** What waits for a person: one that is on its way can still be staged at Zernio, and the list can be older than its end. */
+const stillStaged = (
+  staged: StagedAdChange[] = [],
+  { open, pushedIds }: { open: PushedChange[]; pushedIds: string[] },
+): StagedAdChange[] => {
+  const decided = new Set([...pushedIds, ...open.filter(isOnItsWay).map(({ changeId }) => changeId)]);
+  return staged.filter(({ id }) => !decided.has(id));
+};
+
 /** The files of an answer are read after it: this long, the navigation waits for them. */
 const FILES_COME_MS = 3000;
 
@@ -465,18 +489,19 @@ export function StagedChangesBar({
   plan: boolean;
   onReview: () => void;
 }) {
+  const { canChat, canApprove } = useAccess();
   const staged = useStagedAdChanges({ sessionId, busy }).data;
-  const ads = staged?.changes.length ?? 0;
-  const changes = changeWords({ ads, files });
   const pushed = usePushedChanges(sessionId);
+  const ads = stillStaged(staged?.changes, pushed).length;
+  const changes = changeWords({ ads, files });
   const done = pushed.isLoadingError
     ? 'The pushed changes did not load'
     : pushedWords({ changes: pushed.changes, open: pushed.open, more: pushed.hasNextPage, files: published });
   const waits = Boolean(changes) || plan;
   if (!waits && !done) return null;
-  const waiting = changes
-    ? `${changes}${plan ? ' and a plan' : ''} ${ads + files === 1 && !plan ? 'waits' : 'wait'} for ${ads > 0 && staged?.canDecide === false ? '' : 'your '}approval`
-    : 'A plan waits for your approval';
+  // The person decides all that waits: the ad changes with one level, the files and the plan with another.
+  const decides = canChat && (ads === 0 || (canApprove && staged?.canDecide !== false));
+  const waiting = `${changes ? `${changes}${plan ? ' and a plan' : ''}` : 'A plan'} ${ads + files + (plan ? 1 : 0) === 1 ? 'waits' : 'wait'} for ${decides ? 'your ' : ''}approval`;
   return (
     <section
       aria-label={waits ? 'Waiting for approval' : 'Pushed'}
@@ -484,7 +509,7 @@ export function StagedChangesBar({
     >
       <span className="min-w-0 flex-1 truncate">{waits ? waiting : done}</span>
       <Button type="button" variant="outline" size="sm" onClick={onReview} className="shrink-0">
-        {waits ? 'Review' : 'View'}
+        {waits && decides ? 'Review' : 'View'}
       </Button>
     </section>
   );

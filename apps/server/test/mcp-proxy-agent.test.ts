@@ -615,6 +615,22 @@ test('the file tools through the proxy: a chat writes in its own workspace, a jo
   const edit = await p.send('madison', call('edit_routine', { routineId: 'b'.repeat(24), enabled: false }, { threadId: 'th' }))
   assert.equal(edit.json.result.isError, true)
   assert.equal(p.posted.length, 0)
+
+  // A chat that an app wrote in changes no file either, also when a person writes after it.
+  p.say('Go on')
+  assert.match(await writeAs('knowledge/person.md'), /Created/)
+  p.store.append(SESSION, 'user.message', {
+    messageId: 'app',
+    text: 'Note it',
+    images: [],
+    fromApp: 'Laptop',
+    userEmail: 'mia@example.com',
+  })
+  for (const next of [null, 'Go on']) {
+    if (next) p.say(next)
+    assert.match(await writeAs('knowledge/app.md'), /An app wrote in this chat, so it changes no file/)
+    assert.ok(!existsSync(join(root, 'chat', 'knowledge', 'app.md')))
+  }
 })
 
 test('plan mode: no learning is written and no card opens; reads still pass; a closed chat gets no file tool', async (t) => {

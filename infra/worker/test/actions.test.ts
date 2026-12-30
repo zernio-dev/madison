@@ -5,7 +5,8 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { UNATTENDED_MARK } from '@madison/chat-tools';
 import type { Action, ActionResult, Provider } from '../src/ports.ts';
-import { claudeLines, type Harness, harness, type Program, toolCall } from './fakes.ts';
+import type { WorkspaceDeps } from '../src/workspace.ts';
+import { claudeLines, type Harness, harness, type Program, RIGHTS, toolCall } from './fakes.ts';
 
 type Answer = { result?: { isError?: boolean; content?: { text: string }[] } };
 const ID = '65f0000000000000000000d1';
@@ -254,7 +255,9 @@ test('what a colleague wants changed in a plan is words to follow; an approved p
 
 test('a message that is refused in the line is not whose words the turn follows: it goes on from the answer', async () => {
   const { ran, runAction } = app();
-  const h = harness({ deps: { runAction, isMember: async (_workspaceId, email) => email !== 'gone@example.com' } });
+  const h = harness({
+    deps: { runAction, rightsOf: async (_workspaceId, who) => ('email' in who && who.email === 'gone@example.com' ? null : RIGHTS.chat) },
+  });
   let end!: () => void;
   const busy = new Promise<void>((resolve) => (end = resolve));
   const tick = () => new Promise((resolve) => setTimeout(resolve, 5));
@@ -517,17 +520,18 @@ test('a chat that is deleted while its message still waits gets no run; restored
 
 test('the Allow of a change counts only while the person who gave it is a member, and stays when that could not be checked', async () => {
   for (const [check, ran, cardsAfter, words] of [
-    [async () => true, 1, 1, /./],
-    [async () => false, 0, 2, /waits for staff/],
+    [async () => RIGHTS.chat, 1, 1, /./],
+    [async () => null, 0, 2, /waits for staff/],
+    [async () => RIGHTS.view, 0, 2, /waits for staff/],
     [() => Promise.reject(new Error('down')), 0, 1, /could not check who allowed this call/],
   ] as const) {
     const { ran: calls, runAction } = app();
     const asked: string[] = [];
-    const isMemberId = (_workspaceId: string, userId: string) => {
-      asked.push(userId);
+    const rightsOf: WorkspaceDeps['rightsOf'] = (_workspaceId, who) => {
+      asked.push('userId' in who ? who.userId : who.email);
       return check();
     };
-    const h = harness({ deps: { runAction, isMemberId } });
+    const h = harness({ deps: { runAction, rightsOf } });
     const said: Answer[] = [];
     const create = toolCall('create_routine', ROUTINE);
     h.container.programs = [agent([create], said), agent([create], said)];

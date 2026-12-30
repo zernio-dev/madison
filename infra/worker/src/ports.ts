@@ -4,7 +4,6 @@
 import type { ActionToolName, Question, Report, ShownToolName } from '@madison/chat-tools';
 
 import type { LastCallWord } from '@madison/errors';
-import type { AgentTime } from '../../../packages/core/madison/workspace-chat-rpc.ts';
 
 /** The agent programs a sandbox runs (cli.ts). */
 export type Provider = 'claude' | 'codex' | 'gemini';
@@ -51,9 +50,7 @@ export type RunsBefore = { running: number; kept: number };
  * counts the new turn or job when it may start; a refusal's message is for the person. `beforeRun`, before each run's
  * sandbox starts (also a chat that goes on after its card, which is not counted again), checks the caps that a run needs
  * and gives its time cap: its turn or job minutes, or less when today's sandbox hours end first. Without `beforeRun` the
- * object's own caps apply (TURN_MAX_MS, JOB_MAX_MS). `lowTime`: what the
- * chat says when little of today's sandbox time is left. What it held
- * goes back through `used`, which counts the time a sandbox ran (0 when it never started).
+ * object's own caps apply (TURN_MAX_MS, JOB_MAX_MS). What it held goes back through `used`, which counts the time a sandbox ran (0 when it never started).
  */
 export type Limiter = {
   allow(workspaceId: string, kind: 'turn' | 'job', before?: RunsBefore): Promise<{ ok: true; places?: number } | RunRefusal>;
@@ -63,9 +60,7 @@ export type Limiter = {
     workspaceId: string,
     kind: 'turn' | 'job',
     before?: RunsBefore,
-  ): Promise<{ ok: true; places?: number; deadline: RunDeadline; held?: SandboxHold; lowTime?: string | null } | RunRefusal>;
-  /** Today's agent time, for Settings; null: it could not be read. */
-  agentTime?(workspaceId: string): Promise<AgentTime | null>;
+  ): Promise<{ ok: true; places?: number; deadline: RunDeadline; held?: SandboxHold } | RunRefusal>;
   used?(workspaceId: string, sandboxSeconds: number, held?: SandboxHold): Promise<void>;
   /** Before a model call that makes tokens (the outbound hook): the workspace's status and its model tokens per day. */
   canCallModel?(workspaceId: string, reserve: number): Promise<ModelVerdict>;
@@ -80,7 +75,11 @@ export type Limiter = {
   webFetch?(workspaceId: string): Promise<WebVerdict>;
   /** The web searches one run may make (`webSearchesPerTurn`). None, or a failed read: no search. */
   webSearchCap?(workspaceId: string): Promise<number>;
+  /** A cap of the day that the object counts itself is reached: staff are told. It does not throw. */
+  ownCapReached?(workspaceId: string, cap: OwnCap, used: number, max: number): Promise<void>;
 };
+/** What the object counts itself: the characters its chats stored, and the reads of the brain mount. */
+export type OwnCap = 'storedChatsPerDay' | 'brainReadsPerDay';
 
 /** A check of the outbound hook: allowed, or refused with a message for the model (`unchecked`: the caps could not be read). */
 export type WebVerdict = { ok: true } | { ok: false; message: string; unchecked?: boolean };

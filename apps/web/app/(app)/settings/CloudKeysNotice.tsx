@@ -42,7 +42,7 @@ export function AskOwner({ to }: { to: string }) {
     ? owner.name
       ? `${owner.name} (${owner.email}), the owner of the workspace,`
       : `${owner.email}, the owner of the workspace,`
-    : 'an owner of the workspace';
+    : 'the owner of the workspace';
   return (
     <>
       Ask {who} to {to}.

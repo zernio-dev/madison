@@ -2,14 +2,14 @@ import type { Page } from '@playwright/test';
 
 import { newAd } from './long-chat';
 
-type Outcome = 'pushed' | 'in_progress' | 'failed' | 'unknown';
+type Outcome = 'pushed' | 'waiting' | 'in_progress' | 'failed' | 'unknown';
 type Ad = ReturnType<typeof newAd>;
 
 /**
- * Made-up answers of Madison's routes for ads that Zernio writes one after the other. Every confirm is taken as a write that runs until `end`, and
- * a second one waits, as the agent service says it. No Zernio and no ad account is asked.
+ * Made-up answers of Madison's routes for ads that Zernio writes one after the other. Every confirm is taken as a write that runs until `end`.
+ * `atOnce`: so many go to Zernio with one call, and Madison holds the others. No Zernio and no ad account is asked.
  */
-export async function adWriter(page: Page, session: string, names: string[]) {
+export async function adWriter(page: Page, session: string, names: string[], { atOnce = names.length } = {}) {
   let staged: Ad[] = names.map((name, index) => newAd(index + 1, name));
   let confirmed: { ad: Ad; outcome: Outcome; reason: string | null }[] = [];
   /** The ids of the changes that a confirm was taken for, in their order. */
@@ -38,17 +38,26 @@ export async function adWriter(page: Page, session: string, names: string[]) {
     const rows = (isPushed: boolean) => confirmed.filter(({ outcome }) => (outcome === 'pushed') === isPushed).map(rowOf);
     return route.fulfill({ json: { changes: rows(true), open: rows(false), more: false } });
   });
+  const take = (id: string, outcome: Outcome) => {
+    taken.push(id);
+    end(staged.find((ad) => ad.id === id)!.targetName, outcome);
+  };
   await page.route('**/api/ad-changes/*', (route) => {
     asked += 1;
-    const id = new URL(route.request().url()).pathname.split('/').at(-1)!;
-    if (confirmed.some(({ outcome }) => outcome === 'in_progress'))
-      return route.fulfill({
-        status: 409,
-        json: { error: 'Not confirmed. Another ad is still being created in this ad account.', code: 'ad_account_busy' },
-      });
-    taken.push(id);
-    end(staged.find((ad) => ad.id === id)!.targetName, 'in_progress');
+    take(new URL(route.request().url()).pathname.split('/').at(-1)!, 'in_progress');
     return route.fulfill({ status: 202, json: { inProgress: true } });
+  });
+  await page.route('**/api/ad-changes/confirmations', (route) => {
+    asked += 1;
+    const ids = (route.request().postDataJSON() as { changes: { changeId: string }[] }).changes.map(({ changeId }) => changeId);
+    for (const [at, id] of ids.entries()) take(id, at < atOnce ? 'in_progress' : 'waiting');
+    return route.fulfill({ status: 202, json: { sent: ids, refused: [] } });
+  });
+  await page.route('**/api/ad-changes/stop', (route) => {
+    const held = confirmed.filter(({ outcome }) => outcome === 'waiting').map(({ ad }) => ad);
+    confirmed = confirmed.filter(({ outcome }) => outcome !== 'waiting');
+    staged = [...staged, ...held];
+    return route.fulfill({ json: { stopped: held.map(({ id }) => id) } });
   });
   await page.route('**/api/ad-changes/*/dismiss', (route) => {
     const id = new URL(route.request().url()).pathname.split('/').at(-2)!;

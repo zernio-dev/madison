@@ -21,6 +21,8 @@
 # become Worker vars. No step prints a secret, wrangler's output goes through .github/ci/public-log.sed (no account name, no email, no id of Cloudflare), and the
 # public repository does not print a failed migration's message (it
 # can name the database host). A secret or a variable that is missing stops the deploy before it changes anything.
+# Two optional secrets, LOG_DESTINATION_URL and LOG_DESTINATION_TOKEN, turn the log sender on (infra/README.md › Logs). Both are secrets,
+# because the log shows a variable. Without them, or when something of the log sender fails, the deploy goes on without it.
 #
 # Two repositories, one app: each deploy notes its repository and commit on the app Worker, and a run that would replace a version of the
 # other repository, or a newer one, stops (.github/ci/live-version.mjs). By hand, with the live commit as `replaces`, it goes on.
@@ -333,6 +335,44 @@ jobs:
         run: |
           if said="$(node scripts/cloud/gateway-token.mjs)" && [ -n "$said" ]; then echo "$said"; exit 0; fi
           echo "::warning title=AI Gateway token::${said:-the check did not run}"
+      # Off by default. A Worker of its own sends what matters of the logs to a log destination (infra/worker/src/log-sender/). Nothing of it
+      # stops the deploy: a failure is a warning, and an older log sender stays as it is.
+      - name: Deploy the log sender
+        id: logs
+        continue-on-error: true
+        timeout-minutes: 5
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          WORKER_SECRET_LOG_DESTINATION_URL: ${{ secrets.LOG_DESTINATION_URL }}
+          WORKER_SECRET_LOG_DESTINATION_TOKEN: ${{ secrets.LOG_DESTINATION_TOKEN }}
+        run: |
+          set -euo pipefail
+          state="$(node scripts/cloud/log-sender.mjs state)"
+          echo "state=$state" >> "$GITHUB_OUTPUT"
+          echo "Log destination: $state"
+          if [ "$state" != "on" ]; then exit 0; fi
+          trap 'echo "::warning::The log sender was not deployed. The rest of the deploy goes on"' ERR
+          node scripts/cloud/log-words.mjs
+          umask 077
+          secrets_file="$(mktemp "$RUNNER_TEMP/log-sender-secrets.XXXXXX")"
+          trap 'rm -f -- "$secrets_file"' EXIT
+          # jq reads the values from its environment; they never pass through a command line or the log.
+          jq -n 'env | with_entries(select((.key | startswith("WORKER_SECRET_")) and .value != "") | .key |= ltrimstr("WORKER_SECRET_"))' > "$secrets_file"
+          pnpm --dir apps/web exec wrangler deploy --no-experimental-provision --config "$GITHUB_WORKSPACE/infra/worker/wrangler.log-sender.jsonc" \
+            --secrets-file "$secrets_file" 2>&1 | sed -u -E -f "$GITHUB_WORKSPACE/.github/ci/public-log.sed"
+      # The scheduler's config is written in its own step below, and gets it there.
+      - name: Give the Workers their log sender
+        continue-on-error: true
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          LOG_DESTINATION: ${{ steps.logs.outputs.state }}
+        run: |
+          set -euo pipefail
+          configs=(infra/worker/wrangler.deploy.json)
+          while IFS= read -r -d '' config; do configs+=("$config"); done < <(find apps/web/dist -name wrangler.json -print0)
+          node scripts/cloud/log-sender.mjs attach "${configs[@]}" 2>&1 | sed -u -E -f "$GITHUB_WORKSPACE/.github/ci/public-log.sed"
       # The workspace Worker (infra/worker): the Workspace Durable Object and its sandbox container. wrangler builds the
       # container image with Docker, which the runner has. Its Worker secrets come from the environment secrets of the
       # same names.
@@ -400,6 +440,9 @@ jobs:
           # Worker would keep its earlier list.
           WORKER_SECRET_MADISON_STAFF_EMAILS: ${{ secrets.MADISON_STAFF_EMAILS || '-' }}
           WORKER_SECRET_MADISON_STAFF_ZERNIO_IDS: ${{ secrets.MADISON_STAFF_ZERNIO_IDS || '-' }}
+          # What Zernio's own admin signs its staff actions with (packages/core/limits/README.md). Not set gives `-`, which turns
+          # that way in off.
+          WORKER_SECRET_MADISON_STAFF_ACTIONS_SECRET: ${{ secrets.MADISON_STAFF_ACTIONS_SECRET || '-' }}
           # Public values, from the environment's variables: vars of the Worker (wrangler deploy --var). Unlike a secret, a
           # var that a deploy leaves out is deleted from the Worker: the first step requires CLOUD_URL and TURNSTILE_SITE_KEY.
           # BETTER_AUTH_URL is the app's own address (Google sends people back to it; Turnstile checks its host).
@@ -429,6 +472,15 @@ jobs:
           if [ "$PRINT_COUNTS" = "true" ]; then echo "Who may open the staff page (/admin): $staff_emails Google addresses and $staff_ids Zernio ids"; fi
           if [ "$staff_emails" = 0 ] && [ "$staff_ids" = 0 ]; then
             echo "::notice::Nobody can open the staff page (/admin): set the secret MADISON_STAFF_EMAILS of this environment, then deploy again"
+          fi
+          # On or off, never the value. The rule is that of apps/web/libs/staff-actions/signature.ts.
+          staff_actions="$(jq -r '.MADISON_STAFF_ACTIONS_SECRET | gsub("^\\s+|\\s+$"; "") | length' "$secrets_file")"
+          if [ "$staff_actions" -ge 32 ]; then
+            echo "Staff actions from Zernio's admin: on"
+          elif [ "$staff_actions" -gt 1 ]; then
+            echo "::warning::Staff actions from Zernio's admin: off, the secret MADISON_STAFF_ACTIONS_SECRET has fewer than 32 characters"
+          else
+            echo "Staff actions from Zernio's admin: off (MADISON_STAFF_ACTIONS_SECRET is not set)"
           fi
           VAR_MADISON_CAP_SIGNUPS_PER_DAY="${VAR_MADISON_CAP_SIGNUPS_PER_DAY:-200}"
           # A wrong value would stop every sign-in (readCaps throws): refuse it here.
@@ -470,6 +522,7 @@ jobs:
           WORKER_SECRET_ZERNIO_LOGIN_CLIENT_ID: ${{ secrets.ZERNIO_LOGIN_CLIENT_ID }}
           WORKER_SECRET_ZERNIO_LOGIN_CLIENT_SECRET: ${{ secrets.ZERNIO_LOGIN_CLIENT_SECRET }}
           MADISON_MIGRATIONS_URL: ${{ secrets.MADISON_MIGRATIONS_URL }}
+          LOG_DESTINATION: ${{ steps.logs.outputs.state }}
         run: |
           set -euo pipefail
           node ../../scripts/cloud/hyperdrive.mjs fill wrangler.jsonc wrangler.deploy.json 2>&1 | sed -u -E -f "$GITHUB_WORKSPACE/.github/ci/public-log.sed"
@@ -484,6 +537,7 @@ jobs:
             echo "::error::the scheduler's config still has an id that is not set"
             exit 1
           fi
+          node ../../scripts/cloud/log-sender.mjs attach wrangler.deploy.json 2>&1 | sed -u -E -f "$GITHUB_WORKSPACE/.github/ci/public-log.sed"
           umask 077
           secrets_file="$(mktemp "$RUNNER_TEMP/scheduler-secrets.XXXXXX")"
           trap 'rm -f -- "$secrets_file"' EXIT
@@ -545,6 +599,15 @@ jobs:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
         run: node .github/ci/workers-dev-off.mjs madison madison-workspace madison-scheduler
+      # Its own step, because nothing of the log sender makes a deploy red. It has no public route: it only gets logs.
+      - name: No address on workers.dev for the log sender
+        if: ${{ !cancelled() && steps.health.outcome != 'skipped' }}
+        continue-on-error: true
+        timeout-minutes: 5
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: node .github/ci/workers-dev-off.mjs madison-log-sender
 
       # The smoke test (e2e/cloud-smoke), after a deploy whose health check passed: the deployed app in one browser, signed in
       # as the test person of the test workspace (never a real person, never a workspace with an ad account). It is in this job, so

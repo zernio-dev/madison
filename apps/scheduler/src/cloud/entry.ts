@@ -14,6 +14,7 @@ import { BrainPathError } from '@madison/core/madison/brain/store/paths';
 import { R2BrainStore, type R2BucketLike } from '@madison/core/madison/brain/store/r2';
 import { anotherWorkspaceHasRule } from '@madison/core/madison/repositories/own-rules.repository';
 import { applyAgentJobOutcome } from '@madison/core/madison/services/apply-agent-job-result';
+import { isAlertElsewhere } from '@madison/core/madison/services/lost-alerts';
 import type { MadisonDb } from '@madison/core/madison/types';
 import type { WorkspaceChatRpc } from '@madison/core/madison/workspace-chat-rpc';
 import type { WorkspaceJobRpc } from '@madison/core/madison/workspace-job-rpc';
@@ -52,7 +53,7 @@ import { workspaceStatementDb, workspaceTransactions } from './workspace-db';
 export interface SchedulerBindings {
   /** Hyperdrive in front of the Postgres database, for the login madison_scheduler. */
   HYPERDRIVE: { connectionString: string };
-  /** Hyperdrive for the staff login madison_staff (as the app's): the hourly kill switch reads the spend of all workspaces, and `lateRules` one yes or no across them. */
+  /** Hyperdrive for the staff login madison_staff (as the app's): the hourly kill switch reads the spend of all workspaces, and `lateRules` and `isElsewhere` one yes or no across them. */
   HYPERDRIVE_STAFF?: { connectionString: string };
   /** The queue of the sweeps (producer and consumer). */
   SWEEPS: QueueBinding;
@@ -236,6 +237,7 @@ function messageDb(workspaceId: string, settings: Record<string, string | undefi
 function makeRulesOf(
   settings: Record<string, string | undefined>,
   inWorkspace: ReturnType<typeof inWorkspaceContext>,
+  isElsewhere: CloudSweepDeps['isElsewhere'],
 ): NonNullable<CloudSweepDeps['makeRules']> {
   return (order, logger) =>
     inWorkspace(order.workspaceId, () =>
@@ -250,7 +252,7 @@ function makeRulesOf(
             throw error;
           }
           const target = await resolveInContext(settings, logger)(order);
-          return target?.config.enabled ? runRulesOrder({ order, config: target.config, log: logger }) : 'gone';
+          return target?.config.enabled ? runRulesOrder({ order, config: target.config, log: logger, isElsewhere }) : 'gone';
         },
         settings,
       ),
@@ -277,6 +279,15 @@ export function cloudSweepDeps(bindings: SchedulerBindings, waitUntil: (work: Pr
     await bindings.SWEEPS.sendBatch(orders.map((body) => ({ body, contentType: 'json' as const })));
   });
   const stoppable = { ...settings, MADISON_SERVICE_STOPPED: bindings.MADISON_SERVICE_STOPPED };
+  // A workspace's own login sees no row of another one, and would always say no.
+  const asStaff = <T>(ask: (staff: MadisonDb) => Promise<T>) =>
+    withRequestDatabase(
+      bindings.HYPERDRIVE.connectionString,
+      async () => ask(await getStaffDb()),
+      bindings.HYPERDRIVE_STAFF?.connectionString,
+    );
+  const isElsewhere: CloudSweepDeps['isElsewhere'] =
+    bindings.HYPERDRIVE_STAFF && ((alert) => asStaff((staff) => isAlertElsewhere(staff, alert)));
   return {
     runtime,
     workspaceDb: (workspaceId) => messageDb(workspaceId, settings),
@@ -286,7 +297,8 @@ export function cloudSweepDeps(bindings: SchedulerBindings, waitUntil: (work: Pr
         await logDatabaseTrip('check', workerLogger());
         return run();
       }),
-    makeRules: makeRulesOf(stoppable, inWorkspace),
+    makeRules: makeRulesOf(stoppable, inWorkspace, isElsewhere),
+    isElsewhere,
     startFirstDaily: (db, account) => queueFirstDaily(db, { ...account, settings: { ...stoppable, ...sealing } }),
     resolve: resolveInContext(settings),
     limiter: durableObjectLimiter(bindings),
@@ -294,13 +306,8 @@ export function cloudSweepDeps(bindings: SchedulerBindings, waitUntil: (work: Pr
     ...(bindings.LATE_RULES && {
       lateRules: {
         setting: bindings.LATE_RULES,
-        // A workspace's own login sees no row of another one. Asked only for an ad account that has such a rule.
-        anotherWorkspaceHas: (rule) =>
-          withRequestDatabase(
-            bindings.HYPERDRIVE.connectionString,
-            async () => anotherWorkspaceHasRule(await getStaffDb(), rule),
-            bindings.HYPERDRIVE_STAFF?.connectionString,
-          ),
+        // Asked only for an ad account that has such a rule.
+        anotherWorkspaceHas: (rule) => asStaff((staff) => anotherWorkspaceHasRule(staff, rule)),
       },
     }),
   };

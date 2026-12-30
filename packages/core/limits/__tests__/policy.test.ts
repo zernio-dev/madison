@@ -6,7 +6,6 @@ import {
   CapConfigError,
   capLabel,
   capNote,
-  capWords,
   effectiveCaps,
   parseOverrides,
   readCaps,
@@ -18,21 +17,21 @@ import {
 describe('the caps of the install', () => {
   it('are the public defaults without any variable', () => {
     expect(readCaps({})).toEqual({
-      infraUsdPerMonth: 2,
-      sandboxHoursPerDay: 2,
+      infraUsdPerMonth: 50,
+      sandboxHoursPerDay: 48,
       sandboxes: 4,
-      turnMinutes: 10,
-      jobMinutes: 15,
-      turnsPerHour: 60,
-      turnsPerDay: 300,
+      turnMinutes: 20,
+      jobMinutes: 25,
+      turnsPerHour: 1000,
+      turnsPerDay: 10_000,
       sweepsPerHour: 1,
-      jobRunsPerDay: 20,
+      jobRunsPerDay: 500,
       storageMb: 500,
       fileMb: 25,
       emailsPerDay: 20,
-      webFetchesPerDay: 200,
+      webFetchesPerDay: 5000,
       webSearchesPerTurn: 5,
-      modelTokensPerDay: 2_000_000,
+      modelTokensPerDay: 200_000_000,
       signUpsPerDay: 200,
       infraUsdPerDayTotal: 100,
       cpuGuardPercent: 80,
@@ -44,7 +43,7 @@ describe('the caps of the install', () => {
     const env = Object.fromEntries(CAP_NAMES.map((name, index) => [CAP_SPECS[name].env, ` ${index + 3} `]));
     const caps = readCaps(env);
     CAP_NAMES.forEach((name, index) => expect(caps[name]).toBe(index + 3));
-    expect(readCaps({ MADISON_CAP_TURNS_PER_HOUR: '' }).turnsPerHour).toBe(60);
+    expect(readCaps({ MADISON_CAP_TURNS_PER_HOUR: '' }).turnsPerHour).toBe(1000);
     expect(readCaps({ MADISON_CAP_INFRA_USD_PER_MONTH: '0.5' }).infraUsdPerMonth).toBe(0.5);
     expect(readCaps({ MADISON_CAP_TURNS_PER_HOUR: '0' }).turnsPerHour).toBe(0);
   });
@@ -99,21 +98,14 @@ describe('the caps of one workspace', () => {
     expect(capLabel('modelTokensPerDay', 2_000_000)).toBe('2,000,000 model tokens per day');
   });
 
-  it('read in words that a person knows, one of a thing in the singular', () => {
-    expect([1, 60, 1200].map((value) => capWords('turnsPerHour', value))).toEqual([
-      '1 message an hour',
-      '60 messages an hour',
-      '1,200 messages an hour',
-    ]);
-    expect([1, 300].map((value) => capWords('turnsPerDay', value))).toEqual(['1 message a day', '300 messages a day']);
-    expect([0.5, 1, 2].map((value) => capWords('sandboxHoursPerDay', value))).toEqual([
-      '0.5 hours of agent time a day',
-      '1 hour of agent time a day',
-      '2 hours of agent time a day',
-    ]);
-    expect([1, 20].map((value) => capWords('jobRunsPerDay', value))).toEqual(['1 job a day', '20 jobs a day']);
-    expect([1, 200].map((value) => capWords('webFetchesPerDay', value))).toEqual(['1 web page a day', '200 web pages a day']);
-    expect(capWords('infraUsdPerMonth', 2)).toBe('$2 of use a month');
+  it('each cap is a number: nothing means "no limit", and 0 stays 0', () => {
+    expect(CAP_NAMES.filter((name) => !Number.isFinite(readCaps({})[name]))).toEqual([]);
+    for (const raw of ['Infinity', 'none', '-1']) expect(() => readCaps({ MADISON_CAP_MODEL_TOKENS_PER_DAY: raw })).toThrow(CapConfigError);
+    expect(readCaps({ MADISON_CAP_MODEL_TOKENS_PER_DAY: '0' }).modelTokensPerDay).toBe(0);
+    expect(() => parseOverrides({ modelTokensPerDay: 'Infinity' })).toThrow(CapConfigError);
+    // A null in the stored row is not a limit of 0.
+    expect(effectiveCaps(readCaps({}), { modelTokensPerDay: null }).modelTokensPerDay).toBe(200_000_000);
+    expect(effectiveCaps(readCaps({}), { modelTokensPerDay: 0 }).modelTokensPerDay).toBe(0);
   });
 
   it('the token cap says on the admin page how cached input counts; the others have no note', () => {

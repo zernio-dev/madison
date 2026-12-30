@@ -45,6 +45,7 @@ export async function sendChatMessage({
   files: sent = [],
   userId = '',
   userEmail,
+  fromApp,
   later,
   signal,
 }: {
@@ -60,6 +61,8 @@ export async function sendChatMessage({
   /** Who added the files. */
   userId?: string;
   userEmail: string;
+  /** The app that sent it through the MCP address, by the name of its key. */
+  fromApp?: string;
   later?: Later;
   /** Aborted, the message is not sent; one that is on its way already goes on. */
   signal?: AbortSignal;
@@ -84,6 +87,7 @@ export async function sendChatMessage({
       images: inline,
       ...(files.length > 0 ? { files, stills: inlineStills } : {}),
       ...(note ? { note } : {}),
+      ...(fromApp === undefined ? {} : { fromApp }),
       ...(onWorkspaceModel ? { onWorkspaceModel } : {}),
       userEmail,
     });

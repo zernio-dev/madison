@@ -544,7 +544,7 @@ describe('an ad account that is chosen again', () => {
     ] as const) {
       h.settings = settings({ dailySpend: 1000 });
       await zernioHolds();
-      const { markOf } = await import('../services/update-own-alerts');
+      const { markOf } = await import('../rules/plan-rule-sync');
       const written = Object.fromEntries((h.rules as Rule[]).map((rule) => [rule.id, [markOf(rule as never)]]));
       h.row = { until: null, behind: false, written, spend: { ...spend } };
       h.settings = settings({ dailySpend });
@@ -559,7 +559,7 @@ describe('an ad account that is chosen again', () => {
     h.live = { [id]: 'open' };
     await follow(250);
     const rule = (h.rules as Rule[]).find((one) => one.id === id)!;
-    const { markOf } = await import('../services/update-own-alerts');
+    const { markOf } = await import('../rules/plan-rule-sync');
     // As an older version of Madison made it.
     change(id, { cooldownMinutes: 77 });
     h.row.written[id] = [markOf({ ...rule, cooldownMinutes: 77 } as never)];

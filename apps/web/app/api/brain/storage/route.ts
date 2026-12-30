@@ -24,11 +24,11 @@ const changeSchema = z.union([
 ]);
 
 const notHere = () =>
-  new ApiError({ code: ErrorCodes.RESOURCE_NOT_FOUND, status: 404, message: 'The brain of this Madison has no storage limit' });
+  new ApiError({ code: ErrorCodes.RESOURCE_NOT_FOUND, status: 404, message: 'The brain of this Madison is a folder on its server' });
 
 /**
- * What the brain takes of its limits and its largest files, for the Storage view of the Brain page. Any member of the workspace;
- * `owner`: this person may delete. Only in the cloud: a self-hosted brain is a folder with no limit (404).
+ * The largest files of the brain, for the Largest files view of the Brain page. It names no maximum. Any member of the workspace;
+ * `owner`: this person may delete. Only in the cloud: a self-hosted brain is a folder (404).
  */
 export const GET = withApiErrors('brain/storage', async () => {
   const staff = await requireStaffApi();

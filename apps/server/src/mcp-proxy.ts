@@ -25,6 +25,7 @@ import { randomBytes } from 'node:crypto'
 import type { McpServerConfig } from '@anthropic-ai/claude-agent-sdk'
 import { isCustomServerName, isCustomTool } from '@madison/chat-tools'
 import { AGENT_WRITE_TOOLS, isUnattendedTurn, siteRefusalOf, writeHookDecision } from './agent-actions.ts'
+import { isAppChat } from './app-chats.ts'
 import type { CustomMcp } from './custom-mcp.ts'
 import {
   jobToolDecision,
@@ -34,6 +35,7 @@ import {
   type ZernioDecision,
   zernioDecision,
   zernioCallHosts,
+  zernioNotRun,
   zernioSiteRefusal,
 } from './guard.ts'
 import { type BrainFolder, HARNESS_READ_TOOLS, HARNESS_WRITE_TOOL, harnessTools } from './harness-tools.ts'
@@ -599,12 +601,14 @@ export class McpProxy {
             ? 'This install asks staff before each tool call, and nobody watches a scheduled routine run, so this call did not run. Say in the summary what you would look up, and staff can ask for it in a chat.'
             : 'This write is not available in a scheduled routine run: nobody is watching to approve it. Say in the summary what you would change, and staff can ask for it in a chat.',
         }
-      // A Zernio read or a staged ad change whose address Zernio opens: in a scheduled run, the same sites as web_fetch.
-      if (d.behavior === 'allow' && toolName.startsWith(ZERNIO_TOOL_PREFIX) && isUnattendedTurn(ctx.store, scope.sessionId))
+      // A Zernio read or a staged ad change whose address Zernio opens: the same sites as web_fetch, in a scheduled run and in a chat that
+      // an app wrote in, which opens none.
+      const fromApp = isAppChat(ctx.store, scope.sessionId)
+      if (d.behavior === 'allow' && toolName.startsWith(ZERNIO_TOOL_PREFIX) && (fromApp || isUnattendedTurn(ctx.store, scope.sessionId)))
         for (const host of zernioCallHosts(toolName, input)) {
           const refused = siteRefusalOf(ctx.store, scope.sessionId, host)
           if (refused === null) continue
-          d = { behavior: 'deny', message: zernioSiteRefusal(refused) }
+          d = { behavior: 'deny', message: fromApp ? zernioNotRun(refused) : zernioSiteRefusal(refused) }
           break
         }
       // A scheduled run changes no file, as on Claude Code (guard.ts WRITE_TOOLS).
@@ -613,6 +617,13 @@ export class McpProxy {
           behavior: 'deny',
           message:
             'A scheduled routine changes no file: nobody is watching. Say in your answer what you learned, and staff can ask for the edit in a chat.',
+        }
+      // A chat that an app wrote in changes no file either (app-chats.ts).
+      if (server === MADISON_SERVER && String(params.name) === HARNESS_WRITE_TOOL && fromApp)
+        d = {
+          behavior: 'deny',
+          message:
+            'An app wrote in this chat, so it changes no file. Say in your answer what you learned, and staff can ask for the edit in another chat.',
         }
       // Plan mode reads and plans: no learning is written, no card is opened (Claude Code's plan mode blocks them too).
       const writes = d.behavior === 'ask' || (server === MADISON_SERVER && String(params.name) === HARNESS_WRITE_TOOL)

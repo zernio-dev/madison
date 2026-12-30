@@ -43,6 +43,7 @@ const forButton = (text: string): string =>
       'The build is not finished, and Madison does not know why. Try again.',
     )
     .replace('went wrong in this answer', 'went wrong')
+    .replace(/^Your message did not run\. /, '')
     .replace(/^This answer was stopped/, 'The build was stopped')
     // `The turn`: how an older Madison said it, in the chats that are stored.
     .replace(/^(?:The turn|This answer) (read|took)/, 'The build $1')

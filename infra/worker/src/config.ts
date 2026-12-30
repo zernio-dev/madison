@@ -40,8 +40,8 @@ export const HOME_COPY_MS = 2 * 60 * 1000;
 export const BRAIN_COPY_MS = 3 * 60 * 1000;
 
 /** The defaults: a turn and a job are stopped after this long. */
-export const TURN_MAX_MS = 10 * 60 * 1000;
-export const JOB_MAX_MS = 15 * 60 * 1000;
+export const TURN_MAX_MS = 20 * 60 * 1000;
+export const JOB_MAX_MS = 25 * 60 * 1000;
 /** After a kill, or after the CLI exits, the run has this long to close its output; then its sandbox is stopped. */
 export const KILL_GRACE_MS = 15 * 1000;
 /** A card waits this long for staff, for free (the sandbox sleeps); then it closes and the call did not run. */

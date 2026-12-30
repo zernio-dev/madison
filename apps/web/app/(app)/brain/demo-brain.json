@@ -1,6 +1,6 @@
 {
   "head": {"sha": "3158675b0fe1", "date": "2026-12-07T11:55:00Z"},
-  "alwaysLoaded": {"bytes": 31000, "cap": 36000},
+  "alwaysLoaded": {"bytes": 31000},
   "starter": false,
   "nodes": [
     {"id": "CLAUDE.md", "kind": "core", "title": "Master prompt", "description": "Who Madison is and the files every session loads.", "group": "Core", "ref": null, "bytes": 5200, "updated": null, "lastCommit": {"sha": "0ac6b908fa6e", "date": "2026-12-04T08:30:00Z", "subject": "knowledge: answers to the open questions"}, "openQuestions": [], "learnings": []},

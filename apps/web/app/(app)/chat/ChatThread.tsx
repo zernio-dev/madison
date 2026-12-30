@@ -17,10 +17,13 @@ import { Reasoning, ReasoningContent, ReasoningTrigger } from '@/components/ai-e
 import { Shimmer } from '@/components/ai-elements/shimmer';
 import { Callout } from '@/components/ui/callout';
 import { ErrorState } from '@/components/ui/empty-state';
+import { ContactSupport } from '@/components/ui/wait-status';
+import { useAccess } from '../access';
 import type { OnSignedIn } from '../claude-login/claude-login-api';
 import { ClaudeLoginCard } from '../claude-login/ClaudeLoginCard';
 import { isScheduledCheck } from '@madison/core/madison/chat/routine-message';
 import { ownerText } from '@madison/errors';
+import { isPausedText } from '@madison/errors/paused';
 import { useLasting } from '@/hooks/use-lasting';
 import { cn } from '@/libs/utils/cn';
 import { useSteadyValue } from '../use-steady-value';
@@ -216,16 +219,18 @@ function ErrorNote({
   onTryAgain?: TryAgain | null;
   children: string;
 }) {
+  const paused = isPausedText(children);
   return (
     <Callout
       tone="danger"
       title={failed ? STATE_LABELS.failed : undefined}
       // Beside the text, two buttons leave a phone one word a line. "Try again" can come later than the first one, which must not move then.
-      actionBelow={fix !== null}
+      actionBelow={fix !== null || paused}
       action={
-        fix || onTryAgain ? (
+        fix || onTryAgain || paused ? (
           <div className="flex flex-wrap gap-2">
             {fix ? <FixButton fix={fix} /> : null}
+            {paused ? <ContactSupport /> : null}
             {onTryAgain ? <WaitButton onPress={onTryAgain}>Try again</WaitButton> : null}
           </div>
         ) : undefined
@@ -590,6 +595,7 @@ export function ChatThread({
   /** The set-up is not done: Settings is closed. */
   ofSetup?: boolean;
 }) {
+  const { canChat } = useAccess();
   const step = useSteadyValue(state === 'working' ? describeStep(transcript) : null, STEP_MIN_MS, sessionId);
   if (loading && !outgoing) return <ThreadLoading />;
   if (onReload && !outgoing)
@@ -611,7 +617,7 @@ export function ChatThread({
     return (
       <ConversationEmptyState
         icon={<LiveCat className="size-14" />}
-        title="Start a conversation with Madison"
+        title={canChat ? 'Start a conversation with Madison' : 'No conversation is open'}
         description=""
         className="min-h-0 flex-1 overflow-hidden"
       />

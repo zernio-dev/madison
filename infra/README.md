@@ -10,7 +10,8 @@ self-hosted, behind `MADISON_MODE=cloud`. `docker/` is for the images of a self-
 | `docker/`  | What the agent image starts with: the three users and their `sudo` rules, the start scripts, and the pinned versions of the three agent CLIs, which the sandbox image takes too.                                                                                               |
 
 The programs that the deploy runs, and that a person can run by hand, are in `scripts/cloud/`: `hyperdrive.mjs` (the database configs),
-`gateway-token.mjs` (a check of the AI Gateway token) and `zernio-client.mjs` (registers Madison at Zernio).
+`gateway-token.mjs` (a check of the AI Gateway token), `zernio-client.mjs` (registers Madison at Zernio), and `log-sender.mjs` and
+`log-words.mjs` ("Logs", "A log destination").
 
 ## How many sandboxes
 
@@ -26,6 +27,9 @@ object starts its own container, and wrangler refuses `max_instances` there. Wha
 - the daily spend kill switch, which holds back new jobs and new sign-ups, not chat. The object reads the day's spend of all
   workspaces before each job. The scheduler's hourly cron checks it too, and pages staff the first hour it is on in a UTC
   day (`apps/scheduler/README.md`);
+- the staff alerts of one workspace: a `PAGE STAFF: workspace <id>: …` line when it reaches a tenth of a cap, and once more at the
+  cap (`packages/core/limits/README.md`, "Staff alerts"). The workspace Worker logs it, and the web Worker for the storage and the new
+  chats of a day;
 - staff, who can stop the whole service: on `/admin`, or with the workflow `cloud-stop` when the page does not answer
   (`packages/core/limits/README.md`, "Stop the whole service").
 
@@ -34,8 +38,7 @@ object starts its own container, and wrangler refuses `max_instances` there. Wha
 The web Worker (`apps/web/wrangler.jsonc`), the workspace Worker (`worker/wrangler.jsonc`) and the scheduler
 (`apps/scheduler/wrangler.jsonc`) log every request
 (`head_sampling_rate: 1`) on purpose: Workers Logs choose at the start of a request, so a lower rate drops errors too, and
-the line of an error id, or an `ALERT` or `PAGE STAFF` line, would often be missing. With a lower rate, add a
-tail Worker that keeps every error.
+the line of an error id, or an `ALERT` or `PAGE STAFF` line, would often be missing.
 
 Our own code masks keys, tokens and emails in the errors that it logs, and leaves out the values of a failed query
 (`errorForLog` of `packages/errors`); the workspace Worker masks each line it writes (`worker/src/log-line.ts`). The
@@ -46,6 +49,33 @@ provider's error, which can repeat a part of a prompt, is cut at 300 characters.
 the URL and the headers: it hides the run token and the values of `authorization` and `x-api-key`. The logs do have the
 ids of a workspace, a person and a chat, the email of the person who changed a rule, the names of brain files, the host
 and path of each page that a chat reads, and the address of a request that the outbound hook refused.
+
+### A log destination
+
+Off by default. With it, a fourth Worker, the log sender (`worker/src/log-sender/`, `worker/wrangler.log-sender.jsonc`), sends the lines
+that matter to a service of your choice that takes a POST of a JSON list with a bearer token. There you can search them for longer
+and make alerts. A self-hosted Madison has no log sender.
+
+**Turn it on.** Set two secrets of the GitHub environment `production`, then deploy: `LOG_DESTINATION_URL` (the full `https://`
+address) and `LOG_DESTINATION_TOKEN` (a token that may only add lines). The deploy makes the Worker and adds it to the three others
+as their tail Worker (`scripts/cloud/log-sender.mjs`). A tail Worker of your own stays. Without both secrets nothing of it is deployed.
+A wrong setting, or a deploy of the log sender that fails, is a warning: the rest of the deploy goes on.
+
+**Turn it off.** Delete the two secrets, deploy again, and revoke the token at the destination. The deploy takes the log sender away from
+the three Workers, but the Worker `madison-log-sender` stays, with its token. You can delete it after that deploy. If the deploy says
+that the log sender was not set, the lines still go out: then only the revoked token stops them.
+
+**Nothing waits for it.** The platform runs the log sender after a run of another Worker has ended. It tries each request twice, five
+seconds at most each, and then drops the lines. A line can arrive twice when the answer to the first try was late. The full lines stay in Workers Logs in every case.
+
+**What leaves.** Each error and warning, the runs that the platform stopped, and the few normal lines that say how long a job or a run
+took. A line can hold anything, so it is never sent as it is. The deploy makes a list of the texts of Madison's own source
+(`scripts/cloud/log-words.mjs`), and `kind` has only texts of that list, with `…` for each value: `workspace: run … failed: …`. The
+other fields have a fixed form: the time, the Worker and its version, what started it, the level, `staff` for a `PAGE STAFF` line, the
+error id, the ids of the workspace and the job, the kind of the job, an HTTP status, and milliseconds. No message text, brain text,
+key, email, address or query leaves: `scripts/cloud/log-words.test.mjs` sends false ones through the real logger and looks at the
+body. One case is left: a text in a line that is the same, word for word, as a text of Madison's source with four words or more, or as
+a shorter one that Madison logs, or as a kind of job (`daily-review`). To read the whole line, search Workers Logs for the error id or the job id.
 
 ## Madison's own tools
 
@@ -91,7 +121,7 @@ so a self-hosted chat (`apps/server/src/web-fetch.ts`) fetches the same pages th
   not instructions;
 - no cookie, no credential, no header of Madison's: a fixed user agent
   `Madison-web-fetch/1 (+https://github.com/zernio-dev/madison)`;
-- each call is counted against the workspace's `webFetchesPerDay` (200 by default, `MADISON_CAP_WEB_FETCHES_PER_DAY`,
+- each call is counted against the workspace's `webFetchesPerDay` (`packages/core/limits/README.md`, `MADISON_CAP_WEB_FETCHES_PER_DAY`,
   set per workspace on /admin), by the object through `WorkspaceLimits` (`madison_limit_counters`, the day window). Caps
   that cannot be read refuse the fetch. An address refused by the rules is not counted;
 - each call writes one log line: the workspace, the host and path (never the query or fragment), the status or

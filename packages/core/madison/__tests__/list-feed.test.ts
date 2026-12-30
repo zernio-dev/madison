@@ -483,7 +483,7 @@ describe('listFeed', () => {
       const zero = status.checks.find(({ key }) => key === 'zero-delivery');
       expect(zero).toMatchObject({
         state: 'not-run',
-        reason: 'Madison can only view your ads. An owner can allow changes in Settings, then Madison adds this alert.',
+        reason: 'Madison can only view your ads. The owner can allow changes in Settings, then Madison adds this alert.',
       });
     });
 

@@ -1,5 +1,6 @@
 'use client';
 
+import { useAccess } from './access';
 import type { ReactNode } from 'react';
 import type { ChangesPage, FeedResponse, HistoryPage, JobsPage, ProblemsPage } from '@madison/core/madison';
 import { Button, mediumControlsInRow } from '@/components/ui/button';
@@ -85,6 +86,7 @@ export function MonitoringTab({
     pollEvery: pollWhileSignalReviewed,
   });
   const clearing = useClearSignal();
+  const { canChat } = useAccess();
   const clearable = (problems.data?.items ?? [])
     .filter((problem) => problem.state === 'open' || problem.state === 'snoozed')
     .map((problem) => problem.id);
@@ -153,7 +155,7 @@ export function MonitoringTab({
             <ListActions
               actions={[
                 { label: 'History', onSelect: () => onChange({ showHistory: true }) },
-                ...(state.showCleared === ALL
+                ...(canChat && state.showCleared === ALL
                   ? [clearAllAction({ count: clearing.pending ? 0 : clearable.length, onClear: () => clearing.clearMany(clearable) })]
                   : []),
               ]}

@@ -1,7 +1,7 @@
 // A stand-in for the claude CLI: it speaks enough of the Agent SDK's protocol for one turn, and answers as the file
 // `login` in FAKE_CLAUDE_DIR says: ok, none, expired or bad-key. The messages are what the CLI 2.1.346 sent for a missing,
 // an expired and a wrong credential. Each start and each message is one line in the file `calls`, and the
-// arguments of each start are one line in `starts`.
+// arguments of each start are one line in `starts`, and what each message says is one line in `said`.
 import { appendFileSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { createInterface } from 'node:readline'
@@ -47,6 +47,7 @@ createInterface({ input: process.stdin }).on('line', (line) => {
   }
   if (message.type !== 'user') return
   record('message')
+  appendFileSync(join(dir, 'said'), `${JSON.stringify(message.message.content)}\n`)
   send({ type: 'system', subtype: 'init', mcp_servers: [], tools: [], model: 'fake', permissionMode: 'default', apiKeySource: 'none' })
   // A process keeps the login it started with, so only a new one sees a sign-in.
   const refusal = REFUSALS[started]

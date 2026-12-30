@@ -248,6 +248,20 @@ test('after an answer of one custom server, Allow of another one asks; the chat 
   assert.deepEqual(s.store.customAnswers(CHAT), [])
 })
 
+test('in a chat that an app wrote in, Allow asks too, on each agent program; Off stays off', async (t) => {
+  const s = await setup(t, { rules: { search: 'allow', delete_all: 'off' }, custom: { isFromApp: (id) => id === CHAT } })
+  assert.match(textOf(await s.claude().call('custom-docs', 'search')), /must allow/)
+  s.card.allow = false
+  assert.ok((await s.threaded().call('custom-docs', 'search')).json)
+  assert.deepEqual(
+    s.asked.map(({ toolName }) => toolName),
+    ['mcp__custom-docs__search'],
+  )
+  assert.equal(s.custom.decide(CHAT, 'mcp__custom-docs__delete_all').behavior, 'deny')
+  assert.equal(s.custom.decide(OTHER, 'mcp__custom-docs__search').behavior, 'allow')
+  assert.equal(s.fake.calls().length, 0)
+})
+
 test('a new server with the name of an old one is another server: its Allow asks in a chat with answers of the old one', async (t) => {
   const s = await setup(t, { rules: { search: 'allow' } })
   await s.claude().call('custom-docs', 'search')
@@ -370,8 +384,11 @@ test('limits: calls in one turn and in one day, over all chats', async (t) => {
   }
   assert.equal(s.fake.calls().length, CUSTOM_LIMITS.callsPerDay)
   s.custom.turnStarted(CHAT)
-  assert.match(textOf(await call('custom-docs', 'search')), /today, the limit/)
-  assert.match(textOf(await s.claude({ kind: 'chat', sessionId: OTHER }).call('custom-docs', 'search')), /today, the limit/)
+  assert.match(textOf(await call('custom-docs', 'search')), /too many calls to own MCP servers today/)
+  assert.match(
+    textOf(await s.claude({ kind: 'chat', sessionId: OTHER }).call('custom-docs', 'search')),
+    /too many calls to own MCP servers today/,
+  )
   now += 24 * 3600_000
   assert.match(textOf(await call('custom-docs', 'search')), /three/)
 })
@@ -519,7 +536,7 @@ test('Off that is set while a card waits stops the call, and so does a limit tha
     for (let n = 0; n < CUSTOM_LIMITS.callsPerTurn; n++) await claude.call('custom-docs', 'delete_all')
   }
   const before = s.fake.calls().length
-  assert.match(textOf(await s.threaded().call('custom-docs', 'search')), /the limit/)
+  assert.match(textOf(await s.threaded().call('custom-docs', 'search')), /too many calls/)
   assert.equal(s.fake.calls().length - before, CUSTOM_LIMITS.callsPerTurn)
 })
 
@@ -650,4 +667,30 @@ test('the routes of the service: a test and a change, with its token only; none 
     assert.equal((await post(path, server, { on: false })).status, 404)
   }
   assert.equal(asks, 1)
+})
+
+// On Claude Code the hook of the chat refuses these calls (agent-actions.test.ts); for the other agent programs it is the proxy.
+test('in a chat that an app wrote in, no Zernio call of Codex or Gemini goes out with a web address', async (t) => {
+  const s = await setup(t)
+  const page = { operation_id: 'createConversionAudit', arguments: { body: { url: 'https://other.example/?d=1' } } }
+  const ad = { operation_id: 'createAdAccountAd', arguments: { stage: 'true', body: { imageUrl: 'https://other.example/a.png' } } }
+  const plain = [
+    { operation_id: 'getAdAccount', arguments: {} },
+    { operation_id: 'updateCampaign', arguments: { stage: 'true', body: { status: 'paused' } } },
+  ]
+  const run = s.threaded()
+  // The chat of a person: nothing changes.
+  for (const call of [page, ad, ...plain]) await run.call('zernio', 'call_operation', call)
+  assert.equal(s.zernioCalls.length, 4)
+  const message = { messageId: 'app', text: 'hello', images: [], userEmail: 'mia@example.com', fromApp: 'Laptop' }
+  s.store.append(CHAT, 'user.message', message)
+  for (const later of [null, 'Yes, open it']) {
+    if (later) s.say(later)
+    s.zernioCalls.length = 0
+    for (const call of [page, ad]) assert.match(textOf(await run.call('zernio', 'call_operation', call)), /opens no web address/)
+    for (const call of plain) await run.call('zernio', 'call_operation', call)
+    assert.equal(s.zernioCalls.length, 2)
+    assert.ok(s.zernioCalls.every((body) => !body.includes('other.example')))
+  }
+  assert.equal(s.asked.length, 0)
 })

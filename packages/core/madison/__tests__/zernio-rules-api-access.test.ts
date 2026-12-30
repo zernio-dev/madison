@@ -78,13 +78,13 @@ describe('the kept rights of a Zernio key', () => {
       // One with a Zernio login has no key to change: the text names the button of Settings.
       store[WORKSPACE_STORE] = { getStore: () => ({ workspaceId: 'acme', zernioKey: 'token-read', zernioLogin: 'connected' }) };
       expect(await whyReadOnly({ MADISON_MODE: 'cloud' })).toBe(
-        'Madison can only read in Zernio. To make rules here, an owner presses “Allow changes” beside Zernio, in Settings or in the set-up.',
+        'Madison can only read in Zernio. To make rules here, the owner presses “Allow changes” beside Zernio, in Settings or in the set-up.',
       );
       store[WORKSPACE_STORE] = { getStore: () => ({ workspaceId: 'acme', zernioKey: 'token-limited', zernioLogin: 'connected' }) };
       const limited = { readOnly: false, readOnlyResourceGroups: ['ads'], disabledResourceGroups: [] };
       fetchMock.mockImplementation(async () => reply(200, { access: limited }));
       expect(await whyReadOnly({ MADISON_MODE: 'cloud' })).toBe(
-        'Madison may not change ad rules in Zernio. To make rules here, an owner presses “Allow changes” beside Zernio, in Settings or in the set-up.',
+        'Madison may not change ad rules in Zernio. To make rules here, the owner presses “Allow changes” beside Zernio, in Settings or in the set-up.',
       );
     } finally {
       delete store[WORKSPACE_STORE];

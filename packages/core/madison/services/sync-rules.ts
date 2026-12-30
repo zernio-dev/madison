@@ -18,6 +18,7 @@ import { planRuleSync, sameJson, type RuleSyncStep, type StoredRule } from '../r
 import type { MadisonDb } from '../types';
 import { refuseDeleted } from '../workspace-exit/refuse-deleted';
 import { createOwnRule, hasNoPlace, newRule, newStatusAutomation } from './create-own-rule';
+import type { IsElsewhere } from './lost-alerts';
 import { readHourlyWindows } from './read-hourly-windows';
 import { findRulesToAdopt, readOwnRuleIds } from './read-own-rules';
 
@@ -56,6 +57,8 @@ interface SyncContext {
   confirmRewrite?: (lines: string[]) => Promise<boolean>;
   /** Makes only what Madison never made here: a rule or a status automation that a person deleted stays deleted, and a paused one paused. */
   onlyNew?: boolean;
+  isElsewhere?: IsElsewhere;
+  clock?: () => Date;
 }
 
 function describe(step: RuleSyncStep): string {
@@ -65,11 +68,13 @@ function describe(step: RuleSyncStep): string {
   return `${step.kind} ${step.name} (${step.ruleId})`;
 }
 
-async function apply({ context, step }: { context: SyncContext; step: RuleSyncStep }): Promise<void> {
+type Applying = { context: SyncContext; ownIds: RuleIds };
+
+async function apply({ context, ownIds, step }: Applying & { step: RuleSyncStep }): Promise<void> {
   const { api } = context;
   await refuseDeleted(context.db, context.config.workspaceId);
   if (step.kind === 'create') {
-    await createOwnRule({ ...context, rule: newRule(step) });
+    await createOwnRule({ ...context, rule: newRule(step), known: ownIds });
     return;
   }
   const body = step.kind === 'rename' ? { name: step.name } : step.kind === 'update' ? step.changes : { enabled: false };
@@ -134,7 +139,7 @@ async function withoutRefused({ context, steps }: { context: SyncContext; steps:
   return kept;
 }
 
-async function run({ context, steps }: { context: SyncContext; steps: RuleSyncStep[] }): Promise<void> {
+async function run({ context, ownIds, steps }: Applying & { steps: RuleSyncStep[] }): Promise<void> {
   const { config, api, dryRun, log } = context;
   let noPlace = false;
   for (const step of steps) {
@@ -145,7 +150,7 @@ async function run({ context, steps }: { context: SyncContext; steps: RuleSyncSt
     log(`${config.customerId}: ${dryRun ? 'would ' : ''}${describe(step)}`);
     if (dryRun) continue;
     try {
-      await apply({ context, step });
+      await apply({ context, ownIds, step });
     } catch (error) {
       // Zernio's last place went to another ad account since the steps were planned: the other rules are made all the same.
       if (!writesHourlyWindow(step) || !(await hasNoPlace({ error, config, client: api }))) throw error;
@@ -187,7 +192,7 @@ async function syncStatusAutomation({ context, ownIds }: { context: SyncContext;
     log(`${config.customerId}: ${dryRun ? 'would ' : ''}create ${name}`);
     if (dryRun) return;
     await refuseDeleted(context.db, context.config.workspaceId);
-    await createOwnRule({ ...context, rule: newStatusAutomation(config) });
+    await createOwnRule({ ...context, rule: newStatusAutomation(config), known: ownIds });
     return;
   }
   const said =
@@ -289,7 +294,7 @@ export async function syncAccountRules(context: SyncContext): Promise<void> {
   const wanted = (await planSteps({ context, ownIds })).filter((step) => step.kind !== 'create' || !made.has(step.check));
   const planned = await withoutRefused({ context, steps: wanted });
   const steps = await confirmed({ context, steps: planned });
-  await run({ context, steps });
+  await run({ context, ownIds, steps });
   if (!context.dryRun && steps.some(({ kind }) => kind === 'create')) {
     // The API takes the same rule twice, so a sync that ran at the same time may have created it too: both disable the newer copy.
     const { workspaceId, customerId } = context.config;
@@ -299,7 +304,7 @@ export async function syncAccountRules(context: SyncContext): Promise<void> {
     const copies = (await planSteps({ context, ownIds: after ?? ownIds })).filter(
       (step) => step.kind === 'disable' && !declined.has(describe(step)),
     );
-    await run({ context, steps: copies });
+    await run({ context, ownIds, steps: copies });
   }
   await syncStatusAutomation({ context, ownIds });
 }

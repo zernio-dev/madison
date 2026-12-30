@@ -106,7 +106,11 @@ describe('runEndOf', () => {
     expect(words('Claude Code has no working login. Log in to Claude, then try again (docs/user/claude-login.md).')).toBe(
       'Claude Code has no working login. Log in to Claude, then try again.',
     );
+    expect(words('Your message did not run. Madison is paused for this workspace. Write to zernio.com/support.')).toBe(
+      'Madison is paused for this workspace. Write to zernio.com/support.',
+    );
     for (const limit of [
+      'Stopped: Madison is paused for this workspace because of unusually high use. It starts again at 2026-12-24 00:00 UTC.',
       'Stopped: this workspace reached its limit of 5 hours of agent time a day. It starts again at 2026-12-24 00:00 UTC.',
       'Stopped: limit reached (5 hours of agent time per day), try again at 2026-12-24 00:00 UTC.',
     ])

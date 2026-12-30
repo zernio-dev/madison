@@ -9,8 +9,9 @@ import { fieldsOf, nameOfTarget } from './pushed-changes';
 
 /**
  * The ad changes that a person confirmed, as they stand by the audit log. A confirm is a row `ad_change.decided`. A long write has a second row
- * once it ended (`ad_change.ended`), and a person can take a failed one out of the list (`ad_change.dismissed`). The newest row of a change says
- * how it stands, and a success stays one whatever comes after it.
+ * once it ended (`ad_change.ended`), and a person can take a failed one out of the list (`ad_change.dismissed`). One that was confirmed with
+ * others can wait in Madison (`waits`), and has a row once Zernio has it (`ad_change.started`). The newest row of a change says how it stands, and
+ * a success stays one whatever comes after it.
  */
 
 /** The app's database or the scheduler's, with the one query more that these lists need. */
@@ -36,16 +37,21 @@ const isConfirm = and(isDecided, isApprove, counts);
  * change of the Zernio login: nobody can say how it ended, and a person can dismiss it. It is still asked for, and an answer counts.
  */
 const NO_ANSWER_AFTER = sql.raw(`interval '3 hours'`);
-const noAnswerAt = sql`${createdAt} + ${NO_ANSWER_AFTER}`;
+/** One that waits for the others of its ad account has more time: the agent service gives it back when it cannot send it. */
+const WAITS_AT_MOST = sql.raw(`interval '24 hours'`);
+const waits = sql`(${action} = 'ad_change.decided' and coalesce(${detail} ->> 'waits', '') = 'true')`;
+const noAnswerAt = sql`${createdAt} + case when ${waits} then ${WAITS_AT_MOST} else ${NO_ANSWER_AFTER} end`;
 const isOverdue = sql`(${outcome} = 'in_progress' and ${noAnswerAt} < (now() at time zone 'utc'))`;
 
 const state = sql<string>`case ${action} when 'ad_change.dismissed' then 'dismissed' when 'ad_change.ended' then ${detail} ->> 'outcome'
-  else case when not ${isApprove} then 'discarded' when ${isOverdue} then 'unknown' else ${outcome} end end`;
+  else case when not coalesce(${isApprove}, true) then 'discarded' when ${isOverdue} then 'unknown' when ${waits} then 'waiting' else ${outcome} end end`;
+/** What came of a confirm later says more than the confirm. */
+const rank = sql`case ${action} when 'ad_change.ended' then 2 when 'ad_change.started' then 1 else 0 end`;
 /**
  * The end of a confirm counts at the time of that confirm: one that is read late hides no newer confirm and no Dismiss. The cast is the type of
  * the id: Postgres reads the row by its key only then.
  */
-const countsFrom = sql`coalesce(case when ${action} = 'ad_change.ended' then
+const countsFrom = sql`coalesce(case when ${action} in ('ad_change.ended', 'ad_change.started') then
   (select confirm_row.created_at from ${madisonAudit} confirm_row where confirm_row.id = (${detail} ->> 'confirmId')::char(24)) end, ${createdAt})`;
 // A decision that Zernio took says more than one with no clear answer: a discard that worked shows that the change was not confirmed.
 const isDone = sql`(${state}) in ('pushed', 'discarded')`;
@@ -75,8 +81,8 @@ function standing(db: Pick<ConfirmedChangesDb, 'selectDistinctOn'>, { workspaceI
       chatId: fieldOf('chatId').as('chat_id'),
       outcome: outcome.as('confirm_outcome'),
       jobId: fieldOf('jobId').as('job_id'),
+      batchId: fieldOf('batchId').as('batch_id'),
       change: sql<unknown>`${detail} -> 'change'`.as('change'),
-      adAccountId: sql<string | null>`${detail} -> 'change' ->> 'adAccountId'`.as('ad_account_id'),
       actorUserId: madisonAudit.actorUserId,
       createdAt: madisonAudit.createdAt,
     })
@@ -90,20 +96,22 @@ function standing(db: Pick<ConfirmedChangesDb, 'selectDistinctOn'>, { workspaceI
       action: action,
       state: state.as('state'),
       reason: fieldOf('reason').as('reason'),
-      at: sql<Date>`case when ${isDecided} and ${isOverdue} then ${noAnswerAt} else ${createdAt} end`.mapWith(createdAt).as('stands_since'),
+      at: sql<Date>`case when ${action} in ('ad_change.decided', 'ad_change.started') and ${isOverdue} then ${noAnswerAt} else ${createdAt} end`
+        .mapWith(createdAt)
+        .as('stands_since'),
     })
     .from(madisonAudit)
     .where(
       inScope(
         or(
-          inArray(action, dismissedToo ? ['ad_change.ended'] : ['ad_change.ended', 'ad_change.dismissed']),
+          inArray(action, ['ad_change.started', 'ad_change.ended', ...(dismissedToo ? [] : ['ad_change.dismissed'])]),
           isConfirm,
           // A discard with no clear answer says nothing about a confirm before it.
           and(isDecided, sql`${detail} ->> 'decision' = 'reject'`, sql`(${outcome}) = 'pushed'`),
         ),
       ),
     )
-    .orderBy(changeId, desc(isDone), desc(countsFrom), desc(sql`${action} = 'ad_change.ended'`), desc(createdAt), desc(madisonAudit.id))
+    .orderBy(changeId, desc(isDone), desc(countsFrom), desc(rank), desc(createdAt), desc(madisonAudit.id))
     .as('last');
   return { confirm, last };
 }
@@ -111,12 +119,14 @@ function standing(db: Pick<ConfirmedChangesDb, 'selectDistinctOn'>, { workspaceI
 export interface ConfirmedChangeRow {
   id: string;
   changeId: string;
+  /** The chat where a person confirmed it; null on a row that does not say. */
+  chatId: string | null;
   /** When a person confirmed it. */
   at: Date;
   /** The address of the person, or the internal id of the owner of an install (`whoIs`); null when the account is gone. */
   by: string | null;
-  /** `pushed`: Zernio says that it is on the ad network. `unknown`: nobody can say. */
-  outcome: 'pushed' | 'in_progress' | 'failed' | 'unknown';
+  /** `pushed`: Zernio says that it is on the ad network. `waiting`: Madison sends it after others. `unknown`: nobody can say. */
+  outcome: 'pushed' | 'waiting' | 'in_progress' | 'failed' | 'unknown';
   /** Why it failed and what to do, for a person. */
   reason: string | null;
   /** Null on a row from before the values were kept. */
@@ -124,7 +134,7 @@ export interface ConfirmedChangeRow {
   valuesLeftOut: number;
 }
 
-const OUTCOMES = ['pushed', 'in_progress', 'failed', 'unknown'] as const;
+const OUTCOMES = ['pushed', 'waiting', 'in_progress', 'failed', 'unknown'] as const;
 
 /**
  * The confirmed changes of one chat that stand as one of `states`, newest first, with one more than `limit` when there are more. A change is
@@ -139,6 +149,7 @@ async function listConfirmed(
     .select({
       id: confirm.id,
       changeId: confirm.changeId,
+      chatId: confirm.chatId,
       state: last.state,
       reason: last.reason,
       change: confirm.change,
@@ -170,8 +181,52 @@ type Reader = Pick<ConfirmedChangesDb, 'select' | 'selectDistinctOn'>;
 /** Only what Zernio says is done. */
 export const listPushedChanges = (db: Reader, input: InChat & { offset: number }) => listConfirmed(db, { ...input, states: ['pushed'] });
 
-/** The confirmed ones that are not done: in progress, failed, or with no known result. */
-export const listOpenChanges = (db: Reader, input: InChat) => listConfirmed(db, { ...input, states: ['in_progress', 'failed', 'unknown'] });
+/** The confirmed ones that are not done: waiting, in progress, failed, or with no known result. */
+export const listOpenChanges = (db: Reader, input: InChat) =>
+  listConfirmed(db, { ...input, states: ['waiting', 'in_progress', 'failed', 'unknown'] });
+
+/** The ids of those that are done, the newest confirms first. */
+export async function listPushedIds(db: Reader, { limit, ...scope }: InChat): Promise<string[]> {
+  const { confirm, last } = standing(db, scope);
+  const rows = await db
+    .select({ changeId: confirm.changeId })
+    .from(confirm)
+    .innerJoin(last, eq(last.changeId, confirm.changeId))
+    .where(eq(last.state, 'pushed'))
+    .orderBy(desc(confirm.createdAt), desc(confirm.id))
+    .limit(limit);
+  return rows.map(({ changeId: id }) => id);
+}
+
+/** The confirmed ones that were not sent: they are staged as before. One that a person stopped has no reason. */
+export async function listReturnedChanges(db: Reader, { limit, ...scope }: InChat): Promise<{ changeId: string; reason: string | null }[]> {
+  const { confirm, last } = standing(db, scope);
+  return db
+    .select({ changeId: confirm.changeId, reason: last.reason })
+    .from(confirm)
+    .innerJoin(last, eq(last.changeId, confirm.changeId))
+    .where(and(eq(last.state, 'not_sent'), sql`${confirm.batchId} is not null`))
+    .orderBy(desc(confirm.createdAt), desc(confirm.id))
+    .limit(limit);
+}
+
+/** Every confirmed change since `since`, in one chat or in all, however it stands. */
+export const listConfirmedSince = (db: Reader, input: { workspaceId: string; sessionId?: string; since: Date; limit: number }) =>
+  listConfirmed(db, { ...input, states: OUTCOMES });
+
+/** The changes that a person confirmed since `since` and that did not end yet. Zernio can still have them as staged. */
+export async function listOnTheirWay(
+  db: Reader,
+  { limit, ...scope }: { workspaceId: string; sessionId?: string; since: Date; limit: number },
+): Promise<Set<string>> {
+  const { last } = standing(db, scope);
+  const rows = await db
+    .select({ changeId: last.changeId })
+    .from(last)
+    .where(inArray(last.state, ['waiting', 'in_progress']))
+    .limit(limit);
+  return new Set(rows.map((row) => row.changeId));
+}
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 /** Zernio keeps a change for 30 days, so an older confirm is not asked for, and its chat has no mark. */
@@ -183,11 +238,14 @@ export interface OpenConfirmRow {
   changeId: string;
   chatId: string | null;
   jobId: string | null;
-  adAccountId: string | null;
-  at: Date;
+  /** The changes that were confirmed with it have the same one. */
+  batchId: string | null;
+  isWaiting: boolean;
+  /** It waits or is in progress: nobody read an end of it, and it is not too old. */
+  isOnItsWay: boolean;
 }
 
-/** The confirms that nobody has read the end of, those in progress first. Also a dismissed one: a success wins over the Dismiss. */
+/** The confirms that nobody has read the end of, those that are not overdue first. Also a dismissed one: a success wins over the Dismiss. */
 export async function listOpenConfirms(db: Reader, { limit, ...scope }: Scope & { since: Date; limit: number }): Promise<OpenConfirmRow[]> {
   const { confirm, last } = standing(db, scope);
   const isOpen = inArray(confirm.outcome, ['in_progress', 'unknown']);
@@ -199,13 +257,14 @@ export async function listOpenConfirms(db: Reader, { limit, ...scope }: Scope & 
       changeId: confirm.changeId,
       chatId: confirm.chatId,
       jobId: confirm.jobId,
-      adAccountId: confirm.adAccountId,
-      at: confirm.createdAt,
+      batchId: confirm.batchId,
+      isWaiting: sql<boolean>`${last.state} = 'waiting'`,
+      isOnItsWay: sql<boolean>`${last.state} in ('waiting', 'in_progress')`,
     })
     .from(confirm)
     .innerJoin(last, eq(last.changeId, confirm.changeId))
-    .where(and(isOpen, inArray(last.state, ['in_progress', 'unknown', 'dismissed']), sql`not ${hasEnd}`))
-    .orderBy(desc(sql`${last.state} = 'in_progress'`), desc(confirm.createdAt), desc(confirm.id))
+    .where(and(isOpen, inArray(last.state, ['waiting', 'in_progress', 'unknown', 'dismissed']), sql`not ${hasEnd}`))
+    .orderBy(desc(sql`${last.state} in ('waiting', 'in_progress')`), desc(confirm.createdAt), desc(confirm.id))
     .limit(limit);
 }
 
@@ -242,11 +301,13 @@ export async function listNews(
     .where(
       or(
         and(inArray(last.state, ['pushed', 'failed', 'unknown']), isSince(scope.since)),
+        // The agent heard that it waits, or runs.
+        and(eq(last.state, 'not_sent'), sql`${confirm.batchId} is not null`, isSince(scope.since)),
         // A job ends after an hour at the latest: a row that nobody could read for a day says nothing.
-        and(eq(last.state, 'in_progress'), isSince(new Date(Date.now() - DAY_MS))),
+        and(inArray(last.state, ['waiting', 'in_progress']), isSince(new Date(Date.now() - DAY_MS))),
       ),
     )
-    .orderBy(desc(sql`${last.state} = 'in_progress'`), desc(last.at))
+    .orderBy(desc(sql`${last.state} in ('waiting', 'in_progress')`), desc(last.at))
     .limit(limit);
   return rows.map(({ change, ...row }) => ({
     ...row,
@@ -268,9 +329,10 @@ export async function stateOfConfirmed(
   return row?.state ?? null;
 }
 
-/** The changes with a row that says how they ended, among these confirms. */
-export async function endedConfirms(
+/** Those of these confirms that have a row that says how they ended, or that Zernio has them. */
+export async function confirmsWith(
   db: Pick<MadisonQueries, 'select'>,
+  which: 'ad_change.ended' | 'ad_change.started',
   { workspaceId, ids, since }: { workspaceId: string; ids: string[]; since: Date },
 ): Promise<Set<string>> {
   const rows = await db
@@ -280,7 +342,7 @@ export async function endedConfirms(
       and(
         eq(madisonAudit.workspaceId, workspaceId),
         gte(createdAt, since),
-        eq(action, 'ad_change.ended'),
+        eq(action, which),
         inArray(sql`${detail} ->> 'confirmId'`, ids),
       ),
     );

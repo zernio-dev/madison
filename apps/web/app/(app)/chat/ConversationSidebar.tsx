@@ -42,6 +42,7 @@ import {
 } from '@/components/ui/dropdown-menu';
 import type { ChatRoutine, ChatRoutineDates } from '@madison/core/madison';
 import { formatDateTime } from '@madison/core/madison/format';
+import { useAccess } from '../access';
 import { browserTimeZone, type RoutineDraft } from './chat-api';
 import { chatState, STATE_LABELS } from './chat-state';
 import { strongestAttention, type Attention } from './conversation-attention';
@@ -176,7 +177,8 @@ function SelectionHeader({
   count: number;
   folders: ChatFolder[];
   onMove: (folderId: string | null) => void;
-  onDelete: () => void;
+  /** Null for a person who only looks. */
+  onDelete: (() => void) | null;
   onClear: () => void;
 }) {
   return (
@@ -195,9 +197,11 @@ function SelectionHeader({
             </DropdownMenuContent>
           </DropdownMenu>
         ) : null}
-        <Button variant="ghost" size="sm" className="font-sans normal-case" onClick={onDelete}>
-          <Trash2 /> Delete
-        </Button>
+        {onDelete ? (
+          <Button variant="ghost" size="sm" className="font-sans normal-case" onClick={onDelete}>
+            <Trash2 /> Delete
+          </Button>
+        ) : null}
         <Button variant="ghost" size="icon-xs" aria-label="Clear selection" className={HEADER_ACTION} onClick={onClear}>
           <X />
         </Button>
@@ -247,8 +251,9 @@ function RowActions({
   name: string;
   children?: ReactNode;
   menu?: ReactNode;
-  onEdit: () => void;
-  onDelete: () => void;
+  /** Both null for a chat, and a person who only looks: a chat belongs to the whole workspace. */
+  onEdit: (() => void) | null;
+  onDelete: (() => void) | null;
 }) {
   const renames = useRef(false);
   return (
@@ -269,20 +274,26 @@ function RowActions({
           }}
         >
           {menu}
-          <DropdownMenuItem
-            onSelect={() => {
-              renames.current = true;
-              onEdit();
-            }}
-          >
-            <Pencil />
-            Rename
-          </DropdownMenuItem>
-          <DropdownMenuSeparator />
-          <DropdownMenuItem onSelect={onDelete}>
-            <Trash2 />
-            Delete
-          </DropdownMenuItem>
+          {onEdit ? (
+            <DropdownMenuItem
+              onSelect={() => {
+                renames.current = true;
+                onEdit();
+              }}
+            >
+              <Pencil />
+              Rename
+            </DropdownMenuItem>
+          ) : null}
+          {onDelete ? (
+            <>
+              <DropdownMenuSeparator />
+              <DropdownMenuItem onSelect={onDelete}>
+                <Trash2 />
+                Delete
+              </DropdownMenuItem>
+            </>
+          ) : null}
         </DropdownMenuContent>
       </DropdownMenu>
     </div>
@@ -359,6 +370,7 @@ interface RowProps {
 }
 
 function ConversationRow({ conversation, row }: { conversation: Listed; row: RowProps }) {
+  const { canChat } = useAccess();
   const active = conversation.id === row.activeId;
   const ticked = row.picked.has(conversation.id);
   const current = row.folders.folderOf(conversation.id);
@@ -417,8 +429,8 @@ function ConversationRow({ conversation, row }: { conversation: Listed; row: Row
           <AttentionMark state={conversation.state} unread={conversation.unread} adTrouble={conversation.adTrouble} />
           <RowActions
             name={conversation.title}
-            onEdit={() => row.setRenaming(renameKey)}
-            onDelete={() => row.onDelete(conversation)}
+            onEdit={canChat ? () => row.setRenaming(renameKey) : null}
+            onDelete={canChat ? () => row.onDelete(conversation) : null}
             menu={
               <>
                 <DropdownMenuItem className="md:hidden" onSelect={() => row.pins.toggle(conversation.id)}>
@@ -483,6 +495,7 @@ function FolderRow({
   drafting: boolean;
   row: RowProps;
 }) {
+  const { canChat } = useAccess();
   const renameKey = `folder:${folder.id}`;
   const Icon = folder.open ? FolderOpen : Folder;
   const drop = useDropTarget((ids) => row.file(ids, folder.id));
@@ -507,16 +520,18 @@ function FolderRow({
             </FoldButton>
             {folder.open ? null : <AttentionMark {...strongestAttention(conversations)} />}
             <RowActions name={folder.name} onEdit={() => row.setRenaming(renameKey)} onDelete={() => row.folders.remove(folder.id)}>
-              <Button
-                variant="ghost"
-                size="icon-xs"
-                aria-label={`New chat in ${folder.name}`}
-                title="New chat here"
-                className={ROW_ACTION}
-                onClick={() => row.onCreateIn(folder.id)}
-              >
-                <Plus />
-              </Button>
+              {canChat ? (
+                <Button
+                  variant="ghost"
+                  size="icon-xs"
+                  aria-label={`New chat in ${folder.name}`}
+                  title="New chat here"
+                  className={ROW_ACTION}
+                  onClick={() => row.onCreateIn(folder.id)}
+                >
+                  <Plus />
+                </Button>
+              ) : null}
             </RowActions>
           </>
         )}
@@ -709,6 +724,7 @@ function RoutineRow({
   attentionOf: (run: Conversation) => Attention;
   onSelect: (id: string) => void;
 }) {
+  const { canChat } = useAccess();
   const [open, setOpen] = useState(false);
   return (
     <li>
@@ -718,23 +734,27 @@ function RoutineRow({
           <span className="truncate">{routine.name}</span>
         </FoldButton>
         <RoutineStatus routine={routine} />
-        <RoutineMenu
-          routine={routine}
-          onRunWithDates={actions.onRunWithDates}
-          onSetEnabled={actions.onSetEnabled}
-          onEdit={actions.onEdit}
-          onDelete={actions.onDelete}
-        />
-        <Button
-          variant="ghost"
-          size="icon-xs"
-          aria-label={`Run ${routine.name}`}
-          title="Run now"
-          className={ROW_ACTION}
-          onClick={() => actions.onRun(routine)}
-        >
-          <Play />
-        </Button>
+        {canChat ? (
+          <>
+            <RoutineMenu
+              routine={routine}
+              onRunWithDates={actions.onRunWithDates}
+              onSetEnabled={actions.onSetEnabled}
+              onEdit={actions.onEdit}
+              onDelete={actions.onDelete}
+            />
+            <Button
+              variant="ghost"
+              size="icon-xs"
+              aria-label={`Run ${routine.name}`}
+              title="Run now"
+              className={ROW_ACTION}
+              onClick={() => actions.onRun(routine)}
+            >
+              <Play />
+            </Button>
+          </>
+        ) : null}
       </div>
       {open ? (
         <div className={revealMotion}>
@@ -806,6 +826,7 @@ export function ConversationSidebar({
   onDeleteRoutine: (id: string) => void;
   onSetRoutineEnabled: (routine: ChatRoutine, enabled: boolean) => void;
 }) {
+  const { canChat } = useAccess();
   const [deleting, setDeleting] = useState<
     { kind: 'conversation'; item: Conversation } | { kind: 'conversations'; ids: string[] } | { kind: 'routine'; item: ChatRoutine } | null
   >(null);
@@ -891,16 +912,18 @@ export function ConversationSidebar({
   const attention = strongestAttention(conversations.filter((conversation) => conversation.id !== activeId));
   const tools = (
     <>
-      <Button
-        variant="ghost"
-        size="icon-xs"
-        aria-label="Deleted conversations"
-        title="Deleted"
-        className={HEADER_ACTION}
-        onClick={() => setTrashOpen(true)}
-      >
-        <Trash2 />
-      </Button>
+      {canChat ? (
+        <Button
+          variant="ghost"
+          size="icon-xs"
+          aria-label="Deleted conversations"
+          title="Deleted"
+          className={HEADER_ACTION}
+          onClick={() => setTrashOpen(true)}
+        >
+          <Trash2 />
+        </Button>
+      ) : null}
       <Button variant="ghost" size="icon-xs" aria-label="New folder" title="New folder" className={HEADER_ACTION} onClick={createFolder}>
         <FolderPlus />
       </Button>
@@ -917,13 +940,13 @@ export function ConversationSidebar({
             file([...picked], folderId);
             setPickedIds(new Set());
           }}
-          onDelete={() => setDeleting({ kind: 'conversations', ids: [...picked] })}
+          onDelete={canChat ? () => setDeleting({ kind: 'conversations', ids: [...picked] }) : null}
           onClear={() => setPickedIds(new Set())}
         />
       ) : inDrawer ? null : (
         <PanelHeader title="Conversations">{tools}</PanelHeader>
       )}
-      {picked.size === 0 ? <NewRow label="New chat" onClick={create} /> : null}
+      {canChat && picked.size === 0 ? <NewRow label="New chat" onClick={create} /> : null}
       <ConversationList
         folders={folders}
         pins={pins}
@@ -957,18 +980,20 @@ export function ConversationSidebar({
           >
             <CalendarDays />
           </Button>
-          <Button
-            variant="ghost"
-            size="icon-xs"
-            aria-label="Deleted routines"
-            title="Deleted"
-            className={HEADER_ACTION}
-            onClick={() => setRoutineTrashOpen(true)}
-          >
-            <Trash2 />
-          </Button>
+          {canChat ? (
+            <Button
+              variant="ghost"
+              size="icon-xs"
+              aria-label="Deleted routines"
+              title="Deleted"
+              className={HEADER_ACTION}
+              onClick={() => setRoutineTrashOpen(true)}
+            >
+              <Trash2 />
+            </Button>
+          ) : null}
         </PanelHeader>
-        <NewRow label="New routine" onClick={() => setEditing({ routine: null })} />
+        {canChat ? <NewRow label="New routine" onClick={() => setEditing({ routine: null })} /> : null}
         <RoutineList
           routines={routines}
           activeId={activeId}
@@ -1017,9 +1042,11 @@ export function ConversationSidebar({
           <MessagesSquare aria-hidden /> Conversations
           <AttentionMark {...attention} />
         </Button>
-        <Button variant="ghost" className="-mr-3 h-11 look-v2:h-11" onClick={create}>
-          <Plus aria-hidden /> New chat
-        </Button>
+        {canChat ? (
+          <Button variant="ghost" className="-mr-3 h-11 look-v2:h-11" onClick={create}>
+            <Plus aria-hidden /> New chat
+          </Button>
+        ) : null}
       </div>
       <DrawerShell
         open={drawerOpen}
@@ -1046,10 +1073,14 @@ export function ConversationSidebar({
       {calendarOpen ? (
         <RoutineCalendar
           routines={routines}
-          onOpenRoutine={(routine) => {
-            setCalendarOpen(false);
-            setEditing({ routine });
-          }}
+          onOpenRoutine={
+            canChat
+              ? (routine) => {
+                  setCalendarOpen(false);
+                  setEditing({ routine });
+                }
+              : null
+          }
           onClose={() => setCalendarOpen(false)}
         />
       ) : null}

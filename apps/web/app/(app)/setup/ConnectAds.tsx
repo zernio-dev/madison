@@ -328,7 +328,7 @@ export function ConnectAds({
         {!waits && chosen && rules?.customerId === customerId && !(onPage && rules.state === 'ready' && !rules.told && !rules.asks) ? (
           <p role="status" aria-label={`Alert rules of ${label}`} className="text-sm text-muted-foreground">
             {rulesLine(rules, { saysRight })}
-            {rules.asks?.usual && !canChoose ? ' An owner can make them.' : null}
+            {rules.asks?.usual && !canChoose ? ' The owner can make them.' : null}
           </p>
         ) : null}
         {!waits && canChoose && customerId !== null && usualOn ? (

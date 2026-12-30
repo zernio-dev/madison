@@ -1,5 +1,6 @@
 import { randomBytes } from 'node:crypto'
 import { readdirSync, readFileSync, unlinkSync } from 'node:fs'
+import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { query } from '@anthropic-ai/claude-agent-sdk'
 import type {
@@ -12,6 +13,7 @@ import type {
   SDKUserMessage,
 } from '@anthropic-ai/claude-agent-sdk'
 import { AGENT_WRITE_TOOLS, isUnattendedTurn, siteRefusalOf, writeHookDecision } from './agent-actions.ts'
+import { isAppChat, withoutFileMentions } from './app-chats.ts'
 import { agentWorkspaces, brainRuns, cliLaunch, jobsDirOf, workFoldersOf } from './agent-user.ts'
 import { type BrainFolder, localBrainFiles, scriptBrainFiles } from './harness-tools.ts'
 import { type HeldCall, mcpServersFor, type ProxyHost } from './mcp-proxy.ts'
@@ -35,6 +37,7 @@ import {
   DISALLOWED_TOOLS,
   SHELL_TOOLS,
   NO_SHELL_TOOLS,
+  WEB_TOOLS,
   WRITE_TOOLS,
   FILE_TOOLS_MATCHER,
   findConnectorViolation,
@@ -42,11 +45,14 @@ import {
   jobHookDecision,
   type JobsFolderGuard,
   jobsFolderDecision,
+  type OwnFilesGuard,
+  ownFilesDecision,
   shellDecision,
   ZERNIO_TOOL_PREFIX,
   type ZernioDecision,
   zernioDecision,
   zernioCallHosts,
+  zernioNotRun,
   zernioSiteRefusal,
 } from './guard.ts'
 import { InputQueue } from './input-queue.ts'
@@ -58,7 +64,7 @@ import { type KeyCall, type LastCalls, modelErrorForLog } from './last-calls.ts'
 import { LOGIN_NEEDED, LOGIN_NEEDED_MESSAGE, type LoginWatch } from './login.ts'
 import { liveFolder } from './overlay.ts'
 import { openToShell } from './shell-folders.ts'
-import { type WorkspaceStore, Workspaces } from './staging.ts'
+import { defaultTranscriptsRoot, transcriptsDirOf, type WorkspaceStore, Workspaces } from './staging.ts'
 import { CONVERSATION_START, type Store } from './store.ts'
 import { SubagentTracker } from './subagents.ts'
 import { removeChatFiles } from './runtime/chat-files.ts'
@@ -80,7 +86,7 @@ import { GEMINI_LOGIN_MESSAGE, type GeminiHost, geminiMcp, geminiProcess, isGemi
 import { openRouterHost } from './features.ts'
 import { providerName } from './model-choice.ts'
 import type { AgentEvent, AgentProcess, UserTurn } from './runtime/types.ts'
-import { MADISON_SERVER, MADISON_TOOLS, madisonServer } from './tools.ts'
+import { MADISON_SERVER, MADISON_TOOLS, madisonServer, WEB_FETCH_TOOL_ID } from './tools.ts'
 import { webUrl } from './web-page.ts'
 import {
   CHAT_CLOSED,
@@ -320,6 +326,11 @@ const jobsFolderHook = (guard: JobsFolderGuard): HookCallbackMatcher => ({
   matcher: FILE_TOOLS_MATCHER,
   hooks: [denyThroughHook((input, toolName, cwd) => jobsFolderDecision(toolName, input, cwd, guard))],
 })
+/** Keeps the file tools of a chat that an app started in the chat's own folders (app-chats.ts). */
+const appChatFilesHook = (guard: OwnFilesGuard): HookCallbackMatcher => ({
+  matcher: FILE_TOOLS_MATCHER,
+  hooks: [denyThroughHook((input, toolName, cwd) => ownFilesDecision(toolName, input, cwd, guard))],
+})
 export const SHELL_HOOK: HookCallbackMatcher = {
   matcher: 'Bash',
   hooks: [denyThroughHook((input, _toolName, cwd) => shellDecision(input, cwd))],
@@ -345,19 +356,22 @@ export const jobGateHook = (
   ],
 })
 
-/** In a scheduled run nobody can answer a card, so a Zernio write that needs one is refused there, and so is a read or a staged ad change with the address of a site that the routine does not name. A hook's deny is stronger than ZERNIO_HOOK's `ask`. */
+/** In a chat that an app wrote in, a read or a staged ad change has no web address (app-chats.ts). In a scheduled run nobody can answer a card, so a Zernio write that needs one is refused there, and so is a read or a staged ad change with the address of a site that the routine does not name. A hook's deny is stronger than ZERNIO_HOOK's `ask`. */
 const zernioRoutineHook = (store: Store, sessionId: string, log: Log): HookCallbackMatcher => ({
   matcher: `${ZERNIO_TOOL_PREFIX}.*`,
   hooks: [
     denyThroughHook((input, toolName) => {
-      if (!isUnattendedTurn(store, sessionId)) return { behavior: 'allow' }
-      if (zernioDecision(toolName, input).behavior !== 'ask') {
+      const unattended = isUnattendedTurn(store, sessionId)
+      if (!unattended && !isAppChat(store, sessionId)) return { behavior: 'allow' }
+      if (!unattended || zernioDecision(toolName, input).behavior !== 'ask') {
         // A read or a staged ad change whose address Zernio opens: the same sites as the page tools.
         let refused: string | null = null
         for (const host of zernioCallHosts(toolName, input)) if ((refused = siteRefusalOf(store, sessionId, host)) !== null) break
         if (refused === null) return { behavior: 'allow' }
-        log(`session ${sessionId}: ${toolName} denied in a scheduled run: a site that it does not name`)
-        return { behavior: 'deny', message: zernioSiteRefusal(refused) }
+        log(
+          `session ${sessionId}: ${toolName} denied ${unattended ? 'in a scheduled run: a site that it does not name' : 'in a chat of an app: it has a web address'}`,
+        )
+        return { behavior: 'deny', message: isAppChat(store, sessionId) ? zernioNotRun(refused) : zernioSiteRefusal(refused) }
       }
       log(`session ${sessionId}: ${toolName} denied in a scheduled run`)
       return {
@@ -386,7 +400,7 @@ export const webFetchRoutineHook = (store: Store, sessionId: string, log: Log): 
       const page = webUrl(url)
       const refused = siteRefusalOf(store, sessionId, 'error' in page ? 'This address' : page.url.hostname)
       if (refused === null) return { behavior: 'allow' }
-      log(`session ${sessionId}: WebFetch denied in a scheduled run: a site that it does not name`)
+      log(`session ${sessionId}: WebFetch denied: a site that this chat does not open`)
       return { behavior: 'deny', message: refused }
     }),
   ],
@@ -407,17 +421,28 @@ export function agentWriteHooks(store: Store, sessionId: string, opts: { hasTarg
   }))
 }
 
-/** Whether the turn that the chat is in has a shell. A scheduled run, which nobody watches, has none, but where the owner turned it on. */
+/**
+ * Whether the turn that the chat is in has a shell. A scheduled run, which nobody watches, has none, but where the owner turned it on. A
+ * chat that an app wrote in never has one.
+ */
 const hasShell = (cfg: Pick<Config, 'shellInRoutines'>, store: Store, sessionId: string): boolean =>
-  cfg.shellInRoutines || !isUnattendedTurn(store, sessionId)
+  !isAppChat(store, sessionId) && (cfg.shellInRoutines || !isUnattendedTurn(store, sessionId))
+
+/** The folders whose files a chat that an app wrote in may open: its own, and where Claude Code keeps its long answers. The live checkout is not one. */
+const ownFilesOf = (cfg: Config, cwd: string | undefined): OwnFilesGuard => {
+  const home = cfg.agentUser?.home ?? homedir()
+  const transcripts = cfg.agentUser ? join(home, '.claude', 'projects') : defaultTranscriptsRoot()
+  return { home, own: cwd && cwd !== cfg.agentCwd ? [cwd, transcriptsDirOf(transcripts, cwd)] : [] }
+}
 
 /**
  * The options of a run with no shell: Claude Code's own tools are NO_SHELL_TOOLS only, and neither the commands in the text of a skill
- * nor the hooks of the folder (its settings, a skill, an agent file) run. The service's own hooks, which refuse calls, still do.
+ * nor the hooks of the folder (its settings, a skill, an agent file) run. The service's own hooks, which refuse calls, still do. `web` false: a
+ * chat that an app wrote in, with no tool for the web either.
  */
-const withoutShell = (deny: readonly string[]): Pick<Options, 'tools' | 'disallowedTools' | 'settings'> => ({
-  tools: NO_SHELL_TOOLS,
-  disallowedTools: [...DISALLOWED_TOOLS, ...SHELL_TOOLS, ...WRITE_TOOLS],
+const withoutShell = (deny: readonly string[], web: boolean): Pick<Options, 'tools' | 'disallowedTools' | 'settings'> => ({
+  tools: web ? NO_SHELL_TOOLS : NO_SHELL_TOOLS.filter((tool) => !WEB_TOOLS.includes(tool)),
+  disallowedTools: [...DISALLOWED_TOOLS, ...SHELL_TOOLS, ...WRITE_TOOLS, ...(web ? [] : [...WEB_TOOLS, WEB_FETCH_TOOL_ID])],
   settings: { disableSkillShellExecution: true, disableAllHooks: true, ...(deny.length > 0 ? { permissions: { deny: [...deny] } } : {}) },
 })
 
@@ -444,7 +469,7 @@ export function chatSessionOptions(
     // Claude Code's own deny rules too (`//` is an absolute path there), beside the hook below. Like the hook, a check for mistakes: the
     // CLI runs as the owner of that folder.
     ...(jobs ? { settings: { disableAllHooks: true, permissions: { deny: jobsDenyRules(jobs) } } } : {}),
-    ...(hasShell(cfg, store, sessionId) ? {} : withoutShell(jobs ? jobsDenyRules(jobs) : [])),
+    ...(hasShell(cfg, store, sessionId) ? {} : withoutShell(jobs ? jobsDenyRules(jobs) : [], !isAppChat(store, sessionId))),
     ...(cwd ? { cwd } : {}),
     mcpServers: { ...servers, [MADISON_SERVER]: madisonServer({ sessionId, store, actions: { target, log } }) },
     hooks: {
@@ -456,6 +481,8 @@ export function chatSessionOptions(
         ...agentWriteHooks(store, sessionId, { hasTarget: target !== null, log }),
         ...(cfg.customMcp ? [customMcpHook(cfg.customMcp, sessionId)] : []),
         ...(jobs && cfg.agentUser ? [jobsFolderHook({ jobsDir: jobs, home: cfg.agentUser.home })] : []),
+        // Known at the start of the process: only a chat that an app started has a message of one.
+        ...(isAppChat(store, sessionId) ? [appChatFilesHook(ownFilesOf(cfg, cwd))] : []),
       ],
     },
   }
@@ -918,7 +945,9 @@ export class SessionManager {
   // ---- turns
 
   /** Starts a turn for a user message that is already in the event log. */
-  submit(sessionId: string, message: UserTurn): void {
+  submit(sessionId: string, turn: UserTurn): void {
+    // Each message of a chat goes through here, whoever wrote it. The title of the chat is a short turn of its own (`shortTurn`).
+    const message = isAppChat(this.store, sessionId) ? { ...turn, text: withoutFileMentions(turn.text) } : turn
     // An open Codex chat looks at the login file before it is chosen: a new sign-in renews it first (main.ts onLoginFile), so
     // this turn starts on a new app-server, not on one that may keep the old tokens.
     if (this.live.get(sessionId)?.runtime === 'codex') this.codexAccessId()

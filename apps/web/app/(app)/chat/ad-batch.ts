@@ -3,16 +3,19 @@
 import { useEffect, useSyncExternalStore } from 'react';
 import { toast } from '@/components/ui/sonner';
 import { batchOrder, type StagedAdChange } from './ad-change-tree';
-import { AdAccountBusy, ChatApiError, ConfirmNotSent, type PushedChange } from './chat-api';
+import { ChatApiError, ConfirmNotSent, type ConfirmedTogether, type PushedChange } from './chat-api';
 import type { Decision, RowState } from './staged-change-view';
 
 /**
  * The batches of changes that a person confirms or discards, by chat. They belong to the open page and not to the panel: a batch goes on when
- * the person looks at another tab or chat. With the page it ends, and what was not sent stays staged.
+ * the person looks at another tab or chat. Changes that Madison took go on without the page.
  */
 
 /** Sends one decision; the demo passes a fake, so nothing it shows reaches an ad network. */
 export type DecideChange = (input: { changeId: string; decision: Decision; seen?: string }) => Promise<'in_progress' | void>;
+
+/** Confirms several changes with one call, in this order. */
+export type ConfirmTogether = (changes: { changeId: string; seen: string }[]) => Promise<ConfirmedTogether>;
 
 export interface Batch {
   decision: Decision;
@@ -21,7 +24,7 @@ export interface Batch {
   finished: boolean;
 }
 
-const batches = new Map<string, { batch: Batch; stop: () => void }>();
+const batches = new Map<string, Batch>();
 const listeners = new Set<() => void>();
 const tell = () => {
   for (const listener of listeners) listener();
@@ -34,35 +37,49 @@ const subscribe = (listener: () => void) => {
 export const useAdBatch = (chat: string): Batch | null =>
   useSyncExternalStore(
     subscribe,
-    () => batches.get(chat)?.batch ?? null,
+    () => batches.get(chat) ?? null,
     () => null,
   );
 
 export const isSending = (batch: Batch | null) => batch !== null && [...batch.states.values()].some(({ kind }) => kind === 'running');
 
-/** Ends a batch whose rest only waits: that rest stays staged. */
-export const stopBatch = (chat: string) => batches.get(chat)?.stop();
-
-/** A change that waits for the one before it in its ad account is asked for again after this. */
-const ASK_AGAIN_MS = 10_000;
+/** Takes these changes out of the batch of a chat: a person stopped them before they were sent, so they stand as before it. */
+export function forgetInBatch(chat: string, ids: string[]): void {
+  const batch = batches.get(chat);
+  if (!batch) return;
+  const gone = new Set(ids);
+  batches.set(chat, {
+    ...batch,
+    order: batch.order.filter(({ id }) => !gone.has(id)),
+    states: new Map([...batch.states].filter(([id]) => !gone.has(id))),
+  });
+  tell();
+}
 
 /** The end of a batch waits so long for the list. */
 const LIST_WAIT_MS = 10_000;
 
-const accountOf = ({ platform, adAccountId }: StagedAdChange) => `${platform}:${adAccountId}`;
-
 /** Whether the answer leaves open if the change was sent: a lost connection, or an error of a server between. */
 const mayBeSent = (failure: unknown) => !(failure instanceof ChatApiError) || (failure.status >= 500 && failure.status !== 503);
 
+const refusedBy = (failure: unknown, decision: Decision): RowState => ({
+  kind: 'failed',
+  decision,
+  message: failure instanceof Error ? failure.message : String(failure),
+  mayBeSent: mayBeSent(failure),
+  notSent: failure instanceof ConfirmNotSent,
+});
+
 /**
- * Decides the changes one after another, parents first, with the one-change call (there is no batch call), and keeps going past a refusal so
- * one stale change never blocks the rest. A create that has to wait for its ad account lets the changes of the others go first.
+ * Confirms several changes with one call, parents first: Madison sends them alone from there on. The rest goes one after another with the call for
+ * one change, and keeps going past a refusal so one stale change never blocks the others: a discard, and a Madison that takes one at a time.
  */
 export async function runBatch({
   chat,
   decision,
   changes,
   decide,
+  confirmTogether = null,
   onRefused,
   onDecided,
 }: {
@@ -70,90 +87,75 @@ export async function runBatch({
   decision: Decision;
   changes: StagedAdChange[];
   decide: DecideChange;
+  confirmTogether?: ConfirmTogether | null;
   /** An approve that was refused. */
   onRefused: (changeId: string) => void;
   /** After each answer: reads the list again, which says how a change ended that was not told as done. */
   onDecided: () => unknown;
 }): Promise<void> {
-  let order = batchOrder(changes);
+  const order = batchOrder(changes);
   const states = new Map<string, RowState>(order.map((change) => [change.id, { kind: 'waiting', decision }]));
-  let isStopped = false;
-  let wake = () => {};
-  const stop = () => {
-    isStopped = true;
-    wake();
-  };
   const show = (finished: boolean) => {
-    batches.set(chat, { batch: { decision, order, states: new Map(states), finished }, stop });
+    batches.set(chat, { decision, order, states: new Map(states), finished });
     tell();
   };
-  const left = [...order];
-  let listed: Promise<unknown> = Promise.resolve();
-  /** By ad account, when to ask again. */
-  const busy = new Map<string, number>();
-  while (left.length > 0 && !isStopped) {
-    const at = left.findIndex((change) => states.get(change.id)?.kind !== 'held' || (busy.get(accountOf(change)) ?? 0) <= Date.now());
-    if (at < 0) {
-      const next = Math.min(...busy.values());
-      await new Promise<void>((resolve) => {
-        const timer = setTimeout(resolve, Math.max(0, next - Date.now()));
-        wake = () => {
-          clearTimeout(timer);
-          resolve();
-        };
-      });
-      for (const [account, time] of busy) if (time <= Date.now()) busy.delete(account);
-      continue;
-    }
-    const change = left[at]!;
-    const account = accountOf(change);
-    states.set(change.id, { kind: 'running', decision });
+  const refuse = (id: string, state: RowState) => {
+    states.set(id, state);
+    if (decision === 'approve') onRefused(id);
+  };
+  /** False: nothing was done, and they go one by one. */
+  const sendTogether = async (send: ConfirmTogether): Promise<boolean> => {
+    for (const { id } of order) states.set(id, { kind: 'running', decision });
     show(false);
     try {
-      const said = await decide({ changeId: change.id, decision, ...(decision === 'approve' ? { seen: change.version } : {}) });
-      states.set(change.id, { kind: said === 'in_progress' ? 'started' : 'done', decision });
-    } catch (failure) {
-      if (failure instanceof AdAccountBusy) {
-        busy.set(account, Date.now() + ASK_AGAIN_MS);
-        // The next creates of this ad account wait too.
-        for (const one of left)
-          if (one === change || (one.creates && accountOf(one) === account)) states.set(one.id, { kind: 'held', decision });
-        show(false);
-        continue;
+      const answer = await send(order.map(({ id, version }) => ({ changeId: id, seen: version ?? '' })));
+      if (answer.oneByOne) {
+        for (const { id } of order) states.set(id, { kind: 'waiting', decision });
+        return false;
       }
-      const message = failure instanceof Error ? failure.message : String(failure);
-      states.set(change.id, {
-        kind: 'failed',
-        decision,
-        message,
-        mayBeSent: mayBeSent(failure),
-        notSent: failure instanceof ConfirmNotSent,
-      });
-      if (decision === 'approve') onRefused(change.id);
+      for (const { id } of order) states.set(id, { kind: 'started', decision });
+      for (const { changeId, error, notSent, mayBeSent: isOpen } of answer.refused)
+        refuse(changeId, { kind: 'failed', decision, message: error, mayBeSent: isOpen ?? false, notSent });
+    } catch (failure) {
+      for (const { id } of order) refuse(id, refusedBy(failure, decision));
     }
-    left.splice(at, 1);
+    return true;
+  };
+  let listed: Promise<unknown> = Promise.resolve();
+  const readList = () => {
     listed = Promise.resolve(onDecided()).catch(() => {});
-  }
+  };
+  if (decision === 'approve' && order.length > 1 && confirmTogether && (await sendTogether(confirmTogether))) readList();
+  else
+    for (const { id, version } of order) {
+      states.set(id, { kind: 'running', decision });
+      show(false);
+      try {
+        const said = await decide({ changeId: id, decision, ...(decision === 'approve' ? { seen: version } : {}) });
+        states.set(id, { kind: said === 'in_progress' ? 'started' : 'done', decision });
+      } catch (failure) {
+        refuse(id, refusedBy(failure, decision));
+      }
+      readList();
+    }
   // The notice goes by the list, so it waits for it, and not for ever.
   await Promise.race([listed, new Promise((resolve) => setTimeout(resolve, LIST_WAIT_MS))]);
-  // What was not sent stands as it did before the batch.
-  for (const { id } of left) states.delete(id);
-  order = order.filter(({ id }) => states.has(id));
   show(true);
 }
 
 /** How the confirmed changes of a chat stand by its list, by change. */
-export type Standing = ReadonlyMap<string, PushedChange['outcome']>;
+export type Standing = ReadonlyMap<string, PushedChange['outcome'] | 'not_sent'>;
 
 type End = 'done' | 'failed' | 'unknown' | 'refused' | 'not_sent';
 
-/** Null while the change is not decided, or still in progress. */
-function endOf(state: RowState | undefined, outcome: PushedChange['outcome'] | undefined): End | null {
+/** Null while the change is not decided, or still on its way. */
+function endOf(state: RowState | undefined, outcome: PushedChange['outcome'] | 'not_sent' | undefined): End | null {
   if (state?.kind === 'done') return 'done';
   if (state?.kind !== 'started' && state?.kind !== 'failed') return null;
-  if (outcome === 'in_progress') return null;
+  if (outcome === 'waiting' || outcome === 'in_progress') return null;
   // Refused, and nobody read how the change stands since.
   if (outcome === 'unknown' && state.kind === 'failed' && !state.mayBeSent) return 'refused';
+  if (outcome === 'not_sent' && state.kind === 'failed' && !state.mayBeSent) return state.notSent ? 'not_sent' : 'refused';
   if (outcome) return outcome === 'pushed' ? 'done' : outcome;
   if (state.kind === 'started') return null;
   if (state.mayBeSent) return 'unknown';
@@ -192,9 +194,13 @@ export function batchNotice({ batch, standing }: { batch: Batch; standing: Stand
 
 const told = new WeakSet<Batch>();
 
-/** Tells the end of the batch of this chat, once. */
-export function useBatchNotice({ chat, standing }: { chat: string; standing: Standing }): void {
+/** Tells the end of the batch of this chat, once. `stopped`: a person took these back, here or on another page, so they are no part of it. */
+export function useBatchNotice({ chat, standing, stopped = [] }: { chat: string; standing: Standing; stopped?: string[] }): void {
   const batch = useAdBatch(chat);
+  const back = batch?.finished ? stopped.filter((id) => batch.states.get(id)?.kind === 'started').join(' ') : '';
+  useEffect(() => {
+    if (back) forgetInBatch(chat, back.split(' '));
+  }, [chat, back]);
   const notice = batch && batchNotice({ batch, standing });
   const tone = notice?.tone ?? null;
   const text = notice?.text ?? null;
@@ -207,7 +213,7 @@ export function useBatchNotice({ chat, standing }: { chat: string; standing: Sta
   // The rows of an ended batch keep their reasons while the person looks at this chat.
   useEffect(
     () => () => {
-      const last = batches.get(chat)?.batch;
+      const last = batches.get(chat);
       if (last?.finished && (told.has(last) || last.order.length === 0)) batches.delete(chat);
     },
     [chat],

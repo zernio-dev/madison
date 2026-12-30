@@ -630,7 +630,7 @@ test('zernio: an owner changes Madison to view only in Settings and back; each p
     cloudSql(`UPDATE madison_members SET role = '${is}' WHERE user_id = (SELECT id FROM madison_auth_users WHERE email = '${HUGO_EMAIL}')`);
   role('member');
   await page.goto('/brain');
-  await expect(page.getByText('Ask an owner of the workspace to allow it.')).toBeVisible({ timeout: 60_000 });
+  await expect(page.getByText('Ask the owner of the workspace to allow it.')).toBeVisible({ timeout: 60_000 });
   await expect(page.getByRole('button', { name: 'Allow changes' })).toHaveCount(0);
   await expectNoSideScroll(page);
   await shot(page, 'no-right-bar-of-a-member');

@@ -3,8 +3,9 @@ import { ApiError } from '../../api/errors';
 import { ErrorCodes } from '../../api/error-codes';
 import { windowEnd, windowKey } from '../../limits/counters';
 import { PgLimitsRepository } from '../../limits/pg';
+import { pageStaff } from '../../limits/page-staff';
+import { messageRefusal, pausedText } from '@madison/errors/paused';
 import { effectiveCaps, readCaps } from '../../limits/policy';
-import { momentText } from '../../limits/retry-time';
 import { cloudMode } from '../install-mode';
 import type { ChatModelChoice } from '../providers/chat-models';
 import { countNewChatSessions, deleteChatSession, insertChatSession } from '../repositories/chat.repository';
@@ -13,7 +14,7 @@ import { agentBackend } from './agent-backend';
 import type { ChatSession } from './contract';
 import { toChatSession } from './map-rows';
 
-/** The new chats of a hosted workspace in a day (UTC, as its messages), or as many as its messages of a day when staff allow it more of these. The scheduler's runs are not held back. */
+/** A hosted workspace can start as many chats in a day (UTC) as it can send messages, and never fewer than this. The scheduler's runs are not held back. */
 const NEW_CHATS_A_DAY = 300;
 
 async function requireRoomForChat(workspaceId: string): Promise<void> {
@@ -24,10 +25,11 @@ async function requireRoomForChat(workspaceId: string): Promise<void> {
   const own = await new PgLimitsRepository(getDb()).read(workspaceId);
   const most = Math.max(NEW_CHATS_A_DAY, effectiveCaps(readCaps(process.env), own?.overrides ?? {}).turnsPerDay);
   if (started < most) return;
+  await pageStaff(workspaceId, { cap: 'newChatsPerDay', used: started, max: most }, 'day', now);
   throw new ApiError({
     code: ErrorCodes.USAGE_LIMIT_REACHED,
     status: 429,
-    message: `This workspace reached its limit of ${most.toLocaleString('en-US')} new chats a day. It starts again at ${momentText(windowEnd('day', now))}.`,
+    message: messageRefusal(pausedText(windowEnd('day', now))),
   });
 }
 

@@ -53,8 +53,8 @@ export interface RoutineAgent {
   send(message: { chatId: string; messageId: string; text: string; userEmail: string }): Promise<{ wait: string; retryMs: number } | null>;
   /** False when no more runs may start now: the next cron takes the routines that are left. Asked before each one. */
   mayGoOn?(): boolean;
-  /** Whether the person who made the routine may still use this Madison. Absent: always. */
-  isMember?(userEmail: string): Promise<boolean>;
+  /** Whether the person who made the routine may still ask Madison: `views` is a person of the workspace who may only read it. Absent: always. */
+  makerNow?(userEmail: string): Promise<'may-chat' | 'views' | 'gone'>;
   /** A run that is later than this does not start by itself: a person decides. Absent: every late run starts. */
   lateAfterMs?: number;
   /** A one-off that did not run in this time after its own time is not tried again: a person decides. Absent: it is tried each hour. */
@@ -106,7 +106,7 @@ export function agentdRoutines({
 }): RoutineAgent {
   let model: ModelState = 'unknown';
   return {
-    isMember: async (userEmail) => mayRunRoutines(userEmail),
+    makerNow: async (userEmail) => ((await mayRunRoutines(userEmail)) ? 'may-chat' : 'gone'),
     ready: async (due) => {
       model = await readModelState(db, workspaceId, { agent });
       if (model !== 'lost') return true;
@@ -271,12 +271,12 @@ async function runClaimed({
   now: Date;
   log: (line: string) => void;
 }): Promise<ChatRoutineRunState> {
-  if (agent.isMember && !(await agent.isMember(routine.userEmail)))
-    return {
-      lastError: routine.kind === 'followup' ? ROUTINE_WAITS.makerGone : ROUTINE_WAITS.makerLeft,
-      enabled: false,
-      nextRunAt: null,
-    };
+  const maker = (await agent.makerNow?.(routine.userEmail)) ?? 'may-chat';
+  if (maker !== 'may-chat') {
+    const [once, again] =
+      maker === 'views' ? [ROUTINE_WAITS.makerViewsOnce, ROUTINE_WAITS.makerViews] : [ROUTINE_WAITS.makerGone, ROUTINE_WAITS.makerLeft];
+    return { lastError: routine.kind === 'followup' ? once : again, enabled: false, nextRunAt: null };
+  }
   const target = await targetOf({ db, agent, routine, now });
   if ('skip' in target)
     return target.disable

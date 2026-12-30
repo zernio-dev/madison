@@ -61,7 +61,7 @@ describe('chat routines repository', () => {
   it('lists the follow-ups still to run in one chat, soonest first, with those that did not run at their time', async () => {
     await listChatFollowups(fakeDb(), { workspaceId: 'w', sessionId: '65f0000000000000000000cd' });
     expect(statements[0].text).toContain(
-      'where ("madison_chat_routines"."workspace_id" = $1 and "madison_chat_routines"."kind" = $2 and "madison_chat_routines"."thread_session_id" = $3 and ("madison_chat_routines"."enabled" = $4 or "madison_chat_routines"."last_error" in ($5, $6)) and "madison_chat_routines"."deleted_at" is null)',
+      'where ("madison_chat_routines"."workspace_id" = $1 and "madison_chat_routines"."kind" = $2 and "madison_chat_routines"."thread_session_id" = $3 and ("madison_chat_routines"."enabled" = $4 or "madison_chat_routines"."last_error" in ($5, $6, $7)) and "madison_chat_routines"."deleted_at" is null)',
     );
     expect(statements[0].text).toContain('order by "madison_chat_routines"."next_run_at" asc');
     expect(statements[0].values).toEqual([
@@ -71,6 +71,7 @@ describe('chat routines repository', () => {
       true,
       ROUTINE_WAITS.missed,
       ROUTINE_WAITS.makerGone,
+      ROUTINE_WAITS.makerViewsOnce,
     ]);
   });
   it('picks the enabled routines whose next run is due', async () => {

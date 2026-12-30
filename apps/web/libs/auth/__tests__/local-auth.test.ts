@@ -3,6 +3,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 
 import {
   type Database,
+  madisonAppKeys,
   madisonAudit,
   madisonAuthSessions,
   madisonAuthUsers,
@@ -11,6 +12,7 @@ import {
   madisonChatSessions,
   madisonSecrets,
 } from '@madison/core/db';
+import { createAppKey } from '@madison/core/madison/app-keys/app-keys';
 import { setStoredZernioKey } from '@madison/core/zernio-api';
 
 import { cookieHeader, createTestDatabase } from './sign-in-harness';
@@ -486,7 +488,10 @@ describe('changing the Zernio key in Settings, end to end', () => {
     const { lookAtInstall } = await import('@madison/core/madison/zernio-login/install-owner');
     await switchToKey(db, { key: OTHER_KEY }, { canStore: true, settings: { MADISON_SECRET_KEY: SECRET }, seen: await lookAtInstall(db) });
     h.headers = { cookie: cookieHeader(first), host: HOST };
+    // An app's key too: a page that the old key opened could have made it.
+    await createAppKey(db as never, { workspaceId: 'w', userId: (await users())[0]!.id, name: 'Laptop' });
     await auth.endOtherSessions();
+    expect(await db.select().from(madisonAppKeys)).toEqual([]);
     await expect(callAs(cookieHeader(first))).resolves.toMatchObject({ email: 'local-owner' });
     await expect(callAs(cookieHeader(other))).rejects.toMatchObject({ status: 401 });
     // Logged out and back in with the new key.

@@ -374,6 +374,69 @@ export async function listChatEvents(
     .limit(limit);
 }
 
+/** The last message to Madison that is still in this chat: not one that a rewind cut out (as in `findLastNote`). Null in a chat with none. */
+export async function findLastQuestion(
+  db: Pick<MadisonDb, 'select'>,
+  { workspaceId, sessionId }: { workspaceId: string; sessionId: string },
+): Promise<MadisonChatEventRow | null> {
+  const [row] = await db
+    .select()
+    .from(madisonChatEvents)
+    .where(
+      and(
+        eq(madisonChatEvents.workspaceId, workspaceId),
+        eq(madisonChatEvents.sessionId, sessionId),
+        eq(madisonChatEvents.type, 'user.message'),
+        sql`not exists (select 1 from ${madisonChatEvents} cut where cut.workspace_id = ${workspaceId} and cut.session_id = ${sessionId}
+          and cut.type = 'session.rewound' and cut.seq > ${madisonChatEvents.seq} and (cut.payload ->> 'seq')::int <= ${madisonChatEvents.seq})`,
+      ),
+    )
+    .orderBy(desc(madisonChatEvents.seq))
+    .limit(1);
+  return row ?? null;
+}
+
+/** One message to Madison by its id, also one that a rewind cut out. Null while it is not stored. */
+export async function findQuestion(
+  db: Pick<MadisonDb, 'select'>,
+  { workspaceId, sessionId, messageId }: { workspaceId: string; sessionId: string; messageId: string },
+): Promise<MadisonChatEventRow | null> {
+  const [row] = await db
+    .select()
+    .from(madisonChatEvents)
+    .where(
+      and(
+        eq(madisonChatEvents.workspaceId, workspaceId),
+        eq(madisonChatEvents.sessionId, sessionId),
+        eq(madisonChatEvents.type, 'user.message'),
+        sql`${madisonChatEvents.payload} ->> 'messageId' = ${messageId}`,
+      ),
+    )
+    .limit(1);
+  return row ?? null;
+}
+
+/** Which of these chats an app started, through the MCP address: an app writes only there. */
+export async function listChatsOfApps(
+  db: MadisonDb,
+  { workspaceId, sessionIds }: { workspaceId: string; sessionIds: string[] },
+): Promise<Set<string>> {
+  if (sessionIds.length === 0) return new Set();
+  const rows = await db
+    .select({ id: madisonChatEvents.sessionId })
+    .from(madisonChatEvents)
+    .where(
+      and(
+        eq(madisonChatEvents.workspaceId, workspaceId),
+        inArray(madisonChatEvents.sessionId, sessionIds),
+        eq(madisonChatEvents.type, 'user.message'),
+        sql`${madisonChatEvents.payload} ->> 'fromApp' is not null`,
+      ),
+    )
+    .groupBy(madisonChatEvents.sessionId);
+  return new Set(rows.map(({ id }) => id));
+}
+
 /** The end of the unbroken run of seqs that starts right after `from`; a gap stops it, so the sender resends from there. */
 export function contiguousAck({ from, seqs }: { from: number; seqs: number[] }): number {
   let ack = from;

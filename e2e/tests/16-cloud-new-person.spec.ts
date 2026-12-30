@@ -175,7 +175,7 @@ test('(d) the invited person joins by the link, reads who the owner is, and sees
 
   // The Ad accounts page: a member reads it, and an owner makes the changes.
   await page.getByRole('link', { name: 'Ad accounts' }).first().click();
-  await expect(page.getByText('Madison has no Zernio key yet. An owner of the workspace can change that.')).toBeVisible({
+  await expect(page.getByText('Madison has no Zernio key yet. The owner of the workspace can change that.')).toBeVisible({
     timeout: 30_000,
   });
   await expect(page.getByRole('button', { name: /Connect|Reconnect|ad account$/ })).toHaveCount(0);
@@ -194,7 +194,7 @@ test('(d) the invited person joins by the link, reads who the owner is, and sees
     const response = await fetch('/api/rules/000000000000000000000000?customerId=1', { method: 'DELETE' });
     return { status: response.status, error: ((await response.json()) as { error?: string }).error };
   });
-  expect(deleted).toEqual({ status: 403, error: 'Only an owner of the workspace can delete a rule' });
+  expect(deleted).toEqual({ status: 403, error: 'Only the owner of the workspace can delete a rule' });
 
   // Log out: the cloud app leaves to its public site, the app's address without `app.`. This one (127.0.0.1) has none, so the
   // login page opens.

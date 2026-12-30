@@ -131,7 +131,7 @@ export interface BrainStats {
   brokenLeftOut: boolean;
   files: number;
   links: number;
-  alwaysLoaded: { bytes: number; cap: number; nearCap: boolean };
+  alwaysLoaded: { bytes: number; cap?: number; nearCap: boolean };
   broken: number;
   openQuestions: number;
   orphans: number;
@@ -147,7 +147,7 @@ export function brainStats({ brain, map }: { brain: Brain; map: BrainMap }): Bra
     brokenLeftOut: isLeftOut(brain),
     files: real.filter((node) => node.kind !== 'job').length,
     links: map.edges.length,
-    alwaysLoaded: { bytes, cap, nearCap: cap > 0 && bytes / cap > NEAR_CAP },
+    alwaysLoaded: { bytes, cap, nearCap: cap !== undefined && cap > 0 && bytes / cap > NEAR_CAP },
     broken: brain.edges.filter((edge) => edge.broken).length,
     openQuestions: real.reduce((sum, node) => sum + node.flags.openQuestions, 0),
     orphans: real.filter((node) => node.flags.orphan).length,

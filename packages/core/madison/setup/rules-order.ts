@@ -2,6 +2,7 @@ import { getDb } from '../../db';
 import { logger } from '../../logger';
 import type { MadisonConfig, MadisonPlatform } from '../config';
 import { cloudMode } from '../install-mode';
+import type { IsElsewhere } from '../services/lost-alerts';
 import { requestSweep } from '../services/request-sweep';
 import { queueFirstCheck } from '../services/sweep-queue';
 import { lookForAlertsBehind } from './check-settings';
@@ -43,13 +44,15 @@ export async function runRulesOrder({
   order,
   config,
   log,
+  isElsewhere,
 }: {
   order: Pick<RulesOrder, 'picked' | 'usualOn' | 'isNew' | 'check'>;
   config: MadisonConfig;
   log: RulesLog;
+  isElsewhere?: IsElsewhere;
 }): Promise<'done' | 'held'> {
   const { picked, usualOn } = order;
-  const run = await takeRulesTry({ db: getDb(), config, picked, usualOn, log });
+  const run = await takeRulesTry({ db: getDb(), config, picked, usualOn, log, isElsewhere });
   if (!run) return 'held';
   await run();
   await followUpRules(config, order);

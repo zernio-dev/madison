@@ -1,5 +1,6 @@
 'use client';
 
+import { useAccess } from './access';
 import { useViewerTimeZone } from '@/hooks/use-viewer-time-zone';
 import { withLocalMoments } from '@madison/core/limits/retry-time';
 import Link from 'next/link';
@@ -123,6 +124,7 @@ function ScheduleRow({
   onForce: (kind: SweepKind) => void;
 }) {
   const info = status.kinds[schedule.kind];
+  const { canChat } = useAccess();
   const running = info.running || forcing === schedule.kind;
   const notRun = status.checks.filter(
     ({ kind, state }) => kind === schedule.kind && (state === 'skipped' || state === 'not-set-up'),
@@ -195,22 +197,24 @@ function ScheduleRow({
           <span className="w-[4.5rem] shrink-0 text-right text-xs tabular-nums text-muted-foreground">
             {info.nextAt ? `next ${info.nextAt <= generatedAt ? 'soon' : formatClock({ iso: info.nextAt, timeZone })}` : 'off'}
           </span>
-          <Tooltip content={`Run the ${schedule.label.toLowerCase()} checks now`}>
-            <Button
-              ref={button}
-              size="icon"
-              variant="outline"
-              className="h-7 w-7 shrink-0 disabled:opacity-100 @max-md:row-span-2"
-              disabled={forcing !== null || stopped}
-              onClick={() => {
-                pressed.current = true;
-                onForce(schedule.kind);
-              }}
-              aria-label={`Run the ${schedule.kind} checks now`}
-            >
-              <Play className={`h-3.5 w-3.5 transition-opacity ${forcing || stopped ? 'opacity-40' : ''}`} />
-            </Button>
-          </Tooltip>
+          {canChat ? (
+            <Tooltip content={`Run the ${schedule.label.toLowerCase()} checks now`}>
+              <Button
+                ref={button}
+                size="icon"
+                variant="outline"
+                className="h-7 w-7 shrink-0 disabled:opacity-100 @max-md:row-span-2"
+                disabled={forcing !== null || stopped}
+                onClick={() => {
+                  pressed.current = true;
+                  onForce(schedule.kind);
+                }}
+                aria-label={`Run the ${schedule.kind} checks now`}
+              >
+                <Play className={`h-3.5 w-3.5 transition-opacity ${forcing || stopped ? 'opacity-40' : ''}`} />
+              </Button>
+            </Tooltip>
+          ) : null}
         </>
       )}
     </div>
@@ -317,6 +321,7 @@ export function HealthCard({
   ended?: boolean;
   onForce: (kind: SweepKind) => void;
 }) {
+  const { canChat } = useAccess();
   const [view, setView] = useState<HealthView>('schedule');
   // Runs are moments, not days of the ad account: the card says them in the time of the person who looks, as the set-up does.
   const timeZone = useViewerTimeZone();
@@ -334,7 +339,7 @@ export function HealthCard({
         title={platform ? `Checks of ${MADISON_PLATFORM_LABELS[platform]}` : 'Checks'}
         shortTitle={platform && MADISON_PLATFORM_LABELS[platform]}
         logo={platform && <PlatformTile platform={MADISON_PLATFORM_ICONS[platform]} size="sm" />}
-        info="Schedule shows each check as a dot (grey ran, black did not run, an empty ring is not set up, light grey is waiting for its first run, stopped, or not used or not available on this ad account), then Madison's review of that run after the bar (an empty ring while it runs), and lets you start a run now. Status sums up the last runs, with what did not run and why."
+        info={`Schedule shows each check as a dot (grey ran, black did not run, an empty ring is not set up, light grey is waiting for its first run, stopped, or not used or not available on this ad account), then Madison's review of that run after the bar (an empty ring while it runs)${canChat ? ', and lets you start a run now' : ''}. Status sums up the last runs, with what did not run and why.`}
         aside={<SubNav size="sm" items={HEALTH_VIEWS} value={view} onChange={setView} />}
       >
         {message ? (

@@ -24,6 +24,9 @@ import type { PublishedFiles } from './transcript';
 
 /** A write that runs is looked at again this often, and one with no known result less often. The server does not wait for Zernio. */
 const RUNNING_MS = 5_000;
+/** The list has the values of each change, so a long one is read less often. */
+const MANY = 50;
+const MANY_RUNNING_MS = 20_000;
 const UNKNOWN_MS = 30_000;
 
 /**
@@ -40,17 +43,24 @@ export function usePushedChanges(sessionId: string | null) {
     retry: false,
     refetchInterval: ({ state }) => {
       const open = state.data?.pages[0]?.open ?? [];
-      if (open.some(({ outcome }) => outcome === 'in_progress')) return RUNNING_MS;
+      const running = open.filter(isOnItsWay).length;
+      if (running > 0) return running > MANY ? MANY_RUNNING_MS : RUNNING_MS;
       return open.some(({ outcome }) => outcome === 'unknown') ? UNKNOWN_MS : false;
     },
   });
   const rows = query.data?.pages.flatMap(({ changes }) => changes) ?? [];
   // A change that was confirmed between two pages moves the rest by one.
   const changes = [...new Map(rows.map((row) => [row.id, row])).values()];
-  return { ...query, changes, open: query.data?.pages[0]?.open ?? NONE };
+  const { open = NONE, pushedIds = NO_IDS, returned = NONE_RETURNED } = query.data?.pages[0] ?? {};
+  return { ...query, changes, open, pushedIds, returned };
 }
 
 const NONE: PushedChange[] = [];
+const NO_IDS: string[] = [];
+const NONE_RETURNED: { changeId: string; reason: string | null }[] = [];
+
+/** A person confirmed it, and nobody has to do anything now. */
+export const isOnItsWay = ({ outcome }: PushedChange) => outcome === 'waiting' || outcome === 'in_progress';
 
 const plural = (count: number, one: string) => `${count} ${count === 1 ? one : `${one}s`}`;
 
@@ -77,12 +87,13 @@ function withoutOwnName({ creates, diff, targetName }: StagedAdChange): StagedAd
 }
 
 const SIGNS: Record<Exclude<PushedChange['outcome'], 'pushed'>, { label: string; variant: PillVariant }> = {
+  waiting: { label: 'Waiting', variant: 'neutral' },
   in_progress: { label: 'In progress', variant: 'info' },
   failed: { label: 'Failed', variant: 'danger' },
   unknown: { label: 'Result unknown', variant: 'warning' },
 };
 
-/** What a person has to know or do about a change that is not on the ad network; null while it is in progress. */
+/** What a person has to know or do about a change that is not on the ad network; null while it is on its way. */
 const reasonOf = ({ outcome, reason }: PushedChange): string | null => {
   if (outcome === 'failed') return reason ?? 'Check the ad account.';
   return outcome === 'unknown' ? 'Check the ad account.' : null;
@@ -152,7 +163,7 @@ function PushedRow({
     reason || (sign && onDismiss) ? (
       <div className="space-y-1.5 pb-2 pl-8 pr-1">
         {reason ? <p className="break-words type-body-14 text-foreground">{reason}</p> : null}
-        {onDismiss && row.outcome !== 'in_progress' ? (
+        {onDismiss && !isOnItsWay(row) ? (
           <Button variant="outline" size="sm" aria-label={`Dismiss ${change?.targetName ?? title}`} onClick={() => onDismiss(row)}>
             Dismiss
           </Button>
@@ -258,6 +269,7 @@ export function pushedWords({
   const counts: [number, string][] = [
     [count('failed'), 'failed'],
     [count('in_progress'), 'in progress'],
+    [count('waiting'), 'waiting'],
     [changes.length, 'pushed'],
     [count('unknown'), 'with an unknown result'],
   ];

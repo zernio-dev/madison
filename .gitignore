@@ -21,3 +21,5 @@ node_modules
 # The Worker configs, and an entry, that e2e/cloud-chat/configs.mjs writes for the browser suite of cloud chats.
 wrangler.e2e.json
 /apps/scheduler/worker/e2e-entry.ts
+# The texts that the log sender may send, which scripts/cloud/log-words.mjs writes before a deploy.
+/infra/worker/src/log-sender/words.generated.json

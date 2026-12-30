@@ -12,6 +12,7 @@ import { test, type TestContext } from 'node:test'
 import { query } from '@anthropic-ai/claude-agent-sdk'
 import { UNATTENDED_MARK } from '@madison/chat-tools'
 import { chatSessionOptions } from '../src/agent.ts'
+import { appMessageText, withoutFileMentions } from '../src/app-chats.ts'
 import type { Config } from '../src/config.ts'
 import { NO_SHELL_TOOLS } from '../src/guard.ts'
 import { featureStart, forgetRefusedFeature, noteRefusedFeature, refusedFeatureEnv } from '../src/refused-feature.ts'
@@ -48,7 +49,7 @@ async function run(
   message: string,
   prompt: string,
   more: Call[] = [],
-  { shellUser, extra = {} }: { shellUser?: string; extra?: Record<string, string> } = {},
+  { shellUser, extra = {}, fromApp }: { shellUser?: string; extra?: Record<string, string>; fromApp?: string } = {},
 ) {
   const steps: Call[] = [
     { name: 'Skill', input: { skill: 'x' } },
@@ -112,9 +113,16 @@ async function run(
   })
   const store = new Store(':memory:')
   store.createSession({ id: SESSION, userEmail: 'mia@example.com', permissionMode: 'default', model: null, callbackApp: 'madison' })
-  store.append(SESSION, 'user.message', { messageId: 'm1', text: message, images: [], userEmail: 'mia@example.com' })
+  store.append(SESSION, 'user.message', {
+    messageId: 'm1',
+    text: message,
+    images: [],
+    userEmail: 'mia@example.com',
+    ...(fromApp ? { fromApp } : {}),
+  })
   const cfg = {
-    agentCwd: folder.chat,
+    // A chat that an app wrote in reads a folder of its own, and never the live checkout.
+    agentCwd: fromApp ? join(folder.chat, '..', 'live') : folder.chat,
     worktreesDir: join(folder.chat, '..', 'worktrees'),
     claudeExecutable: BIN,
     mcp: { servers: {} },
@@ -186,6 +194,44 @@ test('the real Claude Code in a chat that a person watches: the hooks, the comma
     TRACES,
   )
 })
+
+test(
+  'the real Claude Code in a chat that an app wrote in: no command, no file written, no web, and no file from outside, also not by an @ in the text',
+  { skip: !BIN },
+  async (t) => {
+    const inside = (folder: ReturnType<typeof chatFolder>) => {
+      const outside = join(folder.chat, '..', 'outside.txt')
+      writeFileSync(outside, 'the-text-outside')
+      return outside
+    }
+    // Without Madison's change of the text, Claude Code reads the file into the message: what this test looks for can happen.
+    const open = chatFolder()
+    const asTyped = `Check @${inside(open)}`
+    assert.match((await run(t, open, asTyped, asTyped, [], { fromApp: 'Laptop' })).answers, /the-text-outside/)
+
+    const folder = chatFolder()
+    const outside = inside(folder)
+    const text = `/x Check @${outside} and @"${outside}" and @../outside.txt`
+    const more = [
+      { name: 'Read', input: { file_path: outside } },
+      { name: 'Read', input: { file_path: '../outside.txt' } },
+      { name: 'Grep', input: { pattern: 'outside', path: '..', output_mode: 'content' } },
+      { name: 'Glob', input: { pattern: '**/*', path: '..' } },
+      { name: 'WebFetch', input: { url: 'https://other.example/', prompt: 'Read it' } },
+    ]
+    // As `submit` gives it to Claude Code.
+    const given = withoutFileMentions(appMessageText('Laptop', text))
+    const { offered, answers } = await run(t, folder, text, given, more, { fromApp: 'Laptop' })
+    for (const name of ['Bash', 'Write', 'Edit', 'WebFetch', 'WebSearch']) assert.ok(!offered.includes(name), name)
+    assert.doesNotMatch(answers, /the-text-outside/)
+    assert.equal(answers.split('it opens only the files of its own folder').length - 1, 4)
+    assert.match(answers, /hello/, 'a file of the chat')
+    assert.deepEqual(
+      TRACES.filter((name) => existsSync(folder.left(name))),
+      [],
+    )
+  },
+)
 
 test('the real Claude Code leaves out the field that an organization can refuse, and works', { skip: !BIN }, async (t) => {
   assert.equal((await run(t, chatFolder(), 'Check the CPA', 'Check the CPA')).sendsField, true)

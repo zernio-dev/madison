@@ -9,7 +9,8 @@ import { Button } from '@/components/ui/button';
 import { Section } from '@/components/ui/section';
 import { ReportActionBar, ReportBody, reportActions, type ReportView } from '../../chat/ReportArtifact';
 
-/** The PDF is the browser's own "Save as PDF": only the report prints, its charts stay vector SVG and no block splits across pages. */
+/** The PDF is the browser's own "Save as PDF": only the report prints, its charts stay vector SVG and no block splits across pages.
+ *  A horizontal bar chart shrinks to the paper, so its long bars are not cut. */
 const PRINT_CSS = `@media print {
   @page { margin: 16mm; }
   body * { visibility: hidden; }
@@ -18,6 +19,10 @@ const PRINT_CSS = `@media print {
   [data-report-print] { position: absolute; inset: 0 auto auto 0; width: 100%; border: 0; }
   [data-report-print] [data-slot="section-bar"], [data-export="skip"] { display: none; }
   [data-report-block] { break-inside: avoid; }
+  [data-horizontal] div { position: static !important; width: auto !important; height: auto !important; overflow: visible !important; }
+  [data-horizontal] svg { display: block; width: 100% !important; height: auto !important; max-height: 215mm !important; }
+  [data-horizontal] .recharts-tooltip-wrapper { display: none; }
+  @media (orientation: landscape) { [data-horizontal] svg { max-height: 135mm !important; } }
 }`;
 
 /** Recharts measures its container after mount, so the print waits for the charts to be drawn. */

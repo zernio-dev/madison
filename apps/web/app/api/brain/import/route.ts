@@ -120,7 +120,7 @@ export const POST = withApiErrors('brain/import', async (request: Request) => {
     throw new ApiError({
       code: ErrorCodes.INSUFFICIENT_PERMISSIONS,
       status: 403,
-      message: 'Only an owner of the workspace can replace the brain. Use Merge, which keeps the other files',
+      message: 'Only the owner of the workspace can replace the brain. Use Merge, which keeps the other files',
     });
   if (mode === 'preview') {
     const preview = await withZip(request, store, (zip) => store.previewImport(zip));
