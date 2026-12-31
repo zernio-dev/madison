@@ -17,7 +17,7 @@ import { previewWorkspaceSettings } from '../workspace-settings-write';
 import { readZernioSource } from '../zernio-login/known-workspace';
 import { hadNoAlerts, hasAlertsOf } from './login-rules';
 import { seeConnection, textOf } from './setup-access';
-import { HOLD_MS, nextTryAfter, retryWaits, type RulesLog } from './setup-rules';
+import { nextTryAfter, retryWaits, type RulesLog } from './setup-rules';
 
 /**
  * Zernio keeps hourly numbers for some ad accounts only, and refuses a rule that reads them on the others: Madison leaves such a rule
@@ -26,6 +26,8 @@ import { HOLD_MS, nextTryAfter, retryWaits, type RulesLog } from './setup-rules'
  * A self-hosted Madison adds nothing by itself: there a person runs `sync-rules`.
  */
 
+/** How long one run holds the ad account: it asks Zernio once for each rule, which takes some minutes at most. */
+const HOLD_MS = 15 * 60_000;
 /** After the waits of `retryWaits` comes one last try, this long after the one before it. */
 const LAST_WAIT_MS = 24 * 3_600_000;
 /** Something that is no failure stands in the way (Zernio has no place now, or Madison may only read): then it looks again. */

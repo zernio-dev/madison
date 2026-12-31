@@ -9,7 +9,7 @@ import {
   markAlertsBehind,
   noteMadeAlerts,
 } from '../repositories/check-save.repository';
-import { addOwnRuleId, anotherWorkspaceKnowsRule, type RuleIds } from '../repositories/own-rules.repository';
+import { addOwnRuleId, anotherWorkspaceKnowsRule, anotherWorkspaceMadeOneOf, type RuleIds } from '../repositories/own-rules.repository';
 import { watchesOtherAdAccount } from '../rules/adopt-rules';
 import {
   CAMPAIGN_STATUS_EVENT,
@@ -155,14 +155,20 @@ interface Asked {
   check: string;
   createdAt: string;
 }
-/** Whether the alert can be of another workspace of this hosted Madison. */
-export type IsElsewhere = (alert: Asked) => Promise<boolean>;
+/** The alerts of the ad account that this workspace does not know: did another one make one of them for this check? */
+interface Unknown {
+  workspaceId: string;
+  customerId: string;
+  check: string;
+  ruleIds: readonly string[];
+}
+/** Whether the alert can be of another workspace of this hosted Madison; of `Unknown`, only whether one is. */
+export type IsElsewhere = (alert: Asked | Unknown) => Promise<boolean>;
 
 /** The answer from the rows of all workspaces, which only the `staff` login sees: another one knows the alert, or asked for one like it then. */
-export async function isAlertElsewhere(
-  staff: Pick<MadisonDb, 'select'>,
-  { workspaceId, customerId, ruleId, check, createdAt }: Asked,
-): Promise<boolean> {
+export async function isAlertElsewhere(staff: Pick<MadisonDb, 'select'>, alert: Asked | Unknown): Promise<boolean> {
+  if ('ruleIds' in alert) return anotherWorkspaceMadeOneOf(staff, alert);
+  const { workspaceId, customerId, ruleId, check, createdAt } = alert;
   const made = Date.parse(createdAt);
   const from = new Date(made - MADE_WITHIN_MS - CLOCKS_DIFFER_MS);
   // The note first: the other one stores the id before it ends its note, so one of the two reads always sees it.
@@ -278,13 +284,14 @@ const bodiesOf = (config: MadisonConfig): { check: string; body: Record<string, 
 /**
  * The alert of a try that ended before Madison noted what it asks for (up to 0.1.9). Then the first set itself tells: Madison began to make
  * it, it is not whole, and the one alert with a name of Madison that it does not know is the next one after the last that it stored, made
- * right after that. Another Madison would have more of them. `none`: no alert of Madison is unknown here.
+ * right after that. Another Madison would have more of them. `none`: no alert of Madison is unknown here. `renamed`: the same, and the one
+ * that had the name is of another workspace and has another name now, as the page asked, so the place is free.
  */
 export async function takeAlertOfCutSet(
   context: Taking,
   { own, storedAt, saidName }: { own: RuleIds; /** When the last id was stored. */ storedAt: Date; saidName: string | null },
-): Promise<{ taken: RuleIds } | 'none' | 'not-proven'> {
-  const { config } = context;
+): Promise<{ taken: RuleIds } | 'none' | 'renamed' | 'not-proven'> {
+  const { config, isElsewhere } = context;
   const alerts = await readAlerts(context);
   const unknown = unknownOf(alerts, own);
   const named = unknown.filter(({ name }) => checkOfRuleName({ name, config }) !== null);
@@ -300,5 +307,9 @@ export async function takeAlertOfCutSet(
   const isNext = place > last && set.slice(last + 1, place).every(({ isHourly }) => isHourly);
   const alert = isNext ? askedAmong(unknown, { config, check, body: set[place]!.body, at: storedAt }) : null;
   if (alert && (await take(context, { alert, check, name: set[place]!.body.name }))) return { taken: { [alert.id]: check } };
-  return named.length === 0 && !alert ? 'none' : 'not-proven';
+  if (named.length > 0 || alert) return 'not-proven';
+  if (!cloudMode() || unknown.length === 0) return 'none';
+  if (!isElsewhere) throw new CannotTellYet(`Not known yet if the alert for "${check}" has another name now`);
+  const { workspaceId, customerId } = config;
+  return (await isElsewhere({ workspaceId, customerId, check, ruleIds: unknown.map(({ id }) => id) })) ? 'renamed' : 'none';
 }

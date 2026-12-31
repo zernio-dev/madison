@@ -189,6 +189,10 @@ jobs:
         run: node .github/ci/count-tests.mjs landing pnpm --filter @madison/landing test
       - name: Build
         run: pnpm --filter @madison/landing build
+      - name: A build with no settings measures nothing
+        run: |
+          test -f apps/landing/out/index.html
+          ! grep -rlE 'zernio-edge|madison-ads-declined' apps/landing/out
 
   server:
     needs: changes

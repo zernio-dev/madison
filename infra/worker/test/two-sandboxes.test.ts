@@ -206,6 +206,7 @@ test('a restart stops both sandboxes, and counts the time and gives back the hol
   assert.deepEqual(await second.workspace.runJob('job-1', 'Check', SCHEMA), {
     status: 'failed',
     error: 'The run of this job was cut off (the workspace restarted).',
+    cutModel: { provider: 'claude', model: null },
   });
 });
 

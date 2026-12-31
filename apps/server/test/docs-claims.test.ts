@@ -8,6 +8,8 @@ import { readdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { REPO_ROOT } from '../src/config.ts'
 import { ALWAYS_LOADED_CAP } from '../src/always-loaded.ts'
+import { appChatRefusal } from '../src/app-chats.ts'
+import type { Store } from '../src/store.ts'
 
 const read = (path: string) => readFileSync(join(REPO_ROOT, path), 'utf8')
 
@@ -76,4 +78,48 @@ test('every button that .env.schema and self-hosting.md name in quotes is on a p
       .join('.{1,60}')
     assert.match(web, new RegExp(pattern), `no button "${label}" in apps/web`)
   }
+})
+
+const APP_DOC = 'docs/user/connect-an-app.md'
+
+test('connect-an-app.md is in the list of the docs, and names the switch and the buttons that there are', () => {
+  const doc = read(APP_DOC)
+  assert.match(read('docs/README.md'), /\]\(user\/connect-an-app\.md\)/)
+  assert.match(doc, /`MADISON_MCP_ADDRESS=true`/)
+  assert.match(read('packages/config/.env.schema'), /^MADISON_MCP_ADDRESS=/m)
+  // Only these two files: a word such as Remove is on many pages.
+  const panel = ['AppKeysPanel', 'AppKeyDrawer'].map((name) => read(`apps/web/app/(app)/settings/${name}.tsx`)).join('\n')
+  for (const label of ['Connect an app', 'New key', 'Create key', 'Command for Claude Code', 'Address', 'Key', 'Done', 'Remove']) {
+    assert.ok(doc.includes(`**${label}**`), label)
+    assert.match(panel, new RegExp(`(["'>]|^\\s*)${label}(["'<]|\\s*$)`, 'm'), `no "${label}" in the panel`)
+  }
+  assert.match(panel, /window\.location\.origin\}\/mcp`/)
+})
+
+test('connect-an-app.md names each tool of the MCP address, and its limits', () => {
+  const doc = read(APP_DOC)
+  const inDoc = [...doc.matchAll(/^\| `(\w+)`/gm)].map((m) => m[1])
+  const inCode = [...read('apps/web/libs/mcp/tools.ts').matchAll(/^ {4}name: '(\w+)'/gm)].map((m) => m[1])
+  assert.ok(inCode.length > 0)
+  assert.deepEqual(inDoc, inCode)
+  const constant = (path: string, name: string): number => {
+    const found = new RegExp(`\\b${name}(?: =|:) ([\\d_]+)`).exec(read(path))
+    assert.ok(found, `no ${name} in ${path}`)
+    return Number(found[1]!.replaceAll('_', ''))
+  }
+  const limits = 'apps/web/libs/mcp/limits.ts'
+  for (const claim of [
+    `up to ${constant('packages/core/madison/app-keys/contract.ts', 'APP_KEYS_MAX')} keys`,
+    `${constant(limits, 'questionsPerHour')} questions an hour`,
+    `${constant(limits, 'callsPerMinute')} requests a minute`,
+    `${constant(limits, 'atTheSameTime')} at the same time`,
+    `up to ${constant('apps/web/libs/mcp/ask.ts', 'WAIT_MS') / 1000} seconds`,
+  ])
+    assert.ok(doc.includes(claim), claim)
+})
+
+test('connect-an-app.md: a chat of a program starts no other chat and writes no routine', () => {
+  assert.match(read(APP_DOC), /It starts no other chat, and makes or edits no routine\./)
+  const store = { hasMessageFromApp: () => true } as unknown as Store
+  for (const tool of ['launch_chat', 'create_routine', 'edit_routine']) assert.ok(appChatRefusal(store, 's', tool), tool)
 })

@@ -1482,6 +1482,115 @@ test('a restart cuts off a run that was going: it is marked failed, not left run
   await first.settle();
 });
 
+test('the log line of a restart says what was cut, when the object last lived, how old its isolate is, and that it was not its own', async () => {
+  const sql = fakeSql();
+  const first = harness({ deps: { sql } });
+  let finish!: (code: number) => void;
+  first.container.programs = [async () => new Promise<number>((resolve) => (finish = resolve))];
+  const running = first.workspace.runJob('job-of-a-customer', 'Check', SCHEMA);
+  await new Promise((r) => setTimeout(r, 10));
+  const start = first.clock.now;
+  first.clock.now = start + 300_000;
+  await first.workspace.alarm();
+  const now = start + 312_000;
+  const lines = (at: number) =>
+    harness({ deps: { sql, now: () => at, isolateSince: at - 2_000 } }).logs.filter((line) => /restart/.test(line));
+  const [said, later] = [lines(now), lines(now + 1000)];
+  finish(0);
+  await running;
+  assert.deepEqual(said, [
+    'workspace ws-test-1: 1 run(s) cut off by a restart: job of 312 s; last sign of life 12 s ago; isolate 2 s old; own restart: no',
+  ]);
+  assert.deepEqual(later, [], 'said once');
+});
+
+test('a storage that does not take the marks of the log line stops neither the alarm, nor a restart of its own, nor the next start', async (t) => {
+  // What hangs here never ends: its limits must not hold the test process open.
+  const timeout = globalThis.setTimeout;
+  t.after(() => {
+    globalThis.setTimeout = timeout;
+  });
+  globalThis.setTimeout = ((...args: Parameters<typeof timeout>) => timeout(...args).unref()) as typeof timeout;
+  const store = fakeSql();
+  const refused: string[] = [];
+  const sql: typeof store = {
+    exec(query, ...bindings) {
+      const key = String(bindings[0]);
+      if (/^(INSERT INTO|DELETE FROM) meta/.test(query) && ['watched_at', 'own_restart'].includes(key)) {
+        refused.push(key);
+        throw new Error('the storage is full');
+      }
+      return store.exec(query, ...bindings);
+    },
+  };
+  const first = harness({ deps: { sql } });
+  first.container.helper = () => ({ code: 0, never: true });
+  await first.send('chat-1', 'Hi');
+  await new Promise((r) => timeout(r, 10));
+  refused.length = 0;
+  first.clock.now += 30_000;
+  await first.workspace.alarm();
+  assert.deepEqual(refused, ['watched_at']);
+  assert.equal(first.alarms.at(-1), first.clock.now + 30_000, 'it keeps watch');
+  assert.deepEqual(first.restarts, []);
+
+  first.clock.now += 60 * 60_000;
+  await first.workspace.alarm();
+  assert.deepEqual(refused, ['watched_at', 'own_restart']);
+  assert.deepEqual(first.restarts, ['a run hangs']);
+  assert.match(first.logs.join('\n'), /^workspace ws-test-1: a mark for the log is not written: the storage is full$/m);
+
+  refused.length = 0;
+  first.container.helper = null;
+  const back = harness({
+    deps: { sql, container: first.container, now: () => first.clock.now + 1000, randomUUID: () => crypto.randomUUID() },
+  });
+  assert.deepEqual(refused, ['own_restart']);
+  assert.deepEqual(back.socket.turns(), ['error'], 'the chat is told');
+  first.container.programs = [answers('Hello')];
+  await back.workspace.alarm();
+  await back.settle();
+  assert.equal(await back.send('chat-2', 'Hi'), null);
+  await back.settle();
+  assert.equal(back.socket.turns().at(-1), 'done');
+});
+
+for (const [what, broken] of Object.entries({
+  fails: () => Promise.reject(new Error('no storage')),
+  'never answers': () => new Promise<void>(() => {}),
+}))
+  test(`what hangs ends also when each call to the storage before the restart ${what}`, async (t) => {
+    // What hangs here never ends: its limits must not hold the test process open.
+    const timeout = globalThis.setTimeout;
+    t.after(() => {
+      globalThis.setTimeout = timeout;
+    });
+    globalThis.setTimeout = ((...args: Parameters<typeof timeout>) => timeout(...args).unref()) as typeof timeout;
+    const open = timeout(() => {}, 5_000);
+    t.after(() => clearTimeout(open));
+    const why = what === 'fails' ? ['no storage', 'no storage'] : ['the alarm took too long', 'the sync took too long'];
+    const lines = [`workspace ws-test-1: alarm not set: ${why[0]}`, `workspace ws-test-1: the storage is not in step: ${why[1]}`];
+    let works = true;
+    const deps = { sync: broken, setAlarm: async () => (works ? undefined : broken()), beforeRestartMs: 20 };
+
+    const run = harness({ deps });
+    run.container.helper = () => ({ code: 0, never: true });
+    await run.send('chat-1', 'Hi');
+    await new Promise((r) => timeout(r, 10));
+    works = false;
+    run.clock.now += 60 * 60_000;
+    await run.workspace.alarm();
+    assert.deepEqual(run.restarts, ['a run hangs']);
+    assert.deepEqual(run.logs.slice(-2), lines);
+
+    const gone = harness({ deps });
+    gone.container.running = true;
+    gone.container.destroy = () => new Promise<void>(() => {});
+    await assert.rejects(gone.workspace.destroy(20), /stopping the runs took too long/);
+    assert.deepEqual(gone.restarts, ['the delete hangs']);
+    assert.deepEqual(gone.logs.slice(-2), lines);
+  });
+
 test('a sandbox left running by a restart is stopped, and its time counted up to the latest end its run could have', async () => {
   const sql = fakeSql();
   const first = harness({ deps: { sql } });
@@ -2365,6 +2474,7 @@ test('a run that hangs ends its object, also with a page open, and the next alar
   const back = harness({
     deps: { sql, container: first.container, now: () => first.alarms.at(-1)!, randomUUID: () => crypto.randomUUID() },
   });
+  assert.match(back.logs.join('\n'), /cut off by a restart: chat of \d+ s; .*; own restart: a run hangs$/m);
   first.container.programs = [answers('Hello')];
   await back.workspace.alarm();
   await back.settle();

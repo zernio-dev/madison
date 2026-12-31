@@ -442,6 +442,35 @@ describe('several ad changes that are confirmed with one click', () => {
       expect(closeChat).toHaveBeenCalledOnce();
     });
 
+    it.each([
+      ['confirmed alone', false],
+      ['with Zernio already', true],
+    ])('those that wait are staged again also behind more than 500 newer ones that are %s', async (_name, together) => {
+      keeps([
+        { n: 1, waits: true },
+        { n: 2, waits: true },
+      ]);
+      await confirm([1, 2]);
+      const detail = `jsonb_build_object('changeId', 'chg_new' || n, 'decision', 'approve', 'chatId', '${CHAT}', 'status', 202, 'outcome', 'in_progress'
+        ${together ? `, 'batchId', 'batch_2'` : ''})`;
+      await asOwnerOfTables(() =>
+        h.client.exec(`insert into madison_audit (id, workspace_id, action, actor_user_id, detail, created_at, updated_at)
+          select 'f' || lpad(n::text, 23, '0'), 'a', 'ad_change.decided', 'u-owner', ${detail}, now() + interval '1 second', now() from generate_series(1, 1001) n`),
+      );
+      const waiting = new Set([idOf(1), idOf(2)]);
+      stopAdChanges.mockImplementation(async (_workspace: string, confirms: { changeId: string }[]) =>
+        confirms.map(({ changeId }) => changeId).filter((id) => waiting.has(id)),
+      );
+      expect((await remove()).status).toBe(200);
+      expect((await ends()).sort()).toEqual([
+        [idOf(1), 'not_sent', null],
+        [idOf(2), 'not_sent', null],
+      ]);
+      const asked = stopAdChanges.mock.calls.map(([, confirms]) => (confirms as { changeId: string }[]).map(({ changeId }) => changeId));
+      expect(asked.map(({ length }) => length)).toEqual(together ? [500, 500, 3] : [2]);
+      expect(new Set(asked.flat()).size).toBe(asked.flat().length);
+    });
+
     it('nobody is asked to stop when all have ended, or were confirmed alone', async () => {
       keeps([{ n: 1 }]);
       await confirm([1]);

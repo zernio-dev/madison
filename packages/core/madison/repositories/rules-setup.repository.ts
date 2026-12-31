@@ -1,4 +1,4 @@
-import { and, eq, isNull, like, lt, lte, or, sql } from 'drizzle-orm';
+import { and, eq, gte, inArray, isNull, like, lt, lte, or, sql } from 'drizzle-orm';
 import { madisonRulesSetup, type MadisonRulesSetupRow } from '../../db/schema/madison-rules-setup';
 import type { MadisonPlatform } from '../config';
 import type { MadisonDb } from '../types';
@@ -12,10 +12,12 @@ interface Account {
 
 /**
  * A run that holds the row of an ad account. `until` also names the run: `finish` changes the row only while it has this value, so a
- * run that outlived its lock never writes over the run that took the row after it.
+ * run that outlived its lock never writes over the run that took the row after it. A run that holds it longer (`holdRulesLonger`) gets a
+ * new `until`, and `before` is the one that it had: the answer of the database can be lost, so the row can have either.
  */
 export interface RulesLease extends Account {
   until: Date;
+  before?: Date;
   /** The failed tries before this one. */
   failures: number;
 }
@@ -90,11 +92,7 @@ export const MAKING_RULES = -1;
  * no more: then it must make nothing.
  */
 export async function markMakingRules(db: MadisonDb, lease: RulesLease): Promise<boolean> {
-  const marked = await db
-    .update(t)
-    .set({ made: MAKING_RULES })
-    .where(and(eq(t.workspaceId, lease.workspaceId), eq(t.customerId, lease.customerId), eq(t.lockedUntil, lease.until)))
-    .returning({ made: t.made });
+  const marked = await db.update(t).set({ made: MAKING_RULES }).where(heldBy(lease)).returning({ made: t.made });
   return marked.length > 0;
 }
 
@@ -120,20 +118,29 @@ export async function finishRulesSetup(
       made: failed ? sql`coalesce(${t.made}, ${MAKING_RULES})` : outcome.made,
       problem: failed ? outcome.problem : null,
     })
-    .where(and(eq(t.workspaceId, lease.workspaceId), eq(t.customerId, lease.customerId), eq(t.lockedUntil, lease.until)));
+    .where(heldBy(lease));
 }
 
-const heldBy = (lease: RulesLease) =>
-  and(eq(t.workspaceId, lease.workspaceId), eq(t.customerId, lease.customerId), eq(t.lockedUntil, lease.until));
+const heldBy = ({ workspaceId, customerId, until, before }: RulesLease) =>
+  and(eq(t.workspaceId, workspaceId), eq(t.customerId, customerId), inArray(t.lockedUntil, before ? [until, before] : [until]));
 
 /** The run makes nothing now. The row stays `making`, as that of an order (`until` is over from the start): the next run takes it. */
 export async function letRulesSetupGo(db: MadisonDb, lease: RulesLease, until: Date): Promise<void> {
   await db.update(t).set({ lockedUntil: until }).where(heldBy(lease));
 }
 
-/** Whether the try still holds the row: when not, another run took it, and this one must make nothing. */
-export async function holdsRules(db: MadisonDb, lease: RulesLease): Promise<boolean> {
-  const rows = await db.select({ customerId: t.customerId }).from(t).where(heldBy(lease)).limit(1);
+/**
+ * The try holds the row for `holdMs` more. In one statement with the look if it still does. False: this try must make nothing more. Another
+ * run took the row, or the hold was over for a moment, and a save of the settings can have changed the alerts since (check-settings.ts).
+ * The parts of a try ask one after the other, never two at once.
+ */
+export async function holdRulesLonger(db: MadisonDb, lease: RulesLease, { now, holdMs }: { now: Date; holdMs: number }): Promise<boolean> {
+  const held = and(heldBy(lease), gte(t.lockedUntil, now));
+  // Never the same time twice, and never an earlier one.
+  const until = new Date(Math.max(now.getTime() + holdMs, lease.until.getTime() + 1));
+  lease.before = lease.until;
+  lease.until = until;
+  const rows = await db.update(t).set({ lockedUntil: until }).where(held).returning({ customerId: t.customerId });
   return rows.length > 0;
 }
 

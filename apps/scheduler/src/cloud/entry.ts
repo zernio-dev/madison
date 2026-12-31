@@ -379,9 +379,9 @@ export function cloudJobPorts(bindings: SchedulerBindings, withDatabase: <T>(run
         }),
         null,
       ),
-    mayRunAgain: (job, model) =>
+    mayRunAgain: (job, model, cut) =>
       orGone(
-        inWorkspace(job.workspaceId, (db) => mayRunAgain(db, { job, model, accounts: madisonWorkspace(job.workspaceId).accounts })),
+        inWorkspace(job.workspaceId, (db) => mayRunAgain(db, { job, model, cut, accounts: madisonWorkspace(job.workspaceId).accounts })),
         false,
       ),
     store: (job, agentJob) =>

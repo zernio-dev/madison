@@ -35,9 +35,18 @@ export type JobResultSchema = Record<string, unknown>;
  * same job may run once more later.
  * `begunModel`, with `failed`, in its place: the provider was too busy or down after the job had begun. It used few tokens, by the provider's
  * own count. Only a job that does nothing before its answer may run once more then.
+ * `cutModel`, with `failed`: a restart of the platform cut the run off, and not the object itself because something hung. The model of the
+ * cut run. Only a job that does nothing before its answer may run once more then. Never of a second try.
  *
  * `plain`: `error` is Madison's own sentence for the person (a limit, or the time of the job): it is shown as it is.
  */
 export type JobRunAnswer =
   | { status: 'done'; result: unknown }
-  | { status: 'failed' | 'not-started' | 'busy'; error: string; plain?: true; busyModel?: JobModel; begunModel?: JobModel };
+  | {
+      status: 'failed' | 'not-started' | 'busy';
+      error: string;
+      plain?: true;
+      busyModel?: JobModel;
+      begunModel?: JobModel;
+      cutModel?: JobModel;
+    };

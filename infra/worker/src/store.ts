@@ -627,8 +627,11 @@ export class Store {
     this.sql.exec('UPDATE runs SET note = ? WHERE id = ?', `answered, brain ${brain}`, id);
   }
   /** Runs that a restart of the Durable Object cut off: nothing runs them any more. The chats whose turn they were, and how far each came. */
-  failStaleRuns(at: number): { count: number; chats: { id: string; answered: 'to keep' | 'kept' | null }[] } {
-    const rows = this.sql.exec("SELECT kind, owner, note FROM runs WHERE status = 'running' ORDER BY started_at").toArray();
+  failStaleRuns(at: number): {
+    runs: { kind: string; owner: string; startedAt: number }[];
+    chats: { id: string; answered: 'to keep' | 'kept' | null }[];
+  } {
+    const rows = this.sql.exec("SELECT kind, owner, note, started_at FROM runs WHERE status = 'running' ORDER BY started_at").toArray();
     this.sql.exec(
       `UPDATE runs SET status = CASE WHEN note LIKE 'answered%' THEN 'done' ELSE 'failed' END, ended_at = ?, note = 'cut off by a restart'
        WHERE status = 'running'`,
@@ -636,7 +639,10 @@ export class Store {
     );
     const answered = (note: unknown) => (note === 'answered, brain kept' ? 'kept' : note === 'answered, brain to keep' ? 'to keep' : null);
     const chats = new Map(rows.filter((row) => row.kind === 'chat').map((row) => [String(row.owner), answered(row.note)] as const));
-    return { count: rows.length, chats: [...chats].map(([id, how]) => ({ id, answered: how })) };
+    return {
+      runs: rows.map((row) => ({ kind: String(row.kind), owner: String(row.owner), startedAt: Number(row.started_at) })),
+      chats: [...chats].map(([id, how]) => ({ id, answered: how })),
+    };
   }
 
   addCard(card: Omit<Card, 'status' | 'answer' | 'resumed'>): void {

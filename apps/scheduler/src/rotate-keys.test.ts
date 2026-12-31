@@ -1,3 +1,5 @@
+import { spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 import { getTableName, type Table } from 'drizzle-orm';
 import { describe, expect, it, vi } from 'vitest';
 import { rotationReport, workspaceIds } from './rotate-keys';
@@ -76,4 +78,16 @@ describe('the workspaces a rotation covers', () => {
   it('cloud: every workspace', async () => {
     expect(await workspaceIds({ MADISON_MODE: 'cloud' }, fakeDb(['acme', 'gone'], ['acme']))).toEqual(['acme', 'gone']);
   });
+});
+
+describe('the command', () => {
+  it('starts as a person starts it, and does nothing for a word that it does not know', () => {
+    const { status, stdout, stderr } = spawnSync(process.execPath, ['--import', 'tsx', 'src/rotate-keys.ts', 'another-word'], {
+      cwd: fileURLToPath(new URL('..', import.meta.url)),
+      encoding: 'utf8',
+    });
+    expect(stderr).toContain('Unknown argument another-word: only --apply and --dry-run. Nothing was written');
+    expect(stdout).toBe('');
+    expect(status).toBe(1);
+  }, 30_000);
 });

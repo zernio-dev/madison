@@ -68,7 +68,7 @@ import type { RulesStatus } from '@madison/core/madison/setup/rules-contract';
 import { hasAlertsOf, noteCheckOfLogin, noteLastLogin } from '@madison/core/madison/setup/login-rules';
 import { runRulesOrder } from '@madison/core/madison/setup/rules-order';
 import { type RulesOrder, setCloudRulesQueue } from '@madison/core/madison/setup/rules-queue';
-import { readRulesStatus, retryMissingRules, startRulesAfterChoice } from '@madison/core/madison/setup/setup-rules';
+import { HOLD_MS, readRulesStatus, retryMissingRules, startRulesAfterChoice } from '@madison/core/madison/setup/setup-rules';
 import type { MadisonDb } from '@madison/core/madison/types';
 import { ZernioApiError } from '@madison/core/zernio-api/client';
 
@@ -111,6 +111,8 @@ const zernio = {
   refuse: [] as (Error | null)[],
   /** What happens while Zernio makes a rule: its answer waits for it. */
   onCreate: null as (() => unknown) | null,
+  /** What happens with each read of its lists. */
+  onRead: null as (() => unknown) | null,
 };
 const profileOf = (connection: string) => zernio.moved.get(connection) ?? google.profileId;
 const http = (status: number) => new ZernioApiError(`Zernio ${status}`, 'http', { status, code: 'x' });
@@ -134,12 +136,13 @@ const api = {
   get: async (path: string, query: Record<string, string | undefined>, schema: Schema) => schema.parse(await api.answer(path, query)),
   async answer(path: string, query: Record<string, string | undefined> = {}) {
     zernio.calls.push(`GET ${path}`);
+    zernio.onRead?.();
     if (path.endsWith('/hourly-windows')) return { hourlyWindows: zernio.hourly };
     const { accountId, adAccountId } = query;
     if (path.endsWith('/automations'))
       return {
         automations: zernio.automations.filter(({ trigger }) => !accountId || trigger.accountIds.includes(accountId)),
-        nextCursor: null,
+        nextCursor: null as string | null,
       };
     const rules = zernio.rules.filter((rule) => rule.adAccountId === adAccountId && (!accountId || rule.accountId === accountId));
     return { rules: rules.slice(Number(query.skip), Number(query.skip) + Number(query.limit)).map(asZernioGivesIt) };
@@ -269,6 +272,7 @@ beforeEach(async () => {
     calls: [],
     refuse: [],
     onCreate: null,
+    onRead: null,
   });
   Object.assign(h, { api, v2, readOnly: null, accounts: [], db, beforeRead: null });
   vi.stubEnv('MADISON_MODE', 'cloud');
@@ -822,6 +826,101 @@ describe('the ad account through another login', () => {
     expect(creates()).toBe(1);
     const [row] = await db.select().from(madisonRulesSetup);
     expect(row).toMatchObject({ state: 'making', lockedUntil });
+  });
+
+  it('holds the ad account for some minutes more before each alert, so a slow try is not taken for a dead one', async () => {
+    await madeOn(OLD);
+    let now = Date.now();
+    const held: Array<Promise<number>> = [];
+    vi.useFakeTimers({ toFake: ['Date'], now });
+    try {
+      zernio.onCreate = () => {
+        const began = now;
+        const read = async () => (await db.select().from(madisonRulesSetup))[0]!.lockedUntil!.getTime() - began;
+        held.push(read());
+        // Each create takes three minutes.
+        vi.setSystemTime((now += 3 * 60_000));
+        return held.at(-1);
+      };
+      await choose(NEW);
+    } finally {
+      vi.useRealTimers();
+    }
+    expect(namesOn(NEW)).toEqual(allNames);
+    // Longer than a create can be on its way, and than the time in which nobody asks for the same alert again.
+    for (const left of await Promise.all(held)) expect(left).toBeGreaterThan(150_000);
+  });
+
+  it('ends well when its reads take longer than one hold in all, and nobody else wants the ad account', async () => {
+    await madeOn(OLD);
+    const began = Date.now();
+    let now = began;
+    let firstCreate = 0;
+    vi.useFakeTimers({ toFake: ['Date'], now });
+    try {
+      zernio.onRead = () => void vi.setSystemTime((now += 90_000));
+      zernio.onCreate = () => void (firstCreate ||= now);
+      await choose(NEW);
+    } finally {
+      vi.useRealTimers();
+    }
+    expect(firstCreate - began).toBeGreaterThan(HOLD_MS);
+    expect(namesOn(NEW)).toEqual(allNames);
+    expect(await status()).toMatchObject({ state: 'ready' });
+  });
+
+  it('is not taken for a lost one when a longer hold is still on its way and the next page of a slow list asks for one more', async () => {
+    let now = Date.now();
+    let onTheirWay = 0;
+    let atOnce = 0;
+    const slowly = () => void vi.setSystemTime((now += 90_000));
+    const client = pg.$client;
+    const query = client.query.bind(client);
+    const database = vi.spyOn(client, 'query').mockImplementation(async (...asked: Parameters<typeof client.query>) => {
+      if (!/^update "madison_rules_setup" set "locked_until" = \$1, "updated_at" = \$2 where .*>=/.test(asked[0])) return query(...asked);
+      atOnce = Math.max(atOnce, ++onTheirWay);
+      // The first of two on their way comes to the database last.
+      if (onTheirWay === 1) await new Promise((resolve) => setTimeout(resolve, 20));
+      return query(...asked).finally(() => (onTheirWay -= 1));
+    });
+    const look = v2.get;
+    const connection = vi.spyOn(v2, 'get').mockImplementation(async (...asked) => {
+      slowly();
+      return look(...asked);
+    });
+    const answer = api.answer;
+    const lists = vi.spyOn(api, 'answer').mockImplementation(async (path, asked = {}) => {
+      if (!path.endsWith('/automations') || asked.cursor) return answer(path, asked);
+      slowly();
+      return { automations: [], nextCursor: 'page-2' };
+    });
+    vi.useFakeTimers({ toFake: ['Date'], now });
+    try {
+      // The first set of an ad account: the try reads its two lists at once.
+      await choose(NEW);
+    } finally {
+      vi.useRealTimers();
+      for (const spy of [database, connection, lists]) spy.mockRestore();
+    }
+    expect(await status()).toMatchObject({ state: 'ready' });
+    expect(namesOn(NEW)).toEqual(allNames);
+    expect(atOnce).toBe(1);
+  });
+
+  it('stops before the next alert when it was slower than its hold, and the hourly try makes the rest', async () => {
+    await madeOn(OLD);
+    const now = Date.now();
+    vi.useFakeTimers({ toFake: ['Date'], now });
+    try {
+      zernio.onCreate = () => void vi.setSystemTime(now + HOLD_MS + 1000);
+      await choose(NEW);
+      expect(creates()).toBe(1);
+    } finally {
+      vi.useRealTimers();
+    }
+    zernio.onCreate = null;
+    await hourly(1);
+    expect(namesOn(NEW)).toEqual(allNames);
   });
 
   it('is ended by the hourly try when another run held the ad account at the choice, and is not ready before', async () => {

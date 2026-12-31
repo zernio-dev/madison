@@ -173,6 +173,9 @@ export function MadisonChat({
   const [holds, setHolds] = useState<Hold[]>([]);
   const hold = holdOf(holds, sessionId);
   const setHold = (inBox: boolean | null) => setHolds((current) => withHold(current, sessionId, inBox));
+  /** The last chat that a first message created here. The ref has it before the page shows that chat. */
+  const [createdChat, setCreatedChat] = useState<string | null>(null);
+  const justCreated = useRef<string | null>(null);
   const openChat = useRef(sessionId);
   // Another chat opened: a model that comes now sends nothing by itself.
   useEffect(() => {
@@ -280,6 +283,8 @@ export function MadisonChat({
         setPlanFirst(false);
         setOutgoing((current) => (current?.messageId === messageId ? { ...current, sessionId: created.id } : current));
         setQueue((current) => adoptQueued(current, created.id));
+        justCreated.current = created.id;
+        setCreatedChat(created.id);
         chat.adopt(created);
       }
       await models.settled();
@@ -399,7 +404,9 @@ export function MadisonChat({
     (sessionId !== null && (connection !== 'live' || turnOpen({ transcript, liveSince })));
   const submit = async (draft: MessageDraft): Promise<boolean> => {
     if (!mustQueue) return send(draft, { fromBox: true });
-    const message = { id: newDatabaseId(), sessionId, draft };
+    // The first message can have created the chat since the last render: what waited moved there, and so does this one.
+    const createdSince = justCreated.current === createdChat ? null : justCreated.current;
+    const message = { id: newDatabaseId(), sessionId: sessionId ?? createdSince, draft };
     // What the box holds while the queue stands still is the refused message, typed before the ones that wait. While it is on its way
     // once more, the box has a newer one.
     if (!hold?.inBox) {
@@ -545,9 +552,15 @@ export function MadisonChat({
     const unsureBefore = secondTry?.messageId === failed.messageId && secondTry.unsure;
     const thisTry = { sessionId, messageId: failed.messageId, draft };
     setTries((current) => withTry(current, { ...thisTry, going: true, unsure: unsureBefore }));
+    const goBack = () => rewindToMessage({ sessionId, messageId: failed.messageId, ...(!afterWork && { ifNothingDone: true }) });
     try {
-      await rewindToMessage({ sessionId, messageId: failed.messageId, ...(!afterWork && { ifNothingDone: true }) });
+      // The key can be gone since: a person who presses gets the panel for it, and the page by itself opens nothing.
+      await (auto ? goBack() : withModel(goBack));
     } catch (error) {
+      if (error instanceof NoModelGiven)
+        return setTries((current) =>
+          unsureBefore ? withTry(current, { ...thisTry, going: false, unsure: true }) : withoutTry(current, sessionId),
+        );
       const status = error instanceof ChatApiError ? error.status : null;
       // A sure answer to this try says nothing of an earlier one: that can have taken the chat back since.
       const unsure = unsureBefore || status === null || (status >= 500 && status !== 503);
@@ -775,6 +788,7 @@ export function MadisonChat({
             {canChat ? (
               <Composer
                 chatId={sessionId}
+                createdChat={createdChat}
                 busy={sessionId !== null && isBusy(transcript)}
                 planMode={planMode}
                 model={{

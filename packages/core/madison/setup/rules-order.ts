@@ -54,7 +54,8 @@ export async function runRulesOrder({
   const { picked, usualOn } = order;
   const run = await takeRulesTry({ db: getDb(), config, picked, usualOn, log, isElsewhere });
   if (!run) return 'held';
-  await run();
+  // It was slower than its hold: the order comes again, and finds what this try made.
+  if ((await run()) === 'lost') return 'held';
   await followUpRules(config, order);
   return 'done';
 }

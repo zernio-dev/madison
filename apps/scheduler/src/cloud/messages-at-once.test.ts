@@ -1016,36 +1016,152 @@ describe('orders for alerts', () => {
     expect(await rowOf('act_11')).toMatchObject({ state: 'ready' });
   });
 
-  it('are finished by the next delivery when a deploy stops the first in the middle', async () => {
-    const whole = await press('bravo', 'act_21');
-    await consume(whole);
-    const wanted = namesOf('bravo', 'act_21').length;
-    const one = await press('alpha', 'act_11');
-    const before = creates().length;
-    let stopped = () => {};
-    const inTheMiddle = new Promise<void>((resolve) => (stopped = resolve));
-    // This process never goes on.
-    zernio.onCreate = async (count) => {
-      if (count - before === 3) await (stopped(), new Promise(() => {}));
+  describe('of a try that was cut', () => {
+    const MINUTE = 60_000;
+    let start = 0;
+    let wanted = 0;
+    beforeEach(async () => {
+      await consume(await press('bravo', 'act_21'));
+      wanted = namesOf('bravo', 'act_21').length;
+      start = Date.now();
+      vi.useFakeTimers({ toFake: ['Date'], now: start });
+    });
+    afterEach(() => void vi.useRealTimers());
+    /** The process of the first try ends 15 s after its start, while it asks for the third alert. */
+    const cut = async () => {
+      const one = await press('alpha', 'act_11');
+      const before = creates().length;
+      let stopped = () => {};
+      const inTheMiddle = new Promise<void>((resolve) => (stopped = resolve));
+      zernio.onCreate = async (count) => {
+        if (count - before === 1) vi.setSystemTime(start + 15_000);
+        if (count - before === 3) await (stopped(), new Promise(() => {}));
+      };
+      void consume(one);
+      await inTheMiddle;
+      zernio.onCreate = null;
+      expect(namesOf('alpha', 'act_11')).toHaveLength(2);
+      return one.body;
     };
-    void consume(one);
-    await inTheMiddle;
-    zernio.onCreate = null;
-    expect(namesOf('alpha', 'act_11')).toHaveLength(2);
-    const early = delivery(one.body, 2);
-    expect(await consume(early)).toEqual(['retry']);
-    expect(early.retry).toHaveBeenCalledWith({ delaySeconds: 120 });
-    expect(namesOf('alpha', 'act_11')).toHaveLength(2);
-    // The hold of the stopped process ends after 15 minutes.
-    vi.useFakeTimers({ toFake: ['Date'], now: Date.now() + 16 * 60_000 });
-    try {
+    /** The queue brings the order again from `first` on, each time after the wait that the consumer asks for. The seconds of each delivery. */
+    const deliver = async (body: object, first: number) => {
+      const times: number[] = [];
+      for (let at = first, attempts = 2; ; attempts++) {
+        vi.setSystemTime(start + at * 1000);
+        times.push(at);
+        const next = delivery(body, attempts);
+        const [outcome] = await consume(next);
+        if (outcome !== 'retry') return { times, outcome };
+        at += (next.retry.mock.calls[0] as unknown as [{ delaySeconds: number }])[0].delaySeconds;
+      }
+    };
+    const isWhole = async () => {
+      expect(namesOf('alpha', 'act_11')).toHaveLength(wanted);
+      unique(namesOf('alpha', 'act_11'));
+      expect(await rowOf('act_11')).toMatchObject({ state: 'ready' });
+    };
+
+    it('are finished some minutes later, by the same order', async () => {
+      const body = await cut();
+      expect(await deliver(body, 49)).toEqual({ times: [49, 169, 409], outcome: 'done' });
+      await isWhole();
+      // And once more, too late: nothing is made.
+      const made = creates().length;
+      expect(await consume(delivery(body, 5))).toEqual(['done']);
+      expect(creates()).toHaveLength(made);
+    });
+
+    it('are not taken from a try of an older version before its own time is over: it says nothing between two alerts', async () => {
+      const body = await cut();
+      await asOwner(() =>
+        h.client.query("update madison_rules_setup set locked_until = $1 where customer_id = 'act_11'", [
+          new Date(start + 15 * MINUTE).toISOString(),
+        ]),
+      );
+      const made = creates().length;
+      for (const minutes of [1, 5, 14]) {
+        vi.setSystemTime(start + minutes * MINUTE);
+        expect(await consume(delivery(body, 2))).toEqual(['retry']);
+      }
+      expect(creates()).toHaveLength(made);
+      vi.setSystemTime(start + 15 * MINUTE + 1000);
+      expect(await consume(delivery(body, 3))).toEqual(['done']);
+      await isWhole();
+    });
+
+    it('are made once when the order and the hourly check come at the moment that the hold ends', async () => {
+      const body = await cut();
+      vi.setSystemTime(start + 5 * MINUTE);
+      const [check, order] = await Promise.all([consume(message('alpha', 'act_11')), consume(delivery(body, 2))]);
+      expect(check).toEqual(['done']);
+      if (order[0] === 'retry') expect(await consume(delivery(body, 3))).toEqual(['done']);
+      await isWhole();
+    });
+
+    it('are made once when a person chooses the ad account again at the moment that the hold ends', async () => {
+      const body = await cut();
+      vi.setSystemTime(start + 5 * MINUTE);
+      const again = await press('alpha', 'act_11');
+      const outcomes = await Promise.all([consume(again), consume(delivery(body, 2)), consume(message('alpha', 'act_11'))]);
+      expect(outcomes.flat()).toContain('done');
+      if (outcomes[0]![0] === 'retry') expect(await consume(delivery(again.body, 2))).toEqual(['done']);
+      await isWhole();
+    });
+
+    it('are not made by the first try when it wakes up after another one made them', async () => {
+      const one = await press('alpha', 'act_11');
+      const before = creates().length;
+      let wake = () => {};
+      const asleep = new Promise<void>((resolve) => (wake = resolve));
+      let slept = () => {};
+      const sleeps = new Promise<void>((resolve) => (slept = resolve));
+      // It has made its rules, and reads the lists before the last one, the automation.
+      zernio.hold = async () => {
+        if (creates().length - before < 3 || zernio.calls.at(-1)!.method === 'POST') return;
+        zernio.hold = null;
+        slept();
+        await asleep;
+      };
+      const first = consume(one);
+      await sleeps;
+      expect(namesOf('alpha', 'act_11').length).toBeLessThan(wanted);
+      vi.setSystemTime(start + 5 * MINUTE);
+      expect(await consume(delivery(one.body, 2))).toEqual(['done']);
+      await isWhole();
+      const made = creates().length;
+      wake();
+      // Its order comes again, and finds all of them.
+      expect(await first).toEqual(['retry']);
+      expect(creates()).toHaveLength(made);
+      await isWhole();
       expect(await consume(delivery(one.body, 3))).toEqual(['done']);
-    } finally {
-      vi.useRealTimers();
-    }
-    expect(namesOf('alpha', 'act_11')).toHaveLength(wanted);
-    unique(namesOf('alpha', 'act_11'));
-    expect(await rowOf('act_11')).toMatchObject({ state: 'ready' });
+      expect(creates()).toHaveLength(made);
+    });
+
+    it('are not made twice when the answer of the database to a longer hold was lost', async () => {
+      const query = h.client.query.bind(h.client);
+      let longer = 0;
+      const losing = vi.spyOn(h.client, 'query').mockImplementation(async (text, ...rest) => {
+        const answer = await query(text, ...rest);
+        // The third one: the try has made an alert.
+        if (/^update "madison_rules_setup" set "locked_until" = \$1, "updated_at" = \$2 where .*>=/.test(text) && ++longer === 3)
+          throw new Error('the connection was cut');
+        return answer;
+      });
+      const one = await press('alpha', 'act_11');
+      try {
+        await consume(one);
+      } finally {
+        losing.mockRestore();
+      }
+      expect(longer).toBe(3);
+      expect(namesOf('alpha', 'act_11').length).toBeLessThan(wanted);
+      // The try still knows its row, and says there how it ended.
+      expect(await rowOf('act_11')).toMatchObject({ state: 'failed', locked_until: null });
+      vi.setSystemTime(start + 60 * MINUTE);
+      expect(await consume(message('alpha', 'act_11'))).toEqual(['done']);
+      await isWhole();
+    });
   });
 
   it('have no double when the hourly check of the same ad account runs at the same time', async () => {

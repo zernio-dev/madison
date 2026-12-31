@@ -6,6 +6,7 @@ import {
   claimRulesSetup,
   findRulesSetup,
   finishRulesSetup,
+  holdRulesLonger,
   markMakingRules,
 } from '@madison/core/madison/repositories/rules-setup.repository';
 import type { MadisonDb } from '@madison/core/madison/types';
@@ -139,5 +140,26 @@ describe.skipIf(!SERVER_URL && !process.env.CI)("the lock of Madison's rules on 
     expect(await row()).toMatchObject({ state: 'making', lockedUntil: at(31) });
     await onDb((db) => finishRulesSetup(db, next!, { made: 3 }));
     expect(await row()).toMatchObject({ state: 'ready', made: 3 });
+  });
+
+  it('is held longer only by the run that has it, also when an answer of the database was lost', async () => {
+    const lease = (await claim('choice', 0))!;
+    const longer = (one: typeof lease, minutes: number) => onDb((db) => holdRulesLonger(db, one, { now: at(minutes), holdMs: 4 * 60_000 }));
+    expect(await longer(lease, 14)).toBe(true);
+    expect(await row()).toMatchObject({ lockedUntil: at(18) });
+    expect(await claim('retry', 17)).toBeNull();
+    // The statement did not reach the database: the row still has the time before.
+    Object.assign(lease, { before: lease.until, until: at(19) });
+    expect(await longer(lease, 17)).toBe(true);
+    expect(await row()).toMatchObject({ lockedUntil: at(21) });
+    const next = (await claim('retry', 22))!;
+    expect(await longer(lease, 22)).toBe(false);
+    await onDb((db) => finishRulesSetup(db, lease, { made: 9 }));
+    expect(await row()).toMatchObject({ state: 'making', lockedUntil: next.until });
+  });
+
+  it('is not held longer when the hold was over for a moment, also when nobody took it', async () => {
+    const lease = (await claim('choice', 0))!;
+    expect(await onDb((db) => holdRulesLonger(db, lease, { now: at(16), holdMs: 60_000 }))).toBe(false);
   });
 });

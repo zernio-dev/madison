@@ -415,6 +415,47 @@ test('the end of a failed turn says that nothing was done only when no call bega
   assert.equal(codex('item.started', 'agent_message')?.acts, undefined);
 });
 
+test('an error that Codex tells as an item is no work when the turn has no other item', async () => {
+  const text = 'You exceeded your current quota, please check your plan and billing details.';
+  const item = (type: string, more: object) => JSON.stringify({ type: 'item.completed', item: { id: `i-${type}`, type, ...more } });
+  const error = item('error', { message: text });
+  const answer = item('agent_message', { text: 'I look at the spend.' });
+  const call = item('mcp_tool_call', {
+    server: 'zernio',
+    tool: 'accounts_list',
+    arguments: {},
+    result: { content: [] },
+    status: 'completed',
+  });
+  for (const [name, didNothing, items] of [
+    ['only the error', true, [error]],
+    ['the error two times', true, [error, error]],
+    ['a part of an answer, then the error', undefined, [answer, error]],
+    ['the error, then a part of an answer', undefined, [error, answer]],
+    ['a thought, then the error', undefined, [item('reasoning', { text: 'First the spend.' }), error]],
+    ['a tool step, then the error', undefined, [call, error]],
+    ['an item that Madison does not know, then the error', undefined, [item('new_kind', {}), error]],
+  ] as [string, true | undefined, string[]][]) {
+    const h = harness({ deps: { modelChoice: async () => ({ provider: 'codex', model: null }) } });
+    h.container.programs = [
+      async ({ out }) => {
+        out(JSON.stringify({ type: 'thread.started', thread_id: 'c1' }));
+        out(JSON.stringify({ type: 'turn.started' }));
+        for (const line of items) out(line);
+        out(JSON.stringify({ type: 'turn.failed', error: { message: text } }));
+        return 1;
+      },
+    ];
+    await h.send('chat-1', 'Pause it');
+    await h.settle();
+    const end = h.socket.of('turn.completed').at(-1)!.payload as { status: string; didNothing?: true };
+    assert.deepEqual([end.status, end.didNothing], ['error', didNothing], name);
+    assert.equal(await onceMore(h), didNothing ? 'goes back' : 409, name);
+    // The message left the chat with the first answer: a second press finds nothing to send.
+    if (didNothing) assert.equal(await onceMore(h), 404, name);
+  }
+});
+
 test('a chat that holds an answered card never says that a failed turn did nothing', async () => {
   for (const [name, asks] of [
     ['with an answered card', true],

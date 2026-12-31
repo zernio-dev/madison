@@ -586,6 +586,7 @@ export function harness(
     restart: async (reason) => {
       restarts.push(reason);
     },
+    sync: async () => {},
     waitUntil: (p) => {
       pending.push(p);
     },

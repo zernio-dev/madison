@@ -192,7 +192,7 @@ async function consumeRules(message: QueueMessage, order: RulesMessage, deps: Cl
     logger.warn('Order for alerts failed', { ...context, attempts: message.attempts, error: errorText(error) });
   }
   if (message.attempts >= MAX_ATTEMPTS) return drop('it could not start');
-  // The waits add up to an hour: a try that stopped with its process lets the ad account go after 15 minutes.
+  // The waits add up to an hour: a try that stopped with its process lets the ad account go after some minutes.
   message.retry({ delaySeconds: retryDelaySeconds(message.attempts) });
   return 'retry';
 }

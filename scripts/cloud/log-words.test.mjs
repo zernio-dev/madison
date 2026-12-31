@@ -191,7 +191,11 @@ test('each line of the workspace Worker about a failure leaves, and those of a n
   const failures = [
     'workspace: alarm not set: x',
     `${W}: run 0a1b hangs; the object starts afresh`,
-    `${W}: 2 run(s) cut off by a restart`,
+    `${W}: 1 run(s) cut off by a restart: job of 312 s; last sign of life 12 s ago; isolate 2 s old; own restart: no`,
+    `${W}: alarm not set: x`,
+    `${W}: a mark for the log is not written: x`,
+    `${W}: the model of a cut job is not known: x`,
+    `${W}: the storage is not in step: x`,
     `outbound anthropic: upstream answered 101`,
     `outbound ${WORKSPACE} ai: 120 tokens not counted: TypeError`,
     `limits ${WORKSPACE}: 30 s of sandbox time not counted: x`,

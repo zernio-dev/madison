@@ -22,7 +22,7 @@ export const AREAS = {
   // The web app and the code that it imports.
   // The SQL of scripts/new-owner runs on the real tables in local-zernio-login.test.ts.
   // stored-text.test.ts sends what the store of the agent service sends: its callback, with the types. tool-names.test.ts reads the
-  // lists of Zernio's tools, support-chat-colour.test.ts the colours of the landing page, and cloud-staff.test.ts the deploy.
+  // lists of Zernio's tools, support-chat-colour.test.ts the colours of the landing page, ads-tracking.test.ts its list of countries, and cloud-staff.test.ts the deploy.
   web: [
     'apps/web/',
     'packages/',
@@ -36,6 +36,7 @@ export const AREAS = {
     'apps/server/src/zernio-v1-tools.ts',
     'apps/server/src/zernio-v2-operations.ts',
     'apps/landing/app/globals.css',
+    'apps/landing/vercel.json',
     '.github/workflows/cloud-deploy.yml',
   ],
   // packages/core, plus the server file that its tests compare with (asset-files.test.ts), the ones that its Brain map and its import use, and the
@@ -73,13 +74,23 @@ export const AREAS = {
     'docs/internals/building-on-zernio.md',
     'docs/internals/agent-api.md',
     'docs/user/self-hosting.md',
+    'docs/user/connect-an-app.md',
+    'docs/README.md',
     'README.md',
     'AGENTS.md',
     'apps/web/app/',
     'apps/web/components/',
+    'apps/web/libs/mcp/',
   ],
-  // With the server files that the Brain of packages/core imports.
-  scheduler: ['apps/scheduler/', 'packages/', 'scripts/stop-rules', 'apps/server/src/agent-paths.ts', 'apps/server/src/example-product.ts'],
+  // With the server files that the Brain of packages/core imports, and the times of the Worker that second-run.test.ts adds up.
+  scheduler: [
+    'apps/scheduler/',
+    'packages/',
+    'scripts/stop-rules',
+    'apps/server/src/agent-paths.ts',
+    'apps/server/src/example-product.ts',
+    'infra/worker/src/config.ts',
+  ],
   // The landing page: a static site that imports nothing from the other workspaces.
   landing: ['apps/landing/'],
   // The cloud Worker (MADISON_MODE=cloud), with what it bundles (infra/worker/test/imports.test.ts): the core's limits, brain

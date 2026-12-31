@@ -40,11 +40,15 @@ async function hosted(path: string, own: Record<string, string> = {}): Promise<H
 
 describe('a page of another site that shows Madison in a frame', () => {
   it.each(PAGES)('gets no page of a self-hosted Madison: %s', async (path) => {
-    expect(await selfHosted(path)).toEqual({ 'x-frame-options': 'DENY', 'content-security-policy': NO_FRAME });
+    expect(await selfHosted(path)).toEqual({
+      'x-frame-options': 'DENY',
+      'content-security-policy': NO_FRAME,
+      'referrer-policy': 'same-origin',
+    });
   });
 
   it.each(['/api/rules', ...FILES])('gets no answer of %s, and the route keeps its own policy', async (path) => {
-    expect(await selfHosted(path)).toEqual({ 'x-frame-options': 'DENY' });
+    expect(await selfHosted(path)).toEqual({ 'x-frame-options': 'DENY', 'referrer-policy': 'same-origin' });
   });
 
   it.each([...PAGES, '/api/rules'])('gets each header one time from the hosted Madison: %s', async (path) => {
@@ -55,5 +59,15 @@ describe('a page of another site that shows Madison in a frame', () => {
   it.each(FILES)('gets the policy of the route itself from the hosted Madison: %s', async (path) => {
     const headers = await hosted(path, { 'Content-Security-Policy': OWN });
     expect([headers.get('x-frame-options'), headers.get('content-security-policy')]).toEqual(['DENY', OWN]);
+  });
+});
+
+describe('another site that a page loads something from, or has a link to', () => {
+  it.each([...PAGES, ...FILES])('never hears the address of a self-hosted Madison: %s', async (path) => {
+    expect((await selfHosted(path))['referrer-policy']).toBe('same-origin');
+  });
+
+  it.each([...PAGES, ...FILES])('hears only the host of the hosted Madison: %s', async (path) => {
+    expect((await hosted(path)).get('referrer-policy')).toBe('strict-origin');
   });
 });

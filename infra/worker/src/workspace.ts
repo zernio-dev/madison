@@ -91,6 +91,10 @@ import {
   INSTANCE,
   HOME_COPY_MS,
   JOB_MAX_MS,
+  CHECK_MS,
+  SANDBOX_SLACK_MS,
+  SET_UP_MS,
+  START_CLI_MS,
   KILL_GRACE_MS,
   HOME_DELETE_RETRY_MS,
   MAX_HOME_MB,
@@ -234,6 +238,10 @@ export type WorkspaceDeps = {
   setAlarm(at: number): Promise<void>;
   /** Ends this object with all that hangs in it (ctx.abort), its storage kept: the next request or alarm starts it afresh. */
   restart(reason: string): Promise<void>;
+  /** Waits until the storage has all that was written (ctx.storage.sync). */
+  sync(): Promise<void>;
+  /** When this isolate made its first workspace object: only for the log line of a restart. */
+  isolateSince?: number;
   /** Keeps the object alive for a run that a socket message started. */
   waitUntil(promise: Promise<unknown>): void;
   limiter: Limiter;
@@ -258,6 +266,8 @@ export type WorkspaceDeps = {
   setUpMs?: number;
   /** The most time for the limiter's check before a run; default CHECK_MS. */
   checkMs?: number;
+  /** The most time for each step before a restart of its own; default BEFORE_RESTART_MS. */
+  beforeRestartMs?: number;
   /** The most time for the files of the CLI, again for the note of the menus, and again for the start of its process; default START_CLI_MS. */
   startCliMs?: number;
   stopMs?: number;
@@ -295,17 +305,18 @@ const MODEL_ERROR_LOG_CHARS = 300;
 const SIGTERM = 15;
 /** While a run goes, the alarm comes this often: well under the 70 to 140 seconds after which a quiet object is put away. */
 const WATCH_MS = 30_000;
+/** The most time for the alarm, and again for the storage, before the object starts itself afresh: what hangs must end also without them. */
+const BEFORE_RESTART_MS = 5_000;
+/** For the log line of a restart (`logRestart`): when the alarm last came while a run went, and why this object started itself afresh. */
+const WATCHED_AT = 'watched_at';
+const OWN_RESTART = 'own_restart';
+/** The last job that started, with its provider and model: a restart loses them from memory (`closeCutJob`). */
+const LAST_JOB = 'last_job';
 /** A run asks this often whether its workspace is still active: a suspended one stops within a minute. */
 const STILL_ACTIVE_MS = 30_000;
 const SIGKILL = 9;
-/** The start of a sandbox, with its mounts and a chat's HOME (which has a deadline of its own, HOME_COPY_MS). */
-const SET_UP_MS = HOME_COPY_MS + 2 * 60_000;
-/** The files that a CLI reads first, the note of the menus, and the start of its process: this long for each. */
-const START_CLI_MS = 60_000;
-/** The limiter's check before a run (it reads the caps in Postgres). */
-const CHECK_MS = 2 * 60_000;
-/** Around a run's time cap: the set-up, the start of the CLI, the copies after it, the kill grace time and the container's inactivity time. */
-const SANDBOX_SLACK_MS = SET_UP_MS + 3 * START_CLI_MS + 2 * HOME_COPY_MS + 2 * BRAIN_COPY_MS + KILL_GRACE_MS + INACTIVITY_MS;
+/** A run hangs when it goes on for this long after its time cap (`hangs`). So a younger run never hangs, whatever its cap is. */
+const HANG_SLACK_MS = SANDBOX_SLACK_MS + 4 * BRAIN_COPY_MS + CHECK_MS + 2 * 60_000;
 
 /** The promise, or an error once `ms` have passed (also aborting the work through `signal`). */
 async function withDeadline<T>(ms: number, what: string, work: (signal: AbortSignal) => Promise<T>): Promise<T> {
@@ -369,6 +380,9 @@ type Run = {
   accepted: boolean;
   /** Its CLI began a tool call, also one whose result never came: what it did would be done twice by the same message. */
   called: boolean;
+  /** Codex told an error of its own as an item, and it answered or thought: together they count as work, because the turn went on. */
+  noticed: boolean;
+  spoke: boolean;
   /** Its turn failed, maybe for an image it had (`mayRefuseImages`). */
   imagesRefused: boolean;
   /** Set when the CLI ended: from then on the run's addresses serve nobody (a process it left behind is refused). */
@@ -631,6 +645,10 @@ const MAX_LEFT_OUT = 5;
 
 type SmallTurnEntry = { scope: Scope; refused: boolean; refusal: string | null };
 
+type LastJob = JobModel & { jobId: string; second: boolean };
+/** The answer to a job that started and that no run goes on with. */
+const CUT_OFF = { status: 'failed' as const, error: 'The run of this job was cut off (the workspace restarted).' };
+
 /** The largest result schema a job may send (the kinds' schemas are a few KiB). */
 const MAX_RESULT_SCHEMA = 64 * 1024;
 
@@ -675,6 +693,8 @@ export class Workspace implements HookHost {
    * same id (one whose CLI never started frees its id before it ends).
    */
   private readonly jobsInFlight = new Map<string, symbol>();
+  /** Second tries that the limiter is asked for now. */
+  private readonly secondAsked = new Set<string>();
   /** The caps have no room for a chat beside the runs that go now: none goes on from a card or from the line until one of them ends. */
   private full = false;
   /** The line moves now (`moveLine`); `again`: something changed meanwhile, so it looks once more. */
@@ -724,7 +744,11 @@ export class Workspace implements HookHost {
     this.store.checkHomes();
     // A restart cut off any run that was going: nothing in memory runs it any more.
     const stale = this.store.failStaleRuns(this.now());
-    if (stale.count > 0) this.log(`workspace ${this.store.meta('workspace_id') ?? '?'}: ${stale.count} run(s) cut off by a restart`);
+    if (stale.runs.length > 0) {
+      this.logRestart(stale.runs);
+      this.closeCutJob(stale.runs);
+    }
+    this.noteMark(OWN_RESTART, null);
     // Their chats would show a turn that runs for ever, and keep the person's next message waiting. A chat with a card
     // to answer or to go on from still has its turn: the card carries it.
     const carried = new Set([...this.store.waitingCards(), ...this.store.unresumed()].map((card) => card.chatId));
@@ -770,6 +794,77 @@ export class Workspace implements HookHost {
     );
     // Its stop goes on by itself; if this object ends before that, the alarm starts it again. (An answered card set a nearer one.)
     if ((this.restarting || this.store.nextHomeDelete() !== null) && !goesOn) void this.keepWatch();
+  }
+
+  /**
+   * What tells the causes of a restart apart. An isolate that is older than the last sign of life: only this object was reset. A younger one:
+   * the platform put the whole isolate away (a deploy has another version at this line; memory, a new runtime and a move to another
+   * host look the same here).
+   */
+  private logRestart(runs: { kind: string; startedAt: number }[]): void {
+    const now = this.now();
+    const ago = (at: number) => Math.round((now - at) / 1000);
+    const seen = Math.max(Number(this.markOf(WATCHED_AT)) || 0, ...runs.map((run) => run.startedAt));
+    const list = runs.map((run) => `${run.kind} of ${ago(run.startedAt)} s`).join(', ');
+    this.log(
+      `workspace ${this.store.meta('workspace_id') ?? '?'}: ${runs.length} run(s) cut off by a restart: ${list}; ` +
+        `last sign of life ${ago(seen)} s ago; isolate ${ago(this.deps.isolateSince ?? now)} s old; ` +
+        `own restart: ${this.markOf(OWN_RESTART) ?? 'no'}`,
+    );
+  }
+
+  /** A mark for what follows a restart (`logRestart`, `closeCutJob`): a storage that does not take it stops neither the start, nor the alarm, nor a restart. */
+  private noteMark(key: string, value: string | null): void {
+    try {
+      this.store.setMeta(key, value);
+    } catch (err) {
+      this.log(`workspace ${this.idInLog}: a mark for the log is not written: ${(err as Error).message}`);
+    }
+  }
+
+  /**
+   * The answer of a job that a restart of the platform cut off: it says which model ran, so the Workflow may run a report once more
+   * (`JobRunAnswer.cutModel`). Not after a restart of our own, where a run hung and could hang again: the storage has no mark of one, and,
+   * as that mark is not always written, no run was old enough to hang. In every other case `knownJob` gives the answer with no model.
+   */
+  private closeCutJob(runs: { kind: string; owner: string; startedAt: number }[]): void {
+    const cut = runs.find((run) => run.kind === 'job');
+    if (!cut || this.markOf(OWN_RESTART) !== null || runs.some((run) => this.now() - run.startedAt >= HANG_SLACK_MS)) return;
+    try {
+      const { jobId, second, provider, model } = JSON.parse(this.store.meta(LAST_JOB) ?? '{}') as Partial<LastJob>;
+      if (jobId !== cut.owner || second !== false || !provider || model === undefined) return;
+      const job = this.store.job(jobId);
+      if (job && !job.answer) this.store.setJobAnswer(jobId, { ...CUT_OFF, cutModel: { provider, model } });
+    } catch (err) {
+      this.log(`workspace ${this.idInLog}: the model of a cut job is not known: ${(err as Error).message}`);
+    }
+  }
+
+  private markOf(key: string): string | null {
+    try {
+      return this.store.meta(key);
+    } catch {
+      return 'not known';
+    }
+  }
+
+  /** Starts this object afresh: something in it hangs. The next constructor says in its log that it was no restart of the platform. */
+  private async restart(reason: string): Promise<void> {
+    this.noteMark(OWN_RESTART, reason);
+    const ms = this.deps.beforeRestartMs ?? BEFORE_RESTART_MS;
+    // The alarm starts the fresh object also when nobody asks it anything.
+    await withDeadline(ms, 'the alarm', () => this.deps.setAlarm(this.now() + 1000)).catch((err) =>
+      this.log(`workspace ${this.idInLog}: alarm not set: ${(err as Error).message}`),
+    );
+    await withDeadline(ms, 'the sync', () => this.deps.sync()).catch((err) =>
+      this.log(`workspace ${this.idInLog}: the storage is not in step: ${(err as Error).message}`),
+    );
+    await this.deps.restart(reason);
+  }
+
+  /** For a log line that is also written when the storage gives no answer. */
+  private get idInLog(): string {
+    return this.boundTo ?? this.markOf('workspace_id') ?? '?';
   }
 
   private lane(prefix: string, sandbox: LaneSandbox): Lane {
@@ -955,12 +1050,8 @@ export class Workspace implements HookHost {
       await Promise.all(this.lanes.map((lane) => lane.going));
       while (this.writing.size > 0) await Promise.allSettled([...this.writing]);
     }).catch(async (error: unknown) => {
-      // What hangs is never let go by itself. The next try finds a fresh object, whose constructor stops the sandbox;
-      // without a next try, the alarm starts it.
-      await this.deps
-        .setAlarm(this.now() + 1000)
-        .catch((err) => this.log(`workspace ${this.workspaceId}: alarm not set: ${(err as Error).message}`));
-      await this.deps.restart('the delete hangs');
+      // What hangs is never let go by itself. The next try finds a fresh object, whose constructor stops the sandbox.
+      await this.restart('the delete hangs');
       throw error;
     });
   }
@@ -1879,7 +1970,7 @@ export class Workspace implements HookHost {
    * A job of the scheduler's Workflow (WorkspaceJobRpc): read-only, and its sandbox stops after it. The CLI answers with
    * JSON that fits `resultSchema`. Each job runs once: its answer is stored, and a step the Workflow runs again gets the
    * stored answer (or `busy` while the job still runs), never a second run of the agent. `second`: the one later try of a job that
-   * found its model busy (`busyJob`), under an id of its own.
+   * found its model busy (`busyJob`) or that a restart cut off (`closeCutJob`), under an id of its own.
    */
   async runJob(rowId: string, prompt: string, resultSchema: JobResultSchema, second?: JobModel): Promise<JobRunAnswer> {
     const jobId = second ? `${rowId}_2` : rowId;
@@ -1902,7 +1993,13 @@ export class Workspace implements HookHost {
     if (this.closed) return { status: 'not-started', error: DELETED, plain: true };
     // `failed`, not `not-started`: the hourly sweep would ask again each hour for a job that nobody looked at.
     if (!keyed) return this.knownJob(jobId) ?? { status: 'failed', error: noKeyText(provider), plain: true };
-    const limit = await this.asked(this.jobLane, () => this.deps.limiter.allow(this.workspaceId, 'job', this.runsBefore('job')));
+    // Another call of the same second try came as far meanwhile (a Workflow that started again): it counts once in the limits.
+    const begun = second && (this.knownJob(jobId) ?? (this.secondAsked.has(jobId) && { status: 'busy', error: 'This job starts now.' }));
+    if (begun) return begun;
+    if (second) this.secondAsked.add(jobId);
+    const limit = await this.asked(this.jobLane, () => this.deps.limiter.allow(this.workspaceId, 'job', this.runsBefore('job'))).finally(
+      () => this.secondAsked.delete(jobId),
+    );
     if (this.closed) return { status: 'not-started', error: DELETED, plain: true };
     // The limiter waited: the same job may have started meanwhile (a retried step), and then that run's
     // answer counts, also when this call was refused.
@@ -1913,6 +2010,8 @@ export class Workspace implements HookHost {
       return limit.busy ? { status: 'busy', error: limit.message } : { status: 'not-started', error: limit.message, plain: true };
     if (this.jobLane.run) return { status: 'busy', error: ANOTHER_RUN };
     this.store.pruneJobs(this.now() - JOB_ANSWER_KEEP_MS);
+    const started: LastJob = { jobId, second: Boolean(second), provider, model: this.store.meta('model') ?? null };
+    this.noteMark(LAST_JOB, JSON.stringify(started));
     this.store.startJob(jobId, this.now());
     const mine = Symbol(jobId);
     this.jobsInFlight.set(jobId, mine);
@@ -1948,9 +2047,8 @@ export class Workspace implements HookHost {
     // In flight from its row until its answer is kept: also after its run ended, while the answer is written.
     if (this.jobsInFlight.has(jobId)) return { status: 'busy', error: 'This job runs now.' };
     // It started and has no answer, and no run of it goes on: the object restarted during it. It is not run again.
-    const answer: JobRunAnswer = { status: 'failed', error: 'The run of this job was cut off (the workspace restarted).' };
-    this.store.setJobAnswer(jobId, answer);
-    return answer;
+    this.store.setJobAnswer(jobId, CUT_OFF);
+    return CUT_OFF;
   }
 
   private jobAnswerOf(run: Run, status: RunStatus): JobRunAnswer {
@@ -2013,6 +2111,8 @@ export class Workspace implements HookHost {
       imageBytes: 0,
       accepted: false,
       called: false,
+      noticed: false,
+      spoke: false,
       imagesRefused: false,
       stoppedFor: null,
       interrupted: false,
@@ -2498,6 +2598,9 @@ export class Workspace implements HookHost {
           const event = parseLine(run.provider, line);
           if (!event) return;
           if (event.calls || event.acts || event.toolCall) run.called = true;
+          if (event.notice) run.noticed = true;
+          if (event.speaks) run.spoke = true;
+          if (run.noticed && run.spoke) run.called = true;
           if (event.sessionId && chatId && !run.parkedBy) run.session = event.sessionId;
           // Not for Gemini: it reads an image with a tool, after its first words.
           if (run.provider !== 'gemini' && (event.text || event.thinking || event.calls)) run.accepted = true;
@@ -4024,10 +4127,10 @@ export class Workspace implements HookHost {
     const hung = this.lanes.find((lane) => lane.run && this.hangs(lane.run))?.run;
     if (hung) {
       this.log(`workspace ${this.workspaceId}: run ${hung.id} hangs; the object starts afresh`);
-      await this.deps.setAlarm(this.now() + 1000);
-      await this.deps.restart('a run hangs');
+      await this.restart('a run hangs');
       return;
     }
+    if (this.lanes.some((lane) => lane.run)) this.noteMark(WATCHED_AT, String(this.now()));
     let failed = true;
     try {
       for (const lane of this.lanes) lane.retry();
@@ -4137,7 +4240,7 @@ export class Workspace implements HookHost {
    */
   private hangs(run: Run): boolean {
     const own = run.scope.kind === 'job' ? (this.deps.jobMaxMs ?? JOB_MAX_MS) : (this.deps.turnMaxMs ?? TURN_MAX_MS);
-    return this.now() > run.startedAt + (run.deadline?.ms ?? own) + SANDBOX_SLACK_MS + 4 * BRAIN_COPY_MS + CHECK_MS + 2 * 60_000;
+    return this.now() > run.startedAt + (run.deadline?.ms ?? own) + HANG_SLACK_MS;
   }
 
   // ---- Helpers ----

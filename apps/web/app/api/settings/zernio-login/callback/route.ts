@@ -16,6 +16,7 @@ import { mayWrite, readZernioLoginStatus, type ZernioLoginStatus } from '@madiso
 import { withMadisonRequest } from '@madison/core/madison/workspaces';
 
 import { loginAddress, setupAfterLogin } from '@/libs/addresses';
+import { firstConnection } from '@/libs/ads-tracking/report';
 import { requireStaffApi } from '@/libs/auth';
 import { isCloudMode } from '@/libs/auth/cloud-staff';
 import { knownBrowserCookie } from '@/libs/auth/known-browser';
@@ -101,7 +102,9 @@ export async function GET(request: Request): Promise<Response> {
     const intent = login ? 'sign-in' : wish;
     // Only for the word on the page: a read that fails must not leave the new login behind, stored nowhere.
     const before = await withWorkspace(workspaceId, (db) => readZernioLoginStatus(db, workspaceId, process.env)).catch(() => null);
+    const connectedFirst = await firstConnection(request.headers, workspaceId);
     const outcome = await connectHostedLogin({ workspaceId, userId, tokens, identity, intent, settings: process.env });
+    if (outcome === 'stored') connectedFirst();
     if (outcome === 'stored' && mayWrite(tokens))
       await withMadisonRequest(workspaceId, tryFailedRulesAgain, process.env, userId).catch((error: unknown) =>
         console.error('[settings/zernio-login] the rules are not tried again now:', errorForLog(error)),

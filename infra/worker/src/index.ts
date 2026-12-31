@@ -73,6 +73,8 @@ import { DELETED, Workspace as WorkspaceCore, type ZernioAccess } from './worksp
 // S3Mount and DirectoryBackup send the sandbox's storage requests to these entrypoints, which sign them in the Worker.
 export { DirectoryBackupGateway } from '@cloudflare/sandbox';
 const brainReadBlocks = new BrainReadBlocks();
+/** When this isolate made its first workspace object: for the log line of a restart. */
+let isolateSince: number | undefined;
 /** The SDK's gateway, which holds a mount to its bucket and prefix, behind our own check of the path (storage-path.ts) and our limit (brain-reads.ts). */
 export class S3Gateway extends SdkS3Gateway {
   /** Whose reads these are: a run in the workspace object's own container. */
@@ -475,10 +477,9 @@ export class WorkspaceObject extends DurableObject<Env> implements WorkspaceLimi
       zernioAccess: zernioOf(env),
       sameZernio: sameSource,
       setAlarm: (at) => ctx.storage.setAlarm(at),
-      restart: async (reason) => {
-        await ctx.storage.sync();
-        ctx.abort(reason);
-      },
+      isolateSince: (isolateSince ??= Date.now()),
+      restart: async (reason) => ctx.abort(reason),
+      sync: () => ctx.storage.sync(),
       waitUntil: (promise) => ctx.waitUntil(promise),
       // The limits' caps before each turn and job, and each run's time cap (run-limits.ts).
       limiter: runLimiter,

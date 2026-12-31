@@ -78,10 +78,17 @@ export async function confirmTogether({
 export async function stopWaiting({ workspaceId, sessionId }: Chat): Promise<string[]> {
   const since = monthBefore(new Date());
   const ids: string[] = [];
-  // More than one click can wait, and one look has at most `CONFIRMS_AT_ONCE`.
+  const asked: string[] = [];
+  // More than one click can wait, and one look has at most `CONFIRMS_AT_ONCE`. Each change is asked for once: those of a full look that Zernio
+  // has already do not hide the others.
   for (;;) {
-    const open = await listOpenConfirms(getDb(), { workspaceId, sessionId, since, limit: CONFIRMS_AT_ONCE });
-    const together = open.filter(({ batchId }) => batchId !== null);
+    const together = await listOpenConfirms(getDb(), {
+      workspaceId,
+      sessionId,
+      since,
+      limit: CONFIRMS_AT_ONCE,
+      together: { except: asked },
+    });
     // Nobody is asked for a chat with none on its way. One in progress counts too: Madison can still hold it, when Zernio does not give its values.
     if (!together.some(({ isOnItsWay }) => isOnItsWay)) return ids;
     const confirms = together.map(({ changeId, batchId }) => ({ chatId: sessionId, changeId, batchId: batchId! }));
@@ -89,6 +96,7 @@ export async function stopWaiting({ workspaceId, sessionId }: Chat): Promise<str
     const rows = together.filter(({ changeId }) => stopped.has(changeId));
     await withWorkspace(workspaceId, (db) => keepStopped(db, { workspaceId, confirms: rows, since }));
     ids.push(...rows.map(({ changeId }) => changeId));
-    if (rows.length === 0 || open.length < CONFIRMS_AT_ONCE) return ids;
+    if (together.length < CONFIRMS_AT_ONCE) return ids;
+    asked.push(...together.map(({ changeId }) => changeId));
   }
 }

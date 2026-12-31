@@ -35,6 +35,15 @@ apps/landing/lib/links.ts | [hosts]=app.madison.sh | APP_URL, the link to Madiso
 apps/web/.gitignore | vercel | the folder that the Vercel CLI makes, which git must not keep
 .dockerignore | vercel | the folder that the Vercel CLI makes, which no image may hold
 apps/landing/vercel.json | vercel | the file name: the landing's one setting, no deploy on a commit (a hook deploys it after each export)
+apps/landing/README.md | vercel | the header and the file that say from which country a visitor comes
+apps/landing/lib/tracking.ts | vercel | the comment on where the country comes from
+apps/landing/lib/tracking.ts | [hosts]=madison.sh | the public site's own name, for its cookie
+apps/landing/test/tracking.test.mjs | vercel | the tests read vercel.json, the rules for the country
+.github/ci/areas.mjs | vercel | the file name in the list of files that the web tests read
+apps/web/libs/ads-tracking/__tests__/ads-tracking.test.ts | vercel | the test reads the landing's vercel.json: both have the same list of countries
+apps/landing/test/tracking.test.mjs | [hosts]=madison.sh | the public site's own name, for its cookie
+apps/landing/test/tracking.test.mjs | [hosts]=www.madison.sh | the public site's own address
+apps/landing/test/tracking.test.mjs | [hosts]=app.madison.sh | the public address of Madison cloud, as in lib/links.ts
 pnpm-lock.yaml | vercel | package names that the dependencies bring: @vercel/oidc (of the ai package), and the optional peers of drizzle-orm
 pnpm-lock.yaml | netlify | an optional peer of drizzle-orm, which pnpm lists in the lock
 pnpm-lock.yaml | [stack] | an optional peer of drizzle-orm, which pnpm lists in the lock

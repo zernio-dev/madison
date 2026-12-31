@@ -34,6 +34,8 @@ import {
 } from '@madison/core/madison/members/members';
 import { ZERNIO_IDENTITY_SCOPES, ZERNIO_LOGIN_SCOPES } from '@madison/core/madison/zernio-login/client';
 
+import { reportSignUp } from '@/libs/ads-tracking/report';
+
 import { type CloudZernio, cloudZernio, joinTokenOf, ZERNIO_PROVIDER_ID } from './cloud-zernio';
 import type { CloudAuthConfig } from './config';
 import { isKnownBrowser } from './known-browser';
@@ -419,6 +421,7 @@ export function createCloudAuth(
             if (code) throw refuse(code);
             return { data: { ...user, ...profileOf(user), email: user.email.trim().toLowerCase() } };
           },
+          after: async (user, context) => reportSignUp(context?.headers, user.id),
         },
         update: {
           // A new address at Zernio comes along at the next sign-in with Zernio. A sign-in with Google is as it always was.

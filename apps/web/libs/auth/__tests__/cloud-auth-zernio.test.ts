@@ -60,11 +60,13 @@ const FULL = 'accounts:read accounts:write ads:read ads:write email';
 /** Cloudflare, Google and Zernio, for one person. `calls` holds each path at Zernio, and what was revoked. */
 function fakeServices(
   person: Person,
-  zernio: { token?: number; tokenError?: string; userinfo?: number; scope?: string } = {},
+  zernio: { token?: number; tokenError?: string; userinfo?: number; scope?: string; events?: () => Promise<Response> } = {},
   hostname = 'localhost',
 ) {
   const calls: string[] = [];
   const revoked: string[] = [];
+  /** What went to Zernio's conversions API. */
+  const reported: { eventName: string; user: unknown }[] = [];
   vi.stubGlobal(
     'fetch',
     vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -90,6 +92,10 @@ function fakeServices(
       if (pathname === '/api/oauth/userinfo') return Response.json(person, { status: zernio.userinfo ?? 200 });
       if (pathname === '/v2/auth/verify')
         return Response.json({ user: { id: person.sub }, workspace: { id: 'c'.repeat(24), name: 'Acme' }, access: {} });
+      if (pathname === '/v2/tracking/events') {
+        reported.push(...((await request.json()) as { events: typeof reported }).events);
+        return zernio.events ? zernio.events() : Response.json({}, { status: 202 });
+      }
       if (pathname === '/api/oauth/revoke') {
         revoked.push(new URLSearchParams(await request.text()).get('token') ?? '');
         return Response.json({});
@@ -97,7 +103,7 @@ function fakeServices(
       return new Response('not found', { status: 404 });
     }),
   );
-  return { calls, revoked };
+  return { calls, revoked, reported };
 }
 
 type CloudAuth = ReturnType<typeof createCloudAuth>;
@@ -125,11 +131,14 @@ async function signIn(
     answer = { code: 'code-1' },
     body = {},
     cookie = '',
+    visitor = {},
     zernio = {},
   }: {
     answer?: Record<string, string>;
     body?: Record<string, unknown>;
     cookie?: string;
+    /** What the browser sends on the way back beside the cookies of the login: the cookies of the website, and the country. */
+    visitor?: { cookie?: string; country?: string };
     zernio?: Parameters<typeof fakeServices>[1];
   } = {},
 ) {
@@ -139,7 +148,11 @@ async function signIn(
   const authorizeUrl = new URL(((await started.json()) as { url: string }).url);
   const callbackUrl = new URL(authorizeUrl.searchParams.get('redirect_uri')!);
   callbackUrl.search = new URLSearchParams({ ...answer, state: authorizeUrl.searchParams.get('state')! }).toString();
-  const callback = await auth.handler(new Request(callbackUrl, { headers: { Cookie: cookieHeader(started) } }));
+  const headers = {
+    Cookie: [cookieHeader(started), visitor.cookie].filter(Boolean).join('; '),
+    ...(visitor.country ? { 'cf-ipcountry': visitor.country } : {}),
+  };
+  const callback = await auth.handler(new Request(callbackUrl, { headers }));
   const location = new URL(callback.headers.get('location')!, MADISON);
   return {
     ...services,
@@ -224,6 +237,47 @@ async function seed({ email, zernio, google, marked = true }: { email: string; z
   await db.insert(madisonMembers).values({ id: 'm-old', organizationId: 'adopted', userId: 'u-old', role: 'owner', ...times });
   if (marked) await db.insert(madisonAdoptedUsers).values({ userId: 'u-old', email, ...times });
 }
+
+describe('what the ads bring', () => {
+  const visitor = { cookie: '_zid=visitor-1; madison_ads=yes', country: 'DE' };
+  const names = ({ reported }: { reported: { eventName: string }[] }) => reported.map((event) => event.eventName).sort();
+  const turnOn = () => {
+    vi.stubEnv('MADISON_MODE', 'cloud');
+    vi.stubEnv('ZERNIO_TRACKING_KEY', 'made-up-key');
+    vi.stubEnv('ZERNIO_TRACKING_PROFILE_ID', 'made-up-profile');
+  };
+
+  it('is a new account and its connection, each once, with no name and no email, for Zernio and for Google', async () => {
+    turnOn();
+    const auth = authOf('both');
+    const first = await signIn(auth, 'zernio', ANA, { visitor });
+    expect(names(first)).toEqual(['MadisonConnected', 'MadisonSignUp']);
+    for (const event of first.reported) expect(event.user).toEqual({ visitorId: 'visitor-1', country: 'DE' });
+    expect(JSON.stringify(first.reported)).not.toMatch(/\bAna\b|example\.org/i);
+    neverConnected.mockResolvedValue(false);
+    expect(names(await signIn(auth, 'zernio', ANA, { visitor }))).toEqual([]);
+    expect(names(await signIn(auth, 'google', googleOf(BEN), { visitor }))).toEqual(['MadisonSignUp']);
+  });
+
+  it('is nothing without the settings, without the yes, and for a connection that was not stored', async () => {
+    const auth = authOf('both');
+    expect(names(await signIn(auth, 'zernio', ANA, { visitor }))).toEqual([]);
+    turnOn();
+    expect(names(await signIn(auth, 'zernio', BEN, { visitor: { ...visitor, cookie: '_zid=visitor-1' } }))).toEqual([]);
+    connected.mockResolvedValue('no-ads');
+    expect(names(await signIn(auth, 'zernio', ANA, { visitor }))).toEqual([]);
+  });
+
+  it('never holds a login: Zernio fails, or does not answer', async () => {
+    turnOn();
+    const auth = authOf('zernio');
+    const failing = await signIn(auth, 'zernio', ANA, { visitor, zernio: { events: async () => new Response('', { status: 422 }) } });
+    expect(failing.landing).toBe('/setup?welcome=new');
+    const silent = await signIn(auth, 'zernio', BEN, { visitor, zernio: { events: () => new Promise(() => {}) } });
+    expect(silent.landing).toBe('/setup?welcome=new');
+    expect(names(silent)).toEqual(['MadisonConnected', 'MadisonSignUp']);
+  });
+});
 
 describe('a new person', () => {
   it('gets one workspace, a set-up that says it is new, and their Zernio login in it; no token stays in the account row', async () => {

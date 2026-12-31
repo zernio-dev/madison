@@ -1,3 +1,5 @@
+import { spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import { allowedEmailsOf, roleLoginUrl, safeMessage } from './cloud-adopt';
 
@@ -54,4 +56,16 @@ describe('safeMessage', () => {
     expect(safeMessage(new Error('the owner address is not an address'))).toBe('the owner address is not an address');
     expect(safeMessage('text')).toBe('an error that is not an Error');
   });
+});
+
+describe('the command', () => {
+  it('starts as a person starts it, and does nothing for a word that it does not know', () => {
+    const { status, stdout, stderr } = spawnSync(process.execPath, ['--import', 'tsx', 'src/cloud-adopt.ts', 'another-word'], {
+      cwd: fileURLToPath(new URL('..', import.meta.url)),
+      encoding: 'utf8',
+    });
+    expect(stderr).toContain('Usage: pnpm cloud-adopt adopt <setup id> <workspace id> <rows>, or verify <setup id>');
+    expect(stdout).toBe('');
+    expect(status).toBe(1);
+  }, 30_000);
 });

@@ -1,4 +1,4 @@
-import { and, desc, eq, gte, inArray, or, type SQL, sql } from 'drizzle-orm';
+import { and, desc, eq, gte, inArray, isNotNull, notInArray, or, type SQL, sql } from 'drizzle-orm';
 import type { NodePgDatabase } from 'drizzle-orm/node-postgres';
 
 import { madisonAuthUsers } from '../../db/schema/madison-auth';
@@ -245,8 +245,14 @@ export interface OpenConfirmRow {
   isOnItsWay: boolean;
 }
 
-/** The confirms that nobody has read the end of, those that are not overdue first. Also a dismissed one: a success wins over the Dismiss. */
-export async function listOpenConfirms(db: Reader, { limit, ...scope }: Scope & { since: Date; limit: number }): Promise<OpenConfirmRow[]> {
+/**
+ * The confirms that nobody has read the end of, those that are not overdue first. Also a dismissed one: a success wins over the Dismiss.
+ * `together`: only those that were confirmed with others, without the changes in `except`.
+ */
+export async function listOpenConfirms(
+  db: Reader,
+  { limit, together, ...scope }: Scope & { since: Date; limit: number; together?: { except: string[] } },
+): Promise<OpenConfirmRow[]> {
   const { confirm, last } = standing(db, scope);
   const isOpen = inArray(confirm.outcome, ['in_progress', 'unknown']);
   const hasEnd = sql`${confirm.id} in (select ended.detail ->> 'confirmId' from ${madisonAudit} ended where ended.workspace_id = ${scope.workspaceId}
@@ -263,7 +269,14 @@ export async function listOpenConfirms(db: Reader, { limit, ...scope }: Scope & 
     })
     .from(confirm)
     .innerJoin(last, eq(last.changeId, confirm.changeId))
-    .where(and(isOpen, inArray(last.state, ['waiting', 'in_progress', 'unknown', 'dismissed']), sql`not ${hasEnd}`))
+    .where(
+      and(
+        isOpen,
+        inArray(last.state, ['waiting', 'in_progress', 'unknown', 'dismissed']),
+        sql`not ${hasEnd}`,
+        together && and(isNotNull(confirm.batchId), notInArray(confirm.changeId, together.except)),
+      ),
+    )
     .orderBy(desc(sql`${last.state} in ('waiting', 'in_progress')`), desc(confirm.createdAt), desc(confirm.id))
     .limit(limit);
 }

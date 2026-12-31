@@ -55,11 +55,11 @@ The checksum finds a broken or cut download. It does not find a release that was
 Get the files of a release. [The list of releases](https://github.com/zernio-dev/madison/releases) has the newest one:
 
 ```sh
-git clone --branch v0.1.10 https://github.com/zernio-dev/madison
+git clone --branch v0.1.11 https://github.com/zernio-dev/madison
 cd madison
 ```
 
-To use the newest code, leave out `--branch v0.1.10`. The steps are the same: your computer then builds the images itself.
+To use the newest code, leave out `--branch v0.1.11`. The steps are the same: your computer then builds the images itself.
 
 Run these in that folder.
 
@@ -251,7 +251,7 @@ Madison runs on Claude by default. In **Settings > Connections**, and in the pan
 
 ## Update
 
-A release is a version, such as 0.1.10. [The list of releases](https://github.com/zernio-dev/madison/releases) says what changed.
+A release is a version, such as 0.1.11. [The list of releases](https://github.com/zernio-dev/madison/releases) says what changed.
 
 **Madison tells you.** When there is a newer release, the side menu has the button **Update to** with its number. It opens the command for your install, which you copy and run in a terminal, or this guide when the computer has no Node.js: Madison never updates by itself. For this, Madison asks `https://github.com/zernio-dev/madison/releases/latest` for the number of the newest release, at most once in 24 hours, and only while you have a page of Madison open. The request has no version, no id, no cookie and no other data of your install: only the name `Madison`, and the same general headers as every program that uses this kind of request. GitHub sees the internet address of your computer, as when you install or update. When GitHub cannot be reached, nothing happens. To turn it off, go to **Settings > Check for new versions**: then Madison asks nothing. A clone of another repository, such as your own copy, gets its new versions from there: then Madison asks nothing, and Settings has no such switch.
 
@@ -275,10 +275,10 @@ When step 3 fails, it says how things are. If the files are still the old ones, 
 
    Go on only when it gives no error. Write down the file, and the last line: that is the version you run now. [`backup.md`](backup.md) says what is in the file.
 
-2. Get the files of the new release, and start it. On `main`, use `git pull` in place of `git checkout v0.1.10`:
+2. Get the files of the new release, and start it. On `main`, use `git pull` in place of `git checkout v0.1.11`:
 
    ```sh
-   git fetch --tags && git checkout v0.1.10 &&
+   git fetch --tags && git checkout v0.1.11 &&
      scripts/setup
    ```
 

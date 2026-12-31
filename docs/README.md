@@ -6,6 +6,7 @@
 - [The Claude login](user/claude-login.md) and [the other model providers](user/model-providers.md) (OpenAI, Gemini).
 - [The agent's own Linux user](user/agent-user.md): read it first when Madison runs without Docker.
 - [Your own MCP servers](user/mcp-servers.md) (experimental).
+- [Connect another program to Madison](user/connect-an-app.md), for example Claude Code.
 - [Pictures and videos in the chat](user/chat-files.md).
 - [Back up and restore](user/backup.md).
 - [What each check does by default](user/check-defaults.md), and the setting that changes it.

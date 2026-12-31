@@ -15,6 +15,7 @@ const h = vi.hoisted(() => ({
   exchange: vi.fn(),
   identity: vi.fn(),
   connect: vi.fn(),
+  never: vi.fn(),
   end: vi.fn(),
   disconnect: vi.fn(),
 }));
@@ -51,6 +52,7 @@ vi.mock('@madison/core/madison/zernio-login/login', async (importOriginal) => {
 vi.mock('@madison/core/madison/zernio-login/identity', () => ({ readZernioIdentity: h.identity }));
 vi.mock('@madison/core/madison/zernio-login/hosted-login', () => ({
   connectHostedLogin: h.connect,
+  neverConnected: h.never,
   endZernioTokens: h.end,
   disconnectHostedLogin: h.disconnect,
 }));
@@ -234,6 +236,36 @@ describe('the way back', () => {
     expect(h.connect).toHaveBeenCalledExactlyOnceWith(
       expect.objectContaining({ workspaceId: 'a', userId: 'user-1', intent: 'connect', identity: IDENTITY }),
     );
+  });
+
+  it('reports the first connection of a workspace for the ads, once it is stored, and never without the settings', async () => {
+    const sent = vi.fn<typeof fetch>(async () => new Response('{}', { status: 202 }));
+    vi.stubGlobal('fetch', sent);
+    h.never.mockResolvedValue(true);
+    const connect = async () => {
+      const { state, cookie } = await begin('setup');
+      const headers = { cookie: `${cookie.split(';')[0]}; _zid=visitor-1; madison_ads=yes` };
+      const query = new URLSearchParams({ code: 'code-1', state });
+      return (await GET(new Request(`${SITE}/api/settings/zernio-login/callback?${query}`, { headers }))).headers.get('location');
+    };
+    try {
+      await connect();
+      expect(h.never).not.toHaveBeenCalled();
+      vi.stubEnv('ZERNIO_TRACKING_KEY', 'made-up-key');
+      vi.stubEnv('ZERNIO_TRACKING_PROFILE_ID', 'made-up-profile');
+      h.connect.mockResolvedValue('no-ads');
+      await connect();
+      expect(sent).not.toHaveBeenCalled();
+      h.connect.mockResolvedValue('stored');
+      expect(await connect()).toBe('/setup?zernio=stored');
+      expect(sent).toHaveBeenCalledOnce();
+      expect(JSON.parse(String(sent.mock.calls[0]![1]?.body)).events[0].eventName).toBe('MadisonConnected');
+      h.never.mockResolvedValue(false);
+      await connect();
+      expect(sent).toHaveBeenCalledOnce();
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 
   const READ = 'accounts:read ads:read';

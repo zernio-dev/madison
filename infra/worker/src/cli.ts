@@ -287,6 +287,10 @@ export type CliEvent = {
   toolCall?: boolean;
   /** Codex began a call, or ended one that has no step in the chat: the line says that something was done, and nothing else. */
   acts?: true;
+  /** Codex tells an error of its own as an item: no work, when it is the only item of the turn. */
+  notice?: true;
+  /** Codex answers or thinks, also in a line with no text yet. */
+  speaks?: true;
   /** What the model thought before its text or its calls, when the provider gives it. */
   thinking?: string;
   /** The tool calls of this line, and the results of calls: `id` is the CLI's own, good inside one run only. */
@@ -409,7 +413,9 @@ export function parseLine(provider: Provider, line: string): CliEvent | null {
       out.calls = [step.call];
       out.results = [step.result];
     }
-    if (item && item.type !== 'agent_message' && item.type !== 'reasoning') out.acts = true;
+    if (item?.type === 'error') out.notice = true;
+    else if (item?.type === 'agent_message' || item?.type === 'reasoning') out.speaks = true;
+    else if (item) out.acts = true;
     if (e.type === 'turn.completed') out.done = out.succeeded = true;
     if (e.type === 'turn.failed' || e.type === 'error') {
       out.done = true;

@@ -285,6 +285,35 @@ describe('MadisonChat and the model of the chat', () => {
     expect(h.sendMessage).toHaveBeenCalledOnce();
   });
 
+  it('sends each message once when the second one comes just as the first creates the chat', async () => {
+    h.active.current = null;
+    let create = (_: object) => {};
+    h.createSession.mockReturnValueOnce(new Promise((resolve) => (create = resolve)));
+    const rerender = show();
+    const box = h.composer.current;
+    await act(async () => void box.onSend({ text: 'Check spend', images: [] }));
+    const waiting = h.composer.current;
+    // The chat is there, and the page has not shown it yet: the box still has the function of the new chat.
+    h.models.adopt.mockImplementationOnce(() => {
+      h.active.current = SESSION_ID;
+      queueMicrotask(() => void waiting.onSend({ text: 'And this', images: [] }));
+    });
+    await act(async () => create({ id: SESSION_ID }));
+    rerender();
+    const messageId = h.sendMessage.mock.calls[0]![0].messageId as string;
+    stream([
+      stored(1, 'user.message', { messageId, text: 'Check spend', images: [], userEmail: 'staff@example.com' }),
+      stored(2, 'turn.completed', { status: 'success', result: 'Flat.', durationMs: 10, costUsd: 0 }),
+    ]);
+    rerender();
+    await waitFor(() => expect(h.sendMessage).toHaveBeenCalledTimes(2));
+    expect(h.sendMessage.mock.calls.map(([{ sessionId, draft }]) => [sessionId, draft.text])).toEqual([
+      [SESSION_ID, 'Check spend'],
+      [SESSION_ID, 'And this'],
+    ]);
+    expect(h.createSession).toHaveBeenCalledOnce();
+  });
+
   it('changes the open chat for a model of its provider, and starts a new one for another provider', async () => {
     show();
     await act(async () => h.composer.current.model.onChoose(SONNET));
@@ -889,6 +918,53 @@ describe('MadisonChat after a turn that failed', () => {
     expect(h.rewindToMessage).toHaveBeenCalledExactlyOnceWith({ sessionId: SESSION_ID, messageId: FAILED_ID, ifNothingDone: true });
     await waitFor(() => expect(h.sendMessage).toHaveBeenCalledOnce());
     expect(h.sendMessage.mock.calls[0]![0].draft.text).toBe('Check spend');
+  });
+
+  describe('when the key was removed since', () => {
+    const noKey = () =>
+      new ChatApiError({
+        message: 'This chat needs your OpenAI key. Add it in Settings.',
+        status: 409,
+        param: null,
+        details: { reason: 'model_needed', provider: 'codex' },
+      });
+    const press = async () => {
+      const rerender = show(true);
+      stream([...failed().slice(0, -1), stored(9, 'turn.completed', { status: 'error', result: null, didNothing: true })]);
+      rerender();
+      h.rewindToMessage.mockResolvedValue(undefined);
+      h.rewindToMessage.mockRejectedValueOnce(noKey());
+      let pressed!: Promise<void>;
+      await act(async () => void (pressed = h.thread.current.onTryAgain!()));
+      expect(h.panel.current.open).toBe(true);
+      expect(h.sendMessage).not.toHaveBeenCalled();
+      expect(screen.queryByText(/needs your OpenAI key/)).toBeNull();
+      return { pressed, rerender };
+    };
+
+    it('asks for the key, and sends the message one time once it came', async () => {
+      const { pressed } = await press();
+      await act(async () => {
+        h.panel.current.onReady();
+        await pressed;
+      });
+      expect(h.rewindToMessage).toHaveBeenCalledTimes(2);
+      expect(h.sendMessage.mock.calls.map(([call]) => call.draft.text)).toEqual(['Check spend']);
+    });
+
+    it('sends nothing when the person closes the panel, and a new press asks again', async () => {
+      const { pressed, rerender } = await press();
+      await act(async () => {
+        h.panel.current.onClose();
+        await pressed;
+      });
+      rerender();
+      expect(h.sendMessage).not.toHaveBeenCalled();
+      expect(screen.queryByText(/needs your OpenAI key/)).toBeNull();
+      h.rewindToMessage.mockRejectedValueOnce(noKey());
+      await act(async () => void h.thread.current.onTryAgain!());
+      expect(h.panel.current.open).toBe(true);
+    });
   });
 
   it('sends it also when the person leaves the page while the chat goes back', async () => {

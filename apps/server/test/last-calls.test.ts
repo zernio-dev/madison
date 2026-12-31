@@ -388,6 +388,17 @@ test('a job on Claude: refused is a sign, the job says it in the words it had, a
   assert.deepEqual(await s.health(), {})
 })
 
+test('a job on Claude that fails with no words: the log says so', async () => {
+  const noWords = { type: 'result', subtype: 'error_during_execution', is_error: true, errors: ['', ' '] }
+  for (const run of [claudeFails(''), claudeFails(' \n'), claudeRun(noWords)]) {
+    const s = service()
+    assert.equal((await job(s, { run })).status, 'failed')
+    const lines = s.said.filter((line) => line.includes('failed (internal)'))
+    assert.equal(lines.length, 1, s.said.join('\n'))
+    assert.match(lines[0]!, /agent run failed: the program gave no reason/)
+  }
+})
+
 test('a job and a title that ran out of time give no sign', async () => {
   const s = service()
   const late = await job(s, { run: claudeTooLate })

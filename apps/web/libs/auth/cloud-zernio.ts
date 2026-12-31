@@ -16,6 +16,7 @@ import { withMadisonRequest } from '@madison/core/madison/workspaces';
 import { mayRead, mayWrite } from '@madison/core/madison/zernio-login/login';
 
 import { landingAddress, setupAfterLogin } from '@/libs/addresses';
+import { firstConnection } from '@/libs/ads-tracking/report';
 import { landingOf, startZernioConnect } from '@/libs/setup/zernio-connect';
 
 import { knownBrowserCookie } from './known-browser';
@@ -157,7 +158,7 @@ export function cloudZernio({
   };
 
   /** The login goes to the workspace of its owner, or ends. An error here does not undo the sign-in: Settings shows how it is. */
-  async function handOver(callback: Callback): Promise<HandedOver> {
+  async function handOver(callback: Callback, headers: Headers): Promise<HandedOver> {
     const { tokens, identity, signedIn } = callback;
     if (!tokens) return 'settled';
     if (!identity || !signedIn?.workspaceId) return end(callback).then(() => 'settled');
@@ -176,8 +177,10 @@ export function cloudZernio({
         return false;
       });
     if (askedLittle && !mayRead(tokens) && (await isOpen())) return end(callback).then(() => 'go-on');
+    const connectedFirst = await firstConnection(headers, workspaceId, { settings, isNeverConnected });
     try {
       const outcome = await connect({ workspaceId, userId, tokens, identity, intent: 'sign-in', settings });
+      if (outcome === 'stored') connectedFirst();
       console.info('[cloud-zernio] a login of an owner:', { workspaceId, login: outcome });
       // As after "Allow changes" (the callback of setup/zernio-connect.ts): the alerts that waited for the right are made now.
       if (outcome === 'stored' && mayWrite(tokens))
@@ -254,7 +257,7 @@ export function cloudZernio({
             request.url,
           );
         }
-        const done = await handOver(callback);
+        const done = await handOver(callback, request.headers);
         const { isNew, workspaceId, userId } = callback.signedIn;
         return changed(
           response,

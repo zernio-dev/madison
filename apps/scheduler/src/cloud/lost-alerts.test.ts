@@ -623,6 +623,97 @@ describe('a set that a version before the notes left', () => {
     expect(zernio.calls).toBe(calls);
   });
 
+  describe('and the page named an alert of another workspace, made at another time and with other limits', () => {
+    const NEW_NAME = 'Theirs';
+    const theirs = () => zernio.alerts.find(({ id }) => id === 'theirs')!;
+    const made = () => namesAt().filter((name) => name === set[6]!.name).length;
+    beforeEach(async () => {
+      await left({ stored: [1, 2, 3, 4, 5, 6], lost: null, problem: TEXT });
+      const { name, body } = set[6]!;
+      zernio.alerts.push({
+        id: 'theirs',
+        name,
+        login: LOGIN,
+        createdAt: later(-500).toISOString(),
+        body: { ...body, cooldownMinutes: 5 },
+      });
+      await db.insert(madisonOwnRules).values({ workspaceId: 'another', customerId, ruleChecks: { theirs: set[6]!.check } });
+    });
+    const isMadeOnce = async () => {
+      expect(namesAt()).toEqual([...names, NEW_NAME].sort());
+      expect(await status()).toMatchObject({ state: 'ready', problem: null });
+      expect(await ownIds()).not.toHaveProperty('theirs');
+      expect(Object.keys(await ownIds()).filter((id) => id.startsWith('deleted:'))).toEqual([]);
+      expect(await notes()).toEqual({});
+      expect(zernio.creates).toBe(LAST - 6);
+    };
+
+    it('the person gave it another name: the hourly check makes the one of Madison, one time', async () => {
+      theirs().name = NEW_NAME;
+      await hourly(0);
+      await isMadeOnce();
+      for (const hours of [1, 2, 30]) await hourly(hours);
+      await isMadeOnce();
+    });
+
+    it('the person gave it another name, and chooses again while the hourly check runs: it is made one time', async () => {
+      theirs().name = NEW_NAME;
+      await Promise.all([hourly(0), order(), hourly(0)]);
+      await isMadeOnce();
+      await order();
+      await isMadeOnce();
+    });
+
+    it('the person deleted it: it stays deleted, also beside an alert of their own', async () => {
+      Object.assign(theirs(), { id: 'person', name: 'My own alert' });
+      await hourly(0);
+      await hourly(1);
+      expect(made()).toBe(0);
+      expect((await status())!.state).toBe('ready');
+    });
+
+    it('an alert with another name that the other workspace made for something else says nothing: it stays deleted', async () => {
+      theirs().name = NEW_NAME;
+      await db
+        .update(madisonOwnRules)
+        .set({ ruleChecks: { theirs: set[7]!.check } })
+        .where(eq(madisonOwnRules.workspaceId, 'another'));
+      await hourly(0);
+      expect(made()).toBe(0);
+    });
+
+    it.each([
+      ['the list of Zernio cannot be read', () => zernio.refuses.set(LOGIN, http(500)), isElsewhere],
+      ['nobody can ask the other workspaces', () => {}, null],
+    ])('%s: nothing is made or counted as deleted, and a later check makes it', async (_name, change, asks) => {
+      theirs().name = NEW_NAME;
+      change();
+      await hourly(0, asks);
+      expect(zernio.creates).toBe(0);
+      expect(Object.keys(await ownIds())).toHaveLength(6);
+      expect((await status())!.state).toBe('failed');
+      zernio.refuses.clear();
+      await hourly(8);
+      await isMadeOnce();
+    });
+
+    it('only the first page of the list can be read: nothing is made or counted as deleted', async () => {
+      theirs().name = NEW_NAME;
+      const mine = Array.from({ length: 100 }, (_, index) => ({ ...theirs(), id: `mine-${index}`, name: `Mine ${index}` }));
+      zernio.alerts.unshift(...mine);
+      h.api = {
+        ...api,
+        get: async (path: string, query: Record<string, string | undefined>, schema: Schema) => {
+          if (Number(query.skip) > 0) throw http(500);
+          return api.get(path, query, schema);
+        },
+      };
+      await hourly(0);
+      expect(zernio.creates).toBe(0);
+      expect(Object.keys(await ownIds())).toHaveLength(6);
+    });
+  });
+
   it('stops after five tries that fail, and a choice starts again', async () => {
     await left({ stored: [6], lost: 7, problem: TEXT });
     for (let number = 1; number <= 50; number += 1) zernio.faults.set(number, http(500));

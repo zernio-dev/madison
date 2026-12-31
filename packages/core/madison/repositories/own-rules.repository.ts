@@ -52,6 +52,21 @@ export async function anotherWorkspaceKnowsRule(
   return rows.length > 0;
 }
 
+/** Whether another workspace made one of these rules for this check. `staff`: as above. */
+export async function anotherWorkspaceMadeOneOf(
+  staff: Pick<MadisonDb, 'select'>,
+  { workspaceId, customerId, check, ruleIds }: Account & { check: string; ruleIds: readonly string[] },
+): Promise<boolean> {
+  if (ruleIds.length === 0) return false;
+  const isOneOf = sql`exists (select 1 from jsonb_each_text(${t.ruleChecks}) as rule where rule.value = ${check} and ${inArray(sql`rule.key`, [...ruleIds])})`;
+  const rows = await staff
+    .select({ customerId: t.customerId })
+    .from(t)
+    .where(and(ne(t.workspaceId, workspaceId), eq(t.customerId, customerId), isOneOf))
+    .limit(1);
+  return rows.length > 0;
+}
+
 /** The ids of Madison's own rules on the account; null before the account's rules were adopted. */
 export async function findOwnRuleIds(db: MadisonDb, { workspaceId, customerId }: Account): Promise<RuleIds | null> {
   const [row] = await db

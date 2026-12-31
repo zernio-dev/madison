@@ -46,8 +46,8 @@ export interface JobPorts {
   prepare: (job: AgentJobParams) => Promise<JobPrompt>;
   /** Stores the finished job (core's applyAgentJobOutcome). */
   store: (job: AgentJobParams, agentJob: AgentJob) => Promise<AgentJobOutcome>;
-  /** Whether a job that found its model busy may still run once more (second-run.ts). False when its workspace is gone. */
-  mayRunAgain: (job: AgentJobParams, model: JobModel) => Promise<boolean>;
+  /** Whether a job that found its model busy, or was cut off (`cut`), may still run once more (second-run.ts). False when its workspace is gone. */
+  mayRunAgain: (job: AgentJobParams, model: JobModel, cut: boolean) => Promise<boolean>;
   /** Closes the job's row when the job does not end well (`closeJobRow`). */
   close: (job: AgentJobParams, close: JobClose) => Promise<void>;
   logger: Pick<RunLogger, 'info' | 'warn'>;
@@ -94,6 +94,10 @@ const SPREAD_MS = 5 * 60 * 1000;
 const BUSY_MODEL_WAIT_MS = 30 * 60 * 1000;
 /** The second run starts at most this long after the first one, whatever holds it. `mayRunAgain` also looks at the time since the job was asked for. */
 const SECOND_RUN_WITHIN_MS = 75 * 60 * 1000;
+/** The wait after a run that a restart cut off, plus the job's spread: no model is busy then, and the spread keeps the jobs of one restart apart. */
+const CUT_WAIT_MS = 5 * 60 * 1000;
+/** The jobs that a restart may cut off and that then run once more: the reports. They only read before their answer. */
+const REPORTS = new Set<AgentJobParams['kind']>(['daily-review', 'weekly-review']);
 /** The call that begins a sleep takes a moment: its end must not pass meanwhile. */
 const SHORTEST_SLEEP_MS = 2_000;
 /** The wait before the second try to store a job's row; three times as long before the third. */
@@ -206,16 +210,14 @@ async function runJobSteps({
     // status does not say which (only its text does), so a chat's `busy` closes as failed too.
     if ('capsRefused' in ran) return closed(ran.sent ? 'failed' : 'not-accepted', `${JOB_LIMIT}${ran.capsRefused}`);
     answer = ran.answer;
-    // The daily review only reads before its answer, so a second run repeats nothing that a person sees.
-    const { busyModel = undefined, begunModel = undefined } = answer.status === 'failed' ? answer : {};
-    const again = busyModel ?? (job.kind === 'daily-review' ? begunModel : undefined);
+    const again = answer.status === 'failed' ? secondTryOf(job, answer) : null;
     if (again) {
       const second = await runOnceMore({
         job,
         step,
         ports,
         waits,
-        first: { ...ran, model: again, why: busyModel ? 'was busy' : 'was busy or down' },
+        first: { ...again, at: ran.at },
         schema: forModel(kind.result),
       });
       if (second) ({ answer, input } = second);
@@ -386,10 +388,25 @@ async function runInSandbox({
   }
 }
 
+type SecondTry = { model: JobModel; why: string; cut: boolean };
+
+/** Whether a failed run is followed by one more, and why. */
+function secondTryOf(
+  job: AgentJobParams,
+  { busyModel, begunModel, cutModel }: Exclude<JobRunAnswer, { status: 'done' }>,
+): SecondTry | null {
+  if (busyModel) return { model: busyModel, why: `${busyModel.provider} was busy`, cut: false };
+  // The daily review only reads before its answer, so a second run repeats nothing that a person sees.
+  if (begunModel && job.kind === 'daily-review') return { model: begunModel, why: `${begunModel.provider} was busy or down`, cut: false };
+  if (cutModel && REPORTS.has(job.kind)) return { model: cutModel, why: 'cut off by a restart', cut: true };
+  return null;
+}
+
 /**
- * The second and last run of a job whose first one found its model busy (`busyModel`, `begunModel`). It waits in the Workflow, holds no
- * sandbox meanwhile, and goes on after a new version of the Worker. Before it, all is asked again: the job (`mayRunAgain`), its input, the
- * caps, and in the object the model and the token limit of the workspace. Null: it did not run, and the first answer counts.
+ * The second and last run of a job whose first one found its model busy (`busyModel`, `begunModel`) or was cut off (`cutModel`). It waits in
+ * the Workflow, holds no sandbox meanwhile, and goes on after a new version of the Worker. Before it, all is asked again: the job
+ * (`mayRunAgain`), its input, the caps, and in the object the model and the token limit of the workspace. Null: it did not run, and the first
+ * answer counts.
  */
 async function runOnceMore({
   job,
@@ -403,17 +420,16 @@ async function runOnceMore({
   step: JobWorkflowStep;
   ports: JobPorts;
   waits: CapWaits;
-  first: { model: JobModel; at: string; why: string };
+  first: SecondTry & { at: string };
   schema: JobResultSchema;
 }): Promise<{ answer: JobRunAnswer; input: unknown } | null> {
-  const { model, why } = first;
+  const { model, why, cut } = first;
   const at = Date.parse(first.at);
-  const wake = at + BUSY_MODEL_WAIT_MS + spreadMs(job.jobId);
-  await sleepUntil(step, 'wait for the busy model', wake);
+  const wake = at + (cut ? CUT_WAIT_MS : BUSY_MODEL_WAIT_MS) + spreadMs(job.jobId);
+  await sleepUntil(step, cut ? 'wait after the restart' : 'wait for the busy model', wake);
+  const wanted = () => ports.mayRunAgain(job, model, cut);
   const run = async (): Promise<{ answer: JobRunAnswer; input: unknown } | string> => {
-    const prepared = await step.do('build the prompt again', async () =>
-      (await ports.mayRunAgain(job, model)) ? ports.prepare(job) : null,
-    );
+    const prepared = await step.do('build the prompt again', async () => ((await wanted()) ? ports.prepare(job) : null));
     if (!prepared) return 'not wanted any more';
     if ('refused' in prepared) return 'its input is too large';
     if ('empty' in prepared) return { answer: { status: 'done', result: prepared.empty }, input: prepared.input };
@@ -427,7 +443,7 @@ async function runOnceMore({
       logger: ports.logger,
       prompt: prepared.prompt,
       schema,
-      again: { model, until: at + SECOND_RUN_WITHIN_MS, wanted: () => ports.mayRunAgain(job, model) },
+      again: { model, until: at + SECOND_RUN_WITHIN_MS, wanted },
     });
     if ('capsRefused' in ran) return 'a limit of the workspace';
     // It never ran: the text of the first run says what happened.
@@ -438,7 +454,7 @@ async function runOnceMore({
   const result = typeof second === 'string' ? second : second.answer.status;
   await step.do('log the second run', async () => {
     const { workspaceId, jobId, kind } = job;
-    ports.logger.info('Second try of a report', { workspaceId, jobId, kind, reason: `${model.provider} ${why}`, result });
+    ports.logger.info('Second try of a report', { workspaceId, jobId, kind, reason: why, result });
   });
   return typeof second === 'string' ? null : second;
 }
@@ -457,6 +473,7 @@ export function jobRunAnswerOf(answer: unknown): JobRunAnswer {
       ...(value.plain === true ? { plain: true as const } : {}),
       ...(isJobModel(value.busyModel) ? { busyModel: { provider: value.busyModel.provider, model: value.busyModel.model } } : {}),
       ...(isJobModel(value.begunModel) ? { begunModel: { provider: value.begunModel.provider, model: value.begunModel.model } } : {}),
+      ...(isJobModel(value.cutModel) ? { cutModel: { provider: value.cutModel.provider, model: value.cutModel.model } } : {}),
     };
   return { status: 'failed', error: 'The workspace object answered the job in another shape' };
 }

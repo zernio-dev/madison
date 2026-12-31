@@ -59,6 +59,14 @@ interface SyncContext {
   onlyNew?: boolean;
   isElsewhere?: IsElsewhere;
   clock?: () => Date;
+  /** Asked just before each write at Zernio. It throws when another run has the ad account now. */
+  mayGoOn?: () => Promise<void>;
+}
+
+/** The two looks before each write. */
+async function mayWrite({ db, config, mayGoOn }: SyncContext): Promise<void> {
+  await refuseDeleted(db, config.workspaceId);
+  await mayGoOn?.();
 }
 
 function describe(step: RuleSyncStep): string {
@@ -72,7 +80,7 @@ type Applying = { context: SyncContext; ownIds: RuleIds };
 
 async function apply({ context, ownIds, step }: Applying & { step: RuleSyncStep }): Promise<void> {
   const { api } = context;
-  await refuseDeleted(context.db, context.config.workspaceId);
+  await mayWrite(context);
   if (step.kind === 'create') {
     await createOwnRule({ ...context, rule: newRule(step), known: ownIds });
     return;
@@ -191,7 +199,7 @@ async function syncStatusAutomation({ context, ownIds }: { context: SyncContext;
   if (!existing) {
     log(`${config.customerId}: ${dryRun ? 'would ' : ''}create ${name}`);
     if (dryRun) return;
-    await refuseDeleted(context.db, context.config.workspaceId);
+    await mayWrite(context);
     await createOwnRule({ ...context, rule: newStatusAutomation(config), known: ownIds });
     return;
   }
@@ -200,7 +208,7 @@ async function syncStatusAutomation({ context, ownIds }: { context: SyncContext;
   // No question here: the status automation is not a rule on the Rules page, and Madison made it at the connect of the account.
   log(`${config.customerId}: ${dryRun ? 'would ' : ''}${said} ${name} (${existing.id})`);
   if (dryRun) return;
-  await refuseDeleted(context.db, context.config.workspaceId);
+  await mayWrite(context);
   await api.request({ method: 'PATCH', path: `/api/v1/automations/${existing.id}`, body: wanted, schema: z.unknown() });
 }
 

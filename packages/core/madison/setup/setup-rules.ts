@@ -1,6 +1,6 @@
 import { getDb } from '../../db';
 import { logger } from '../../logger';
-import { ZernioApiError } from '../../zernio-api/client';
+import { type ZernioApi, ZernioApiError } from '../../zernio-api/client';
 import { type MadisonConfig, type MadisonPlatform, refreshAccounts } from '../config';
 import { cloudMode } from '../install-mode';
 import { isCheckSaveHeld, noteRepairTries, readAskedRules, readRepairTries } from '../repositories/check-save.repository';
@@ -21,7 +21,7 @@ import {
   findRulesSetup,
   finishRulesSetup,
   letRulesSetupGo,
-  holdsRules,
+  holdRulesLonger,
   MAKING_RULES,
   markMakingRules,
   type RulesLease,
@@ -159,7 +159,7 @@ class RulesNotMade extends Error {
   }
 }
 
-/** The try held the row past its time, and another run took it: that run makes the rules and writes how it ended. */
+/** The try held the row past its time: another run can have taken it, and then that run makes the rules and writes how it ended. */
 class LostRow extends Error {}
 
 /** A rule with one of Madison's names that it does not know by id: two with one name, one that does more than notify, or one that no run took as Madison's. */
@@ -242,6 +242,7 @@ async function makeRules({
   finish = false,
   mark,
   holds,
+  holdsToRead,
   hourly = false,
   picked = false,
   usual = false,
@@ -254,8 +255,10 @@ async function makeRules({
   finish?: boolean;
   /** Says on the row that this try makes rules now, just before the first. False: the try holds the row no more. */
   mark: () => Promise<boolean>;
-  /** The same question, with nothing said on the row: alerts of another login are no set that stopped here. */
+  /** Asked before each write: false when another run has the row. The try holds it longer from then on, and nothing else is said on it. */
   holds: () => Promise<boolean>;
+  /** Asked before each read at Zernio: many slow reads together can take longer than one hold. */
+  holdsToRead: () => Promise<boolean>;
   /** The cloud's hourly try, not a choice: a person who chooses sees a key or a connection that does not work. */
   hourly?: boolean;
 } & Order): Promise<number> {
@@ -275,7 +278,15 @@ async function makeRules({
   }
   const why = await readOnlyReason();
   if (why) throw new RulesNotMade(why, why);
-  const { api, v2 } = await step(async () => ownRulesApis(), whyNotRead);
+  const clients = await step(async () => ownRulesApis(), whyNotRead);
+  const held = (client: ZernioApi): ZernioApi => ({
+    ...client,
+    get: async (...read) => {
+      if (!(await step(holdsToRead, whyNotRead))) throw new LostRow();
+      return client.get(...read);
+    },
+  });
+  const [api, v2] = [held(clients.api), held(clients.v2)];
   // Before any write: a key that cannot see the connection stops here, so an empty list of rules is never taken for "no rules".
   config = await step(() => seeConnection({ config, v2 }), whyNotRead);
   // An empty stored row counts as none.
@@ -291,8 +302,22 @@ async function makeRules({
   const sync = async (rest: { confirmRewrite?: () => Promise<boolean>; onlyNew?: boolean } = {}) => {
     // Another run took the row (this one held it past its time): that run makes the rules.
     if (!(await step(mark, whyNotRead))) throw new LostRow();
+    const mayGoOn = async () => {
+      if (!(await step(holds, whyNotRead))) throw new LostRow();
+    };
     return step(
-      () => syncAccountRules({ config, db, api, dryRun: false, log: (line) => log.info(`[setup] ${line}`), isElsewhere, clock, ...rest }),
+      () =>
+        syncAccountRules({
+          config,
+          db,
+          api,
+          dryRun: false,
+          log: (line) => log.info(`[setup] ${line}`),
+          isElsewhere,
+          clock,
+          mayGoOn,
+          ...rest,
+        }),
       whyNotMade,
     );
   };
@@ -344,7 +369,7 @@ async function makeRules({
 /**
  * The alerts that Zernio has from a try of Madison's own that did not end, stored as its own now. From the notes of before each call; without
  * one, from the set that an older version left (`takeAlertOfCutSet`). Only a person who chooses gets one again that somebody deleted since
- * the page named it: the hourly try counts it as made.
+ * the page named it: the hourly try counts it as made. One that got another name is not deleted, so the try makes Madison's own.
  */
 async function takeLostAlerts({
   own,
@@ -407,8 +432,15 @@ async function stoppedInSet(db: MadisonDb, config: MadisonConfig, picked = false
   return row !== null && (row.state === 'making' || row.state === 'failed') && isPartMade(row);
 }
 
-/** How long one try holds the ad account. A sync asks Zernio once for each rule, which takes some minutes at most. */
-export const HOLD_MS = 15 * 60 * 1000;
+/**
+ * How long one try holds the ad account. Each write, and the reads between them, hold it this long once more. A try whose process ended
+ * lets it go after this time. It is longer than a create call can be on its way: a call to Zernio waits 30 s for its answer, and nobody asks
+ * for the same alert again in the 2 minutes after (create-own-rule.ts). A try that is slower than this in one step can lose the ad account:
+ * then it stops before the next one.
+ */
+export const HOLD_MS = 4 * 60 * 1000;
+/** A read at Zernio holds the ad account longer when the last time is this long ago: not each read needs a write in the database. */
+const HOLD_AGAIN_MS = 60 * 1000;
 /** The waits after the 1st, 2nd and 3rd failure in a row, in minutes. The last one repeats. */
 const RETRY_MINUTES = [5, 30, 120, 360];
 
@@ -426,7 +458,10 @@ export function nextTryAfter(failures: number, now: Date, env: Env = process.env
   return new Date(now.getTime() + waits[Math.min(Math.max(failures, 1), waits.length) - 1] * 60_000);
 }
 
-/** One try on an ad account that this run holds: it makes the rules when there are none, stores how it ended, and writes one line. It never throws. */
+/**
+ * One try on an ad account that this run holds: it makes the rules when there are none, stores how it ended, and writes one line. It never
+ * throws. `lost`: it stopped before its end, because it holds the ad account no more.
+ */
 async function runTry({
   db,
   config,
@@ -447,11 +482,20 @@ async function runTry({
   /** Which try this is to end a set that an older version left; 0 for any other try. */
   repair?: number;
 } & Order &
-  Looks): Promise<void> {
+  Looks): Promise<'ended' | 'lost'> {
   const { platform, customerId } = config;
   const name = `Madison's rules for ${platform} account ${customerId}`;
   let outcome: { made: number } | { problem: string; nextTryAt: Date | null };
   const cloud = cloudMode();
+  const nowOf = () => order.clock?.() ?? new Date();
+  // One after the other: a try reads two lists of Zernio at once.
+  let last: Promise<unknown> = Promise.resolve();
+  const holds = () => {
+    const next = last.then(() => holdRulesLonger(db, lease, { now: nowOf(), holdMs: HOLD_MS }));
+    last = next.catch(() => undefined);
+    return next;
+  };
+  const holdsToRead = async () => lease.until.getTime() - nowOf().getTime() > HOLD_MS - HOLD_AGAIN_MS || holds();
   try {
     const made = await makeRules({
       db,
@@ -460,15 +504,16 @@ async function runTry({
       finish,
       hourly,
       ...order,
-      mark: () => markMakingRules(db, lease),
-      holds: () => holdsRules(db, lease),
+      mark: async () => (await holds()) && (await markMakingRules(db, lease)),
+      holds,
+      holdsToRead,
     });
     outcome = { made };
     log.info(`${name}: made ${made === 0 ? '0 (they were there already)' : made}`, { platform, customerId });
   } catch (error) {
     if (error instanceof LostRow) {
-      log.warn(`${name}: stopped: another run holds the ad account now`, { platform, customerId });
-      return;
+      log.warn(`${name}: stopped: it holds the ad account no more`, { platform, customerId });
+      return 'lost';
     }
     const failed = error instanceof RulesNotMade ? error : new RulesNotMade(whyNotMade(error), reasonOf(error), false, error);
     // With a rule of Madison on the ad account, no try does the rest by itself: a new choice does, or `sync-rules --apply`, and the problem says so.
@@ -500,6 +545,7 @@ async function runTry({
   await finishRulesSetup(db, lease, outcome).catch((error: unknown) =>
     log.warn(`${name}: how the try ended is not stored`, { platform, customerId, error: textOf(error) }),
   );
+  return 'ended';
 }
 
 /** The row says `making` and nobody holds it: over already, also by a clock that is a little behind. */
@@ -544,7 +590,7 @@ export async function takeRulesTry({
   picked: boolean;
   usualOn: string | null;
   log: RulesLog;
-}): Promise<(() => Promise<void>) | null> {
+}): Promise<(() => Promise<'ended' | 'lost'>) | null> {
   const { platform, customerId } = config;
   // Read before the claim, which marks the row `making`.
   const stopped = await stoppedInSet(db, config, picked);
@@ -558,7 +604,7 @@ export async function takeRulesTry({
     if (stopped) await noteRepairTries(db, config, null).catch(() => undefined);
     // Not known counts as yes: with no rule there, the try makes the whole set all the same.
     const finish = stopped && (await knowsRules(db, config).catch(() => true));
-    await runTry({ db, config: current, lease, log, finish, picked, usual: usualOn === current.socialAccountId, isElsewhere });
+    return runTry({ db, config: current, lease, log, finish, picked, usual: usualOn === current.socialAccountId, isElsewhere });
   };
 }
 
@@ -599,7 +645,7 @@ export async function startRulesAfterChoice({
         return { done: Promise.resolve(), ordered: true };
     }
     const run = await takeRulesTry({ db, config, picked, usualOn, log: setupLog });
-    if (run) return { done: run() };
+    if (run) return { done: run().then(() => undefined) };
     logger.info('[setup] Madison is making the rules of this ad account already', { customerId });
   } catch (error) {
     logger.warn('[setup] Madison did not start to make the rules of the chosen ad account; the scheduler tries again', {

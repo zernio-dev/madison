@@ -1,8 +1,10 @@
 import { NextResponse } from 'next/server';
 
 import { getDb } from '@madison/core/db';
+import { activeWorkspaceId } from '@madison/core/madison/active-workspace';
 import { changeCloudKey, deleteCloudKey } from '@madison/core/madison/setup/cloud-keys';
 
+import { firstConnection } from '@/libs/ads-tracking/report';
 import { parseParams, type Segment } from '@/libs/api/params';
 import { NO_STORE, readJsonBody, withApiErrors } from '@/libs/api/route';
 import { cloudKeyParamsSchema, cloudKeysAnswer, requireCloudKeys } from '@/libs/setup/cloud-keys-api';
@@ -20,7 +22,9 @@ export const PUT = withApiErrors('settings/keys', async (request: Request, segme
   requireCloudKeys();
   await requireSettingsChange(request);
   const { name } = await parseParams(segment, cloudKeyParamsSchema);
+  const connectedFirst = name === 'zernio' ? await firstConnection(request.headers, activeWorkspaceId()) : undefined;
   const { checked } = await changeCloudKey(getDb, name, await readJsonBody(request));
+  connectedFirst?.();
   return NextResponse.json({ ...(await cloudKeysAnswer()), checked }, { headers: NO_STORE });
 });
 

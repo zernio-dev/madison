@@ -74,7 +74,9 @@ class ModelRunError extends JobError {
   readonly logged: string
   constructor(provider: ModelProviderName, detail: string, costUsd: number | null = null) {
     super('internal', `agent run failed: ${detail}`, costUsd)
-    this.logged = `agent run failed: ${modelErrorForLog(provider, detail)}`
+    const said = modelErrorForLog(provider, detail)
+    // Empty texts, joined with `; `, say nothing either.
+    this.logged = `agent run failed: ${/[^\s;]/.test(said) ? said : 'the program gave no reason'}`
   }
 }
 

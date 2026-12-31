@@ -123,7 +123,7 @@ describe('runAgentJobWorkflow', () => {
       // The second one ended in the same way: there is no third.
       expect(vi.mocked(ports.runner.runJob).mock.calls.map((call) => call[4 as never])).toEqual([undefined, model]);
       expect(wakes).toEqual([new Date(START.getTime() + HOUR / 2 + spreadMs(job.jobId))]);
-      expect(ports.mayRunAgain).toHaveBeenLastCalledWith(review, model);
+      expect(ports.mayRunAgain).toHaveBeenLastCalledWith(review, model, false);
       // Until then the row waits for a result, so no page says that the review failed.
       expect(ports.close).toHaveBeenCalledOnce();
 
@@ -147,7 +147,7 @@ describe('runAgentJobWorkflow', () => {
         ['acme', job.jobId, 'the prompt', schema, model],
       ]);
       expect(ports.mayRunAgain).toHaveBeenCalledTimes(2);
-      expect(ports.mayRunAgain).toHaveBeenLastCalledWith(job, model);
+      expect(ports.mayRunAgain).toHaveBeenLastCalledWith(job, model, false);
       expect(ports.store).toHaveBeenCalledOnce();
       expect(ports.close).not.toHaveBeenCalled();
       expect(names.slice(3)).toEqual([
@@ -250,6 +250,151 @@ describe('runAgentJobWorkflow', () => {
       expect(await runAgentJobWorkflow({ job, step: steps(null) as never, ports })).toMatchObject({ status: 'stored' });
       expect(ports.runner.runJob).toHaveBeenCalledTimes(2);
       expect(ports.store).toHaveBeenCalledOnce();
+    });
+  });
+
+  describe('a run that a restart cut off', () => {
+    const model = { provider: 'gemini' as const, model: null };
+    const cut = { status: 'failed' as const, error: 'The run of this job was cut off (the workspace restarted).', cutModel: model };
+    const busy = { status: 'failed' as const, error: 'Google is busy with this model. (Error ID: ABCD2345)', busyModel: model };
+    const done = { status: 'done' as const, result: TRIAGE };
+    const daily = { ...job, kind: 'daily-review' as const, params: { date: '2026-12-21' } };
+    const weekly = { ...job, kind: 'weekly-review' as const, params: { date: '2026-12-21' } };
+    const answers = (...list: object[]) => ({ runJob: vi.fn(async () => (list.length > 1 ? list.shift()! : list[0]!) as never) });
+    const failedWith = (error: string) => ({ status: 'closed', close: { status: 'failed', error } });
+    const item = { campaignId: null, findingIds: [], title: 'All is well', body: '', actions: [], importance: 'low' };
+    const report = { noticing: [], fyi: [], watchlist: [], campaigns: [], changes: [] };
+    const good = {
+      'daily-review': { findings: [], feedItems: [{ kind: 'brief', ...item }], report, notes: [] },
+      'weekly-review': { feedItem: { kind: 'weekly', ...item }, report, notes: [] },
+    };
+    const secondTries = (ports: Ports) => vi.mocked(ports.runner.runJob).mock.calls.filter((call) => call.length === 5);
+
+    it.each([daily, weekly])('runs a $kind once more, five to ten minutes later, and closes nothing before', async (one) => {
+      const ports = fakePorts({ runner: answers(cut, { status: 'done', result: good[one.kind] }) });
+      const { step, names, wakes } = fakeStep();
+      expect(await runAgentJobWorkflow({ job: one, step, ports })).toEqual({ status: 'stored', outcome: STORED });
+      expect(wakes).toEqual([new Date(START.getTime() + 5 * 60_000 + spreadMs(job.jobId))]);
+      expect(ports.runner.runJob).toHaveBeenCalledTimes(2);
+      expect(secondTries(ports).map((call) => call[4 as never])).toEqual([model]);
+      expect(ports.mayRunAgain).toHaveBeenLastCalledWith(one, model, true);
+      expect(names.slice(3, 9)).toEqual([
+        'run the job 0',
+        'wait after the restart',
+        'build the prompt again',
+        'check the caps before run again 0',
+        'look at the job before run again 0',
+        'run the job again 0',
+      ]);
+      expect(ports.logger.info).toHaveBeenCalledWith(
+        'Second try of a report',
+        expect.objectContaining({ kind: one.kind, reason: 'cut off by a restart', result: 'done' }),
+      );
+      expect(ports.store).toHaveBeenCalledOnce();
+      expect(ports.store).toHaveBeenCalledWith(one, expect.objectContaining({ status: 'succeeded', error: null }));
+      expect(ports.close).not.toHaveBeenCalled();
+    });
+
+    it('never runs a third time, whichever of the two ended how', async () => {
+      for (const [first, second] of [
+        [cut, cut],
+        [busy, cut],
+        [cut, busy],
+      ] as const) {
+        const ports = fakePorts({ runner: answers(first, second, done) });
+        expect(await runAgentJobWorkflow({ job: daily, step: fakeStep().step, ports })).toEqual(failedWith(second.error));
+        expect(ports.runner.runJob).toHaveBeenCalledTimes(2);
+        expect(ports.close).toHaveBeenCalledOnce();
+        expect(ports.store).not.toHaveBeenCalled();
+      }
+    });
+
+    it('does not run another kind of job once more, nor one whose answer names no model', async () => {
+      const audit = { ...job, kind: 'keyword-audit' as const, params: {} };
+      const { cutModel: _, ...plain } = cut;
+      for (const [one, answer] of [
+        [job, cut],
+        [audit, cut],
+        [daily, plain],
+        [daily, { ...plain, cutModel: 'gemini' }],
+        [daily, { ...plain, cutModel: { provider: 'other', model: null } }],
+      ] as const) {
+        const ports = fakePorts({ runner: answers(answer, done) });
+        expect(await runAgentJobWorkflow({ job: one, step: fakeStep().step, ports })).toEqual(failedWith(cut.error));
+        expect(ports.runner.runJob).toHaveBeenCalledOnce();
+        expect(ports.close).toHaveBeenCalledOnce();
+      }
+    });
+
+    it('ends with the text of the first run when the second one is not wanted, may not start, or a limit is full', async () => {
+      let asked = 0;
+      const full = { allowed: false as const, reason: 'full', retryAt: new Date(START.getTime() + 14 * HOUR) };
+      const cases = [
+        fakePorts({ runner: answers(cut, done), mayRunAgain: vi.fn(async () => false) }),
+        fakePorts({ runner: answers(cut, { status: 'not-started', error: 'Another model is chosen now.' }) }),
+        fakePorts({ runner: answers(cut, done), limiter: { check: vi.fn(async () => (asked++ < 2 ? { allowed: true } : full) as never) } }),
+      ];
+      for (const ports of cases) {
+        vi.setSystemTime(START);
+        expect(await runAgentJobWorkflow({ job: daily, step: fakeStep().step, ports })).toEqual(failedWith(cut.error));
+        expect(ports.close).toHaveBeenCalledOnce();
+      }
+    });
+
+    /** The platform's steps over a storage that stays: `stopAt` ends the instance there, before the result of the step is stored. */
+    const steps = (stored: Map<string, string>, stopAt: string | null) => ({
+      do: async (name: string, ...rest: unknown[]) => {
+        if (stored.has(name)) return JSON.parse(stored.get(name)!).value;
+        const value = await (rest.at(-1) as () => Promise<unknown>)();
+        if (name === stopAt) return new Promise(() => {});
+        stored.set(name, JSON.stringify({ value }));
+        return JSON.parse(stored.get(name)!).value;
+      },
+      sleepUntil: async (name: string, to: Date) => {
+        if (name === stopAt) return new Promise(() => {});
+        if (stored.has(name)) return;
+        if (to.getTime() <= Date.now()) throw new Error('the sleep ends in the past');
+        vi.setSystemTime(to);
+        stored.set(name, '{}');
+      },
+    });
+
+    it.each([
+      'wait after the restart',
+      'build the prompt again',
+      'check the caps before run again 0',
+      'look at the job before run again 0',
+      'run the job again 0',
+      'log the second run',
+      'close the job',
+    ])('has one second try and one end when the Workflow starts again at "%s"', async (stopAt) => {
+      // As the object: each id runs once, and a later call of it gets the stored answer.
+      const kept = new Map<string, object>();
+      const runs: string[] = [];
+      const runJob = vi.fn(async (_ws: string, id: string, _prompt: string, _schema: object, second?: object) => {
+        const own = second ? `${id}_2` : id;
+        if (!kept.has(own)) {
+          runs.push(own);
+          kept.set(own, second ? { status: 'failed', error: 'It failed again.' } : cut);
+        }
+        return kept.get(own) as never;
+      });
+      // As the row: it closes once, and a second close changes nothing.
+      const row = { status: 'requested', ends: [] as string[] };
+      const close = vi.fn(async (_job: unknown, { error }: { error: string }) => {
+        if (row.status !== 'requested') return;
+        row.status = 'failed';
+        row.ends.push(error);
+      });
+      const ports = fakePorts({ runner: { runJob }, close });
+      const stored = new Map<string, string>();
+      void runAgentJobWorkflow({ job: daily, step: steps(stored, stopAt) as never, ports });
+      await new Promise((resolve) => setTimeout(resolve, 5));
+      expect(stored.has(stopAt)).toBe(false);
+      const end = await runAgentJobWorkflow({ job: daily, step: steps(stored, null) as never, ports });
+      expect(end).toEqual(failedWith('It failed again.'));
+      expect(runs).toEqual([job.jobId, `${job.jobId}_2`]);
+      expect(row.ends).toEqual(['It failed again.']);
     });
   });
 

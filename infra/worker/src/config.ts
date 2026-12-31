@@ -44,6 +44,14 @@ export const TURN_MAX_MS = 20 * 60 * 1000;
 export const JOB_MAX_MS = 25 * 60 * 1000;
 /** After a kill, or after the CLI exits, the run has this long to close its output; then its sandbox is stopped. */
 export const KILL_GRACE_MS = 15 * 1000;
+/** The start of a sandbox, with its mounts and a chat's HOME (which has a deadline of its own, HOME_COPY_MS). */
+export const SET_UP_MS = HOME_COPY_MS + 2 * 60_000;
+/** The files that a CLI reads first, the note of the menus, and the start of its process: this long for each. */
+export const START_CLI_MS = 60_000;
+/** The limiter's check before a run (it reads the caps in Postgres). */
+export const CHECK_MS = 2 * 60_000;
+/** Around a run's time cap: the set-up, the start of the CLI, the copies after it, the kill grace time and the container's inactivity time. */
+export const SANDBOX_SLACK_MS = SET_UP_MS + 3 * START_CLI_MS + 2 * HOME_COPY_MS + 2 * BRAIN_COPY_MS + KILL_GRACE_MS + INACTIVITY_MS;
 /** A card waits this long for staff, for free (the sandbox sleeps); then it closes and the call did not run. */
 export const CARD_MS = 24 * 60 * 60 * 1000;
 /** An Allow counts for one call, made within this time after the run resumes (as APPROVAL_MS of the agent service). */

@@ -8,7 +8,9 @@ import { madisonAgentJobs } from '@madison/core/db/schema/madison-agent-jobs';
 import { madisonSecrets } from '@madison/core/db/schema/madison-secrets';
 import { insertJob } from '@madison/core/madison/repositories/agent-jobs.repository';
 import type { MadisonDb } from '@madison/core/madison/types';
-import { mayRunAgain } from './second-run';
+import { REPORT_REVIEW_STALE_MS } from '@madison/core/madison/feed/list-stream';
+import { CHECK_MS, JOB_MAX_MS, SANDBOX_SLACK_MS } from '../../../../infra/worker/src/config';
+import { LATEST_START_AFTER_CUT_MS, mayRunAgain } from './second-run';
 
 const pg = drizzle(new PGlite(), { casing: 'snake_case' });
 const db = pg as unknown as MadisonDb;
@@ -29,7 +31,8 @@ const add = (id: string, minutes: number, more: object = {}) =>
     requestedAt: at(minutes),
     ...more,
   });
-const ask = (accounts = [{ customerId: '111', enabled: true }], now = at(40)) => mayRunAgain(db, { job, model, accounts, now });
+const ask = (accounts = [{ customerId: '111', enabled: true }], now = at(40), cut = false) =>
+  mayRunAgain(db, { job, model, cut, accounts, now });
 const key = (name: string, minutes: number) =>
   db.insert(madisonSecrets).values({ workspaceId: 'acme', name, sealed: 'x', last4: 'abcd', updatedAt: at(minutes) });
 
@@ -60,6 +63,13 @@ describe('mayRunAgain', () => {
   it('says no when the page says no more that the report comes', async () => {
     expect(await ask(undefined, at(95))).toBe(true);
     expect(await ask(undefined, at(96))).toBe(false);
+  });
+
+  it('starts the second try of a cut run only while the longest run still ends before the page says no more that the report comes', async () => {
+    expect(await ask(undefined, at(70), true)).toBe(true);
+    expect(await ask(undefined, at(71), true)).toBe(false);
+    // The latest start, the check of the limits, the longest run, and all that goes before and after it.
+    expect(LATEST_START_AFTER_CUT_MS + CHECK_MS + JOB_MAX_MS + SANDBOX_SLACK_MS).toBeLessThan(REPORT_REVIEW_STALE_MS);
   });
 
   it('says no when the job has ended or its row is gone', async () => {

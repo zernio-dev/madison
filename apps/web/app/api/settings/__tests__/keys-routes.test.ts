@@ -7,6 +7,7 @@ const h = vi.hoisted(() => ({
   role: 'owner' as string | null,
   opened: [] as string[],
   requireStaffApi: vi.fn(),
+  neverConnected: vi.fn(),
   readCloudKeys: vi.fn(),
   changeCloudKey: vi.fn(),
   deleteCloudKey: vi.fn(),
@@ -18,6 +19,14 @@ vi.mock('@/libs/auth', () => ({ requireStaffApi: h.requireStaffApi }));
 vi.mock('@madison/core/madison/workspaces', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@madison/core/madison/workspaces')>()),
   withMadisonRequest: (_workspaceId: string, run: () => Promise<unknown>) => run(),
+}));
+vi.mock('@madison/core/madison/active-workspace', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@madison/core/madison/active-workspace')>()),
+  activeWorkspaceId: () => 'a',
+}));
+vi.mock('@madison/core/madison/zernio-login/hosted-login', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@madison/core/madison/zernio-login/hosted-login')>()),
+  neverConnected: h.neverConnected,
 }));
 vi.mock('@madison/core/db/client', () => ({
   getDb: () => ({}),
@@ -90,6 +99,34 @@ describe('the key routes of a hosted workspace', () => {
     expect(removed.status).toBe(200);
     expect(h.deleteCloudKey).toHaveBeenCalledWith(expect.any(Function), 'openai');
     expect(await removed.json()).toEqual({ ...STATE, canChange: true });
+  });
+
+  it('reports the first Zernio key of a workspace for the ads, and no other key, and no key that Zernio refused', async () => {
+    const sent = vi.fn<typeof fetch>(async () => new Response('{}', { status: 202 }));
+    vi.stubGlobal('fetch', sent);
+    h.neverConnected.mockResolvedValue(true);
+    const save = (name: string) => {
+      const asked = request('PUT', { body: { key: KEY } });
+      asked.headers.set('cookie', '_zid=visitor-1; madison_ads=yes');
+      return PUT(asked, params(name));
+    };
+    try {
+      expect((await save('zernio')).status).toBe(200);
+      expect(sent).not.toHaveBeenCalled();
+      vi.stubEnv('ZERNIO_TRACKING_KEY', 'made-up-key');
+      vi.stubEnv('ZERNIO_TRACKING_PROFILE_ID', 'made-up-profile');
+      await save('anthropic');
+      h.changeCloudKey.mockRejectedValueOnce(new Error('refused'));
+      await save('zernio');
+      expect(sent).not.toHaveBeenCalled();
+      expect((await save('zernio')).status).toBe(200);
+      expect(sent).toHaveBeenCalledOnce();
+      const text = String(sent.mock.calls[0]![1]?.body);
+      expect(JSON.parse(text).events[0].eventName).toBe('MadisonConnected');
+      expect(text).not.toContain(KEY);
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 
   it('names the Zernio login where people can log in with Zernio, and one that is there after the way back to Google', async () => {

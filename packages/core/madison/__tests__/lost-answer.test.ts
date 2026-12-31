@@ -56,7 +56,7 @@ vi.mock('../repositories/rules-setup.repository', () => ({
     h.row = { failures: 0, nextTryAt: null, made: 0, problem: null, ...h.row, state: 'making', lockedUntil: until };
     return { until, failures: h.row.failures };
   },
-  holdsRules: async () => true,
+  holdRulesLonger: async () => true,
   markMakingRules: async () => {
     h.row!.made = -1;
     return true;

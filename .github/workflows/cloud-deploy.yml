@@ -443,6 +443,10 @@ jobs:
           # What Zernio's own admin signs its staff actions with (packages/core/limits/README.md). Not set gives `-`, which turns
           # that way in off.
           WORKER_SECRET_MADISON_STAFF_ACTIONS_SECRET: ${{ secrets.MADISON_STAFF_ACTIONS_SECRET || '-' }}
+          # The key and the Zernio profile for what the ads bring (apps/web/libs/ads-tracking). One that is not set gives `-`, which
+          # turns it off. The profile's id is no key, but the log of the public repository would show a variable.
+          WORKER_SECRET_ZERNIO_TRACKING_KEY: ${{ secrets.ZERNIO_TRACKING_KEY || '-' }}
+          WORKER_SECRET_ZERNIO_TRACKING_PROFILE_ID: ${{ secrets.ZERNIO_TRACKING_PROFILE_ID || '-' }}
           # Public values, from the environment's variables: vars of the Worker (wrangler deploy --var). Unlike a secret, a
           # var that a deploy leaves out is deleted from the Worker: the first step requires CLOUD_URL and TURNSTILE_SITE_KEY.
           # BETTER_AUTH_URL is the app's own address (Google sends people back to it; Turnstile checks its host).
@@ -490,6 +494,11 @@ jobs:
           fi
           echo "New workspaces per day: $VAR_MADISON_CAP_SIGNUPS_PER_DAY"
           if [ -n "$VAR_CRISP_WEBSITE_ID" ]; then echo "Support chat: set"; else echo "Support chat: not set (CRISP_WEBSITE_ID)"; fi
+          if [ "$WORKER_SECRET_ZERNIO_TRACKING_KEY" != "-" ] && [ "$WORKER_SECRET_ZERNIO_TRACKING_PROFILE_ID" != "-" ]; then
+            echo "What the ads bring: sent"
+          else
+            echo "What the ads bring: not sent (ZERNIO_TRACKING_KEY and ZERNIO_TRACKING_PROFILE_ID)"
+          fi
           vars=()
           var_names=()
           for name in BETTER_AUTH_URL TURNSTILE_SITE_KEY CRISP_WEBSITE_ID MADISON_CAP_SIGNUPS_PER_DAY MADISON_DEPLOYED_FROM; do

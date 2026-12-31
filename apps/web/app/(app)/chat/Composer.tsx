@@ -114,6 +114,7 @@ function SendOrInterrupt({
 
 export function Composer({
   chatId = null,
+  createdChat = null,
   busy,
   planMode,
   model,
@@ -129,6 +130,8 @@ export function Composer({
 }: {
   /** The chat that is open; null for a new one. */
   chatId?: string | null;
+  /** The last chat that a first message from this box created: the new chat that was open until then. */
+  createdChat?: string | null;
   /** Madison is working: the interrupt shows, and a message sent now is queued. */
   busy: boolean;
   /** The model button: what this chat, or a new one, runs on. */
@@ -205,10 +208,11 @@ export function Composer({
   const refusedText = useRef<string | null>(null);
   const makingRoom = useRef(false);
   const [preparing, setPreparing] = useState(false);
-  const openChat = useRef(chatId);
+  /** The page as it is now: getting pictures smaller takes a while, and the first message of a new chat can create it meanwhile. */
+  const now = useRef({ chatId, createdChat, onSend });
   useEffect(() => {
-    openChat.current = chatId;
-  }, [chatId]);
+    now.current = { chatId, createdChat, onSend };
+  });
   const submit = async () => {
     if (makingRoom.current || (!text.trim() && files.length === 0) || mustWait(files)) throw new Error('Nothing to send');
     const stills = files.flatMap(({ still }) => still ?? []);
@@ -224,13 +228,15 @@ export function Composer({
       setPreparing(false);
     });
     setAssetError(images ? null : TOO_LARGE);
+    const open = now.current;
+    const gotItsId = chatId === null && open.createdChat !== createdChat && open.chatId === open.createdChat;
     // With another chat open or other files by now, the person presses Send again.
-    if (!images || openChat.current !== chatId || draftFiles.read() !== files) return;
+    if (!images || (open.chatId !== chatId && !gotItsId) || draftFiles.read() !== files) return;
     const message = unsent.current.trim();
     setSending(true);
     setText('');
     draftFiles.take(files);
-    void onSend({ text: message, images, ...(files.length > 0 ? { files, stills } : {}) }).then((accepted) => {
+    void open.onSend({ text: message, images, ...(files.length > 0 ? { files, stills } : {}) }).then((accepted) => {
       setSending(false);
       if (accepted) return;
       refusedText.current = message;

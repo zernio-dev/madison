@@ -49,6 +49,7 @@ vi.mock('../repositories/rules-setup.repository', () => ({
   finishRulesSetup: h.finish,
   findRulesSetup: h.find,
   markMakingRules: h.mark,
+  holdRulesLonger: async () => true,
   letRulesSetupGo: h.letGo,
   MAKING_RULES: -1,
 }));
@@ -245,7 +246,7 @@ describe('startRulesAfterChoice', () => {
 
   it('makes the rules once, with the same sync as `sync-rules --apply`, and stores that they are ready', async () => {
     await start(google);
-    expect(h.seeConnection).toHaveBeenCalledWith({ config: google, v2: { fake: 'v2' } });
+    expect(h.seeConnection).toHaveBeenCalledWith({ config: google, v2: expect.objectContaining({ fake: 'v2' }) });
     expect(h.sync).toHaveBeenCalledOnce();
     expect(h.sync).toHaveBeenCalledWith(expect.objectContaining({ config: google, dryRun: false, db: { fake: 'db' } }));
     expect(h.rows.get(google.customerId)).toMatchObject({ state: 'ready', made: 3, lockedUntil: null, failures: 0 });
@@ -748,7 +749,7 @@ describe('retryMissingRules', () => {
       expect(h.sync).not.toHaveBeenCalled();
       expect(h.rows.get(google.customerId)).toEqual(other);
       expect(lines(log.warn)).toEqual([
-        `Madison's rules for google account ${google.customerId}: stopped: another run holds the ad account now`,
+        `Madison's rules for google account ${google.customerId}: stopped: it holds the ad account no more`,
       ]);
     });
     it('finishes a set that an earlier version left part made (made is null), also a failed one with no next try, once', async () => {
@@ -858,7 +859,7 @@ describe('retryMissingRules', () => {
     });
     await runAt(0);
     expect(h.claim.mock.calls.map(([, claim]) => (claim as { now: Date }).now)).toEqual([at(0), at(10)]);
-    expect(await h.claim.mock.results[1].value).toMatchObject({ until: at(25) });
+    expect(await h.claim.mock.results[1].value).toMatchObject({ until: at(14) });
   });
   it('does not try again an ad account whose rules were found ready', async () => {
     h.rows.set(google.customerId, { state: 'ready', failures: 0, nextTryAt: null, lockedUntil: null, made: 0, problem: null });

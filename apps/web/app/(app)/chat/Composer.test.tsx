@@ -225,6 +225,62 @@ it('sends the message only when its files are at Zernio, and puts all of it back
   expect(readDraft(screen.getByRole('textbox')).text).toBe('Make an ad');
 });
 
+describe('Composer with large pictures while the first message creates the chat', () => {
+  afterEach(() => vi.restoreAllMocks());
+  /** Presses Send in a new chat, then shows `next` while the picture gets smaller. Resolves with what each version of the page got. */
+  const pressThen = async (next: { chatId: string | null; createdChat?: string | null }, before: string | null = null) => {
+    URL.createObjectURL = vi.fn(() => 'blob:fake');
+    URL.revokeObjectURL = vi.fn();
+    let decoded = () => {};
+    vi.stubGlobal(
+      'createImageBitmap',
+      () => new Promise((resolve) => (decoded = () => resolve({ width: 10, height: 10, close: () => {} }))),
+    );
+    vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue({ fillRect: () => {}, drawImage: () => {} } as never);
+    vi.spyOn(HTMLCanvasElement.prototype, 'toBlob').mockImplementation((done) => done(new Blob(['small'], { type: 'image/jpeg' })));
+    const [old, latest] = [vi.fn(async (_: MessageDraft) => true), vi.fn(async (_: MessageDraft) => true)];
+    const client = new QueryClient();
+    const page = (chat: { chatId: string | null; createdChat?: string | null }, onSend: typeof old) => (
+      <QueryClientProvider client={client}>
+        <Composer
+          {...chat}
+          busy={false}
+          planMode={false}
+          model={MODEL}
+          mcpServers={[]}
+          customTools={[]}
+          onSend={onSend}
+          onInterrupt={vi.fn()}
+        />
+      </QueryClientProvider>
+    );
+    const { container, rerender } = render(page({ chatId: null, createdChat: before }, old));
+    const user = userEvent.setup();
+    const large = new File([new Uint8Array(4 * 1024 * 1024 + 1)], 'large.png', { type: 'image/png' });
+    await user.upload(container.querySelector<HTMLInputElement>('input[type="file"]')!, large);
+    await act(async () => storage.arrive[0]!());
+    await user.type(screen.getByRole('textbox'), 'Look{Enter}');
+    rerender(page(next, latest));
+    for (let step = 0; step < 5; step += 1) await act(async () => decoded());
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'Send' })).toBeTruthy());
+    return { old: old.mock.calls.length, latest: latest.mock.calls.length, box: readDraft(screen.getByRole('textbox')).text };
+  };
+
+  it('sends it once, to the chat as it is now', async () => {
+    expect(await pressThen({ chatId: 'chat-1', createdChat: 'chat-1' })).toEqual({ old: 0, latest: 1, box: '' });
+  });
+  it('keeps it in the box when the person opened another chat', async () => {
+    expect(await pressThen({ chatId: null })).toEqual({ old: 0, latest: 1, box: '' });
+    cleanup();
+    storage.arrive = [];
+    expect(await pressThen({ chatId: 'chat-2', createdChat: null })).toEqual({ old: 0, latest: 0, box: 'Look' });
+    cleanup();
+    storage.arrive = [];
+    // Also a chat that an earlier first message created.
+    expect(await pressThen({ chatId: 'chat-1', createdChat: 'chat-1' }, 'chat-1')).toEqual({ old: 0, latest: 0, box: 'Look' });
+  });
+});
+
 it('keeps a message with large pictures in the box until they are smaller, and sends it once', async () => {
   URL.createObjectURL = vi.fn(() => 'blob:fake');
   URL.revokeObjectURL = vi.fn();
