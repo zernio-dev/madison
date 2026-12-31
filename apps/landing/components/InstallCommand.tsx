@@ -18,6 +18,7 @@ export function InstallCommand() {
     try {
       await navigator.clipboard.writeText(INSTALL_COMMAND);
       setCopied(true);
+      if (process.env.NEXT_PUBLIC_ZERNIO_TRACKING_KEY) window.dispatchEvent(new Event('madison:install-copied'));
     } catch {
       // No clipboard (an old browser, or a page without permission): the command stays on screen to copy by hand.
     }

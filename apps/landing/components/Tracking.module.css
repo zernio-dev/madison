@@ -1,0 +1,84 @@
+.reopen {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+  transition: color 0.15s;
+}
+
+.reopen:hover {
+  color: var(--text-primary);
+}
+
+.box {
+  position: fixed;
+  z-index: 60;
+  bottom: 16px;
+  left: 16px;
+  display: flex;
+  align-items: center;
+  gap: 12px 24px;
+  padding: 12px 12px 12px 16px;
+  background: var(--bg-raised);
+  color: var(--text-primary);
+  border: 1px solid var(--text-primary);
+  font-size: 14px;
+  line-height: 20px;
+}
+
+.box[hidden] {
+  display: none;
+}
+
+.box:focus {
+  outline: none;
+}
+
+.box a {
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.answers {
+  display: flex;
+  gap: 8px;
+}
+
+.answers button {
+  flex: 1 0 88px;
+  height: 36px;
+  padding: 0;
+  border: 1px solid var(--text-primary);
+  background: none;
+  color: inherit;
+  font-family: var(--font-pixel);
+  font-size: 14px;
+  cursor: pointer;
+}
+
+.answers button:hover {
+  background: var(--bg-card);
+}
+
+/* The end of the page stays in reach under the open box. */
+:global(.footer):has(.box:not([hidden])) {
+  padding-bottom: 96px;
+}
+
+@media (max-width: 600px) {
+  .box {
+    right: 0;
+    bottom: 0;
+    left: 0;
+    flex-direction: column;
+    align-items: stretch;
+    padding: 12px 16px calc(12px + env(safe-area-inset-bottom));
+    border-width: 1px 0 0;
+  }
+
+  :global(.footer):has(.box:not([hidden])) {
+    padding-bottom: 120px;
+  }
+}

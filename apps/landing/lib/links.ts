@@ -15,6 +15,8 @@ export const SELF_HOSTING_URL = `${GITHUB_URL}/blob/main/docs/user/self-hosting.
 
 export const ZERNIO_URL = 'https://zernio.com';
 
+export const PRIVACY_URL = `${ZERNIO_URL}/privacy-policy`;
+
 /** Where "Chat with us" leads when the support chat cannot open (components/ChatLink.tsx). */
 export const SUPPORT_URL = `${ZERNIO_URL}/support`;
 

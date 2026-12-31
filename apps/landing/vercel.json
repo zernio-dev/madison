@@ -2,5 +2,33 @@
   "framework": "nextjs",
   "git": {
     "deploymentEnabled": false
-  }
+  },
+  "rewrites": [
+    {
+      "source": "/visitor-region",
+      "has": [
+        {
+          "type": "header",
+          "key": "x-vercel-ip-country",
+          "value": "(AT|BE|BG|CY|CZ|DE|DK|EE|ES|FI|FR|GR|HR|HU|IE|IT|LT|LU|LV|MT|NL|PL|PT|RO|SE|SI|SK|IS|LI|NO|GB|CH|AX|GF|GP|MF|MQ|RE|YT|SJ|EU|XX|T1)"
+        }
+      ],
+      "destination": "/region-ask.txt"
+    },
+    {
+      "source": "/visitor-region",
+      "has": [
+        {
+          "type": "header",
+          "key": "x-vercel-ip-country",
+          "value": "([A-Z][A-Z])"
+        }
+      ],
+      "destination": "/region-open.txt"
+    },
+    {
+      "source": "/visitor-region",
+      "destination": "/region-ask.txt"
+    }
+  ]
 }
