@@ -6,7 +6,9 @@ import { createTracking, REGION_PATH, wayOf } from '../lib/tracking.ts';
 
 const SITE = 'madison.sh';
 const LINKS = { appUrl: 'https://app.madison.sh', githubUrl: 'https://github.com/zernio-dev/madison' };
-const ALL = (state) => ({ ad_storage: state, ad_user_data: state, ad_personalization: state, analytics_storage: state });
+/** A yes is for the measuring only: it does not name personal ads, which the box does not ask for. */
+const YES = { ad_storage: 'granted', ad_user_data: 'granted', analytics_storage: 'granted' };
+const NO = { ad_storage: 'denied', ad_user_data: 'denied', ad_personalization: 'denied', analytics_storage: 'denied' };
 
 const storage = (closed) => {
   const kept = new Map();
@@ -119,7 +121,7 @@ test('a yes loads the tag once, with the consent, and stays for the next page', 
   page.tracking.choose('yes');
   page.tracking.choose('yes');
   assert.deepEqual(visitor.scripts, ['https://edge.zernio-edge.com/z.js?s=zs_test']);
-  assert.deepEqual(page.calls()[0], ['consent', ALL('granted')]);
+  assert.deepEqual(page.calls()[0], ['consent', YES]);
   assert.match(
     visitor.written.find((line) => line.startsWith('madison_ads=')),
     /^madison_ads=yes; path=\/; max-age=31536000; SameSite=Lax; domain=madison\.sh; Secure$/,
@@ -129,7 +131,7 @@ test('a yes loads the tag once, with the consent, and stays for the next page', 
   assert.equal(await next.tracking.start(), false);
   assert.equal(visitor.asked.length, 1);
   assert.equal(visitor.scripts.length, 2);
-  assert.deepEqual(next.calls(), [['consent', ALL('granted')]]);
+  assert.deepEqual(next.calls(), [['consent', YES]]);
 });
 
 test('a no loads nothing, sets no cookie and stays for the next page', async () => {
@@ -156,11 +158,11 @@ test('a yes that becomes a no tells the tag, and takes the cookies and the visit
   visitor.jar.set('_zid', 'visitor');
   page.tracking.choose('no');
   page.tracking.getStarted('github');
-  assert.deepEqual(page.calls().at(-1), ['consent', ALL('denied')]);
+  assert.deepEqual(page.calls().at(-1), ['consent', NO]);
   assert.equal(visitor.jar.size, 0);
   assert.equal(visitor.sessionStorage.kept.size, 0);
   page.tracking.choose('yes');
-  assert.deepEqual(page.calls().at(-1), ['consent', ALL('granted')]);
+  assert.deepEqual(page.calls().at(-1), ['consent', YES]);
   assert.equal(visitor.scripts.length, 1);
   assert.equal(visitor.localStorage.kept.size, 0);
 });
@@ -173,7 +175,7 @@ test('where nobody has to choose, the tag loads with no word of the visitor, and
   assert.deepEqual(page.calls(), []);
   assert.equal(visitor.jar.size, 0);
   page.tracking.choose('no');
-  assert.deepEqual(page.calls(), [['consent', ALL('denied')]]);
+  assert.deepEqual(page.calls(), [['consent', NO]]);
   assert.equal(await visitor.load().tracking.start(), false);
   assert.equal(visitor.scripts.length, 1);
 });
@@ -308,7 +310,7 @@ test('a no in another tab stops a tag that is still loading here, and tells it',
   assert.deepEqual(leads(page), []);
   assert.equal(page.tracking.sync(), true);
   assert.equal(page.tracking.sync(), false);
-  assert.deepEqual(page.calls().at(-1), ['consent', ALL('denied')]);
+  assert.deepEqual(page.calls().at(-1), ['consent', NO]);
   assert.equal(visitor.jar.size, 0);
   assert.equal(visitor.sessionStorage.kept.size, 0);
 });
@@ -330,7 +332,49 @@ test('a yes in another tab counts here, with the box open and while the country 
   slow.load().tracking.choose('yes');
   answer(new Response('ask'));
   assert.equal(await started, false);
-  assert.deepEqual(waiting.calls(), [['consent', ALL('granted')]]);
+  assert.deepEqual(waiting.calls(), [['consent', YES]]);
+});
+
+test('a no while the script is on its way keeps the tag from starting, and a yes after it starts the tag', async () => {
+  for (const arrives of ['before the second yes', 'after the second yes']) {
+    const visitor = browser();
+    const page = visitor.load();
+    await page.tracking.start();
+    page.tracking.choose('yes');
+    page.tracking.choose('no');
+    // The tag does not start where this is true, so it sends no page visit.
+    assert.equal(page.win.__zernioTracker, true);
+    if (arrives === 'before the second yes') visitor.arrive(page);
+    page.tracking.getStarted('github');
+    assert.deepEqual(leads(page), []);
+    assert.equal(visitor.jar.size, 0);
+    page.tracking.choose('yes');
+    assert.equal(page.win.__zernioTracker, false, arrives);
+    // The tag must not read the no again, because it would forget the ad click. The page visit has the id that the visit keeps.
+    assert.deepEqual(page.calls(), [['consent', YES]], arrives);
+    assert.equal(page.win.zernio.pageViewEventId, `${visitor.sessionStorage.kept.get('madison-visit')}-visit`);
+    assert.equal(visitor.scripts.length, arrives === 'before the second yes' ? 2 : 1);
+    visitor.arrive(page);
+    page.tracking.getStarted('install');
+    assert.deepEqual(leads(page), ['install']);
+  }
+});
+
+test('a no and a yes after the script came do not start a second tag: the running one forgot the ad click, and that stays so', async () => {
+  const visitor = browser();
+  const page = visitor.load();
+  await page.tracking.start();
+  page.tracking.choose('yes');
+  visitor.arrive(page);
+  page.tracking.choose('no');
+  page.tracking.choose('yes');
+  assert.deepEqual(page.calls(), [
+    ['consent', YES],
+    ['consent', NO],
+    ['consent', YES],
+  ]);
+  assert.equal(page.win.__zernioTracker, true);
+  assert.equal(visitor.scripts.length, 1);
 });
 
 test('a script that does nothing does not use up "Get started"', async () => {

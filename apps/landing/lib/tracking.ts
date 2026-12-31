@@ -38,7 +38,9 @@ type Zernio = ((...args: unknown[]) => void) & { q?: unknown[]; pageViewEventId?
 type TrackedWindow = Window & { zernio?: Zernio; __zernioTracker?: boolean };
 
 const SIGNALS = ['ad_storage', 'ad_user_data', 'ad_personalization', 'analytics_storage'];
-const consent = (state: 'granted' | 'denied') => Object.fromEntries(SIGNALS.map((signal) => [signal, state]));
+/** The box asks for the measuring of ads, so a yes says nothing of personal ads. A no is a no to all. */
+const consent = (state: 'granted' | 'denied') =>
+  Object.fromEntries(SIGNALS.filter((signal) => state === 'denied' || signal !== 'ad_personalization').map((signal) => [signal, state]));
 
 /** A storage that the browser closes (private mode, blocked site data) acts as an empty one. */
 function storageOf(open: () => Storage) {
@@ -77,6 +79,10 @@ export function createTracking({ win, siteKey, get }: { win: TrackedWindow; site
   const local = storageOf(() => win.localStorage);
   const visit = storageOf(() => win.sessionStorage);
   let running = false;
+  /** A no came while the tag's script was on its way: `held` keeps the tag from starting, and `skipped` is a script that came meanwhile. */
+  let loading = false;
+  let held = false;
+  let skipped = false;
   /** The choice that this page acts on. Another tab can change it (`sync`), and a browser may give no storage to read it from. */
   let decided: Choice | null = null;
   let id: string | null = null;
@@ -132,8 +138,13 @@ export function createTracking({ win, siteKey, get }: { win: TrackedWindow; site
 
   /** `saidYes` is false where nobody has to choose. The tag then has no word of the visitor, and Zernio goes by the country. */
   const run = (saidYes: boolean) => {
-    const loaded = win.zernio !== undefined;
-    if (!loaded) {
+    const loaded = win.zernio !== undefined && !skipped;
+    // After a no that held the tag, the old queue still has that no: the tag would forget the ad click when it reads it.
+    const fresh = win.zernio === undefined || held;
+    if (held) win.__zernioTracker = false;
+    held = false;
+    skipped = false;
+    if (fresh) {
       const queue: Zernio = (...args) => void (queue.q ??= []).push(args);
       win.zernio = queue;
       // The tag sends the page visit by itself. With one id for the visit, a reload is not a second one.
@@ -147,12 +158,19 @@ export function createTracking({ win, siteKey, get }: { win: TrackedWindow; site
     const script = win.document.createElement('script');
     script.async = true;
     script.src = `${TAG_URL}?s=${encodeURIComponent(siteKey)}`;
-    script.onload = sendStarted;
+    loading = true;
+    script.onload = () => {
+      loading = false;
+      if (held) skipped = true;
+      else sendStarted();
+    };
     win.document.head.append(script);
   };
 
   const stop = () => {
     running = false;
+    // The tag sends the page visit when it starts, before it reads the no. It does not start where another one runs.
+    if (loading) held = win.__zernioTracker = true;
     win.zernio?.('consent', consent('denied'));
     forget();
     if (started !== SENT) started = null;
